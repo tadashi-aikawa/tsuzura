@@ -17,6 +17,14 @@ enum FileOperationError: LocalizedError {
 }
 
 extension FileSystem {
+    public func copy(_ source: FileReference, into directory: URL) throws -> URL {
+        try copyItem(source, into: directory).url
+    }
+
+    public func create(named name: String, in directory: URL) throws -> URL {
+        try createItem(named: name, in: directory).url
+    }
+
     public func verify(_ source: FileReference) throws {
         guard source.isSameItem(as: try reference(at: source.url)) else { throw FileOperationError.changed }
     }
@@ -30,7 +38,7 @@ extension LocalFileSystem {
         return FileReference(url: url, values: values)
     }
 
-    public func trash(_ source: FileReference) async throws {
+    @discardableResult public func trash(_ source: FileReference) async throws -> URL {
         try await FileIO.run {
             Result {
                 let directory = try? trashDirectory(source.url)
@@ -39,7 +47,12 @@ extension LocalFileSystem {
                 guard canRecycle else { throw FileOperationError.trashUnavailable }
             }
         }.get()
-        try await recycle(source.url)
+        return try await recycle(source.url)
+    }
+
+    public func restore(_ source: FileReference, to destination: URL) throws {
+        try verify(source)
+        try Self.moveExclusively(source.url, destination)
     }
 
     static func systemTrashDirectory(for source: URL) throws -> URL {
@@ -81,24 +94,24 @@ extension LocalFileSystem {
         return destination
     }
 
-    public func create(named input: String, in directory: URL) throws -> URL {
+    public func createItem(named input: String, in directory: URL) throws -> FileReference {
         let folder = input.hasSuffix("/")
         let name = folder ? String(input.dropLast()) : input
         try validateName(name)
         let destination = directory.appending(component: name, directoryHint: folder ? .isDirectory : .notDirectory)
-        if folder {
-            guard mkdir(destination.path, 0o777) == 0 else { throw Self.writeError(errno) }
-        } else {
-            do {
-                try Data().write(to: destination, options: .withoutOverwriting)
-            } catch CocoaError.fileWriteFileExists {
-                throw FileOperationError.nameInUse
+        return try withStagedItem(in: directory) { temporary in
+            if folder {
+                guard mkdir(temporary.path, 0o777) == 0 else { throw Self.writeError(errno) }
+            } else {
+                try Data().write(to: temporary, options: .withoutOverwriting)
             }
+            let item = try reference(at: temporary)
+            try Self.moveExclusively(temporary, destination)
+            return item.relocated(to: destination)
         }
-        return destination
     }
 
-    public func copy(_ source: FileReference, into directory: URL) throws -> URL {
+    public func copyItem(_ source: FileReference, into directory: URL) throws -> FileReference {
         let kind = try checkedKind(of: source, into: directory, insideError: .insideSource)
         return try stagedCopy(source, into: directory, kind: kind, keepName: false)
     }
@@ -134,8 +147,7 @@ extension LocalFileSystem {
         return kind
     }
 
-    private func stagedCopy(_ source: FileReference, into directory: URL,
-                            kind: URLResourceValues, keepName: Bool) throws -> URL {
+    private func withStagedItem(in directory: URL, _ publish: (URL) throws -> FileReference) throws -> FileReference {
         let manager = FileManager.default
         // コピー途中の項目が完成名で見えないよう、同じボリュームで作り終えてから公開する。
         // 強制終了で残った一時フォルダは、隠しファイルを既定表示する一覧で確認できる。
@@ -144,11 +156,24 @@ extension LocalFileSystem {
         try manager.createDirectory(at: staging, withIntermediateDirectories: false,
                                     attributes: [.posixPermissions: 0o700])
         defer { try? manager.removeItem(at: staging) }
-        let temporary = staging.appending(component: "item", directoryHint: .notDirectory)
-        try verify(source)
-        try manager.copyItem(at: URL(filePath: source.url.path, directoryHint: .notDirectory), to: temporary)
-        try verify(source)
+        return try publish(staging.appending(component: "item", directoryHint: .notDirectory))
+    }
 
+    private func stagedCopy(_ source: FileReference, into directory: URL,
+                            kind: URLResourceValues, keepName: Bool) throws -> FileReference {
+        try withStagedItem(in: directory) { temporary in
+            try verify(source)
+            try FileManager.default.copyItem(at: URL(filePath: source.url.path, directoryHint: .notDirectory), to: temporary)
+            try verify(source)
+            // 完成名を公開した後にIDを取ると、その間に置き換わった別の項目を取り消しうる。
+            let item = try reference(at: temporary)
+            let destination = try publishCopy(temporary, of: source, into: directory, kind: kind, keepName: keepName)
+            return item.relocated(to: destination)
+        }
+    }
+
+    private func publishCopy(_ temporary: URL, of source: FileReference, into directory: URL,
+                             kind: URLResourceValues, keepName: Bool) throws -> URL {
         let name = source.url.lastPathComponent
         if keepName {
             let destination = directory.appending(component: name, directoryHint: .notDirectory)

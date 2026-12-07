@@ -32,7 +32,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             home: FileManager.default.homeDirectoryForCurrentUser, fileSystem: LocalFileSystem { url in
                 // Finderの「戻す」で元の場所へ戻せるよう、Finderと同じゴミ箱操作を使う。
                 let moved = try await NSWorkspace.shared.recycle([url])
-                guard !moved.isEmpty else { throw CocoaError(.fileWriteUnknown) }
+                guard let destination = moved.values.first else { throw CocoaError(.fileWriteUnknown) }
+                return destination
             }
         ))
         browser = BrowserWindowController(pane: pane)
@@ -45,7 +46,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        browser?.canClose == false ? .terminateCancel : .terminateNow
+        PaneOperations.shared.isOperating ? .terminateCancel : .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {

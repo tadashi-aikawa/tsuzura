@@ -23,7 +23,7 @@ private func withBrowser(preview: PreviewController = PreviewController(),
     let fs = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                              recycle: { _ in throw CocoaError(.featureUnsupported) })
     defer { board.releaseGlobally() }
-    let pane = PaneController(state: PaneState(directory: root, fileSystem: fs), pasteboard: board)
+    let pane = PaneController(state: PaneState(directory: root, fileSystem: fs), pasteboard: board, operations: PaneOperations())
     let browser = BrowserWindowController(pane: pane, defaults: MemoryDefaults(), preview: preview)
     let window = try #require(browser.window)
     try await waitFor { pane.table.numberOfRows == 35 }
@@ -43,7 +43,8 @@ func cutPasteMovesOnceAndFocusesFirstSuccessfulItem(allConflicting: Bool) async 
         if allConflicting { try Data([8]).write(to: destination.appending(component: "1.txt")) }
         let fs = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                                  recycle: { _ in throw CocoaError(.featureUnsupported) })
-        let receiver = PaneController(state: PaneState(directory: destination, fileSystem: fs), pasteboard: board)
+        let receiver = PaneController(state: PaneState(directory: destination, fileSystem: fs), pasteboard: board,
+                                      operations: source.operations)
         _ = receiver.view
         try await waitFor { receiver.table.numberOfRows == (allConflicting ? 2 : 1) }
         _ = source.handle(key: KeyStroke("v"))
@@ -70,6 +71,18 @@ func cutPasteMovesOnceAndFocusesFirstSuccessfulItem(allConflicting: Bool) async 
         #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).sorted() == ["0.txt", "1.txt"])
         #expect(try Data(contentsOf: destination.appending(component: "0.txt")) == Data([7]))
         #expect(try Data(contentsOf: root.appending(component: "0.txt")) == Data("text".utf8))
+        if !allConflicting {
+            _ = source.handle(key: KeyStroke("u"))
+            #expect(source.isOperating && !browser.canClose)
+            _ = receiver.handle(key: KeyStroke("u"))
+            #expect(!receiver.isOperating)
+            try await waitFor {
+                browser.canClose && source.previewEntry?.name == "1.txt" && receiver.table.numberOfRows == 1
+            }
+            #expect(try Data(contentsOf: root.appending(component: "1.txt")) == Data("text".utf8))
+            _ = receiver.handle(key: KeyStroke("u"))
+            #expect(status.stringValue == "取り消せる操作がありません")
+        }
     }
 }
 
@@ -86,6 +99,33 @@ func clipboardChangeRestoresCutRowOpacity(onReload: Bool) async throws {
         board.setString("置き換え", forType: .string)
         if onReload { pane.reload() } else { _ = pane.handle(key: KeyStroke("j")) }
         #expect(opacity() == 1)
+    }
+}
+
+@Test @MainActor func undoMoveDisplaysDestinationFolderInStatus() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let fixture = root.appending(component: "fixture", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: false)
+        let file = fixture.appending(component: "a.txt")
+        try Data([1]).write(to: file)
+        pane.reload()
+        try await waitFor { pane.table.numberOfRows == 36 }
+        _ = pane.handle(key: KeyStroke("g"))
+        _ = pane.handle(key: KeyStroke("g"))
+        try #require(pane.previewEntry?.path == fixture.path && pane.previewEntry?.isDirectory == true)
+        try await runFileCommand("l", in: pane)
+        try await runFileCommand("x", in: pane)
+        try await runFileCommand("h", in: pane)
+        try await runFileCommand("p", in: pane)
+        try #require(!FileManager.default.fileExists(atPath: file.path))
+        try await runFileCommand("u", in: pane)
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+        #expect(pane.directoryPath == root.path)
+        #expect(status.stringValue == "1件を「fixture」へ戻しました")
+        #expect(try Data(contentsOf: file) == Data([1]))
     }
 }
 

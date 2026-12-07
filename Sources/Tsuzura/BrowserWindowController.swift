@@ -6,7 +6,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     // ペインが増えても、各ペインがウィンドウ全体のイベントを横取りしないよう届け先をここで選ぶ。
     private(set) var panes: [PaneController]
     private(set) var activePane: PaneController
-    var canClose: Bool { !panes.contains(where: \.isOperating) }
+    var canClose: Bool { !activePane.operations.isUndoing && !panes.contains(where: \.isOperating) }
     let preview: PreviewController
     private let defaults: UserDefaults
     private let hiddenKey = "previewHidden"

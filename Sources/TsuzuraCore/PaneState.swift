@@ -8,6 +8,7 @@ public enum PaneEffect {
     case copy([FileReference])
     case cut([FileReference])
     case paste
+    case undo
     case trash([FileReference])
     case rename(FileEntry)
     case create
@@ -138,7 +139,7 @@ public struct PaneState {
     public mutating func handle(_ command: PaneCommand) -> PaneEffect {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // 親移動と履歴は一覧に頼らないため、応答しないボリュームからも別のフォルダへ移れる。
-        guard inputMode == .navigation, !isLoading || [.parent, .back, .quit, .togglePreview].contains(command) else { return .none }
+        guard inputMode == .navigation, !isLoading || [.parent, .back, .quit, .undo, .togglePreview].contains(command) else { return .none }
         switch command {
         case .togglePreview: return .togglePreview
         case .toggleHidden:
@@ -175,6 +176,7 @@ public struct PaneState {
             if command == .cut { return .cut(files) }
             return command == .copy ? .copy(files) : .trash(files)
         case .paste: return .paste
+        case .undo: return .undo
         case .rename:
             if let changedCursorName { return .targetsChanged([changedCursorName]) }
             guard let index = cursorIndex else { return .none }

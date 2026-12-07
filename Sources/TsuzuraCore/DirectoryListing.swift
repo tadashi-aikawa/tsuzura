@@ -12,6 +12,14 @@ public struct FileReference: Codable, Sendable {
         inode = values?.fileIdentifier
     }
 
+    private init(url: URL, volume: String?, inode: UInt64?) {
+        self.url = url
+        self.volume = volume
+        self.inode = inode
+    }
+
+    func relocated(to url: URL) -> Self { Self(url: url, volume: volume, inode: inode) }
+
     public func isSameItem(as other: Self) -> Bool {
         url.path.utf8.elementsEqual(other.url.path.utf8) && matchesFileIdentity(of: other) == true
     }
@@ -58,29 +66,30 @@ public protocol DirectoryReading: Sendable {
 
 public protocol FileSystem: DirectoryReading {
     func reference(at url: URL) throws -> FileReference
-    func copy(_ source: FileReference, into directory: URL) throws -> URL
+    func copyItem(_ source: FileReference, into directory: URL) throws -> FileReference
     func relocate(_ source: FileReference, into directory: URL) throws -> Relocation
-    func trash(_ source: FileReference) async throws
+    @discardableResult func trash(_ source: FileReference) async throws -> URL
+    func restore(_ source: FileReference, to destination: URL) throws
     func rename(_ source: FileReference, to name: String) throws -> URL
-    func create(named name: String, in directory: URL) throws -> URL
+    func createItem(named name: String, in directory: URL) throws -> FileReference
 }
 
 public struct LocalFileSystem: FileSystem {
     let trashDirectory: @Sendable (URL) throws -> URL
-    let recycle: @Sendable (URL) async throws -> Void
+    let recycle: @Sendable (URL) async throws -> URL
     let renameForMove: @Sendable (URL, URL) throws -> Void
 
-    public init(recycle: @escaping @Sendable (URL) async throws -> Void) {
+    public init(recycle: @escaping @Sendable (URL) async throws -> URL) {
         self.init(trashDirectory: Self.systemTrashDirectory, recycle: recycle)
     }
 
     public init(trashDirectory: @escaping @Sendable (URL) throws -> URL,
-                recycle: @escaping @Sendable (URL) async throws -> Void) {
+                recycle: @escaping @Sendable (URL) async throws -> URL) {
         self.init(trashDirectory: trashDirectory, recycle: recycle, renameForMove: Self.moveExclusively)
     }
 
     init(trashDirectory: @escaping @Sendable (URL) throws -> URL,
-         recycle: @escaping @Sendable (URL) async throws -> Void,
+         recycle: @escaping @Sendable (URL) async throws -> URL,
          renameForMove: @escaping @Sendable (URL, URL) throws -> Void) {
         self.trashDirectory = trashDirectory
         self.recycle = recycle

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
-private func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> Void) async throws {
+func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> Void) async throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
     let folder = root.appending(component: "files", directoryHint: .isDirectory)
@@ -12,13 +12,15 @@ private func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> V
     try manager.createDirectory(at: folder, withIntermediateDirectories: false)
     try manager.createDirectory(at: trash, withIntermediateDirectories: false)
     let fs = LocalFileSystem(trashDirectory: { _ in trash }) { url in
-        try FileManager.default.moveItem(at: url, to: trash.appending(component: url.lastPathComponent))
+        let destination = trash.appending(component: url.lastPathComponent)
+        try FileManager.default.moveItem(at: url, to: destination)
+        return destination
     }
     try await test(folder, fs, trash)
 }
 
 @Test func fileCommandsRespectPrefixesModifiersAndTextEntry() {
-    for (keys, command): (String, PaneCommand) in [("yy", .copy), ("x", .cut), ("dd", .trash), ("p", .paste), ("r", .rename), ("o", .create), ("q", .quit)] {
+    for (keys, command): (String, PaneCommand) in [("yy", .copy), ("x", .cut), ("dd", .trash), ("p", .paste), ("r", .rename), ("o", .create), ("u", .undo), ("q", .quit)] {
         let strokes = keys.map { KeyStroke(String($0)) }
         let prefix = Array(strokes.dropLast())
         if let first = prefix.first {
@@ -109,8 +111,9 @@ func movingDirectoryLinkIntoItsTargetMovesOnlyTheLink(acrossVolumes: Bool) async
         let destination = try fs.create(named: "dest/", in: root)
         let file = try fs.reference(at: fs.create(named: "a", in: root))
         try Data([7]).write(to: file.url)
-        _ = try fs.create(named: "a", in: trash)
-        let result = await FileActions(fileSystem: fs).move([file], into: destination)
+        let conflict = try fs.create(named: "a", in: trash)
+        let actions = FileActions(fileSystem: fs)
+        let result = await actions.move([file], into: destination)
         let item = try #require(result.items.first)
         guard case .copiedOnly(let copy, _) = item.outcome else { Issue.record("コピー済みの結果がない"); return }
         #expect(result.movedDestinations.isEmpty)
@@ -118,6 +121,11 @@ func movingDirectoryLinkIntoItsTargetMovesOnlyTheLink(acrossVolumes: Bool) async
         #expect(copy.path == destination.appending(component: "a").path)
         #expect(try Data(contentsOf: copy) == Data([7]))
         #expect(try Data(contentsOf: item.source) == Data([7]))
+        try FileManager.default.removeItem(at: conflict)
+        let undo = await actions.undo(result.undoItems)
+        #expect(undo.removed.map(\.url.path) == [copy.path])
+        #expect(try fs.reference(at: item.source).isSameItem(as: file))
+        #expect(try Data(contentsOf: trash.appending(component: "a")) == Data([7]))
     }
 }
 
@@ -320,6 +328,7 @@ func missingPasteResultPreservesTargetChecks(selected: Bool) async throws {
         let file = try fs.create(named: "残す", in: root)
         let unavailable = LocalFileSystem(trashDirectory: { _ in root.appending(component: "ないゴミ箱") }) { _ in
             Issue.record("利用できるゴミ箱がないのに移動を開始した")
+            throw CocoaError(.featureUnsupported)
         }
         let report = await FileActions(fileSystem: unavailable).trash([try fs.reference(at: file)])
         #expect(report.destinations.isEmpty)
@@ -335,7 +344,7 @@ func missingPasteResultPreservesTargetChecks(selected: Bool) async throws {
         let personal = shared.appending(component: String(getuid()), directoryHint: .isDirectory)
         let manager = FileManager.default
         let volumeFS = LocalFileSystem(trashDirectory: { _ in LocalFileSystem.volumeTrashDirectory(on: volume) },
-                                      recycle: { _ in })
+                                      recycle: { $0 })
         await #expect(throws: FileOperationError.trashUnavailable) { try await volumeFS.trash(file) }
 
         try manager.createDirectory(at: shared, withIntermediateDirectories: false)

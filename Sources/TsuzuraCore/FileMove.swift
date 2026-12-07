@@ -1,7 +1,7 @@
 import Foundation
 
 public enum Relocation: Sendable {
-    case sameFolder, moved(URL), copied(URL)
+    case sameFolder, moved(URL), copied(FileReference)
 }
 
 public struct MoveReport: Sendable {
@@ -19,6 +19,7 @@ public struct MoveReport: Sendable {
     }
 
     public let items: [Item]
+    public let undoItems: [FileUndoItem]
 
     public var movedDestinations: [URL] {
         items.compactMap { if case .moved(let url) = $0.outcome { url } else { nil } }
@@ -51,18 +52,23 @@ public struct MoveReport: Sendable {
 extension FileActions {
     public func move(_ files: [FileReference], into directory: URL) async -> MoveReport {
         var items: [MoveReport.Item] = []
+        var undoItems: [FileUndoItem] = []
         for file in files {
             let outcome: MoveReport.Item.Outcome
             do {
                 switch try await FileIO.run({ Result { try fileSystem.relocate(file, into: directory) } }).get() {
                 case .sameFolder: outcome = .sameFolder
-                case .moved(let destination): outcome = .moved(to: destination)
-                case .copied(let destination):
+                case .moved(let destination):
+                    outcome = .moved(to: destination)
+                    undoItems.append(.restore(file.relocated(to: destination), to: file.url))
+                case .copied(let copy):
                     do {
-                        try await fileSystem.trash(file)
-                        outcome = .moved(to: destination)
+                        let trashed = try await fileSystem.trash(file)
+                        outcome = .moved(to: copy.url)
+                        undoItems.append(.crossVolume(copy: copy, trashed: file.relocated(to: trashed), original: file.url))
                     } catch {
-                        outcome = .copiedOnly(to: destination, reason: error.localizedDescription)
+                        outcome = .copiedOnly(to: copy.url, reason: error.localizedDescription)
+                        undoItems.append(.trash(copy))
                     }
                 }
             } catch {
@@ -70,6 +76,6 @@ extension FileActions {
             }
             items.append(.init(original: file, outcome: outcome))
         }
-        return MoveReport(items: items)
+        return MoveReport(items: items, undoItems: undoItems)
     }
 }

@@ -19,6 +19,7 @@ public struct FileReport: Sendable {
     }
 
     public private(set) var items: [Item] = []
+    public private(set) var undoItems: [FileUndoItem] = []
 
     public var destinations: [URL] {
         items.compactMap { if case .success(let url) = $0 { url } else { nil } }
@@ -47,11 +48,22 @@ public struct FileReport: Sendable {
 
     @discardableResult
     mutating func record(_ name: String, operation: () throws -> URL) -> Bool {
+        recordChange(name) { (try operation(), nil) }
+    }
+
+    mutating func recordFailure(_ name: String, reason: String) {
+        items.append(.failure(name: name, reason: reason))
+    }
+
+    @discardableResult
+    mutating func recordChange(_ name: String, operation: () throws -> (URL, FileUndoItem?)) -> Bool {
         do {
-            items.append(.success(try operation()))
+            let (url, undo) = try operation()
+            items.append(.success(url))
+            if let undo { undoItems.append(undo) }
             return true
         } catch {
-            items.append(.failure(name: name, reason: error.localizedDescription))
+            recordFailure(name, reason: error.localizedDescription)
             return false
         }
     }
@@ -85,7 +97,10 @@ public struct FileActions: Sendable {
             }
             var report = FileReport()
             for (source, reference) in zip(sources, references) {
-                report.record(source.url.lastPathComponent) { try fileSystem.copy(reference.get(), into: directory) }
+                report.recordChange(source.url.lastPathComponent) {
+                    let copy = try fileSystem.copyItem(reference.get(), into: directory)
+                    return (copy.url, .trash(copy))
+                }
             }
             return report
         }
@@ -96,12 +111,13 @@ public struct FileActions: Sendable {
         for file in targets {
             let result: Result<URL, any Error>
             do {
-                try await fileSystem.trash(file)
-                result = .success(file.url)
+                result = .success(try await fileSystem.trash(file))
             } catch {
                 result = .failure(error)
             }
-            report.record(file.url.lastPathComponent) { try result.get() }
+            report.recordChange(file.url.lastPathComponent) {
+                (file.url, .restore(file.relocated(to: try result.get()), to: file.url))
+            }
         }
         return report
     }
@@ -109,7 +125,11 @@ public struct FileActions: Sendable {
     public func rename(_ source: FileReference, to name: String) async -> FileReport {
         await FileIO.run {
             var report = FileReport()
-            report.record(source.url.lastPathComponent) { try fileSystem.rename(source, to: name) }
+            report.recordChange(source.url.lastPathComponent) {
+                let renamed = try fileSystem.rename(source, to: name)
+                let unchanged = source.url.path.utf8.elementsEqual(renamed.path.utf8)
+                return (renamed, unchanged ? nil : .restore(source.relocated(to: renamed), to: source.url))
+            }
             return report
         }
     }
@@ -117,7 +137,10 @@ public struct FileActions: Sendable {
     public func create(_ name: String, in directory: URL) async -> FileReport {
         await FileIO.run {
             var report = FileReport()
-            report.record(name) { try fileSystem.create(named: name, in: directory) }
+            report.recordChange(name) {
+                let file = try fileSystem.createItem(named: name, in: directory)
+                return (file.url, .trash(file))
+            }
             return report
         }
     }
