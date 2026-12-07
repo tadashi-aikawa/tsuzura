@@ -150,6 +150,36 @@ private final class RecordingPreviewView: QLPreviewView {
     }
 }
 
+@Test @MainActor func commandOReachesPaneAndReturnsToPreviousFolder() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let child = root.appending(component: "child", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        pane.reload()
+        try await waitFor { pane.table.numberOfRows == 36 }
+        _ = pane.handle(key: KeyStroke("g"))
+        _ = pane.handle(key: KeyStroke("g"))
+        try #require(pane.previewEntry?.path == child.path)
+        _ = pane.handle(key: KeyStroke("l"))
+        try await waitFor { pane.directoryPath == child.path && pane.table.numberOfRows == 0 }
+        let back = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                characters: "o", charactersIgnoringModifiers: "o", isARepeat: false,
+                                                keyCode: 31))
+        #expect(KeyStroke(event: back) == KeyStroke("o", modifiers: .command))
+        window.sendEvent(back)
+        try await waitFor { pane.directoryPath == root.path && pane.table.numberOfRows == 36 }
+        #expect(pane.previewEntry?.path == child.path)
+
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+        window.sendEvent(back)
+        #expect(pane.directoryPath == root.path)
+        #expect(status.stringValue == "戻る先のフォルダがありません")
+    }
+}
+
 @Test @MainActor func searchEmphasizesCursorAndDarkRangeTextIsLegible() async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane

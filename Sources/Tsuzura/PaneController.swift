@@ -9,6 +9,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var cursorDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
     private var readTask: Task<Void, Never>?
+    private var historyReadTask: Task<Void, Never>?
     let table = NSTableView()
     private let pathLabel = NSTextField(wrappingLabelWithString: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
@@ -112,6 +113,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func load(_ request: DirectoryRead) {
+        historyReadTask?.cancel()
+        historyReadTask = nil
         readTask?.cancel()
         // 再読込では表示中の行を保ち、フォルダ移動では直前の行をすぐに消す。
         if pathLabel.stringValue != directoryPath { render() }
@@ -120,6 +123,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard let self, !Task.isCancelled, state.apply(snapshot) else { return }
             render()
             readTask = nil
+        }
+    }
+
+    private func loadHistory(_ request: DirectoryHistoryRead) {
+        historyReadTask = Task { [weak self] in
+            let snapshot = await request.loadInBackground()
+            guard let self, !Task.isCancelled, let effect = state.apply(snapshot) else { return }
+            historyReadTask = nil
+            render()
+            switch effect {
+            case .readHistory(let next): loadHistory(next)
+            case .noPreviousDirectory: showNoPreviousDirectory()
+            default: break
+            }
         }
     }
 
@@ -134,6 +151,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             switch state.handle(command) {
             case .togglePreview: togglePreview?()
             case .noMatch: setStatus("一致する項目がありません")
+            case .noPreviousDirectory: showNoPreviousDirectory()
+            case .readHistory(let request): loadHistory(request)
             case .search: beginSearch()
             case .quit: NSApp.terminate(nil)
             case .targetsChanged(let names):
@@ -172,6 +191,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
         }
         return true
+    }
+
+    private func showNoPreviousDirectory() {
+        setStatus("戻る先のフォルダがありません")
     }
 
     private func setStatus(_ message: String) {

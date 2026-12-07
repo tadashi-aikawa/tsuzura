@@ -26,7 +26,9 @@ private func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> V
         }
         #expect(PaneKeys.interpret(strokes.last, after: prefix, mode: .navigation) == .command(command))
         #expect(PaneKeys.interpret(strokes.last, after: prefix, mode: .textEntry) == .unhandled)
-        #expect(PaneKeys.interpret(KeyStroke(String(keys.suffix(1)), modifiers: .command), after: prefix, mode: .navigation) == .unhandled)
+        let modified = KeyStroke(String(keys.suffix(1)), modifiers: .command)
+        let expected: KeyResult = command == .create ? .command(.back) : .unhandled
+        #expect(PaneKeys.interpret(modified, after: prefix, mode: .navigation) == expected)
     }
 }
 

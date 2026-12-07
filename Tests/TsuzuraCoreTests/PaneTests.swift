@@ -35,6 +35,14 @@ private extension PaneState {
         }
         return nil
     }
+
+    mutating func goBack() {
+        guard case .readHistory(let request) = handle(.back),
+              case .some(.none) = apply(request.load()) else {
+            Issue.record("履歴からフォルダへ戻れなかった")
+            return
+        }
+    }
 }
 
 private func withFolder(_ test: (URL) throws -> Void) throws {
@@ -47,7 +55,7 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
 
 @Test func navigationKeys() {
     for (key, command): (String, PaneCommand) in [
-        ("j", .down), ("k", .up), ("h", .parent), ("l", .open), ("\r", .open),
+        ("j", .down), ("k", .up), ("h", .parent), ("-", .parent), ("l", .open), ("\r", .open), ("o", .create),
     ] {
         #expect(PaneKeys.interpret(KeyStroke(key), after: [], mode: .navigation) == .command(command))
     }
@@ -62,8 +70,12 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
 @Test func modifiedKeysOnlyMatchTheirExactBinding() {
     let shifted = KeyStroke("g", modifiers: .shift)
     #expect(PaneKeys.interpret(shifted, after: [], mode: .navigation) == .command(.last))
+    let back = KeyStroke("o", modifiers: .command)
+    #expect(PaneKeys.interpret(back, after: [KeyStroke("g")], mode: .navigation) == .command(.back))
+    #expect(PaneKeys.interpret(back, after: [], mode: .textEntry) == .unhandled)
     for key in [KeyStroke("q", modifiers: .command), KeyStroke("w", modifiers: .control),
-                KeyStroke("g", modifiers: [.shift, .command]), KeyStroke("l", modifiers: .option)] {
+                KeyStroke("g", modifiers: [.shift, .command]), KeyStroke("l", modifiers: .option),
+                KeyStroke("o", modifiers: .control), KeyStroke("o", modifiers: [.shift, .command])] {
         #expect(PaneKeys.interpret(key, after: [KeyStroke("g")], mode: .navigation) == .unhandled)
     }
 }
@@ -363,8 +375,9 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
         #expect(pane.perform(.open) == nil)
         pane.setSelected(true, path: child.appending(path: "file").path)
         #expect(pane.selectedPaths.isEmpty)
-        guard case .read(let parent) = pane.handle(.parent) else {
-            Issue.record("読み込み中もhで親へ移動できる"); return
+        guard case .command(let command) = pane.interpret(KeyStroke("-")),
+              case .read(let parent) = pane.handle(command) else {
+            Issue.record("読み込み中も-で親へ移動できる"); return
         }
         let acceptedOld = pane.apply(old.load())
         #expect(!acceptedOld)
@@ -438,6 +451,13 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
                                 preferredPath: nil, fallbackIndex: 0, fileSystem: ThreadCheckingFileSystem())
     let snapshot = await request.loadInBackground()
     #expect(snapshot.error == nil)
+    let visit = DirectoryVisit(directory: home, cursorPath: nil, cursorIndex: 0, cursorEntry: nil,
+                               changedCursorName: nil, lostSelectionNames: [])
+    let history = DirectoryHistoryRead(visits: [visit],
+                                       showsHiddenFiles: true, fileSystem: ThreadCheckingFileSystem())
+    let historySnapshot = await history.loadInBackground()
+    #expect(historySnapshot.destination?.listing.error == nil)
+    #expect(historySnapshot.destination?.listing.directory == home)
 }
 
 @Test func canonicallyEquivalentNamesDoNotShareSelection() throws {
@@ -500,6 +520,210 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
         #expect(pane.directory.path == root.path)
         #expect(pane.cursorPath == child.path)
         #expect(pane.cursorIndex == 1)
+    }
+}
+
+@Test func historyRestoresCursorClearsSelectionAndFollowsNewBranch() throws {
+    try withFolder { root in
+        let manager = FileManager.default
+        let first = root.appending(component: "first", directoryHint: .isDirectory)
+        let second = root.appending(component: "second", directoryHint: .isDirectory)
+        for folder in [first, second] { try manager.createDirectory(at: folder, withIntermediateDirectories: false) }
+        for name in ["b", "c", "d"] { try Data().write(to: second.appending(component: name)) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        pane.placeCursor(at: 1)
+        _ = pane.perform(.open)
+        pane.placeCursor(at: 1)
+        let previousCursor = pane.cursorPath
+        _ = pane.perform(.parent)
+        _ = pane.handle(.toggleSelection)
+        try Data().write(to: second.appending(component: "a"))
+        pane.goBack()
+        #expect(pane.directory.path == second.path)
+        #expect(pane.cursorPath == previousCursor && pane.cursorIndex == 2)
+        #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+        pane.goBack()
+        #expect(pane.directory.path == root.path && pane.cursorPath == second.path)
+        pane.placeCursor(at: 0)
+        _ = pane.perform(.open)
+        #expect(pane.directory.path == first.path)
+        pane.goBack()
+        #expect(pane.directory.path == root.path && pane.cursorPath == first.path)
+        guard case .noPreviousDirectory = pane.handle(.back) else { Issue.record("古い履歴が残っている"); return }
+    }
+}
+
+@Test func historySkipsDeletedFolderAndBlocksTrashOnNearestRemainingRow() throws {
+    try withFolder { root in
+        let manager = FileManager.default
+        let gone = root.appending(component: "gone", directoryHint: .isDirectory)
+        let stay = root.appending(component: "stay", directoryHint: .isDirectory)
+        for name in ["a", "gone", "stay", "z"] {
+            try manager.createDirectory(at: root.appending(component: name), withIntermediateDirectories: false)
+        }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        pane.placeCursor(at: 1)
+        _ = pane.perform(.open)
+        _ = pane.perform(.parent)
+        pane.placeCursor(at: 2)
+        _ = pane.perform(.open)
+        try manager.removeItem(at: gone)
+        pane.goBack()
+        #expect(pane.directory.path == root.path && pane.cursorPath == stay.path)
+        pane.goBack()
+        #expect(pane.directory.path == root.path && pane.cursorPath == stay.path && pane.cursorIndex == 1)
+        guard case .targetsChanged(let names) = pane.handle(.trash) else {
+            Issue.record("履歴から戻った先で近くの行にddが効いた"); return
+        }
+        #expect(names == [gone.lastPathComponent])
+    }
+}
+
+@Test(arguments: [false, true], [PaneCommand.parent, .open])
+func historyRestoresPendingTrashGuard(lostSelection: Bool, departure: PaneCommand) throws {
+    try withFolder { root in
+        let manager = FileManager.default
+        let folder = root.appending(component: "folder", directoryHint: .isDirectory)
+        let child = folder.appending(component: "child", directoryHint: .isDirectory)
+        let removed = folder.appending(component: "removed.txt", directoryHint: .notDirectory)
+        try manager.createDirectory(at: child, withIntermediateDirectories: true)
+        try Data().write(to: removed)
+        var pane = PaneState(directory: folder, fileSystem: LocalFileSystem())
+        pane.reload()
+        if lostSelection {
+            pane.setSelected(true, path: removed.path)
+        } else {
+            pane.placeCursor(at: 1)
+        }
+        try manager.removeItem(at: removed)
+        pane.reload()
+        #expect(pane.cursorPath == child.path && pane.selectedPaths.isEmpty)
+        guard case .targetsChanged(let before) = pane.handle(.trash) else {
+            Issue.record("離れる前にddが止まらなかった"); return
+        }
+        #expect(before == [removed.lastPathComponent])
+
+        _ = pane.perform(departure)
+        pane.goBack()
+        #expect(pane.directory.path == folder.path && pane.cursorPath == child.path)
+        guard case .targetsChanged(let after) = pane.handle(.trash) else {
+            Issue.record("履歴から戻ったらddが効いた"); return
+        }
+        #expect(after == before)
+
+        pane.placeCursor(at: 0)
+        guard case .trash(let targets) = pane.handle(.trash) else {
+            Issue.record("行を選び直してもddが止まった"); return
+        }
+        #expect(targets.map(\.url.path) == [child.path])
+    }
+}
+
+@Test func missingHistoryKeepsCurrentFolderAndSelection() throws {
+    try withFolder { root in
+        let gone = root.appending(component: "gone", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: gone, withIntermediateDirectories: false)
+        try Data().write(to: root.appending(component: "note.txt"))
+        var pane = PaneState(directory: gone, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.perform(.parent)
+        pane.placeCursor(at: 1)
+        _ = pane.handle(.toggleSelection)
+        let selection = pane.selectedPaths
+        try manager.removeItem(at: gone)
+        guard case .readHistory(let request) = pane.handle(.back),
+              case .some(.noPreviousDirectory) = pane.apply(request.load()) else {
+            Issue.record("戻る先がないことが通知されなかった")
+            return
+        }
+        #expect(pane.directory.path == root.path)
+        #expect(pane.previewEntry?.name == "note.txt")
+        #expect(pane.isSelecting && pane.selectedPaths == selection)
+    }
+}
+
+@Test(arguments: [false, true])
+func historyChecksCursorIdentityBeforeTrash(replaced: Bool) throws {
+    try withFolder { root in
+        let folder = root.appending(component: "folder", directoryHint: .isDirectory)
+        let file = folder.appending(component: "same.txt", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data([1]).write(to: file)
+        var pane = PaneState(directory: folder, fileSystem: LocalFileSystem())
+        pane.reload()
+        let original = try #require(pane.previewEntry)
+        _ = pane.perform(.parent)
+        if replaced { try Data([2]).write(to: file, options: .atomic) }
+        pane.goBack()
+
+        let returned = try #require(pane.previewEntry)
+        #expect(returned.path == original.path)
+        #expect(returned.isSameItem(as: original) == !replaced)
+        switch (replaced, pane.handle(.trash)) {
+        case (true, .targetsChanged(let names)):
+            #expect(names == [file.lastPathComponent])
+        case (false, .trash(let targets)):
+            #expect(targets.map(\.url.path) == [file.path])
+        default:
+            Issue.record("戻った行の実体とddの結果が合わなかった")
+        }
+    }
+}
+
+@Test func queuedBackKeysContinueWhileListingAndStaleReadsAreIgnored() throws {
+    try withFolder { root in
+        let child = root.appending(component: "child", directoryHint: .isDirectory)
+        let grandchild = child.appending(component: "grandchild", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: grandchild, withIntermediateDirectories: true)
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.perform(.open)
+        guard case .read(let oldListing) = pane.handle(.open),
+              case .readHistory(let firstBack) = pane.handle(.back) else {
+            Issue.record("一覧の読み込み中に履歴へ戻れなかった")
+            return
+        }
+        _ = pane.handle(.back)
+        guard case .some(.readHistory(let secondBack)) = pane.apply(firstBack.load()) else {
+            Issue.record("続けて入力した⌘Oが処理されなかった")
+            return
+        }
+        #expect(pane.directory.path == child.path && pane.isLoading)
+        let acceptedOldListing = pane.apply(oldListing.load())
+        #expect(!acceptedOldListing)
+        guard case .some(.none) = pane.apply(secondBack.load()) else { Issue.record("2件前の履歴へ戻れなかった"); return }
+        #expect(pane.directory.path == root.path && !pane.isLoading)
+        _ = pane.perform(.open)
+        guard case .readHistory(let supersededBack) = pane.handle(.back) else { Issue.record("履歴へ戻れなかった"); return }
+        _ = pane.perform(.parent)
+        let supersededEffect = pane.apply(supersededBack.load())
+        #expect(supersededEffect == nil)
+        pane.goBack()
+        #expect(pane.directory.path == child.path)
+    }
+}
+
+@Test func historyKeepsOnly100PreviousVisitsInEachPane() throws {
+    try withFolder { root in
+        let child = root.appending(component: "child", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        let fs = LocalFileSystem()
+        var pane = PaneState(directory: root, fileSystem: fs)
+        var otherPane = PaneState(directory: root, fileSystem: fs)
+        pane.reload()
+        for _ in 0..<51 {
+            _ = pane.perform(.open)
+            _ = pane.perform(.parent)
+        }
+        guard case .noPreviousDirectory = otherPane.handle(.back) else { Issue.record("ほかのペインの履歴を参照した"); return }
+        for offset in 0..<100 {
+            pane.goBack()
+            #expect(pane.directory.path == (offset.isMultiple(of: 2) ? child : root).path)
+        }
+        guard case .noPreviousDirectory = pane.handle(.back) else { Issue.record("101件前の履歴が残っている"); return }
     }
 }
 
