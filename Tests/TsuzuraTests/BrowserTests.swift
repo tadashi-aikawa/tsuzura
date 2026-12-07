@@ -1383,6 +1383,46 @@ private final class IconReadClock {
     }
 }
 
+@Test(arguments: [true, false]) @MainActor
+func pathEntryNavigatesToSubstringMatchesAfterTabOrSelection(usesTab: Bool) async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let names = ["Archive Project", "Work Project"]
+        for name in names {
+            try FileManager.default.createDirectory(at: root.appending(component: name), withIntermediateDirectories: false)
+        }
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("ject", replacementRange: editor.selectedRange())
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? NSTableView)
+        try await waitFor { table.numberOfRows == 2 }
+        #expect(list.selectedRow == nil)
+        for (row, name) in names.enumerated() {
+            let label = try #require(table.view(atColumn: 1, row: row, makeIfNecessary: true) as? NSTextField)
+            #expect(label.stringValue == name)
+        }
+        let expected: String
+        if usesTab {
+            expected = names[0]
+            editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+            #expect(editor.string == expected + "/")
+        } else {
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            let status = try statusField(of: pane)
+            try await waitFor { status.stringValue == "フォルダが見つかりません" }
+            #expect(pane.directoryPath == root.path)
+            expected = names[1]
+            editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+            editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+            #expect(editor.string == expected)
+        }
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == root.appending(component: expected).path && window.firstResponder === pane.table }
+    }
+}
+
 @Test @MainActor func pathEntryQueuesArrowAndReusesParentListingUntilItCloses() async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane

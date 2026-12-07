@@ -84,12 +84,21 @@ package struct PathCompletionQuery: Sendable {
     }
 
     package func completions(from folders: [String]) -> PathCompletions {
+        let limit = 50
         let showsHidden = fragment.hasPrefix(".")
-        let matches = folders.lazy.filter { name in
-            (showsHidden || !name.hasPrefix(".")) &&
-                (fragment.isEmpty || name.range(of: fragment, options: [.anchored, .caseInsensitive]) != nil)
-        }.prefix(50)
-        return PathCompletions(prefix: prefix, fragment: fragment, names: Array(matches))
+        var prefixMatches: [String] = []
+        var substringMatches: [String] = []
+        for name in folders where showsHidden || !name.hasPrefix(".") {
+            if fragment.isEmpty {
+                prefixMatches.append(name)
+            } else if let match = name.range(of: fragment, options: [.caseInsensitive]) {
+                if match.lowerBound == name.startIndex { prefixMatches.append(name) }
+                else if substringMatches.count < limit { substringMatches.append(name) }
+            }
+            if prefixMatches.count == limit { break }
+        }
+        let names = prefixMatches + substringMatches.prefix(limit - prefixMatches.count)
+        return PathCompletions(prefix: prefix, fragment: fragment, names: names, prefixMatchCount: prefixMatches.count)
     }
 }
 
@@ -97,6 +106,7 @@ package struct PathCompletions: Sendable {
     let prefix: String
     let fragment: String
     package let names: [String]
+    let prefixMatchCount: Int
 
     package enum Tab: Equatable {
         case replace(String)
@@ -108,8 +118,10 @@ package struct PathCompletions: Sendable {
     package func tab(selectedRow: Int?) -> Tab? {
         if let selectedRow { return .replace(text(for: selectedRow) + "/") }
         guard let first = names.first else { return nil }
-        if names.count == 1 { return .replace(prefix + first + "/") }
-        let common = names.dropFirst().reduce(first) { $0.commonPrefix(with: $1, options: .caseInsensitive) }
+        if prefixMatchCount <= 1 { return .replace(prefix + first + "/") }
+        let common = names.prefix(prefixMatchCount).dropFirst().reduce(first) {
+            $0.commonPrefix(with: $1, options: .caseInsensitive)
+        }
         let extendsFragment = fragment.isEmpty ? !common.isEmpty :
             common.range(of: fragment, options: [.anchored, .caseInsensitive]).map { $0.upperBound < common.endIndex } == true
         if extendsFragment {

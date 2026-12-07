@@ -50,37 +50,42 @@ private struct CompletionFileSystem: DirectoryReading {
     }
 }
 
-@Test func pathCandidatesFilterFoldersByCanonicalCaseInsensitivePrefixAndSortLikeListing() async {
+@Test func pathCandidatesPutPrefixesBeforeCanonicalCaseInsensitiveSubstringMatches() async {
     let decomposed = "ガイド 2".decomposedStringWithCanonicalMapping
+    let substring = "旧 ガイド 2".decomposedStringWithCanonicalMapping
     let fileSystem = CompletionFileSystem(
-        names: ["ガイド 10", "日本語", ".ガイド", decomposed, "My Folder"],
+        names: ["ガイド 10", "日本語", ".ガイド", ".旧 ガイド 3", decomposed, substring, "My Folder",
+                "Archive MY Folder 10", ".Archive My Hidden", "Archive My Folder 2"],
         files: ["ガイド 1.txt", "My File"]
     )
     let guide = PathInput("ガイド ", directory: directory, home: home).completionQuery
     let folders = await guide.folders(in: fileSystem)
     let guides = guide.completions(from: folders)
-    #expect(guides.names == [decomposed, "ガイド 10"])
+    #expect(guides.names == [decomposed, "ガイド 10", substring])
     #expect(guides.names.first?.utf8.elementsEqual(decomposed.utf8) == true)
+    #expect(guides.names.last?.utf8.elementsEqual(substring.utf8) == true)
     let hidden = PathInput(".ガ", directory: directory, home: home).completionQuery
     #expect(hidden.completions(from: folders).names == [".ガイド"])
     let english = PathInput("my ", directory: directory, home: home).completionQuery
-    #expect(english.completions(from: folders).names == ["My Folder"])
+    #expect(english.completions(from: folders).names == ["My Folder", "Archive My Folder 2", "Archive MY Folder 10"])
     let all = PathInput("/current/", directory: directory, home: home).completionQuery
-    #expect(Set(all.completions(from: folders).names) == [decomposed, "ガイド 10", "日本語", "My Folder"])
+    #expect(all.completions(from: folders).names == folders.filter { !$0.hasPrefix(".") })
     let missing = PathInput("存在しない/ガ", directory: directory, home: home).completionQuery
     #expect(await missing.folders(in: fileSystem).isEmpty)
 }
 
-@Test func pathCandidatesAreLimitedAfterSorting() async {
-    let names = (1...75).reversed().map { "folder \($0)" }
+@Test(arguments: [48, 75]) func pathCandidatesAreLimitedAfterRankingAndSorting(prefixCount: Int) async {
+    let prefixes = (1...prefixCount).map { "folder \($0)" }
+    let substrings = (1...10).map { "Archive Folder \($0)" }
     let query = PathInput("folder ", directory: directory, home: home).completionQuery
-    let folders = await query.folders(in: CompletionFileSystem(names: names))
+    let folders = await query.folders(in: CompletionFileSystem(names: Array((prefixes + substrings).reversed())))
     let completions = query.completions(from: folders)
-    #expect(completions.names == (1...50).map { "folder \($0)" })
+    #expect(completions.names == Array((prefixes + substrings).prefix(50)))
 }
 
 @Test func pathTabCompletesSingleCandidateCommonPrefixOrSelectedRow() async {
-    let fileSystem = CompletionFileSystem(names: ["ガイド 2", "ガイド 10".decomposedStringWithCanonicalMapping, ".ゴミ"])
+    let fileSystem = CompletionFileSystem(names: ["ガイド 2", "ガイド 10".decomposedStringWithCanonicalMapping, ".ゴミ",
+                                                  "旧 ガイド 21", "Archive Inventory", "Zulu Inventory"])
     let folders = await PathInput("", directory: directory, home: home).completionQuery.folders(in: fileSystem)
     func tab(_ text: String, selectedRow: Int? = nil) -> PathCompletions.Tab? {
         PathInput(text, directory: directory, home: home).completionQuery.completions(from: folders).tab(selectedRow: selectedRow)
@@ -90,6 +95,8 @@ private struct CompletionFileSystem: DirectoryReading {
     #expect(tab("/current/ガイド ", selectedRow: 1) == .replace("/current/ガイド 10/"))
     #expect(tab("ガイド 2") == .replace("ガイド 2/"))
     #expect(tab("/current/.ゴ") == .replace("/current/.ゴミ/"))
+    #expect(tab("/current/ventory") == .replace("/current/Archive Inventory/"))
+    #expect(tab("/current/ventory", selectedRow: 1) == .replace("/current/Zulu Inventory/"))
     #expect(tab("ない") == nil)
 }
 
