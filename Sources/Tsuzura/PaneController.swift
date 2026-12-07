@@ -5,9 +5,19 @@ import TsuzuraCore
 final class PaneController: NSViewController, @MainActor NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private var state: PaneState
     var directoryPath: String { state.directory.path }
+    var isLoading: Bool { state.isLoading }
     var previewEntry: FileEntry? { state.previewEntry }
     var cursorDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
+    var layoutCommand: ((LayoutCommand) -> Void)?
+    private var layoutKeys = PaneLayoutKeys()
+    var awaitingLayoutKey: Bool { layoutKeys.pending && state.inputMode == .navigation }
+    var isActivePane = true {
+        didSet {
+            pathField.textColor = isActivePane ? PaneStyle.activePath : PaneStyle.inactivePath
+            updateRowColors()
+        }
+    }
     private var readTask: Task<Void, Never>?
     private var historyReadTask: Task<Void, Never>?
     let table = NSTableView()
@@ -34,7 +44,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     private var locationEntry: LocationEntry?
     private var pathCompletions: PathCompletions?
-    private var pathReadsInFlight: [Data: UUID] = [:]
+    private var pathReadsInFlight: [Data: Task<Void, Never>] = [:]
+    private var isClosed = false
     private var locationSubmitTask: Task<Void, Never>?
     private var recentFileSearchTask: Task<Void, Never>?
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
@@ -79,8 +90,54 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
+    func splitCopy() -> PaneController {
+        PaneController(state: state.splitCopy(), pasteboard: clipboard.board, operations: operations,
+                       home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch)
+    }
+
+    func cancelPendingKeys() {
+        layoutKeys = PaneLayoutKeys()
+        state.cancelPendingKeys()
+    }
+
+    func cancelInput() {
+        if locationEntry != nil { closeLocationEntry(restoringFocus: false); reload() }
+        if searchField != nil { finishSearch(committing: nil) }
+        if edit != nil { closeEditor(); reload() }
+        cancelPendingKeys()
+    }
+
+    func prepareForClose() {
+        isClosed = true
+        operations.unregister(self)
+        cursorDidChange = nil
+        layoutCommand = nil
+        togglePreview = nil
+        readTask?.cancel()
+        readTask = nil
+        historyReadTask?.cancel()
+        historyReadTask = nil
+        for task in pathReadsInFlight.values { task.cancel() }
+        pathReadsInFlight.removeAll()
+        cancelLocationSubmit()
+        cancelRecentFileSearch()
+    }
+
+    func completionHit(at windowPoint: NSPoint) -> NSView? {
+        guard locationEntry != nil, !pathCompletionList.isHidden else { return nil }
+        return pathCompletionList.hitTest(view.convert(windowPoint, from: nil))
+    }
+
+    func chooseOverlappingCandidate(at windowPoint: NSPoint) -> Bool {
+        guard !view.bounds.contains(view.convert(windowPoint, from: nil)), let hit = completionHit(at: windowPoint) else { return false }
+        return pathCompletionList.chooseRow(at: windowPoint, hit: hit)
+    }
+
     override func loadView() {
+        // 分割直後は既に行があり、テーブルの初期化でも選択変更の通知が届く。
+        isRendering = true
         view = NSView()
+        view.clipsToBounds = false
         pathField.setEditing(false)
         pathField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         pathField.setAccessibilityLabel("現在のフォルダ")
@@ -94,30 +151,30 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         statusLabel.setAccessibilityLabel("操作結果")
         footer.orientation = .vertical
         footer.alignment = .leading
-        footer.spacing = 2
+        footer.spacing = PaneStyle.footerSpacing
         footer.addArrangedSubview(statusLabel)
         for subview in [pathField, scroll, errorLabel, footer, pathCompletionList] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            pathField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-            pathField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-            pathField.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            pathField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: PaneStyle.sideInset),
+            pathField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -PaneStyle.sideInset),
+            pathField.topAnchor.constraint(equalTo: view.topAnchor, constant: PaneStyle.pathInset),
             pathCompletionList.leadingAnchor.constraint(equalTo: pathField.leadingAnchor),
             pathCompletionList.trailingAnchor.constraint(equalTo: pathField.trailingAnchor),
             pathCompletionList.topAnchor.constraint(equalTo: pathField.bottomAnchor),
-            scroll.topAnchor.constraint(equalTo: pathField.bottomAnchor, constant: 8),
+            scroll.topAnchor.constraint(equalTo: pathField.bottomAnchor, constant: PaneStyle.pathInset),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -4),
+            scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -PaneStyle.footerInset),
             footer.leadingAnchor.constraint(equalTo: pathField.leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: pathField.trailingAnchor),
-            footer.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
+            footer.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -PaneStyle.footerInset),
             statusLabel.widthAnchor.constraint(equalTo: footer.widthAnchor),
             errorLabel.leadingAnchor.constraint(equalTo: pathField.leadingAnchor),
             errorLabel.trailingAnchor.constraint(equalTo: pathField.trailingAnchor),
-            errorLabel.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 8),
+            errorLabel.topAnchor.constraint(equalTo: scroll.topAnchor, constant: PaneStyle.pathInset),
         ])
 
         table.style = .plain
@@ -142,6 +199,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         scroll.horizontalScrollElasticity = .none
         scroll.autohidesScrollers = true
         scroll.documentView = table
+        isRendering = false
         reload()
     }
 
@@ -166,6 +224,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func reload() {
+        guard !isClosed else { return }
         refreshCutRows()
         guard !isOperating, !state.isLoading, state.inputMode == .navigation else { return }
         if let pending = pendingOperationReload {
@@ -186,6 +245,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         // 再読込では表示中の行を保ち、フォルダ移動では直前の行をすぐに消す。
         if locationEntry == nil, pathField.stringValue != directoryPath { render() }
         readTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             let snapshot = await request.loadInBackground()
             guard let self, !Task.isCancelled, state.apply(snapshot) else { return }
             recordVisit()
@@ -198,6 +258,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func loadHistory(_ request: DirectoryHistoryRead) {
         historyReadTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             let snapshot = await request.loadInBackground()
             guard let self, !Task.isCancelled, let effect = state.apply(snapshot) else { return }
             recordVisit()
@@ -213,6 +274,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func handle(key: KeyStroke?) -> Bool {
+        switch layoutKeys.interpret(key, mode: state.inputMode) {
+        case .pass: break
+        case .consumed: state.cancelPendingKeys(); return true
+        case .command(let command): layoutCommand?(command); return true
+        }
         guard state.inputMode == .navigation else {
             guard let kind = locationEntry?.kind, PaneKeys.interpret(key, after: [], mode: .navigation) == .command(.enterPath),
                   let editor = pathField.currentEditor() as? NSTextView, !editor.hasMarkedText() else { return false }
@@ -227,7 +293,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             editor.selectAll(nil)
             return true
         }
-        refreshCutRows()
+        operations.refreshCutRows()
         if !isOperating { setStatus("") }
         switch state.interpret(key) {
         case .unhandled: return false
@@ -258,19 +324,19 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                                            focus: focus, removed: result.removed)
                 }
             case .targetsChanged(let names):
-                if command == .copy || command == .cut { clipboard.clearOwnedCut() }
+                if command == .copy || command == .cut { clipboard.clearOwnedCut(); operations.refreshCutRows() }
                 let items = names.map { "「" + $0 + "」" }.joined(separator: "、")
                 setStatus("\(names.count)件失敗　\(items)は変更されました。対象の行を選び直してください。")
                 reload()
             case .copy(let targets), .cut(let targets):
                 let cut = command == .cut
                 clipboard.clearOwnedCut()
-                refreshCutRows()
+                operations.refreshCutRows()
                 updateRowColors()
                 operate(cut ? "切り取り中…" : "コピー中…") {
                     let transfer = await FileIO.run { [actions = self.actions] in actions.transferable(targets) }
                     let report = self.clipboard.write(transfer, cut: cut)
-                    self.refreshCutRows()
+                    self.operations.refreshCutRows()
                     return OperationResult(message: report.message(verb: cut ? "切り取りました" : "コピーしました"))
                 }
             case .paste:
@@ -278,7 +344,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 switch clipboard.takeForPaste() {
                 case .unavailable(let reason): setStatus(reason)
                 case .move(let files):
-                    refreshCutRows()
+                    operations.refreshCutRows()
                     operate("移動中…") {
                         let report = await self.actions.move(files, into: directory)
                         return OperationResult(message: report.message, focus: report.movedDestinations.first,
@@ -321,7 +387,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
-    private func setStatus(_ message: String) {
+    func setStatus(_ message: String) {
         statusMessage = message
         updateStatus()
     }
@@ -341,8 +407,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var pathWithTrailingSlash: String { directoryPath.hasSuffix("/") ? directoryPath : directoryPath + "/" }
 
     private func beginLocationEntry(_ kind: LocationEntryKind) {
-        guard state.inputMode == .navigation, !operations.isOperating, !operations.isUndoing,
+        guard state.inputMode == .navigation, !isOperating, !operations.isUndoing,
               let window = view.window else { return }
+        cancelPendingKeys()
         state.beginLocationEntry()
         historyReadTask?.cancel()
         historyReadTask = nil
@@ -397,11 +464,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         locationEntry?.listings[key] = .loading
         showPathCompletions(nil)
         guard pathReadsInFlight[key] == nil else { return }
-        let requestID = UUID()
-        pathReadsInFlight[key] = requestID
-        Task { [weak self, fileSystem = state.fileSystem] in
+        pathReadsInFlight[key] = Task { [weak self, fileSystem = state.fileSystem] in
+            guard !Task.isCancelled else { return }
             let folders = await query.folders(in: fileSystem)
-            guard let self, pathReadsInFlight[key] == requestID else { return }
+            guard let self, !Task.isCancelled else { return }
             pathReadsInFlight[key] = nil
             guard case .loading = locationEntry?.listings[key] else { return }
             locationEntry?.listings[key] = .loaded(folders)
@@ -441,7 +507,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
-    func cancelRecentFileSearch() {
+    private func cancelRecentFileSearch() {
         recentFileSearchTask?.cancel()
         recentFileSearchTask = nil
     }
@@ -534,6 +600,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         locationEntry?.queuedCommands.removeAll()
         let input = PathInput(selectedFile ?? text, directory: directory, home: home)
         locationSubmitTask = Task { [weak self, fileSystem = state.fileSystem] in
+            guard !Task.isCancelled else { return }
             let destination = await input.destination(in: fileSystem)
             guard let self, canApplyLocationSubmit(text) else { return }
             if selectedFile != nil {
@@ -566,6 +633,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         let request = state.readVisitedFolder(at: path)
         locationSubmitTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             let listing = await request.loadIfPresentInBackground()
             guard let self, canApplyLocationSubmit(text) else { return }
             guard let listing else {
@@ -803,6 +871,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             operations.history.record(result.undoItems)
             isOperating = false
             setStatus(result.message)
+            if !result.undoItems.isEmpty {
+                let folders = [state.directory] + result.removed.map { $0.url.deletingLastPathComponent() }
+                operations.reloadPeers(of: self, in: folders)
+            }
             reloadAfterOperation(focus: result.focus, removed: result.removed)
         }
     }
@@ -868,7 +940,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         table.enumerateAvailableRowViews { rowView, row in self.color(rowView, at: row) }
     }
 
-    private func refreshCutRows() {
+    func refreshCutRows() {
         let count = clipboard.board.changeCount
         guard clipboardChangeCount != count else { return }
         clipboardChangeCount = count
@@ -889,14 +961,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func color(_ rowView: NSTableRowView, at row: Int) {
-        (rowView as? FileRowView)?.searching = searchField != nil
+        if let fileRow = rowView as? FileRowView {
+            fileRow.paneActive = isActivePane
+            fileRow.searching = searchField != nil
+        }
         var index = row
         if let edit, edit.insertsRow, row >= edit.row { index = row == edit.row ? -1 : row - 1 }
         let entry = state.entries.indices.contains(index) ? state.entries[index] : nil
         let selected = entry.map { state.selectedPaths.contains($0.path) } ?? false
         let cut = entry.flatMap { cutFilesByURL[$0.path]?.isSameItem(as: $0.reference) } ?? false
-        rowView.alphaValue = cut ? 0.5 : 1
-        rowView.backgroundColor = selected ? NSColor.systemTeal.withAlphaComponent(0.22) : .clear
+        rowView.alphaValue = cut ? PaneStyle.cutOpacity : 1
+        rowView.backgroundColor = selected ? PaneStyle.selection : .clear
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { state.entries.count + (edit?.insertsRow == true ? 1 : 0) }

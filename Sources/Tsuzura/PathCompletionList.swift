@@ -105,6 +105,14 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
         table.scrollRowToVisible(row)
     }
 
+    func chooseRow(at windowPoint: NSPoint, hit: NSView) -> Bool {
+        guard hit.isDescendant(of: table) else { return false }
+        let row = table.row(at: table.convert(windowPoint, from: nil))
+        guard candidates.indices.contains(row) else { return false }
+        chooseRow?(row)
+        return true
+    }
+
     @objc private func rowClicked() {
         guard candidates.indices.contains(table.clickedRow) else { return }
         chooseRow?(table.clickedRow)

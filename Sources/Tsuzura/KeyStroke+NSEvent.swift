@@ -13,11 +13,15 @@ extension KeyStroke {
         if flags.contains(.control) { modifiers.insert(.control) }
         if flags.contains(.option) { modifiers.insert(.option) }
         if flags.contains(.command) { modifiers.insert(.command) }
-        self.init(key == "\u{3}" ? "\r" : key, modifiers: modifiers)
+        if modifiers.contains(.shift), Self.layoutKey(for: event.keyCode, shifted: true) == "=" {
+            self.init("=", modifiers: modifiers.subtracting(.shift))
+        } else {
+            self.init(key == "\u{3}" ? "\r" : key, modifiers: modifiers)
+        }
     }
 
     @MainActor
-    private static func layoutKey(for keyCode: UInt16) -> String? {
+    private static func layoutKey(for keyCode: UInt16, shifted: Bool = false) -> String? {
         // IMEの合成中の文字には依存せず、現在のASCII配列で修飾なしの文字を引く。
         guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
               let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
@@ -28,7 +32,7 @@ extension KeyStroke {
         var characters = [UniChar](repeating: 0, count: 8)
         let status = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> OSStatus in
             guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return OSStatus(paramErr) }
-            return UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
+            return UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDown), shifted ? UInt32(shiftKey >> 8) : 0, UInt32(LMGetKbdType()),
                                   OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKey,
                                   characters.count, &length, &characters)
         }

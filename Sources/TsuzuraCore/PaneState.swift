@@ -78,6 +78,20 @@ public struct PaneState {
         return entries.firstIndex { $0.path.utf8.elementsEqual(cursorPath.utf8) }
     }
 
+    package func splitCopy() -> Self {
+        var copy = Self(directory: directory, fileSystem: fileSystem)
+        copy.entries = entries
+        copy.cursorPath = cursorPath ?? pendingRead?.preferredPath
+        copy.changedCursorName = changedCursorName
+        copy.ambiguousPaths = ambiguousPaths
+        copy.showsHiddenFiles = showsHiddenFiles
+        copy.lastReadPath = lastReadPath
+        copy.startupFallback = startupFallback
+        return copy
+    }
+
+    package mutating func cancelPendingKeys() { pendingKeys = [] }
+
     public mutating func placeCursor(at index: Int) {
         guard !isLoading, entries.indices.contains(index) else { return }
         cursorPath = entries[index].path

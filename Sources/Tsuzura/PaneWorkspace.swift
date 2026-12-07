@@ -1,0 +1,163 @@
+import AppKit
+import TsuzuraCore
+
+@MainActor
+enum PaneStyle {
+    static let sideInset: CGFloat = 10
+    static let pathInset: CGFloat = 8
+    static let footerInset: CGFloat = 4
+    static let footerSpacing: CGFloat = 2
+    static let activePath = NSColor.labelColor
+    static let inactivePath = NSColor.secondaryLabelColor
+    static let selection = NSColor.systemTeal.withAlphaComponent(0.22)
+    static let divider = NSColor.separatorColor
+    static let cutOpacity: CGFloat = 0.5
+}
+
+@MainActor
+final class PaneWorkspace: NSView {
+    let arrangement: PaneLayout
+    private var controllers: [UUID: PaneController]
+    private var dividers: [UUID: PaneDividerView] = [:]
+    var updatePreview: ((_ immediately: Bool) -> Void)?
+    var togglePreview: (() -> Void)?
+    var didChangeLayout: (() -> Void)?
+    var panes: [PaneController] { arrangement.panes.compactMap { controllers[$0] } }
+    var activePane: PaneController { controllers[arrangement.active]! }
+    override var isFlipped: Bool { true }
+
+    init(pane: PaneController) {
+        let id = UUID()
+        arrangement = PaneLayout(first: id)
+        controllers = [id: pane]
+        super.init(frame: .zero)
+        install(pane)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    private func install(_ pane: PaneController) {
+        pane.cursorDidChange = { [weak self, weak pane] in
+            guard let self, activePane === pane else { return }
+            updatePreview?(false)
+        }
+        pane.togglePreview = { [weak self] in self?.togglePreview?() }
+        pane.layoutCommand = { [weak self] command in self?.handle(command) }
+        addSubview(pane.view)
+    }
+
+    private func handle(_ command: LayoutCommand) {
+        let original = activePane
+        defer { if activePane !== original { updateFocus(from: original) } }
+        switch command {
+        case .split(let axis):
+            let id = UUID()
+            guard arrangement.split(axis, new: id, in: bounds) else {
+                original.setStatus(axis == .columns ? "左右に分割する幅が足りません" : "上下に分割する高さが足りません")
+                return
+            }
+            let pane = original.splitCopy()
+            controllers[id] = pane
+            install(pane)
+        case .move(let direction):
+            arrangement.move(direction, in: bounds)
+            return
+        case .next:
+            arrangement.next()
+            return
+        case .close:
+            guard !original.isOperating else { original.setStatus("ファイル操作中のペインは閉じられません"); return }
+            guard arrangement.close() else { original.setStatus("最後のペインは閉じられません"); return }
+        case .only:
+            guard !panes.contains(where: \.isOperating) else { original.setStatus("ファイル操作中のペインがあります"); return }
+            arrangement.closeOthers()
+        case .equalize: arrangement.equalize(in: bounds)
+        }
+        let remaining = Set(arrangement.panes)
+        for (id, pane) in controllers where !remaining.contains(id) {
+            pane.prepareForClose()
+            pane.view.removeFromSuperview()
+            controllers[id] = nil
+        }
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        didChangeLayout?()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let windowPoint = superview?.convert(point, to: nil), let hit = activePane.completionHit(at: windowPoint) {
+            return hit
+        }
+        return super.hitTest(point)
+    }
+
+    func focusPane(at windowPoint: NSPoint) {
+        guard let point = superview?.convert(windowPoint, from: nil), let hit = hitTest(point),
+              let (id, _) = controllers.first(where: { hit.isDescendant(of: $0.value.view) }),
+              id != arrangement.active else { return }
+        let original = activePane
+        original.cancelInput()
+        arrangement.focus(id)
+        updateFocus(from: original)
+    }
+
+    private func updateFocus(from original: PaneController) {
+        original.cancelPendingKeys()
+        original.isActivePane = false
+        activePane.isActivePane = true
+        addSubview(activePane.view, positioned: .above, relativeTo: nil)
+        window?.makeFirstResponder(activePane.table)
+        updatePreview?(true)
+    }
+
+    override func layout() {
+        super.layout()
+        let frames = arrangement.frames(in: bounds)
+        for (id, frame) in frames.panes { controllers[id]?.view.frame = frame }
+        for (id, view) in dividers where frames.dividers[id] == nil {
+            view.removeFromSuperview()
+            dividers[id] = nil
+        }
+        for (id, handle) in frames.dividers {
+            let view: PaneDividerView
+            if let existing = dividers[id] { view = existing }
+            else {
+                view = PaneDividerView()
+                addSubview(view)
+                dividers[id] = view
+            }
+            view.handle = handle
+            view.frame = handle.bounds
+        }
+    }
+}
+
+private final class PaneDividerView: NSView {
+    var handle: PaneLayout.DividerFrame?
+    private var dragOffset: CGFloat = 0
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: handle?.axis == .columns ? .resizeLeftRight : .resizeUpDown)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        PaneStyle.divider.setFill()
+        let line = handle?.axis == .columns
+            ? NSRect(x: floor(bounds.midX), y: 0, width: 1, height: bounds.height)
+            : NSRect(x: 0, y: floor(bounds.midY), width: bounds.width, height: 1)
+        line.fill()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = superview?.convert(event.locationInWindow, from: nil) ?? .zero
+        dragOffset = handle?.axis == .columns ? point.x - frame.minX : point.y - frame.minY
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let superview, let handle else { return }
+        let point = superview.convert(event.locationInWindow, from: nil)
+        handle.move(to: (handle.axis == .columns ? point.x : point.y) - dragOffset)
+        superview.needsLayout = true
+        superview.layoutSubtreeIfNeeded()
+    }
+}

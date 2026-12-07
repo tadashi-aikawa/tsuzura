@@ -243,18 +243,23 @@ final class FileIconView: NSImageView {
 
 final class FileRowView: NSTableRowView {
     private var tableEmphasis = false
+    var paneActive = true {
+        didSet { if oldValue != paneActive { updateEmphasis() } }
+    }
     var searching = false {
         didSet {
-            if searching != oldValue { super.isEmphasized = searching || tableEmphasis }
+            if searching != oldValue { updateEmphasis() }
         }
     }
+
+    private func updateEmphasis() { super.isEmphasized = paneActive && (searching || tableEmphasis) }
 
     // 検索欄にフォーカスが移っても選択色を保ち、検索後は表が指定した強調状態へ戻す。
     override var isEmphasized: Bool {
         get { super.isEmphasized }
         set {
             tableEmphasis = newValue
-            super.isEmphasized = searching || newValue
+            updateEmphasis()
         }
     }
 }

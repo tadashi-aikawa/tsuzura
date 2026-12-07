@@ -69,3 +69,32 @@ public enum PaneKeys {
         return .unhandled
     }
 }
+
+package struct PaneLayoutKeys {
+    package enum Result: Equatable { case pass, consumed, command(LayoutCommand) }
+    package private(set) var pending = false
+    package init() {}
+
+    package mutating func interpret(_ key: KeyStroke?, mode: InputMode) -> Result {
+        guard mode == .navigation else { pending = false; return .pass }
+        if pending {
+            pending = false
+            guard let key, key.modifiers.subtracting(.control).isEmpty else { return .consumed }
+            switch key.key {
+            case "v": return .command(.split(.columns))
+            case "s": return .command(.split(.rows))
+            case "h": return .command(.move(.left))
+            case "j": return .command(.move(.down))
+            case "k": return .command(.move(.up))
+            case "l": return .command(.move(.right))
+            case "w": return .command(.next)
+            case "c": return .command(.close)
+            case "o": return .command(.only)
+            case "=": return .command(.equalize)
+            default: return .consumed
+            }
+        }
+        pending = key == KeyStroke("w", modifiers: .control)
+        return pending ? .consumed : .pass
+    }
+}

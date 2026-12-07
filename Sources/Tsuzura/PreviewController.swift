@@ -41,10 +41,12 @@ final class PreviewController: NSViewController {
         metadata.isHidden = true
     }
 
-    func update(_ entry: FileEntry?) {
+    func update(_ entry: FileEntry?, immediately: Bool = false) {
         if let entry, let requested, entry.isSameItem(as: requested),
-           entry.modificationDate == requested.modificationDate, entry.itemSize == requested.itemSize { return }
+           entry.modificationDate == requested.modificationDate, entry.itemSize == requested.itemSize,
+           !immediately || pending == nil { return }
         pending?.cancel()
+        pending = nil
         requested = entry
         guard let entry else {
             quickLook?.previewItem = nil
@@ -53,10 +55,16 @@ final class PreviewController: NSViewController {
             metadata.isHidden = true
             return
         }
+        let type = entry.contentType ?? (entry.isDirectory ? UTType.folder : .data)
+        if immediately {
+            display(entry, type: type)
+            return
+        }
         pending = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self else { return }
-            self.display(entry, type: entry.contentType ?? (entry.isDirectory ? .folder : .data))
+            self.pending = nil
+            self.display(entry, type: type)
         }
     }
 

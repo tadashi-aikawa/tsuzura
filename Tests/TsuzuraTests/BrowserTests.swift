@@ -41,11 +41,13 @@ private final class RecentFileSearchFixture: RecentFileSearching {
 }
 
 @MainActor
-private func withBrowser(preview: PreviewController = PreviewController(),
+func withBrowser(preview: PreviewController = PreviewController(),
                          pasteboard board: NSPasteboard = .withUniqueName(),
                          visitedFolders: VisitedFolderStore = VisitedFolderStore(),
                          keyWindowCheck: ((NSWindow) -> Bool)? = nil,
                          recentFileSearch: any RecentFileSearching = RecentFileSearchFixture(),
+                         fileSystem: LocalFileSystem = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
+                                                                      recycle: { _ in throw CocoaError(.featureUnsupported) }),
                          _ test: @MainActor (BrowserWindowController, NSWindow) async throws -> Void) async throws {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let manager = FileManager.default
@@ -53,10 +55,8 @@ private func withBrowser(preview: PreviewController = PreviewController(),
     try manager.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? manager.removeItem(at: root) }
     for number in 0..<35 { try Data("text".utf8).write(to: root.appending(component: "\(number).txt")) }
-    let fs = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
-                             recycle: { _ in throw CocoaError(.featureUnsupported) })
     defer { board.releaseGlobally() }
-    let pane = PaneController(state: PaneState(directory: root, fileSystem: fs), pasteboard: board,
+    let pane = PaneController(state: PaneState(directory: root, fileSystem: fileSystem), pasteboard: board,
                               operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
                               recentFileSearch: recentFileSearch)
     let browser = BrowserWindowController(pane: pane, defaults: MemoryDefaults(), preview: preview,
@@ -166,7 +166,7 @@ func clipboardChangeRestoresCutRowOpacity(onReload: Bool) async throws {
 }
 
 @MainActor
-private func waitFor(_ ready: () -> Bool) async throws {
+func waitFor(_ ready: () -> Bool) async throws {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: .seconds(5))
     while !ready(), clock.now < deadline { try await Task.sleep(for: .milliseconds(15)) }
@@ -311,11 +311,17 @@ private final class KeyConsumingPreviewView: QLPreviewView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool { true }
 }
 
-@Test(arguments: ["r", "path"]) @MainActor
-func previewDoesNotConsumeKeyEquivalents(command: String) async throws {
+@Test(arguments: ["r", "path"], [false, true]) @MainActor
+func previewDoesNotConsumeKeyEquivalents(command: String, split: Bool) async throws {
     try await withBrowser(preview: PreviewController {
         KeyConsumingPreviewView(frame: .zero, style: .compact)
     }, keyWindowCheck: { _ in true }) { browser, window in
+        if split {
+            _ = browser.activePane.handle(key: KeyStroke("w", modifiers: .control))
+            _ = browser.activePane.handle(key: KeyStroke("s"))
+            try #require(browser.panes.count == 2)
+            try await waitFor { !browser.activePane.isLoading }
+        }
         let preview = browser.preview.view
         try await waitFor { preview.subviews.contains { $0 is KeyConsumingPreviewView && !$0.isHidden } }
 
@@ -793,6 +799,16 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
     }
 }
 
+@Test @MainActor func closingWindowCancelsRecentFileSearch() async throws {
+    let search = RecentFileSearchFixture()
+    try await withBrowser(recentFileSearch: search) { _, window in
+        _ = try beginRecentFileInput(in: window)
+        try await waitFor { search.requests.count == 1 }
+        window.close()
+        try await waitFor { search.cancellations == 1 }
+    }
+}
+
 @Test(arguments: [false, true]) @MainActor
 func leavingRecentFileInputStopsSearchAndReopeningStartsFresh(switchToPath: Bool) async throws {
     let search = RecentFileSearchFixture()
@@ -1046,7 +1062,8 @@ func folderCandidatesUseThePaneIconInBothAppearances(dark: Bool) async throws {
         let folder = root.appending(component: "Custom", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         try setCustomIcon(.magenta, at: folder)
-        let view = FileIconView(icons: FileIconCache())
+        // 再利用を検証するビューの取得枠を、並行するウィンドウの一覧読み込みから独立させる。
+        let view = FileIconView(icons: FileIconCache(loader: FileIconLoader()))
         let expected = try #require(NSWorkspace.shared.icon(forFile: folder.path).tiffRepresentation)
         view.show(path: folder.path, isDirectory: true)
         view.show(path: folder.path, isDirectory: true)
