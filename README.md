@@ -6,6 +6,21 @@
 
 ---
 
+## インストール
+
+Apple silicon 搭載の Mac で macOS 26 以降に対応します。Homebrew と GitHub Releases での配布は初回リリース `0.1.0` の公開後に利用できます。
+
+```sh
+brew install --cask tadashi-aikawa/tap/tsuzura
+```
+
+手動で入れる場合は、[Releases](https://github.com/tadashi-aikawa/tsuzura/releases/latest) から `TSUZURA-<version>.zip` をダウンロード・展開し、`TSUZURA.app` を `/Applications` に移動します。
+
+> [!NOTE]
+> TSUZURA は自己署名の未公証アプリです。初回起動がブロックされた場合は、システム設定の「プライバシーとセキュリティ」で「このまま開く」を選んでください。
+
+## キー操作
+
 | キー | 操作 |
 | --- | --- |
 | `j` / `k`、`gg` / `G` | 下・上、先頭・末尾へ移動 |

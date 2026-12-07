@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - name: Verify release branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Releases must run from the main branch." >&2
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Verify release baseline
+        run: |
+          if ! git merge-base --is-ancestor refs/tags/v0.0.0 HEAD; then
+            echo "The v0.0.0 baseline tag must be reachable from main." >&2
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install pnpm
+        run: npm install --global pnpm@12.18.0
+
+      # conventional-changelog-conventionalcommits v10 ではリリースノートが空になるため 9.3.1 に固定する。
+      # https://github.com/semantic-release/release-notes-generator/issues/992
+      - name: Install release tools
+        run: pnpm install --frozen-lockfile --dir .github/release
+
+      - name: Import signing certificate
+        env:
+          P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          if [[ -z "$P12_BASE64" ]]; then
+            echo "MACOS_CERT_P12_BASE64 is required." >&2
+            exit 1
+          fi
+          if [[ -z "$P12_PASSWORD" ]]; then
+            echo "MACOS_CERT_PASSWORD is required." >&2
+            exit 1
+          fi
+          umask 077
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -base64 24)
+          CERTIFICATE="$RUNNER_TEMP/cert.p12"
+          trap 'rm -f "$CERTIFICATE"' EXIT
+          printf '%s' "$P12_BASE64" | base64 --decode > "$CERTIFICATE"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERTIFICATE" -k "$KEYCHAIN" \
+            -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+
+      - name: Release
+        run: .github/release/node_modules/.bin/semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}

@@ -16,3 +16,5 @@ jobs:
         run: swift test
       - name: Build app bundle
         run: ./scripts/make-app.sh release
+        env:
+          CODESIGN_IDENTITY: "-"

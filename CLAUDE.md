@@ -82,4 +82,25 @@ open .build/TSUZURA.app
 
 - CIはビルド、CoreとAppKitのテスト、アプリバンドルの組み立てを検証します。
 - テストのファイル操作は一時フォルダで行い、ゴミ箱にはテスト用の移動先を使います。
-- 署名には `tsuzura-dev` を使います。`CODESIGN_IDENTITY` で変更できます。証明書がなければad-hoc署名になります。
+- `CODESIGN_IDENTITY` の指定がなければ `tsuzura-dev` を探し、見つからなければ ad-hoc 署名を使います。通常の CI は `CODESIGN_IDENTITY=-` で ad-hoc 署名を指定します。
+
+## リリース方法
+
+- 初回リリースの前に、後続に `feat` がある初期コミットを指す基準タグ `v0.0.0` をリモートへ反映します。初回は `0.1.0` です。
+- main で Release ワークフローを手動起動します。semantic-release がバージョンを決め、GitHub Releases に ZIP を公開します。公開に成功すると `tadashi-aikawa/homebrew-tap` の `Casks/tsuzura.rb` を更新します。
+  - タグを作成する前に、`git push --dry-run` で tap への認証を確認します。
+- Release ワークフローには `MACOS_CERT_P12_BASE64`、`MACOS_CERT_PASSWORD`、`TAP_GITHUB_TOKEN` が必要です。署名に使う PKCS#12 には `tsuzura-dev` と対応する秘密鍵を含めます。
+- `./scripts/build_release.sh <version>` で `dist/TSUZURA-<version>.zip` を作ります。`CI=true` では `tsuzura-dev` の署名が必要です。
+- `./scripts/render_cask.sh <version> <sha256>` で Cask を標準出力に書き出します。
+- semantic-release の依存は `.github/release/package.json` と `pnpm-lock.yaml` で固定します。pnpm を更新するときは `release.yml` と `package.json` のバージョンをそろえ、lockfile を作り直します。
+
+### tap 更新だけに失敗した場合
+
+`TAP_GITHUB_TOKEN` を環境変数に設定し、リポジトリのルートで公開済みのバージョンを指定して実行します。Cask の SHA-256 は公開済み ZIP と一致する必要があります。
+
+```sh
+version=0.1.0
+gh release download "v$version" --repo tadashi-aikawa/tsuzura \
+  --pattern "TSUZURA-$version.zip" --dir dist --clobber &&
+  ./scripts/update_tap.sh "$version"
+```

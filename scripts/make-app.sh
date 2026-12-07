@@ -25,7 +25,8 @@ cp "$ROOT/LICENSE" "$APP/Contents/Resources/Licenses/TSUZURA.txt"
 # フォルダのアクセス許可を再ビルド後も引き継げるよう、専用の証明書を優先する。
 # 自己署名証明書も対象にするため、find-identityを有効な証明書だけに絞らない。
 IDENTITY="${CODESIGN_IDENTITY:-tsuzura-dev}"
-if [[ "$IDENTITY" != "-" ]] && ! security find-identity -p codesigning | grep -F -- "$IDENTITY" >/dev/null; then
+# 明示した署名 ID はそのまま使い、署名に失敗した場合はビルドを止める。
+if [[ -z "${CODESIGN_IDENTITY:-}" ]] && ! security find-identity -p codesigning | grep -F -- "$IDENTITY" >/dev/null; then
   echo "署名用証明書 $IDENTITY が見つからないため、ad-hoc署名を使います。" >&2
   IDENTITY="-"
 fi
