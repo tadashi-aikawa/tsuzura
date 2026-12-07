@@ -12,7 +12,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var historyReadTask: Task<Void, Never>?
     let table = NSTableView()
     private let pathField = PathField(labelWithString: "")
-    private let pathCompletionList = PathCompletionList()
+    private let fileIcons = FileIconCache()
+    private lazy var pathCompletionList = PathCompletionList(icons: fileIcons)
     private let home: URL
     private let visitedFolders: VisitedFolderStore
     private let recentFileSearch: any RecentFileSearching
@@ -29,7 +30,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var query: PathCompletionQuery?
         var listings: [Data: PathListing] = [:]
         var queuedCommands: [PathCompletionCommand] = []
-        var listedPaths: [String] = []
         var recentFiles: [RecentFile]?
     }
     private var locationEntry: LocationEntry?
@@ -155,6 +155,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func applicationDidBecomeActive() {
         if let locationEntry, locationEntry.kind == .path {
+            fileIcons.invalidate()
             self.locationEntry?.listings = locationEntry.listings.filter { _, listing in
                 if case .loading = listing { return true }
                 return false
@@ -188,6 +189,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let snapshot = await request.loadInBackground()
             guard let self, !Task.isCancelled, state.apply(snapshot) else { return }
             recordVisit()
+            fileIcons.invalidate()
             render()
             readTask = nil
             if pendingOperationReload != nil { reload() }
@@ -200,6 +202,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard let self, !Task.isCancelled, let effect = state.apply(snapshot) else { return }
             recordVisit()
             historyReadTask = nil
+            fileIcons.invalidate()
             render()
             switch effect {
             case .readHistory(let next): loadHistory(next)
@@ -410,7 +413,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func showPathCompletions(_ completions: PathCompletions?) {
         pathCompletions = completions
-        pathCompletionList.show(completions?.names ?? [])
+        guard let completions, let parent = locationEntry?.query?.parent else {
+            pathCompletionList.show([])
+            return
+        }
+        pathCompletionList.show(completions.names.map { name in
+            .init(path: parent.appending(component: name, directoryHint: .isDirectory).path, name: name)
+        })
     }
 
     private func startRecentFileSearch() {
@@ -439,24 +448,21 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .path: return
         case .visited:
             let candidates = visitedFolders.candidates(matching: query, excluding: directoryPath, home: home.path)
-            showListedCandidates(paths: candidates.map(\.path), names: candidates.map(\.displayPath))
+            pathCompletionList.show(candidates.map { .init(path: $0.path, name: $0.displayPath) },
+                                    lineBreakMode: .byTruncatingHead)
         case .recent:
             guard let files = entry.recentFiles else {
                 setStatus("検索中…")
-                showListedCandidates(paths: [], names: [])
+                pathCompletionList.show([])
                 return
             }
             let candidates = RecentFile.candidates(matching: query, in: files)
-            showListedCandidates(paths: candidates.map(\.path), names: candidates.map { displayPath($0.path, home: home.path) },
-                                 modificationDates: candidates.map(\.modificationDate))
+            pathCompletionList.show(candidates.map {
+                .init(path: $0.path, name: displayPath($0.path, home: home.path), modificationDate: $0.modificationDate)
+            }, areDirectories: false, lineBreakMode: .byTruncatingHead)
             setStatus(files.isEmpty ? "最近のファイルが見つかりません" : "")
         }
-    }
-
-    private func showListedCandidates(paths: [String], names: [String], modificationDates: [Date]? = nil) {
-        locationEntry?.listedPaths = paths
-        pathCompletionList.show(names, modificationDates: modificationDates, lineBreakMode: .byTruncatingHead)
-        if !paths.isEmpty { pathCompletionList.select(0) }
+        if pathCompletionList.numberOfCandidates > 0 { pathCompletionList.select(0) }
     }
 
     private func handleLocationCommand(_ command: Selector, in editor: NSTextView) -> Bool {
@@ -546,11 +552,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func submitListedLocation(matching text: String) {
         guard locationSubmitTask == nil, let entry = locationEntry else { return }
         if entry.kind == .recent, entry.recentFiles == nil { return }
-        guard let row = pathCompletionList.selectedRow, entry.listedPaths.indices.contains(row) else {
+        guard let path = pathCompletionList.selectedPath else {
             setStatus(entry.kind == .recent ? "一致するファイルがありません" : "一致するフォルダがありません")
             return
         }
-        let path = entry.listedPaths[row]
         if entry.kind == .recent {
             submitPath(text, selectedFile: path)
             return
@@ -570,6 +575,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             closeLocationEntry()
             state.navigate(using: request, listing: listing)
             recordVisit()
+            fileIcons.invalidate()
             render()
             if pendingOperationReload != nil { reload() }
         }
@@ -892,10 +898,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let entry = state.entries[index]
         let reused = tableView.makeView(withIdentifier: id, owner: self)
         if id.rawValue == "icon" {
-            let icon = reused as? NSImageView ?? NSImageView()
+            let icon = reused as? FileIconView ?? FileIconView(icons: fileIcons)
             icon.identifier = id
-            icon.imageScaling = .scaleProportionallyDown
-            icon.image = NSWorkspace.shared.icon(forFile: entry.path)
+            icon.show(path: entry.path, isDirectory: entry.isDirectory, contentType: entry.contentType)
             return icon
         }
         let label = reused as? NSTextField ?? NSTextField(labelWithString: "")

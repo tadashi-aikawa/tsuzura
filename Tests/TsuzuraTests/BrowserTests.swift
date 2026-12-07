@@ -3,6 +3,7 @@ import Quartz
 import Testing
 @testable import Tsuzura
 import TsuzuraCore
+import UniformTypeIdentifiers
 
 private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
     private var flags: [String: Bool] = [:]
@@ -276,6 +277,8 @@ func emptyFolderCommandPreservesExternalClipboardText(keys: String) async throws
         @MainActor func checkColumns() {
             split.layoutSubtreeIfNeeded()
             let width = scroll.contentView.bounds.width
+            let available = floor(width - table.intercellSpacing.width * 4)
+            #expect(table.tableColumns[0].width == min(28, floor(available * 0.10)))
             #expect(table.tableColumns.reduce(0) { $0 + $1.width } <= width)
             #expect(abs(table.rect(ofColumn: 3).maxX - width) <= 1)
             #expect(table.tableColumns.allSatisfy { $0.width > 0 })
@@ -487,8 +490,9 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
         let folder = root.appending(component: "Work", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         let note = folder.appending(component: "notes.txt")
-        let guide = folder.appending(component: "guide.txt")
-        for file in [note, guide] { try Data().write(to: file) }
+        let guide = folder.appending(component: "guide.rtfd", directoryHint: .isDirectory)
+        try Data().write(to: note)
+        try FileManager.default.createDirectory(at: guide, withIntermediateDirectories: false)
 
         let editor = try beginRecentFileInput(in: window)
         let field = try #require(editor.delegate as? NSTextField)
@@ -505,16 +509,20 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
         let now = Date()
         search.deliver([
             RecentFile(path: note.path, modificationDate: now.addingTimeInterval(-5), kind: .file),
-            RecentFile(path: guide.path, modificationDate: now, kind: .file),
+            RecentFile(path: guide.path, modificationDate: now, kind: .package),
         ])
         let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
         let table = try #require(list.documentView as? NSTableView)
         try await waitFor { table.numberOfRows == 2 }
         #expect(list.selectedRow == 0)
         window.contentView?.layoutSubtreeIfNeeded()
-        let first = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
-        let modified = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
-        #expect(first.stringValue == "~/Work/guide.txt")
+        let icon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        let first = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        let modified = try #require(table.view(atColumn: 2, row: 0, makeIfNecessary: true) as? NSTextField)
+        let expectedIcon = try #require(NSWorkspace.shared.icon(forFile: guide.path).tiffRepresentation)
+        try await waitFor { icon.image?.tiffRepresentation == expectedIcon }
+        #expect(first.stringValue == "~/Work/guide.rtfd")
+        #expect(first.lineBreakMode == .byTruncatingHead)
         #expect(modified.stringValue == now.formatted(date: .numeric, time: .shortened))
         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
         #expect(list.selectedRow == 1)
@@ -556,7 +564,11 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
         try await waitFor { search.requests.count == 1 }
         search.deliver([RecentFile(path: removed.path, modificationDate: Date(), kind: .file)])
         let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? NSTableView)
         try await waitFor { list.selectedRow == 0 }
+        let icon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        let expectedIcon = try #require(NSWorkspace.shared.icon(for: .item).tiffRepresentation)
+        #expect(icon.image?.tiffRepresentation == expectedIcon)
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         let status = try statusField(of: pane)
         try await waitFor { status.stringValue == "ファイルが見つかりません" }
@@ -642,7 +654,7 @@ private func visitFixtureFolder(_ folder: URL, from pane: PaneController) async 
         editor.insertText("alp", replacementRange: editor.selectedRange())
         #expect(candidates.numberOfRows == 1)
         #expect(list.selectedRow == 0)
-        let label = try #require(candidates.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
+        let label = try #require(candidates.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
         #expect(label.stringValue == "~/Alpha")
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await waitFor { pane.directoryPath == folder.path && window.firstResponder === pane.table }
@@ -663,6 +675,11 @@ private func visitFixtureFolder(_ folder: URL, from pane: PaneController) async 
         let missing = root.appending(component: "missing", directoryHint: .isDirectory)
         visits.record(missing.path)
         let editor = try beginVisitedInput(in: window)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? NSTableView)
+        let icon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        let expectedIcon = try #require(NSWorkspace.shared.icon(for: .folder).tiffRepresentation)
+        #expect(icon.image?.tiffRepresentation == expectedIcon)
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
         let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
@@ -740,7 +757,7 @@ private func visitFixtureFolder(_ folder: URL, from pane: PaneController) async 
         editor.insertText("End", replacementRange: editor.selectedRange())
         let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
         let table = try #require(list.documentView as? NSTableView)
-        let visited = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
+        let visited = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
         #expect(visited.stringValue.hasSuffix("/EndFolder"))
         #expect(visited.lineBreakMode == .byTruncatingHead)
 
@@ -751,11 +768,275 @@ private func visitFixtureFolder(_ folder: URL, from pane: PaneController) async 
         let field = try #require(editor.delegate as? NSTextField)
         #expect(field.placeholderString == nil)
         try await waitFor { !list.isHidden }
-        let completion = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
+        let completion = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
         #expect(completion.stringValue == parentName)
         #expect(completion.lineBreakMode == .byTruncatingTail)
         editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
     }
+}
+
+@MainActor
+private func setCustomIcon(_ color: NSColor, at url: URL) throws {
+    let icon = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { bounds in
+        color.setFill()
+        bounds.fill()
+        return true
+    }
+    try #require(NSWorkspace.shared.setIcon(icon, forFile: url.path))
+}
+
+@Test(arguments: [false, true]) @MainActor
+func folderCandidatesUseThePaneIconInBothAppearances(dark: Bool) async throws {
+    let visits = VisitedFolderStore()
+    try await withBrowser(visitedFolders: visits) { browser, window in
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        if dark { window.setContentSize(NSSize(width: 470, height: 420)) }
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "Custom", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try setCustomIcon(.magenta, at: folder)
+        visits.record(folder.path)
+        pane.reload()
+        try await waitFor { pane.table.numberOfRows == 36 }
+        let expectedImage = try #require(NSWorkspace.shared.icon(forFile: folder.path).tiffRepresentation)
+        #expect(expectedImage != NSWorkspace.shared.icon(for: .folder).tiffRepresentation)
+        let paneIcon = try #require(pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        try await waitFor { paneIcon.image?.tiffRepresentation == expectedImage }
+
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? NSTableView)
+        let editor = try beginVisitedInput(in: window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let visitedIcon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        try await waitFor { visitedIcon.image?.tiffRepresentation == expectedImage }
+        #expect(visitedIcon.frame.height == paneIcon.frame.height)
+        if !dark { #expect(visitedIcon.frame.width == paneIcon.frame.width) }
+        #expect(table.rowView(atRow: 0, makeIfNecessary: true)?.isSelected == true)
+
+        window.sendEvent(try pathEntryKey(in: window))
+        editor.insertText("Cus", replacementRange: editor.selectedRange())
+        try await waitFor { table.numberOfRows == 1 }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let completionIcon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        try await waitFor { completionIcon.image?.tiffRepresentation == expectedImage }
+        #expect(completionIcon.frame.size == visitedIcon.frame.size)
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@Test @MainActor func iconViewKeepsTheCurrentImageAndRestoresItSynchronouslyOnReuse() async throws {
+    try await withBrowser { browser, _ in
+        let root = URL(filePath: browser.activePane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "Custom", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try setCustomIcon(.magenta, at: folder)
+        let view = FileIconView(icons: FileIconCache())
+        let expected = try #require(NSWorkspace.shared.icon(forFile: folder.path).tiffRepresentation)
+        view.show(path: folder.path, isDirectory: true)
+        view.show(path: folder.path, isDirectory: true)
+        try await waitFor { view.image?.tiffRepresentation == expected }
+        let loaded = try #require(view.image)
+
+        view.show(path: folder.path, isDirectory: true)
+        #expect(view.image === loaded)
+        view.show(path: root.appending(component: "missing.txt").path, isDirectory: false)
+        #expect(view.image !== loaded)
+        view.show(path: folder.path, isDirectory: true)
+        #expect(view.image === loaded)
+    }
+}
+
+@Test @MainActor func paneReloadKeepsTheOldIconUntilItHasReadTheNewCustomIcon() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "Custom", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try setCustomIcon(.magenta, at: folder)
+        pane.reload()
+        try await waitFor { pane.table.numberOfRows == 36 }
+        let expected = try #require(NSWorkspace.shared.icon(forFile: folder.path).tiffRepresentation)
+        let cell = try #require(pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        try await waitFor { cell.image?.tiffRepresentation == expected }
+        let oldImage = try #require(cell.image)
+
+        try setCustomIcon(.green, at: folder)
+        let replacement = try #require(NSWorkspace.shared.icon(forFile: folder.path).tiffRepresentation)
+        try #require(replacement != expected)
+        var renderedWith: NSImage?
+        let previous = pane.cursorDidChange
+        defer { pane.cursorDidChange = previous }
+        pane.cursorDidChange = {
+            renderedWith = (pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)?.image
+        }
+        pane.applicationDidBecomeActive()
+        try await waitFor { renderedWith != nil }
+        #expect(renderedWith === oldImage)
+        let refreshed = try #require(pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        try await waitFor { refreshed.image?.tiffRepresentation == replacement }
+    }
+}
+
+@Test @MainActor func fileIconCacheKeepsARevisitedEntryWhenItExceedsItsLimit() {
+    let cache = FileIconCache(loader: FileIconLoader(read: { _ in nil }))
+    let keys = (0...256).map { FileIconCache.Key(path: Data("/\($0)".utf8), isDirectory: true) }
+    let icon = NSImage(size: NSSize(width: 16, height: 16))
+    for key in keys.dropLast() { cache.store(icon, for: key, generation: cache.generation) }
+    let view = FileIconView(icons: cache)
+    view.show(path: "/0", isDirectory: true)
+    #expect(view.image === icon)
+    cache.store(icon, for: keys[256], generation: cache.generation)
+    #expect(cache[keys[1]] == nil)
+    #expect(keys.dropFirst(2).allSatisfy { cache[$0] != nil })
+    let reused = FileIconView(icons: cache)
+    reused.show(path: "/0", isDirectory: true)
+    #expect(reused.image === icon)
+}
+
+@MainActor
+private final class IconReadFixture {
+    private var replies: [String: [CheckedContinuation<NSImage?, Never>]] = [:]
+    private(set) var reads: [String] = []
+
+    func read(_ path: String) async -> NSImage? {
+        reads.append(path)
+        return await withCheckedContinuation { replies[path, default: []].append($0) }
+    }
+
+    func complete(_ path: String, with icon: NSImage?) {
+        guard let reply = replies[path]?.popLast() else { return }
+        reply.resume(returning: icon)
+    }
+
+    func completePendingReads() {
+        for waiting in replies.values {
+            for reply in waiting { reply.resume(returning: nil) }
+        }
+        replies.removeAll()
+    }
+}
+
+@MainActor
+private final class IconReadClock {
+    private var now: Duration = .zero
+    private var closed = false
+    private var waiting: [(deadline: Duration, continuation: CheckedContinuation<Void, Never>)] = []
+    var waitingCount: Int { waiting.count }
+
+    func sleep(for delay: Duration) async {
+        guard !closed else { return }
+        await withCheckedContinuation { waiting.append((now + delay, $0)) }
+    }
+
+    func advance(by duration: Duration) {
+        now += duration
+        let ready = waiting.filter { $0.deadline <= now }
+        waiting.removeAll { $0.deadline <= now }
+        for item in ready { item.continuation.resume() }
+    }
+
+    func close() {
+        closed = true
+        for item in waiting { item.continuation.resume() }
+        waiting.removeAll()
+    }
+}
+
+@Test @MainActor func stalledIconReadsReleaseSlotsAndLateResultsDoNotReleaseThemAgain() async throws {
+    let fixture = IconReadFixture()
+    let clock = IconReadClock()
+    defer {
+        clock.close()
+        fixture.completePendingReads()
+    }
+    let loader = FileIconLoader(sleep: clock.sleep, read: fixture.read)
+    let cache = FileIconCache(loader: loader)
+    let paths = (1...9).map { "/\($0)" }
+    let views = paths.map { path in
+        let view = FileIconView(icons: cache)
+        view.show(path: path, isDirectory: false)
+        return view
+    }
+
+    try await waitFor { fixture.reads.count == 4 && clock.waitingCount == 4 }
+    #expect(Set(fixture.reads) == Set(paths.prefix(4)))
+    clock.advance(by: .seconds(1))
+    #expect(clock.waitingCount == 4)
+    clock.advance(by: .seconds(1))
+    try await waitFor { fixture.reads.count == 8 && clock.waitingCount == 4 }
+    #expect(fixture.reads.contains("/5"))
+
+    let late = NSImage(size: NSSize(width: 16, height: 16))
+    fixture.complete("/1", with: late)
+    try await waitFor { views[0].image === late }
+    #expect(!fixture.reads.contains("/9"))
+
+    fixture.complete("/5", with: nil)
+    try await waitFor { fixture.reads.contains("/9") && clock.waitingCount == 5 }
+    withExtendedLifetime(views) {}
+}
+
+@Test @MainActor func iconViewKeepsOnlyTheResultForItsNewPath() async throws {
+    let fixture = IconReadFixture()
+    defer { fixture.completePendingReads() }
+    let loader = FileIconLoader(read: fixture.read)
+    let cache = FileIconCache(loader: loader)
+    let view = FileIconView(icons: cache)
+    let firstPathView = FileIconView(icons: cache)
+    let first = NSImage(size: NSSize(width: 16, height: 16))
+    let second = NSImage(size: NSSize(width: 16, height: 16))
+    view.show(path: "/A", isDirectory: false)
+    view.show(path: "/B", isDirectory: false)
+    firstPathView.show(path: "/A", isDirectory: false)
+    try await waitFor { fixture.reads.count == 2 }
+    fixture.complete("/B", with: second)
+    try await waitFor { view.image === second }
+    fixture.complete("/A", with: first)
+    try await waitFor { firstPathView.image === first }
+    #expect(view.image === second)
+}
+
+@Test @MainActor func iconViewsInDifferentPanesShareOneInFlightRead() async throws {
+    let fixture = IconReadFixture()
+    defer { fixture.completePendingReads() }
+    let loader = FileIconLoader(read: fixture.read)
+    let cache = FileIconCache(loader: loader)
+    let first = FileIconView(icons: cache)
+    let second = FileIconView(icons: FileIconCache(loader: loader))
+    let icon = NSImage(size: NSSize(width: 16, height: 16))
+    let cachedPath = FileIconCache.Key(path: Data("/cached".utf8), isDirectory: false)
+    cache.store(NSImage(size: NSSize(width: 16, height: 16)), for: cachedPath, generation: cache.generation)
+    first.show(path: "/same", isDirectory: false, contentType: .pdf)
+    try await waitFor { fixture.reads.count == 1 }
+    #expect(first.image?.tiffRepresentation == NSWorkspace.shared.icon(for: .pdf).tiffRepresentation)
+    first.show(path: "/cached", isDirectory: false)
+    second.show(path: "/same", isDirectory: false)
+    first.show(path: "/same", isDirectory: false)
+    fixture.complete("/same", with: icon)
+    try await waitFor { first.image === icon && second.image === icon }
+    #expect(fixture.reads == ["/same"])
+}
+
+@Test @MainActor func iconRefreshWaitsForTheEarlierReadThenLoadsTheNewIcon() async throws {
+    let fixture = IconReadFixture()
+    defer { fixture.completePendingReads() }
+    let loader = FileIconLoader(read: fixture.read)
+    let cache = FileIconCache(loader: loader)
+    let view = FileIconView(icons: cache)
+    let anotherPane = FileIconView(icons: FileIconCache(loader: loader))
+    let old = NSImage(size: NSSize(width: 16, height: 16))
+    let updated = NSImage(size: NSSize(width: 16, height: 16))
+    view.show(path: "/same", isDirectory: true)
+    anotherPane.show(path: "/same", isDirectory: true)
+    try await waitFor { fixture.reads.count == 1 }
+    cache.invalidate()
+    view.show(path: "/same", isDirectory: true)
+    fixture.complete("/same", with: old)
+    try await waitFor { anotherPane.image === old && fixture.reads.count == 2 }
+    #expect(view.image !== old)
+    fixture.complete("/same", with: updated)
+    try await waitFor { view.image === updated }
 }
 
 @Test @MainActor func commandLKeyEquivalentKeepsTheEditorWhenSwitchingModesAndSelectingAll() async throws {

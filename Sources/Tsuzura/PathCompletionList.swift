@@ -19,22 +19,37 @@ final class PathField: NSTextField {
 }
 
 final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, NSTableViewDelegate {
+    struct Candidate {
+        let path: String
+        let name: String
+        var modificationDate: Date? = nil
+    }
+
+    private let icons: FileIconCache
     private let table = NSTableView()
+    private let iconColumn = NSTableColumn(identifier: .init("icon"))
+    private let nameColumn = NSTableColumn(identifier: .init("folder"))
     private let modifiedColumn = NSTableColumn(identifier: .init("modified"))
-    private var names: [String] = []
-    private var modificationDates: [Date]?
+    private var candidates: [Candidate] = []
+    private var areDirectories = true
     private var lineBreakMode: NSLineBreakMode = .byTruncatingTail
     private lazy var listHeight = heightAnchor.constraint(equalToConstant: 0)
     var chooseRow: ((Int) -> Void)?
-    var numberOfCandidates: Int { names.count }
+    var numberOfCandidates: Int { candidates.count }
     var selectedRow: Int? { table.selectedRow >= 0 ? table.selectedRow : nil }
+    var selectedPath: String? {
+        guard let selectedRow, candidates.indices.contains(selectedRow) else { return nil }
+        return candidates[selectedRow].path
+    }
 
-    init() {
+    init(icons: FileIconCache) {
+        self.icons = icons
         super.init(frame: .zero)
         setAccessibilityLabel("パスの補完候補")
         borderType = .lineBorder
         hasVerticalScroller = true
         autohidesScrollers = true
+        // ペイン一覧と同じplainスタイルの既定の行高でアイコンの高さをそろえる。
         table.style = .plain
         table.headerView = nil
         table.refusesFirstResponder = true
@@ -42,15 +57,12 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.autoresizingMask = [.width]
         table.intercellSpacing = .zero
-        table.rowHeight = 20
-        let column = NSTableColumn(identifier: .init("folder"))
-        column.minWidth = 0
-        table.addTableColumn(column)
-        modifiedColumn.width = 136
-        modifiedColumn.minWidth = 0
+        for column in [iconColumn, nameColumn, modifiedColumn] {
+            column.minWidth = 0
+            column.resizingMask = []
+            table.addTableColumn(column)
+        }
         modifiedColumn.isHidden = true
-        modifiedColumn.resizingMask = []
-        table.addTableColumn(modifiedColumn)
         table.delegate = self
         table.dataSource = self
         table.target = self
@@ -64,26 +76,27 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
 
     override func tile() {
         super.tile()
-        guard let nameColumn = table.tableColumns.first else { return }
         let width = floor(contentView.bounds.width)
         let dateWidth = modifiedColumn.isHidden ? 0 : min(136, floor(width * 0.45))
-        let nameWidth = max(0, width - dateWidth)
+        let iconWidth = FileIconView.columnWidth(for: width)
+        let nameWidth = max(0, width - iconWidth - dateWidth)
+        if iconColumn.width != iconWidth { iconColumn.width = iconWidth }
         if !modifiedColumn.isHidden, modifiedColumn.width != dateWidth { modifiedColumn.width = dateWidth }
         if nameColumn.width != nameWidth { nameColumn.width = nameWidth }
     }
 
-    func show(_ names: [String], modificationDates: [Date]? = nil,
+    func show(_ candidates: [Candidate], areDirectories: Bool = true,
               lineBreakMode: NSLineBreakMode = .byTruncatingTail) {
-        self.names = names
-        self.modificationDates = modificationDates
+        self.candidates = candidates
+        self.areDirectories = areDirectories
         self.lineBreakMode = lineBreakMode
-        modifiedColumn.isHidden = modificationDates == nil
+        modifiedColumn.isHidden = !candidates.contains { $0.modificationDate != nil }
         table.reloadData()
         table.deselectAll(nil)
         contentView.scroll(to: .zero)
         reflectScrolledClipView(contentView)
-        listHeight.constant = CGFloat(min(6, names.count)) * table.rowHeight + 2
-        isHidden = names.isEmpty
+        listHeight.constant = CGFloat(min(6, candidates.count)) * table.rowHeight + 2
+        isHidden = candidates.isEmpty
         tile()
     }
 
@@ -93,23 +106,31 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
     }
 
     @objc private func rowClicked() {
-        guard names.indices.contains(table.clickedRow) else { return }
+        guard candidates.indices.contains(table.clickedRow) else { return }
         chooseRow?(table.clickedRow)
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { names.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { candidates.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let id = tableColumn?.identifier else { return nil }
-        let label = tableView.makeView(withIdentifier: id, owner: self) as? NSTextField ?? NSTextField(labelWithString: "")
+        guard let id = tableColumn?.identifier, candidates.indices.contains(row) else { return nil }
+        let candidate = candidates[row]
+        let reused = tableView.makeView(withIdentifier: id, owner: self)
+        if tableColumn === iconColumn {
+            let icon = reused as? FileIconView ?? FileIconView(icons: icons)
+            icon.identifier = id
+            icon.show(path: candidate.path, isDirectory: areDirectories)
+            return icon
+        }
+        let label = reused as? NSTextField ?? NSTextField(labelWithString: "")
         label.identifier = id
         if tableColumn === modifiedColumn {
             label.alignment = .right
             label.lineBreakMode = .byTruncatingMiddle
-            label.stringValue = modificationDates?[row].formatted(date: .numeric, time: .shortened) ?? ""
+            label.stringValue = candidate.modificationDate?.formatted(date: .numeric, time: .shortened) ?? ""
         } else {
             label.lineBreakMode = lineBreakMode
-            label.stringValue = names[row]
+            label.stringValue = candidate.name
         }
         return label
     }
