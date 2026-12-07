@@ -239,19 +239,29 @@ private enum RemovalBeforeReturn: CaseIterable {
     case move, trash, external, moveThenReplace
 }
 
-@Test(arguments: RemovalBeforeReturn.allCases)
-private func historyAllowsNeighborOnlyAfterOurOwnRemoval(_ removal: RemovalBeforeReturn) async throws {
+@Test(arguments: RemovalBeforeReturn.allCases, [PaneCommand.back, .forward])
+private func historyAllowsNeighborOnlyAfterOurOwnRemoval(_ removal: RemovalBeforeReturn, direction: PaneCommand) async throws {
     try await withWorkspace { root, fs, _ in
         let folder = try fs.create(named: "folder/", in: root)
         let file = try fs.create(named: "a", in: folder)
         let neighbor = try fs.create(named: "b", in: folder)
-        var pane = PaneState(directory: folder, fileSystem: fs)
-        let first = pane.beginReload()
-        pane.apply(try #require(first).load())
+        var pane = PaneState(directory: direction == .back ? folder : root, fileSystem: fs)
+        let first: DirectoryRead
+        if direction == .forward { first = pane.navigate(to: .directory(folder)) }
+        else {
+            let reload = pane.beginReload()
+            first = try #require(reload)
+        }
+        pane.apply(first.load())
         let targets = pane.targets()
         try #require(targets.map(\.url.path) == [file.path])
-        guard case .read(let parent) = pane.handle(.parent) else { Issue.record("親へ移動できない"); return }
-        pane.apply(parent.load())
+        if direction == .forward {
+            guard case .readHistory(let back) = pane.handle(.back) else { Issue.record("親へ戻れない"); return }
+            _ = pane.apply(back.load())
+        } else {
+            guard case .read(let parent) = pane.handle(.parent) else { Issue.record("親へ移動できない"); return }
+            pane.apply(parent.load())
+        }
 
         let actions = FileActions(fileSystem: fs)
         let removed: [FileReference]
@@ -270,14 +280,14 @@ private func historyAllowsNeighborOnlyAfterOurOwnRemoval(_ removal: RemovalBefor
         }
         let reload = pane.beginReload(preferredPath: nil, afterRemoving: removed)
         pane.apply(try #require(reload).load())
-        guard case .readHistory(let back) = pane.handle(.back) else { Issue.record("履歴がない"); return }
-        _ = pane.apply(back.load())
+        guard case .readHistory(let history) = pane.handle(direction) else { Issue.record("履歴がない"); return }
+        _ = pane.apply(history.load())
         switch (removal, pane.handle(.trash)) {
         case (.move, .trash(let files)), (.trash, .trash(let files)):
             #expect(files.map(\.url.path) == [neighbor.path])
         case (.external, .targetsChanged(let names)), (.moveThenReplace, .targetsChanged(let names)):
             #expect(names == ["a"])
-        default: Issue.record("⌘Oで戻った行に対するddの判定が合わない")
+        default: Issue.record("履歴から開いた行に対するddの判定が合わない")
         }
     }
 }

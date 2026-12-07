@@ -418,7 +418,8 @@ private func checkPreviewWithMissingFileID(_ controller: PreviewController, view
     }
 }
 
-@Test @MainActor func commandOReachesPaneAndReturnsToPreviousFolder() async throws {
+@Test(arguments: [false, true]) @MainActor
+func historyShortcutsGoBackAndForward(usesControl: Bool) async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
@@ -431,20 +432,26 @@ private func checkPreviewWithMissingFileID(_ controller: PreviewController, view
         try #require(pane.previewEntry?.path == child.path)
         _ = pane.handle(key: KeyStroke("l"))
         try await waitFor { pane.directoryPath == child.path && pane.table.numberOfRows == 0 }
-        let back = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
-                                                timestamp: 0, windowNumber: window.windowNumber, context: nil,
-                                                characters: "o", charactersIgnoringModifiers: "o", isARepeat: false,
-                                                keyCode: 31))
-        #expect(KeyStroke(event: back) == KeyStroke("o", modifiers: .command))
-        window.sendEvent(back)
+        let modifiers: NSEvent.ModifierFlags = usesControl ? .control : .command
+        let back = usesControl ? "\u{F}" : "o"
+        let forward = usesControl ? "\t" : "i"
+        try sendEditorKey(back, code: 31, modifiers: modifiers, ignoringModifiers: "o", in: window)
         try await waitFor { pane.directoryPath == root.path && pane.table.numberOfRows == 36 }
         #expect(pane.previewEntry?.path == child.path)
 
-        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
-        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
-        window.sendEvent(back)
+        let status = try statusField(of: pane)
+        try sendEditorKey(back, code: 31, modifiers: modifiers, ignoringModifiers: "o", in: window)
         #expect(pane.directoryPath == root.path)
         #expect(status.stringValue == "戻る先のフォルダがありません")
+        if usesControl {
+            try sendEditorKey("\t", code: 48, modifiers: .control, in: window)
+            #expect(pane.directoryPath == root.path)
+        }
+        try sendEditorKey(forward, code: 34, modifiers: modifiers, ignoringModifiers: "i", in: window)
+        try await waitFor { pane.directoryPath == child.path && pane.table.numberOfRows == 0 }
+        try sendEditorKey(forward, code: 34, modifiers: modifiers, ignoringModifiers: "i", in: window)
+        #expect(pane.directoryPath == child.path)
+        #expect(status.stringValue == "次のフォルダがありません")
     }
 }
 
@@ -704,6 +711,8 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
                                                 isARepeat: false, keyCode: 31))
         window.sendEvent(back)
         try await waitFor { pane.directoryPath == root.path }
+        try sendEditorKey("i", code: 34, modifiers: .command, in: window)
+        try await waitFor { pane.directoryPath == folder.path && pane.previewEntry?.path == note.path }
     }
 }
 
@@ -811,6 +820,10 @@ private func visitFixtureFolder(_ folder: URL, from pane: PaneController) async 
         #expect(label.stringValue == "~/Alpha")
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await waitFor { pane.directoryPath == folder.path && window.firstResponder === pane.table }
+        _ = pane.handle(key: KeyStroke("o", modifiers: .command))
+        try await waitFor { pane.directoryPath == root.path }
+        try sendEditorKey("i", code: 34, modifiers: .command, in: window)
+        try await waitFor { pane.directoryPath == folder.path && pane.previewEntry?.name == "marker.txt" }
         _ = pane.handle(key: KeyStroke("o", modifiers: .command))
         try await waitFor { pane.directoryPath == root.path }
         let reopened = try beginVisitedInput(in: window)
@@ -1276,6 +1289,8 @@ private final class IconReadClock {
         #expect(status.stringValue.isEmpty)
         _ = pane.handle(key: KeyStroke("o", modifiers: .command))
         try await waitFor { pane.directoryPath == root.path && pane.previewEntry?.name == "1.txt" }
+        try sendEditorKey("i", code: 34, modifiers: .command, in: window)
+        try await waitFor { pane.directoryPath == child.path && pane.table.numberOfRows == 0 }
     }
 }
 
@@ -1355,7 +1370,7 @@ private final class IconReadClock {
         let editor = try #require(window.firstResponder as? NSTextView)
         editor.insertText("pro", replacementRange: editor.selectedRange())
         let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
-        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        try sendEditorKey("\t", code: 48, in: window)
         try await waitFor { editor.string == "Project " && !list.isHidden }
         let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
         window.contentView?.layoutSubtreeIfNeeded()

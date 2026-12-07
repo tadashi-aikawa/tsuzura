@@ -4,7 +4,7 @@ public enum PaneEffect {
     case none
     case open(URL)
     case read(DirectoryRead)
-    case readHistory(DirectoryHistoryRead), noPreviousDirectory
+    case readHistory(DirectoryHistoryRead), noPreviousDirectory, noNextDirectory
     case copy([FileReference])
     case cut([FileReference])
     case paste
@@ -38,10 +38,17 @@ public struct PaneState {
     private var pendingRead: DirectoryRead?
     private var lastReadPath: String?
     private var visitedPath: String?
+    private enum HistoryDirection: Hashable, CaseIterable {
+        case back, forward
+
+        var opposite: Self { self == .back ? .forward : .back }
+        var unavailable: PaneEffect { self == .back ? .noPreviousDirectory : .noNextDirectory }
+    }
     private static let historyLimit = 100
-    private var history: [DirectoryVisit] = []
-    private var pendingHistoryRead: UUID?
-    private var queuedBackCount = 0
+    // どちらの方向も、次に開くフォルダを末尾から取り出す。
+    private var history: [HistoryDirection: [DirectoryVisit]] = [:]
+    private var pendingHistoryRead: (id: UUID, direction: HistoryDirection)?
+    private var queuedHistoryMoves: [HistoryDirection] = []
     private var startupFallback: URL?
     private var changedCursorName: String?
     private var lostSelectionNames: [String] = []
@@ -112,7 +119,7 @@ public struct PaneState {
 
     package mutating func beginLocationEntry() {
         pendingHistoryRead = nil
-        queuedBackCount = 0
+        queuedHistoryMoves.removeAll()
         inputMode = .textEntry
     }
 
@@ -126,13 +133,15 @@ public struct PaneState {
     public mutating func beginReload(preferredPath: String?, afterRemoving removed: [FileReference]) -> DirectoryRead? {
         if !removed.isEmpty {
             let byPath = Dictionary(grouping: removed, by: { $0.url.path })
-            for index in history.indices {
-                let visit = history[index]
-                guard let path = visit.cursorPath, let files = byPath[path] else { continue }
-                if files.contains(where: { file in
-                    visit.cursorEntry?.reference.isSameItem(as: file) ?? path.utf8.elementsEqual(file.url.path.utf8)
-                }) {
-                    history[index].cursorRemovedByOperation = true
+            for direction in HistoryDirection.allCases {
+                for index in history[direction, default: []].indices {
+                    let visit = history[direction, default: []][index]
+                    guard let path = visit.cursorPath, let files = byPath[path] else { continue }
+                    if files.contains(where: { file in
+                        visit.cursorEntry?.reference.isSameItem(as: file) ?? path.utf8.elementsEqual(file.url.path.utf8)
+                    }) {
+                        history[direction, default: []][index].cursorRemovedByOperation = true
+                    }
                 }
             }
         }
@@ -155,7 +164,7 @@ public struct PaneState {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // 親移動と履歴は一覧に頼らないため、応答しないボリュームからも別のフォルダへ移れる。
         guard inputMode == .navigation,
-              !isLoading || [.parent, .back, .quit, .undo, .togglePreview, .enterPath, .visitFolder, .recentFiles].contains(command) else { return .none }
+              !isLoading || [.parent, .back, .forward, .quit, .undo, .togglePreview, .enterPath, .visitFolder, .recentFiles].contains(command) else { return .none }
         switch command {
         case .enterPath: return .enterPath
         case .visitFolder: return .visitFolder
@@ -201,12 +210,13 @@ public struct PaneState {
             guard let index = cursorIndex else { return .none }
             return .rename(entries[index])
         case .create: return .create
-        case .back:
+        case .back, .forward:
+            let direction: HistoryDirection = command == .back ? .back : .forward
             if pendingHistoryRead != nil {
-                queuedBackCount = min(queuedBackCount + 1, history.count)
+                if queuedHistoryMoves.count < Self.historyLimit { queuedHistoryMoves.append(direction) }
                 return .none
             }
-            return beginHistoryRead()
+            return beginHistoryRead(direction)
         case .parent:
             guard directory.path != "/" else { break }
             let child = directory.path
@@ -290,37 +300,42 @@ public struct PaneState {
     }
 
     private mutating func beginNavigation(to destination: URL) {
-        let previousIndex = cursorIndex
-        history.append(DirectoryVisit(directory: directory, cursorPath: cursorPath ?? pendingRead?.preferredPath,
-                                      cursorIndex: previousIndex ?? pendingRead?.fallbackIndex ?? 0,
-                                      cursorEntry: previousIndex.map { entries[$0] },
-                                      changedCursorName: changedCursorName, lostSelectionNames: lostSelectionNames))
-        if history.count > Self.historyLimit { history.removeFirst() }
+        let departure = currentVisit()
+        history[.forward] = nil
+        history[.back, default: []].append(departure)
+        if history[.back, default: []].count > Self.historyLimit { history[.back]?.removeFirst() }
         pendingHistoryRead = nil
-        queuedBackCount = 0
+        queuedHistoryMoves.removeAll()
         move(to: destination)
     }
 
-    private mutating func beginHistoryRead() -> PaneEffect {
-        guard !history.isEmpty else {
-            queuedBackCount = 0
-            return .noPreviousDirectory
-        }
-        let request = DirectoryHistoryRead(visits: history, showsHiddenFiles: showsHiddenFiles, fileSystem: fileSystem)
-        pendingHistoryRead = request.id
+    private func currentVisit() -> DirectoryVisit {
+        let index = cursorIndex
+        return DirectoryVisit(directory: directory, cursorPath: cursorPath ?? pendingRead?.preferredPath,
+                              cursorIndex: index ?? pendingRead?.fallbackIndex ?? 0,
+                              cursorEntry: index.map { entries[$0] },
+                              changedCursorName: changedCursorName, lostSelectionNames: lostSelectionNames)
+    }
+
+    private mutating func beginHistoryRead(_ direction: HistoryDirection) -> PaneEffect {
+        guard let visits = history[direction], !visits.isEmpty else { return direction.unavailable }
+        let request = DirectoryHistoryRead(visits: visits, showsHiddenFiles: showsHiddenFiles, fileSystem: fileSystem)
+        pendingHistoryRead = (request.id, direction)
         return .readHistory(request)
     }
 
     public mutating func apply(_ snapshot: DirectoryHistoryRead.Snapshot) -> PaneEffect? {
-        guard pendingHistoryRead == snapshot.requestID else { return nil }
+        guard let pending = pendingHistoryRead, pending.id == snapshot.requestID else { return nil }
+        let direction = pending.direction
         pendingHistoryRead = nil
         guard let destination = snapshot.destination else {
-            history.removeAll()
-            queuedBackCount = 0
-            return .noPreviousDirectory
+            history[direction] = nil
+            return continueHistory(after: direction.unavailable)
         }
-        let visit = history[destination.index]
-        history.removeSubrange(destination.index...)
+        let departure = currentVisit()
+        let visit = history[direction, default: []][destination.index]
+        history[direction]?.removeSubrange(destination.index...)
+        history[direction.opposite, default: []].append(departure)
         move(to: destination.read.directory)
         pendingRead = destination.read
         apply(destination.listing)
@@ -334,9 +349,17 @@ public struct PaneState {
             let samePath = !visit.cursorRemovedByOperation && cursorPath?.utf8.elementsEqual(preferredPath.utf8) == true
             changedCursorName = samePath ? visit.changedCursorName : (preferredPath as NSString).lastPathComponent
         }
-        guard queuedBackCount > 0 else { return PaneEffect.none }
-        queuedBackCount -= 1
-        return beginHistoryRead()
+        return continueHistory(after: .none)
+    }
+
+    private mutating func continueHistory(after result: PaneEffect) -> PaneEffect {
+        var effect = result
+        while !queuedHistoryMoves.isEmpty {
+            let direction = queuedHistoryMoves.removeFirst()
+            effect = beginHistoryRead(direction)
+            if case .readHistory = effect { break }
+        }
+        return effect
     }
 
     private mutating func move(to destination: URL) {

@@ -206,8 +206,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             render()
             switch effect {
             case .readHistory(let next): loadHistory(next)
-            case .noPreviousDirectory: showNoPreviousDirectory()
-            default: break
+            default: showHistoryBoundary(effect)
             }
             if pendingOperationReload != nil { reload() }
         }
@@ -235,10 +234,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .pending: break
         case .command(let command):
             guard !isOperating, !operations.isUndoing else { return true }
-            switch state.handle(command) {
+            let effect = state.handle(command)
+            switch effect {
             case .togglePreview: togglePreview?()
             case .noMatch: setStatus("一致する項目がありません")
-            case .noPreviousDirectory: showNoPreviousDirectory()
+            case .noPreviousDirectory, .noNextDirectory: showHistoryBoundary(effect)
             case .readHistory(let request): loadHistory(request)
             case .enterPath: beginLocationEntry(.path)
             case .visitFolder: beginLocationEntry(.visited)
@@ -313,8 +313,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return true
     }
 
-    private func showNoPreviousDirectory() {
-        setStatus("戻る先のフォルダがありません")
+    private func showHistoryBoundary(_ effect: PaneEffect) {
+        switch effect {
+        case .noPreviousDirectory: setStatus("戻る先のフォルダがありません")
+        case .noNextDirectory: setStatus("次のフォルダがありません")
+        default: break
+        }
     }
 
     private func setStatus(_ message: String) {
