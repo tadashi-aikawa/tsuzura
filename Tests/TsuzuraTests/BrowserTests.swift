@@ -307,6 +307,55 @@ private final class RecordingPreviewView: QLPreviewView {
     }
 }
 
+private final class KeyConsumingPreviewView: QLPreviewView {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { true }
+}
+
+@Test(arguments: ["r", "path"]) @MainActor
+func previewDoesNotConsumeKeyEquivalents(command: String) async throws {
+    try await withBrowser(preview: PreviewController {
+        KeyConsumingPreviewView(frame: .zero, style: .compact)
+    }, keyWindowCheck: { _ in true }) { browser, window in
+        let preview = browser.preview.view
+        try await waitFor { preview.subviews.contains { $0 is KeyConsumingPreviewView && !$0.isHidden } }
+
+        let rightArrow = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                                                       modifierFlags: [.function, .numericPad], timestamp: 0,
+                                                       windowNumber: window.windowNumber, context: nil,
+                                                       characters: "\u{F703}", charactersIgnoringModifiers: "\u{F703}",
+                                                       isARepeat: false, keyCode: 124))
+        #expect(window.firstResponder === browser.activePane.table)
+        #expect(!window.performKeyEquivalent(with: rightArrow))
+
+        if command == "path" {
+            let commandL = try pathEntryKey(in: window)
+            try #require(window.performKeyEquivalent(with: commandL))
+        } else {
+            try #require(browser.activePane.handle(key: KeyStroke(command)))
+        }
+        let editor = try #require(window.firstResponder as? NSTextView)
+        try #require(editor.isFieldEditor && !editor.string.isEmpty)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        let handledArrow = window.performKeyEquivalent(with: rightArrow)
+        #expect(!handledArrow)
+        if !handledArrow { window.sendEvent(rightArrow) }
+        #expect(editor.selectedRange() == NSRange(location: 1, length: 0))
+
+        let commandA = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                      timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                      characters: "a", charactersIgnoringModifiers: "a",
+                                                      isARepeat: false, keyCode: 0))
+        let menu = try #require(TsuzuraApp.makeMainMenu().items.compactMap(\.submenu).first { $0.title == "編集" })
+        let selectAll = try #require(menu.items.first { $0.keyEquivalent == "a" })
+        // 非表示ウィンドウでは、編集メニューの送り先にフィールドエディタを指定する。
+        selectAll.target = editor
+        try #require(!window.performKeyEquivalent(with: commandA))
+        #expect(menu.performKeyEquivalent(with: commandA))
+        #expect(editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count))
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
 @MainActor
 private func checkPreviewWithMissingFileID(_ controller: PreviewController, view: RecordingPreviewView,
                                            known: FileEntry) async throws {

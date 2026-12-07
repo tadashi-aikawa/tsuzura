@@ -103,6 +103,9 @@ final class PreviewController: NSViewController {
 }
 
 private final class PreviewBackground: NSView {
+    // プレビュー階層へキー割り当てを渡さず、一覧と入力欄の操作を優先する。
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
+
     override func mouseDown(with event: NSEvent) {
         if let browser = window?.windowController as? BrowserWindowController {
             window?.makeFirstResponder(browser.activePane.table)
