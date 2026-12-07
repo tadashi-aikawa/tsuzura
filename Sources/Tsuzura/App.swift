@@ -29,7 +29,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let pane = PaneController(state: PaneState(
             lastDirectoryPath: UserDefaults.standard.string(forKey: lastDirectoryKey),
-            home: FileManager.default.homeDirectoryForCurrentUser, fileSystem: LocalFileSystem()
+            home: FileManager.default.homeDirectoryForCurrentUser, fileSystem: LocalFileSystem { url in
+                // Finderの「戻す」で元の場所へ戻せるよう、Finderと同じゴミ箱操作を使う。
+                let moved = try await NSWorkspace.shared.recycle([url])
+                guard !moved.isEmpty else { throw CocoaError(.fileWriteUnknown) }
+            }
         ))
         browser = BrowserWindowController(pane: pane)
         browser?.showWindow(nil)
@@ -38,6 +42,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         browser?.panes.forEach { $0.reload() }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        browser?.canClose == false ? .terminateCancel : .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {

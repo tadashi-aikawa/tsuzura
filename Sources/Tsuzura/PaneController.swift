@@ -2,7 +2,7 @@ import AppKit
 import TsuzuraCore
 
 @MainActor
-final class PaneController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class PaneController: NSViewController, @MainActor NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private var state: PaneState
     var directoryPath: String { state.directory.path }
     private var readTask: Task<Void, Never>?
@@ -11,9 +11,26 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let scroll = NSScrollView()
     private var isRendering = false
+    // 分割したときに他方の結果を消さないよう、操作結果はそのペインの下端に出す。
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let clipboard: FilePasteboard
+    private let actions: FileActions
+    private(set) var isOperating = false
+    private enum EditKind {
+        case rename(FileEntry), create
+    }
+    private struct NameEdit {
+        let kind: EditKind
+        let row: Int
+        let field: NSTextField
+        var insertsRow: Bool { if case .create = kind { true } else { false } }
+    }
+    private var edit: NameEdit?
 
-    init(state: PaneState) {
+    init(state: PaneState, pasteboard: NSPasteboard = .general) {
         self.state = state
+        actions = FileActions(fileSystem: state.fileSystem)
+        clipboard = FilePasteboard(board: pasteboard)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -23,7 +40,9 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         view = NSView()
         pathLabel.lineBreakMode = .byCharWrapping
         pathLabel.setAccessibilityLabel("現在のフォルダ")
-        for subview in [pathLabel, scroll, errorLabel] {
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setAccessibilityLabel("操作結果")
+        for subview in [pathLabel, scroll, errorLabel, statusLabel] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
@@ -34,7 +53,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
             scroll.topAnchor.constraint(equalTo: pathLabel.bottomAnchor, constant: 8),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scroll.bottomAnchor.constraint(equalTo: statusLabel.topAnchor, constant: -4),
+            statusLabel.leadingAnchor.constraint(equalTo: pathLabel.leadingAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: pathLabel.trailingAnchor),
+            statusLabel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
             errorLabel.leadingAnchor.constraint(equalTo: pathLabel.leadingAnchor),
             errorLabel.trailingAnchor.constraint(equalTo: pathLabel.trailingAnchor),
             errorLabel.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 8),
@@ -53,6 +75,10 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
         table.allowsTypeSelect = false
         table.delegate = self
         table.dataSource = self
+        table.target = self
+        table.action = #selector(chooseClickedRow)
+        table.setDraggingSourceOperationMask(.copy, forLocal: false)
+        table.setDraggingSourceOperationMask([], forLocal: true)
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
@@ -70,6 +96,7 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
 
     func reload() {
+        guard !isOperating, edit == nil else { return }
         if let request = state.beginReload() { load(request) }
     }
 
@@ -86,11 +113,39 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
 
     func handle(key: KeyStroke?) -> Bool {
+        guard state.inputMode == .navigation else { return false }
+        if !isOperating { setStatus("") }
         switch state.interpret(key) {
         case .unhandled: return false
         case .pending: break
         case .command(let command):
+            guard !isOperating else { return true }
             switch state.handle(command) {
+            case .quit: NSApp.terminate(nil)
+            case .targetsChanged(let names):
+                let items = names.map { "「" + $0 + "」" }.joined(separator: "、")
+                setStatus("\(names.count)件失敗　\(items)は変更されました。対象の行を選び直してください。")
+                reload()
+            case .copy(let targets):
+                operate("コピー中…") {
+                    let transfer = await FileIO.run { [actions = self.actions] in actions.transferable(targets) }
+                    return OperationResult(message: self.clipboard.write(transfer).message(verb: "コピーしました"))
+                }
+            case .paste:
+                let sources = clipboard.read()
+                let directory = state.directory
+                operate("貼り付け中…") {
+                    let report = await self.actions.paste(sources, into: directory)
+                    return OperationResult(message: report.message(verb: "貼り付けました", empty: "クリップボードにファイルがありません"),
+                                           focus: report.destinations.first)
+                }
+            case .trash(let targets):
+                operate("ゴミ箱へ移動中…") {
+                    let report = await self.actions.trash(targets)
+                    return OperationResult(message: report.message(verb: "ゴミ箱へ移しました"), removed: report.destinations)
+                }
+            case .rename(let entry): beginEditing(.rename(entry))
+            case .create: beginEditing(.create)
             case .open(let file):
                 if !NSWorkspace.shared.open(file) { NSSound.beep() }
             case .read(let request): load(request)
@@ -99,6 +154,133 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
             }
         }
         return true
+    }
+
+    private func setStatus(_ message: String) {
+        statusLabel.stringValue = message.components(separatedBy: .newlines).joined(separator: " ")
+        statusLabel.toolTip = message.isEmpty ? nil : message
+    }
+
+    private func beginEditing(_ kind: EditKind) {
+        if let error = state.readError {
+            setStatus(error.message)
+            return
+        }
+        let field = NSTextField()
+        field.delegate = self
+        field.usesSingleLineMode = true
+        field.focusRingType = .none
+        let row: Int
+        switch kind {
+        case .rename(let entry):
+            guard let cursor = state.cursorIndex else { return }
+            row = cursor
+            field.stringValue = entry.name
+        case .create:
+            row = state.cursorIndex.map { $0 + 1 } ?? 0
+        }
+        state.inputMode = .textEntry
+        edit = NameEdit(kind: kind, row: row, field: field)
+        table.reloadData()
+        table.scrollRowToVisible(row)
+        _ = table.view(atColumn: table.column(withIdentifier: .init("name")), row: row, makeIfNecessary: true)
+        guard let window = view.window, window.makeFirstResponder(field) else {
+            closeEditor()
+            setStatus("名前の入力を開始できませんでした")
+            return
+        }
+        if case .rename(let entry) = kind, let editor = field.currentEditor() {
+            let stem = entry.isDirectory ? entry.name : (entry.name as NSString).deletingPathExtension
+            editor.selectedRange = NSRange(location: 0, length: stem.utf16.count)
+        }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        // IMEの変換確定・取り消しはフィールドエディタに任せ、確定済みの入力だけを操作に渡す。
+        guard let edit, control === edit.field, !textView.hasMarkedText() else { return false }
+        switch commandSelector {
+        case #selector(NSResponder.cancelOperation(_:)):
+            closeEditor()
+            reload()
+        case #selector(NSResponder.insertNewline(_:)):
+            let name = textView.string
+            closeEditor()
+            switch edit.kind {
+            case .rename(let entry):
+                guard !entry.name.utf8.elementsEqual(name.utf8) else {
+                    reload()
+                    return true
+                }
+                operate("改名中…") {
+                    let result = await self.actions.rename(entry.reference, to: name)
+                    return OperationResult(message: result.message(verb: "改名しました"), focus: result.destinations.first)
+                }
+            case .create:
+                let directory = state.directory
+                operate("作成中…") {
+                    let result = await self.actions.create(name, in: directory)
+                    return OperationResult(message: result.message(verb: "作成しました"), focus: result.destinations.first)
+                }
+            }
+        default: return false
+        }
+        return true
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, edit?.field === field else { return }
+        // mouseDownが行を決めるまでは編集行と選択を保ち、最初のクリックは取り消しだけに使う。
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.edit?.field === field else { return }
+            self.closeEditor()
+            self.reload()
+        }
+    }
+
+    private func closeEditor() {
+        let field = edit?.field
+        edit = nil
+        state.inputMode = .navigation
+        field?.abortEditing()
+        render()
+        view.window?.makeFirstResponder(table)
+    }
+
+    func tableView(_ tableView: NSTableView, writeRowsWith rowIndexes: IndexSet, to pboard: NSPasteboard) -> Bool {
+        guard !isOperating, let row = rowIndexes.first else { return false }
+        // NSTableViewの選択行はカーソル1行。1行ごとのwriterではなくドラッグ全体のボードへ
+        // 書き込み、ペイン独自の複数選択にも1ファイル1アイテムで対応する。
+        let transfer = actions.transferable(state.targets(draggingRow: row))
+        let report = FilePasteboard(board: pboard).write(transfer)
+        setStatus(report.message(verb: "ドラッグ対象にしました"))
+        guard !report.destinations.isEmpty else {
+            reload()
+            return false
+        }
+        return true
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                   endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        reload()
+    }
+
+    private struct OperationResult {
+        let message: String
+        var focus: URL?
+        var removed: [URL] = []
+    }
+
+    private func operate(_ progress: String, _ work: @escaping @MainActor () async -> OperationResult) {
+        // 書き込み中のペインに次の操作や再読込を重ねず、完了時に1回だけ結果の行を復元する。
+        isOperating = true
+        setStatus(progress)
+        Task {
+            let result = await work()
+            isOperating = false
+            setStatus(result.message)
+            if let request = state.beginReload(preferredPath: result.focus?.path, removed: result.removed) { load(request) }
+        }
     }
 
     private func render() {
@@ -128,19 +310,30 @@ final class PaneController: NSViewController, NSTableViewDataSource, NSTableView
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        if !isRendering { state.placeCursor(at: table.selectedRow) }
+        if !isRendering, edit == nil, !isOperating { state.placeCursor(at: table.selectedRow) }
+    }
+
+    @objc private func chooseClickedRow() {
+        // 同じ行の再クリックではselectionDidChangeが来ないが、対象を選び直したことは伝える。
+        guard edit == nil, !isOperating else { return }
+        state.placeCursor(at: table.clickedRow)
     }
 
     func tableView(_ tableView: NSTableView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
         // 読み込み中も表が最初のレスポンダーでいられるよう、ユーザーの行選択だけを止める。
-        state.isLoading ? tableView.selectedRowIndexes : proposed
+        state.isLoading || isOperating || edit != nil ? tableView.selectedRowIndexes : proposed
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { state.entries.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { state.entries.count + (edit?.insertsRow == true ? 1 : 0) }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let id = tableColumn?.identifier else { return nil }
-        let entry = state.entries[row]
+        if let edit, row == edit.row {
+            if id.rawValue == "name" { return edit.field }
+            if edit.insertsRow { return nil }
+        }
+        let index = if let edit, edit.insertsRow, row > edit.row { row - 1 } else { row }
+        let entry = state.entries[index]
         let reused = tableView.makeView(withIdentifier: id, owner: self)
         if id.rawValue == "icon" {
             let icon = reused as? NSImageView ?? NSImageView()

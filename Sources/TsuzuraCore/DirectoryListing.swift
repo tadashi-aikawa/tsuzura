@@ -1,45 +1,72 @@
 import Foundation
 
-public struct FileEntry: Sendable {
+public struct FileReference: Codable, Sendable {
     public let url: URL
+    private let volume: String?
+    private let inode: UInt64?
+
+    init(url: URL, values: URLResourceValues?) {
+        self.url = url
+        volume = values?.volumeUUIDString
+        inode = values?.fileIdentifier
+    }
+
+    public func isSameItem(as other: Self) -> Bool {
+        url.path.utf8.elementsEqual(other.url.path.utf8) && volume != nil && inode != nil
+            && volume == other.volume && inode == other.inode
+    }
+}
+
+public struct FileEntry: Sendable {
+    public let reference: FileReference
+    public var url: URL { reference.url }
     public let isDirectory: Bool
     public let modificationDate: Date?
     public let size: Int?
-    private struct Identity: Equatable, Sendable {
-        let volume: String
-        let inode: UInt64
-    }
-    private let identity: Identity?
 
     public var path: String { url.path }
     public var name: String { url.lastPathComponent }
 
     public init(url: URL, isDirectory: Bool, values: URLResourceValues?) {
-        self.url = url
+        reference = FileReference(url: url, values: values)
         self.isDirectory = isDirectory
         modificationDate = values?.contentModificationDate
         size = isDirectory ? nil : values?.fileSize
-        if let volume = values?.volumeUUIDString, let inode = values?.fileIdentifier {
-            identity = Identity(volume: volume, inode: inode)
-        } else {
-            identity = nil
-        }
     }
 
     // カーソルはパスを追うが、選択を引き継げるのは同じ場所に同じ実体がある場合だけ。
     // IDを返さないボリュームでは、選択を別のファイルへ渡さない側に倒す。
     public func isSameItem(as other: FileEntry) -> Bool {
-        path.utf8.elementsEqual(other.path.utf8) && identity != nil && identity == other.identity
+        reference.isSameItem(as: other.reference)
     }
 }
 
-public protocol FileSystem: Sendable {
+public protocol DirectoryReading: Sendable {
     func isMissingDirectory(_ url: URL) -> Bool
     func contents(of directory: URL, showsHiddenFiles: Bool) throws -> [FileEntry]
 }
 
+public protocol FileSystem: DirectoryReading {
+    func reference(at url: URL) throws -> FileReference
+    func copy(_ source: FileReference, into directory: URL) throws -> URL
+    func trash(_ source: FileReference) async throws
+    func rename(_ source: FileReference, to name: String) throws -> URL
+    func create(named name: String, in directory: URL) throws -> URL
+}
+
 public struct LocalFileSystem: FileSystem {
-    public init() {}
+    let trashDirectory: @Sendable (URL) throws -> URL
+    let recycle: @Sendable (URL) async throws -> Void
+
+    public init(recycle: @escaping @Sendable (URL) async throws -> Void) {
+        self.init(trashDirectory: Self.systemTrashDirectory, recycle: recycle)
+    }
+
+    public init(trashDirectory: @escaping @Sendable (URL) throws -> URL,
+                recycle: @escaping @Sendable (URL) async throws -> Void) {
+        self.trashDirectory = trashDirectory
+        self.recycle = recycle
+    }
 
     public func isMissingDirectory(_ url: URL) -> Bool {
         var info = stat()

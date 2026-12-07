@@ -32,7 +32,9 @@ public struct DirectoryRead: Sendable {
     let showsHiddenFiles: Bool
     let preferredPath: String?
     let fallbackIndex: Int
-    let fileSystem: any FileSystem
+    let fileSystem: any DirectoryReading
+    var removedByOperation: Set<String> = []
+    var focusesOperationResult = false
 
     public struct Snapshot: Sendable {
         let requestID: UUID
@@ -42,13 +44,8 @@ public struct DirectoryRead: Sendable {
     }
 
     // 同期I/Oが止まってもSwiftの共有スレッドを占有せず、親フォルダは別途読めるようにする。
-    private static let queue = DispatchQueue(label: "com.tadashi-aikawa.tsuzura.directory-read",
-                                             qos: .userInitiated, attributes: .concurrent)
-
     public func loadInBackground() async -> Snapshot {
-        await withCheckedContinuation { continuation in
-            Self.queue.async { continuation.resume(returning: load()) }
-        }
+        await FileIO.run { load() }
     }
 
     public func load() -> Snapshot {
@@ -62,6 +59,17 @@ public struct DirectoryRead: Sendable {
             return Snapshot(requestID: id, directory: location, rows: rows, error: nil)
         } catch {
             return Snapshot(requestID: id, directory: location, rows: [], error: DirectoryReadError(error))
+        }
+    }
+}
+
+package enum FileIO {
+    private static let queue = DispatchQueue(label: "com.tadashi-aikawa.tsuzura.files",
+                                             qos: .userInitiated, attributes: .concurrent)
+
+    package static func run<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work()) }
         }
     }
 }

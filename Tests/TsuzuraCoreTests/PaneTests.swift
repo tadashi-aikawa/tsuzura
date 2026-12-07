@@ -2,6 +2,15 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
+private extension LocalFileSystem {
+    init() {
+        self.init { _ in
+            Issue.record("一覧の試験でゴミ箱への移動が呼ばれた")
+            throw CocoaError(.featureUnsupported)
+        }
+    }
+}
+
 // 同じ読み込み要求と反映処理を同期で駆動し、テストをTaskの完了順に依存させない。
 private extension PaneState {
     mutating func requireReload() throws -> DirectoryRead {
@@ -22,6 +31,7 @@ private extension PaneState {
         case .none: break
         case .open(let url): return url
         case .read(let request): apply(request.load())
+        default: Issue.record("移動のテストでファイル操作が要求された")
         }
         return nil
     }
@@ -210,7 +220,7 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
 }
 
 @Test @MainActor func directoryReadLeavesMainThread() async throws {
-    struct ThreadCheckingFileSystem: FileSystem {
+    struct ThreadCheckingFileSystem: DirectoryReading {
         func isMissingDirectory(_ url: URL) -> Bool {
             #expect(!Thread.isMainThread)
             return false
@@ -222,12 +232,10 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
         }
     }
     let home = FileManager.default.temporaryDirectory
-    var pane = PaneState(lastDirectoryPath: home.path, home: home, fileSystem: ThreadCheckingFileSystem())
-    let request = try pane.requireReload()
+    let request = DirectoryRead(directory: home, startupFallback: home, showsHiddenFiles: true,
+                                preferredPath: nil, fallbackIndex: 0, fileSystem: ThreadCheckingFileSystem())
     let snapshot = await request.loadInBackground()
-    pane.apply(snapshot)
-    #expect(!pane.isLoading)
-    #expect(pane.readError == nil)
+    #expect(snapshot.error == nil)
 }
 
 @Test func canonicallyEquivalentNamesDoNotShareSelection() throws {

@@ -4,6 +4,13 @@ public enum PaneEffect {
     case none
     case open(URL)
     case read(DirectoryRead)
+    case copy([FileReference])
+    case paste
+    case trash([FileReference])
+    case rename(FileEntry)
+    case create
+    case quit
+    case targetsChanged([String])
 }
 
 public struct PaneState {
@@ -17,9 +24,11 @@ public struct PaneState {
     public var inputMode: InputMode = .navigation {
         didSet { pendingKeys = [] }
     }
-    private let fileSystem: any FileSystem
+    public let fileSystem: any FileSystem
     private var pendingRead: DirectoryRead?
     private var startupFallback: URL?
+    private var changedCursorName: String?
+    private var lostSelectionNames: [String] = []
     public var isLoading: Bool { pendingRead != nil }
 
     public init(directory: URL, fileSystem: any FileSystem) {
@@ -44,6 +53,8 @@ public struct PaneState {
     public mutating func placeCursor(at index: Int) {
         guard !isLoading, entries.indices.contains(index) else { return }
         cursorPath = entries[index].path
+        changedCursorName = nil
+        lostSelectionNames = []
     }
 
     public mutating func setSelected(_ selected: Bool, path: String) {
@@ -55,6 +66,7 @@ public struct PaneState {
         } else {
             selectedPaths.remove(path)
         }
+        lostSelectionNames = []
     }
 
     public mutating func interpret(_ key: KeyStroke?) -> KeyResult {
@@ -67,17 +79,43 @@ public struct PaneState {
         return result
     }
 
-    public mutating func beginReload() -> DirectoryRead? {
+    public mutating func beginReload(preferredPath: String? = nil, removed: [URL] = []) -> DirectoryRead? {
         // 再アクティブ化が続いても、応答待ちの同じフォルダに同期I/Oを重ねない。
-        guard pendingRead == nil else { return nil }
-        return startRead(preferredPath: cursorPath, fallbackIndex: cursorIndex ?? 0)
+        guard pendingRead == nil, inputMode == .navigation else { return nil }
+        return startRead(preferredPath: preferredPath ?? cursorPath, fallbackIndex: cursorIndex ?? 0,
+                         removed: removed, focusesResult: preferredPath != nil)
+    }
+
+    public func targets(draggingRow: Int? = nil) -> [FileReference] {
+        guard !isLoading, inputMode == .navigation else { return [] }
+        if let row = draggingRow {
+            guard entries.indices.contains(row) else { return [] }
+            if !selectedPaths.contains(entries[row].path) { return [entries[row].reference] }
+        }
+        if !selectedPaths.isEmpty {
+            return entries.filter { selectedPaths.contains($0.path) }.map(\.reference)
+        }
+        return cursorIndex.map { [entries[$0].reference] } ?? []
     }
 
     public mutating func handle(_ command: PaneCommand) -> PaneEffect {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // hは現在のパスだけで決まるため、応答しないボリュームからも親へ戻れる。
-        guard !isLoading || command == .parent else { return .none }
+        guard inputMode == .navigation, !isLoading || command == .parent || command == .quit else { return .none }
         switch command {
+        case .quit: return .quit
+        case .copy, .trash:
+            if selectedPaths.isEmpty {
+                if !lostSelectionNames.isEmpty { return .targetsChanged(lostSelectionNames) }
+                if let changedCursorName { return .targetsChanged([changedCursorName]) }
+            }
+            return command == .copy ? .copy(targets()) : .trash(targets())
+        case .paste: return .paste
+        case .rename:
+            if let changedCursorName { return .targetsChanged([changedCursorName]) }
+            guard let index = cursorIndex else { return .none }
+            return .rename(entries[index])
+        case .create: return .create
         case .parent:
             guard directory.path != "/" else { break }
             let child = directory.path
@@ -102,14 +140,18 @@ public struct PaneState {
         selectedPaths = []
         readError = nil
         startupFallback = nil
+        changedCursorName = nil
+        lostSelectionNames = []
         return startRead(preferredPath: preferredPath, fallbackIndex: 0)
     }
 
-    private mutating func startRead(preferredPath: String?, fallbackIndex: Int) -> DirectoryRead {
+    private mutating func startRead(preferredPath: String?, fallbackIndex: Int,
+                                    removed: [URL] = [], focusesResult: Bool = false) -> DirectoryRead {
         pendingKeys = []
         let request = DirectoryRead(directory: directory, startupFallback: startupFallback,
                                     showsHiddenFiles: showsHiddenFiles, preferredPath: preferredPath,
-                                    fallbackIndex: fallbackIndex, fileSystem: fileSystem)
+                                    fallbackIndex: fallbackIndex, fileSystem: fileSystem,
+                                    removedByOperation: Set(removed.map(\.path)), focusesOperationResult: focusesResult)
         pendingRead = request
         return request
     }
@@ -120,6 +162,7 @@ public struct PaneState {
         guard let request = pendingRead, request.id == snapshot.requestID else { return false }
         pendingRead = nil
         startupFallback = nil
+        let oldCursor = cursorIndex.map { entries[$0] }
         if !selectedPaths.isEmpty {
             let oldRows = selectedEntries(in: entries)
             let newRows = selectedEntries(in: snapshot.rows)
@@ -127,14 +170,29 @@ public struct PaneState {
                 guard let old = oldRows[path] ?? nil, let new = newRows[path] ?? nil else { return false }
                 return old.isSameItem(as: new)
             }
+            if selectedPaths.isEmpty {
+                lostSelectionNames = oldRows.keys.filter { !request.removedByOperation.contains($0) }
+                    .map { ($0 as NSString).lastPathComponent }.sorted()
+            }
         }
         directory = snapshot.directory
         entries = snapshot.rows
         readError = snapshot.error
         cursorPath = request.preferredPath
-        if cursorIndex == nil {
-            cursorPath = nil
-            placeCursor(at: min(request.fallbackIndex, entries.count - 1))
+        let preferredIndex = cursorIndex
+        // 貼った行が既に消えていても、元のカーソル行が残っていれば並び順の変化を追う。
+        if preferredIndex == nil { cursorPath = oldCursor?.path }
+        let index = preferredIndex ?? cursorIndex ?? min(request.fallbackIndex, entries.count - 1)
+        let newCursor = entries.indices.contains(index) ? entries[index] : nil
+        cursorPath = newCursor?.path
+        // 外部で項目が消えてカーソルが近くの行へ移っただけでは、その行にddを適用しない。
+        // 利用者が行を選ぶか、自分の操作で移動先が決まったときに新しい対象を使う。
+        if request.focusesOperationResult, preferredIndex != nil {
+            changedCursorName = nil
+            lostSelectionNames = []
+        } else if let oldCursor, !request.removedByOperation.contains(oldCursor.path),
+                  newCursor.map({ oldCursor.isSameItem(as: $0) }) != true {
+            changedCursorName = oldCursor.name
         }
         return true
     }

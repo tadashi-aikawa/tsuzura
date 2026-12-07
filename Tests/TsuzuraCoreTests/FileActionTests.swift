@@ -1,0 +1,320 @@
+import Foundation
+import Testing
+@testable import TsuzuraCore
+
+private func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> Void) async throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+    let folder = root.appending(component: "files", directoryHint: .isDirectory)
+    let trash = root.appending(component: "trash", directoryHint: .isDirectory)
+    try manager.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? manager.removeItem(at: root) }
+    try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+    try manager.createDirectory(at: trash, withIntermediateDirectories: false)
+    let fs = LocalFileSystem(trashDirectory: { _ in trash }) { url in
+        try FileManager.default.moveItem(at: url, to: trash.appending(component: url.lastPathComponent))
+    }
+    try await test(folder, fs, trash)
+}
+
+@Test func fileCommandsRespectPrefixesModifiersAndTextEntry() {
+    for (keys, command): (String, PaneCommand) in [("yy", .copy), ("dd", .trash), ("p", .paste), ("r", .rename), ("o", .create), ("q", .quit)] {
+        let strokes = keys.map { KeyStroke(String($0)) }
+        let prefix = Array(strokes.dropLast())
+        if let first = prefix.first {
+            #expect(PaneKeys.interpret(first, after: [], mode: .navigation) == .pending(prefix))
+        }
+        #expect(PaneKeys.interpret(strokes.last, after: prefix, mode: .navigation) == .command(command))
+        #expect(PaneKeys.interpret(strokes.last, after: prefix, mode: .textEntry) == .unhandled)
+        #expect(PaneKeys.interpret(KeyStroke(String(keys.suffix(1)), modifiers: .command), after: prefix, mode: .navigation) == .unhandled)
+    }
+}
+
+@Test func operationsChooseSelectionCursorOrDraggedRow() async throws {
+    try await withWorkspace { root, fs, _ in
+        for name in ["a", "b", "c"] { _ = try fs.create(named: name, in: root) }
+        var pane = PaneState(directory: root, fileSystem: fs)
+        let initial = pane.beginReload()
+        pane.apply(try #require(initial).load())
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["a"])
+        pane.setSelected(true, path: pane.entries[1].path)
+        pane.setSelected(true, path: pane.entries[2].path)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["b", "c"])
+        #expect(pane.targets(draggingRow: 1).count == 2)
+        #expect(pane.targets(draggingRow: 0).map(\.url.lastPathComponent) == ["a"])
+        guard case .rename(let entry) = pane.handle(.rename) else { Issue.record("改名の対象がない"); return }
+        #expect(entry.name == "a")
+        pane.inputMode = .textEntry
+        #expect(pane.beginReload() == nil)
+        #expect(pane.targets().isEmpty)
+    }
+}
+
+@Test func replacementAndRemovalFailIndividuallyBeforeTransferRenamePasteAndTrash() async throws {
+    try await withWorkspace { root, fs, trash in
+        let a = try fs.create(named: "a", in: root)
+        let b = try fs.create(named: "b", in: root)
+        let c = try fs.create(named: "c", in: root)
+        let targets = try [a, b, c].map(fs.reference)
+        try Data("replacement".utf8).write(to: a, options: .atomic)
+        try FileManager.default.removeItem(at: b)
+        let actions = FileActions(fileSystem: fs)
+        let transfer = actions.transferable(targets)
+        #expect(transfer.files.map(\.url.path) == [c.path])
+        #expect(transfer.report.items.count == 3)
+        let rename = await actions.rename(targets[0], to: "wrong")
+        #expect(rename.destinations.isEmpty)
+        let pasted = await actions.paste(targets.map(PasteSource.copied), into: root)
+        #expect(pasted.destinations.map(\.lastPathComponent) == ["c 2"])
+        let moved = await actions.trash(targets)
+        #expect(moved.destinations.map(\.path) == [c.path])
+        let message = moved.message(verb: "ゴミ箱へ移しました")
+        #expect(message.contains("2件失敗"))
+        #expect(message.contains("「a」"))
+        #expect(message.contains("「b」"))
+        #expect(try Data(contentsOf: a) == Data("replacement".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path) == ["c"])
+        #expect(!FileManager.default.fileExists(atPath: c.path))
+    }
+}
+
+@Test func failedTrashLeavesOriginalAndDoesNotUndoSuccessfulItems() async throws {
+    try await withWorkspace { root, fs, trash in
+        let a = try fs.create(named: "a", in: root)
+        let b = try fs.create(named: "b", in: root)
+        try Data([9]).write(to: trash.appending(component: "b"))
+        let report = await FileActions(fileSystem: fs).trash(try [a, b].map(fs.reference))
+        #expect(report.destinations.map(\.path) == [a.path])
+        #expect(report.message(verb: "ゴミ箱へ移しました").contains("「b」"))
+        #expect(FileManager.default.fileExists(atPath: b.path))
+        #expect(try Data(contentsOf: trash.appending(component: "b")) == Data([9]))
+    }
+}
+
+@Test func externalReloadCannotRedirectTrashToAReplacementOrNeighbor() async throws {
+    try await withWorkspace { root, fs, _ in
+        let a = try fs.create(named: "a", in: root)
+        let b = try fs.create(named: "b", in: root)
+        var pane = PaneState(directory: root, fileSystem: fs)
+        func refresh(_ pane: inout PaneState, removed: [URL] = []) throws {
+            let request = pane.beginReload(removed: removed)
+            pane.apply(try #require(request).load())
+        }
+        try refresh(&pane)
+        pane.setSelected(true, path: b.path)
+        try Data([7]).write(to: b, options: .atomic)
+        try refresh(&pane)
+        #expect(pane.selectedPaths.isEmpty)
+        guard case .targetsChanged(["b"]) = pane.handle(.trash) else {
+            Issue.record("選択を外れたbの代わりにカーソル行をゴミ箱へ移そうとした"); return
+        }
+        pane.placeCursor(at: 0)
+        try FileManager.default.removeItem(at: a)
+        try refresh(&pane)
+        #expect(pane.cursorPath == b.path)
+        guard case .targetsChanged(["a"]) = pane.handle(.trash) else {
+            Issue.record("自動でカーソルが移った行をゴミ箱へ移そうとした"); return
+        }
+        pane.placeCursor(at: 0)
+        guard case .trash(let chosen) = pane.handle(.trash) else { Issue.record("選び直した行を操作できない"); return }
+        let c = try fs.create(named: "c", in: root)
+        let moved = await FileActions(fileSystem: fs).trash(chosen)
+        try refresh(&pane, removed: moved.destinations)
+        guard case .trash(let next) = pane.handle(.trash) else { Issue.record("dd後のカーソル行を操作できない"); return }
+        #expect(next.map(\.url.path) == [c.path])
+    }
+}
+
+@Test(arguments: [false, true])
+func missingPasteResultPreservesTargetChecks(selected: Bool) async throws {
+    try await withWorkspace { root, fs, _ in
+        let a = try fs.create(named: "a", in: root)
+        let b = try fs.create(named: "b", in: root)
+        var pane = PaneState(directory: root, fileSystem: fs)
+        let initial = pane.beginReload()
+        pane.apply(try #require(initial).load())
+        if selected { pane.setSelected(true, path: b.path) }
+        let pasted = try fs.copy(fs.reference(at: a), into: root)
+        let reload = pane.beginReload(preferredPath: pasted.path)
+        try FileManager.default.removeItem(at: pasted)
+        let oldTarget = selected ? b : a
+        try FileManager.default.removeItem(at: oldTarget)
+        pane.apply(try #require(reload).load())
+        #expect(pane.cursorPath == (selected ? a : b).path)
+        guard case .targetsChanged(let names) = pane.handle(.trash) else {
+            Issue.record("貼った行が消えたあと別の対象にddが効いた"); return
+        }
+        #expect(names == [oldTarget.lastPathComponent])
+    }
+}
+
+@Test func unchangedRenameKeepsOriginalItem() async throws {
+    try await withWorkspace { root, fs, _ in
+        let url = try fs.create(named: "元の名前.txt", in: root)
+        let source = try fs.reference(at: url)
+        let result = try fs.rename(source, to: url.lastPathComponent)
+        #expect(result.path == url.path)
+        #expect(try fs.reference(at: result).isSameItem(as: source))
+    }
+}
+
+@Test func missingPasteResultFollowsExistingCursorWhenRowsShift() async throws {
+    try await withWorkspace { root, fs, _ in
+        let original = try fs.create(named: "b", in: root)
+        var pane = PaneState(directory: root, fileSystem: fs)
+        let initial = pane.beginReload()
+        pane.apply(try #require(initial).load())
+        let pasted = try fs.copy(fs.reference(at: original), into: root)
+        let refresh = pane.beginReload(preferredPath: pasted.path)
+        try FileManager.default.removeItem(at: pasted)
+        _ = try fs.create(named: "a", in: root)
+        pane.apply(try #require(refresh).load())
+        #expect(pane.cursorPath == original.path)
+        guard case .trash(let targets) = pane.handle(.trash) else {
+            Issue.record("元のカーソル行を操作できない"); return
+        }
+        #expect(targets.map(\.url.path) == [original.path])
+    }
+}
+
+@Test func missingTrashFailsBeforeRecycle() async throws {
+    try await withWorkspace { root, fs, _ in
+        let file = try fs.create(named: "残す", in: root)
+        let unavailable = LocalFileSystem(trashDirectory: { _ in root.appending(component: "ないゴミ箱") }) { _ in
+            Issue.record("利用できるゴミ箱がないのに移動を開始した")
+        }
+        let report = await FileActions(fileSystem: unavailable).trash([try fs.reference(at: file)])
+        #expect(report.destinations.isEmpty)
+        #expect(report.message(verb: "移動しました").contains("ゴミ箱を利用できません"))
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+}
+
+@Test func firstTrashOnVolumeRequiresWritableSharedTrash() async throws {
+    try await withWorkspace { volume, fs, _ in
+        let file = try fs.reference(at: fs.create(named: "ファイル", in: volume))
+        let shared = volume.appending(component: ".Trashes", directoryHint: .isDirectory)
+        let personal = shared.appending(component: String(getuid()), directoryHint: .isDirectory)
+        let manager = FileManager.default
+        let volumeFS = LocalFileSystem(trashDirectory: { _ in LocalFileSystem.volumeTrashDirectory(on: volume) },
+                                      recycle: { _ in })
+        await #expect(throws: FileOperationError.trashUnavailable) { try await volumeFS.trash(file) }
+
+        try manager.createDirectory(at: shared, withIntermediateDirectories: false)
+        try await volumeFS.trash(file)
+        #expect(!manager.fileExists(atPath: personal.path))
+        if getuid() != 0 {
+            try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: shared.path)
+            defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shared.path) }
+            await #expect(throws: FileOperationError.trashUnavailable) { try await volumeFS.trash(file) }
+        }
+
+        // 利用者別の場所が既に塞がっている場合、親に書き込めても初回として通さない。
+        try Data().write(to: personal)
+        await #expect(throws: FileOperationError.trashUnavailable) { try await volumeFS.trash(file) }
+        try manager.removeItem(at: personal)
+        try manager.createDirectory(at: personal, withIntermediateDirectories: false)
+        try await volumeFS.trash(file)
+    }
+}
+
+@Test func copyRenameAndTrashActOnSymbolicLinkItself() async throws {
+    try await withWorkspace { root, fs, trash in
+        let manager = FileManager.default
+        let target = try fs.create(named: "本体/", in: root)
+        let contents = try fs.create(named: "中身", in: target)
+        try Data([42]).write(to: contents)
+        let link = root.appending(component: "リンク")
+        try manager.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)
+        func entry(_ name: String) throws -> FileReference {
+            let entries = try fs.contents(of: root, showsHiddenFiles: true)
+            return try #require(entries.first { $0.name == name }).reference
+        }
+        let original = try entry("リンク")
+        let copy = try fs.copy(original, into: root)
+        #expect(try manager.destinationOfSymbolicLink(atPath: copy.path) == target.path)
+        let renamed = try fs.rename(original, to: "改名後")
+        #expect(!manager.fileExists(atPath: link.path))
+        #expect(try manager.destinationOfSymbolicLink(atPath: renamed.path) == target.path)
+        try await fs.trash(try entry("改名後"))
+        #expect(!manager.fileExists(atPath: renamed.path))
+        #expect(try manager.destinationOfSymbolicLink(atPath: trash.appending(component: "改名後").path) == target.path)
+        #expect(try Data(contentsOf: contents) == Data([42]))
+    }
+}
+
+@Test func pasteFolderThroughLinkToItselfOrItsChildFails() async throws {
+    try await withWorkspace { root, fs, _ in
+        let target = try fs.create(named: "folder/", in: root)
+        let child = try fs.create(named: "child/", in: target)
+        let link = root.appending(component: "link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let source = try fs.reference(at: target)
+        for destination in [link, link.appending(component: "child")] {
+            #expect(throws: FileOperationError.insideSource) { try fs.copy(source, into: destination) }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path) == ["child"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: child.path).isEmpty)
+    }
+}
+
+@Test func concurrentPastesReserveDifferentNames() async throws {
+    try await withWorkspace { root, fs, _ in
+        let doc = root.appending(component: "文書 2.pdf")
+        try Data([6]).write(to: doc)
+        let actions = FileActions(fileSystem: fs)
+        async let first = actions.paste([.external(doc)], into: root)
+        async let second = actions.paste([.external(doc)], into: root)
+        let reports = await [first, second]
+        let names = reports.flatMap(\.destinations).map(\.lastPathComponent).sorted()
+        #expect(names == ["文書 3.pdf", "文書 4.pdf"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 3)
+    }
+}
+
+@Test func pastePreservesExistingFilesAndCopiesFolderContents() async throws {
+    try await withWorkspace { root, fs, _ in
+        let doc = root.appending(component: "見積書.pdf")
+        try Data([1, 2]).write(to: doc)
+        try Data([3]).write(to: root.appending(component: "見積書 2.pdf"))
+        let folder = try fs.create(named: "example.dir/", in: root)
+        let nested = folder.appending(component: "nested")
+        try Data([7]).write(to: nested)
+        let actions = FileActions(fileSystem: fs)
+        let report = await actions.paste([.external(doc), .external(folder)], into: root)
+        #expect(report.destinations.map(\.lastPathComponent) == ["見積書 3.pdf", "example.dir 2"])
+        #expect(try Data(contentsOf: root.appending(path: "example.dir 2/nested")) == Data([7]))
+        #expect(try Data(contentsOf: doc) == Data([1, 2]))
+        #expect(try Data(contentsOf: root.appending(component: "見積書 2.pdf")) == Data([3]))
+        #expect(try Data(contentsOf: root.appending(component: "見積書 3.pdf")) == Data([1, 2]))
+        let recursive = await actions.paste([.external(folder)], into: folder)
+        #expect(recursive.destinations.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["nested"])
+    }
+}
+
+@Test func renameAndCreateNeverOverwriteOrEscapeDirectory() async throws {
+    try await withWorkspace { root, fs, _ in
+        let a = try fs.create(named: "source", in: root)
+        let file = try fs.reference(at: a)
+        let b = root.appending(component: "existing")
+        try Data([4]).write(to: b)
+        let folder = try fs.create(named: "folder/", in: root)
+        #expect(throws: FileOperationError.nameInUse) { try fs.rename(file, to: "existing") }
+        for name in ["existing", "existing/", "folder", "folder/"] {
+            #expect(throws: FileOperationError.nameInUse) { try fs.create(named: name, in: root) }
+        }
+        for name in ["", "/", ".", "..", "one/two", "../sibling"] {
+            #expect(throws: (any Error).self) { try fs.create(named: name, in: root) }
+        }
+        for name in ["", ".", "..", "one/two", "../sibling"] {
+            #expect(throws: (any Error).self) { try fs.rename(file, to: name) }
+        }
+        #expect(try Data(contentsOf: b) == Data([4]))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        let renamed = try fs.rename(file, to: "after")
+        #expect(renamed.lastPathComponent == "after")
+        #expect(!FileManager.default.fileExists(atPath: a.path))
+        #expect(try Data(contentsOf: renamed).isEmpty)
+    }
+}
