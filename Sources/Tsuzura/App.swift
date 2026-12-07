@@ -16,6 +16,7 @@ enum TsuzuraApp {
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var browser: BrowserWindowController?
+    private var visitedFolders: VisitedFolderStore?
     private let lastDirectoryKey = "lastDirectoryPath"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -27,18 +28,24 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         appItem.submenu = appMenu
         NSApp.mainMenu = mainMenu
 
-        let pane = PaneController(state: PaneState(
-            lastDirectoryPath: UserDefaults.standard.string(forKey: lastDirectoryKey),
-            home: FileManager.default.homeDirectoryForCurrentUser, fileSystem: LocalFileSystem { url in
+        Task {
+            let defaults = UserDefaults.standard
+            let visits = await VisitedFolderStore.load(defaults: defaults)
+            visitedFolders = visits
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let fileSystem = LocalFileSystem { url in
                 // Finderの「戻す」で元の場所へ戻せるよう、Finderと同じゴミ箱操作を使う。
                 let moved = try await NSWorkspace.shared.recycle([url])
                 guard let destination = moved.values.first else { throw CocoaError(.fileWriteUnknown) }
                 return destination
             }
-        ))
-        browser = BrowserWindowController(pane: pane)
-        browser?.showWindow(nil)
-        NSApp.activate()
+            let pane = PaneController(state: PaneState(lastDirectoryPath: defaults.string(forKey: lastDirectoryKey),
+                                                       home: home, fileSystem: fileSystem),
+                                      home: home, visitedFolders: visits)
+            browser = BrowserWindowController(pane: pane)
+            browser?.showWindow(nil)
+            NSApp.activate()
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -46,7 +53,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        PaneOperations.shared.isOperating ? .terminateCancel : .terminateNow
+        guard !PaneOperations.shared.isOperating else { return .terminateCancel }
+        guard let visitedFolders else { return .terminateNow }
+        Task {
+            await visitedFolders.flush()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {

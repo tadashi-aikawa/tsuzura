@@ -50,6 +50,16 @@ public struct DirectoryRead: Sendable {
         await FileIO.run { load() }
     }
 
+    package func loadIfPresentInBackground() async -> Snapshot? {
+        await FileIO.run { loadIfPresent() }
+    }
+
+    func loadIfPresent() -> Snapshot? {
+        guard !fileSystem.isMissingDirectory(directory) else { return nil }
+        let snapshot = load()
+        return snapshot.error != nil && fileSystem.isMissingDirectory(directory) ? nil : snapshot
+    }
+
     public func load() -> Snapshot {
         var location = directory
         if let startupFallback, fileSystem.isMissingDirectory(location) { location = startupFallback }

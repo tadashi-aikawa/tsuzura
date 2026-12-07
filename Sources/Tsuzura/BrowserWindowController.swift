@@ -8,14 +8,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private(set) var activePane: PaneController
     var canClose: Bool { !activePane.operations.isUndoing && !panes.contains(where: \.isOperating) }
     let preview: PreviewController
+    fileprivate let keyWindowCheck: ((NSWindow) -> Bool)?
     private let defaults: UserDefaults
     private let hiddenKey = "previewHidden"
     private let split = NSSplitView()
     private var previewFraction: CGFloat = 0.4
 
-    init(pane: PaneController, defaults: UserDefaults = .standard, preview: PreviewController = PreviewController()) {
+    init(pane: PaneController, defaults: UserDefaults = .standard, preview: PreviewController = PreviewController(),
+         keyWindowCheck: ((NSWindow) -> Bool)? = nil) {
         self.preview = preview
         self.defaults = defaults
+        self.keyWindowCheck = keyWindowCheck
         panes = [pane]
         activePane = pane
         let window = BrowserWindow(
@@ -84,6 +87,18 @@ private final class BrowserWindow: NSWindow {
         if let browser = windowController as? BrowserWindowController, let target = responder as? NSView,
            browser.preview.isViewLoaded, target.isDescendant(of: browser.preview.view) { return false }
         return super.makeFirstResponder(responder)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // ⌘L はフィールドエディタへ渡る前に処理し、入力欄のフォーカスを保つ。
+        if event.type == .keyDown, event.modifierFlags.contains(.command),
+           let browser = windowController as? BrowserWindowController, browser.keyWindowCheck?(self) ?? isKeyWindow,
+           let key = KeyStroke(event: event),
+           PaneKeys.interpret(key, after: [], mode: .navigation) == .command(.enterPath),
+           browser.activePane.handle(key: key) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {

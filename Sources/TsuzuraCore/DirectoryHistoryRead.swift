@@ -28,12 +28,9 @@ public struct DirectoryHistoryRead: Sendable {
     func load() -> Snapshot {
         for index in visits.indices.reversed() {
             let visit = visits[index]
-            guard !fileSystem.isMissingDirectory(visit.directory) else { continue }
             let read = DirectoryRead(directory: visit.directory, startupFallback: nil, showsHiddenFiles: showsHiddenFiles,
                                      preferredPath: visit.cursorPath, fallbackIndex: visit.cursorIndex, fileSystem: fileSystem)
-            let listing = read.load()
-            // 存在確認の直後に消えた場合も飛ばす。権限拒否なら通常の移動と同じく一覧にエラーを出す。
-            guard listing.error == nil || !fileSystem.isMissingDirectory(visit.directory) else { continue }
+            guard let listing = read.loadIfPresent() else { continue }
             return Snapshot(requestID: id, destination: (index, read, listing))
         }
         return Snapshot(requestID: id, destination: nil)

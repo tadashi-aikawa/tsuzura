@@ -6,13 +6,19 @@ import TsuzuraCore
 
 private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
     private var flags: [String: Bool] = [:]
+    private let dataLock = NSLock()
+    private var values: [String: Data] = [:]
     override func bool(forKey key: String) -> Bool { flags[key] ?? false }
     override func set(_ value: Bool, forKey key: String) { flags[key] = value }
+    override func data(forKey key: String) -> Data? { dataLock.withLock { values[key] } }
+    override func set(_ value: Any?, forKey key: String) { dataLock.withLock { values[key] = value as? Data } }
 }
 
 @MainActor
 private func withBrowser(preview: PreviewController = PreviewController(),
                          pasteboard board: NSPasteboard = .withUniqueName(),
+                         visitedFolders: VisitedFolderStore = VisitedFolderStore(),
+                         keyWindowCheck: ((NSWindow) -> Bool)? = nil,
                          _ test: @MainActor (BrowserWindowController, NSWindow) async throws -> Void) async throws {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let manager = FileManager.default
@@ -24,8 +30,9 @@ private func withBrowser(preview: PreviewController = PreviewController(),
                              recycle: { _ in throw CocoaError(.featureUnsupported) })
     defer { board.releaseGlobally() }
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fs), pasteboard: board,
-                              operations: PaneOperations(), home: root)
-    let browser = BrowserWindowController(pane: pane, defaults: MemoryDefaults(), preview: preview)
+                              operations: PaneOperations(), home: root, visitedFolders: visitedFolders)
+    let browser = BrowserWindowController(pane: pane, defaults: MemoryDefaults(), preview: preview,
+                                          keyWindowCheck: keyWindowCheck)
     let window = try #require(browser.window)
     try await waitFor { pane.table.numberOfRows == 35 }
     try await test(browser, window)
@@ -416,6 +423,208 @@ private func pathEntryKey(in window: NSWindow) throws -> NSEvent {
     try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                                   timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                   characters: "l", charactersIgnoringModifiers: "l", isARepeat: false, keyCode: 37))
+}
+
+@MainActor
+private func beginVisitedInput(in window: NSWindow) throws -> NSTextView {
+    let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                           timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                           characters: "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6))
+    window.sendEvent(key)
+    return try #require(window.firstResponder as? NSTextView)
+}
+
+@MainActor
+private func visitFixtureFolder(_ folder: URL, from pane: PaneController) async throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    try Data().write(to: folder.appending(component: "marker.txt"))
+    pane.reload()
+    try await waitFor { pane.table.numberOfRows == 36 }
+    _ = pane.handle(key: KeyStroke("g"))
+    _ = pane.handle(key: KeyStroke("g"))
+    try #require(pane.previewEntry?.url.path == folder.path)
+    _ = pane.handle(key: KeyStroke("l"))
+    try await waitFor { pane.directoryPath == folder.path && pane.previewEntry?.name == "marker.txt" }
+}
+
+@Test @MainActor func visitedInputFiltersRecordedFoldersAndNavigatesWithBackHistory() async throws {
+    let visits = VisitedFolderStore()
+    try await withBrowser(visitedFolders: visits) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "Alpha", directoryHint: .isDirectory)
+        try await visitFixtureFolder(folder, from: pane)
+        _ = pane.handle(key: KeyStroke("o", modifiers: .command))
+        try await waitFor { pane.directoryPath == root.path }
+        let other = root.appending(component: "Beta", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        visits.record(other.path)
+
+        let editor = try beginVisitedInput(in: window)
+        let field = try #require(editor.delegate as? NSTextField)
+        #expect(field.placeholderString == "以前に開いたフォルダを絞り込む")
+        #expect(editor.string.isEmpty)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let candidates = try #require(list.documentView as? NSTableView)
+        #expect(candidates.numberOfRows == 2)
+        #expect(list.selectedRow == 0)
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        #expect(list.selectedRow == 1)
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(list.selectedRow == 1 && editor.string.isEmpty)
+        #expect(!pane.handle(key: KeyStroke("d")))
+        #expect(!pane.handle(key: KeyStroke("d")))
+        #expect(!pane.isOperating)
+
+        editor.insertText("alp", replacementRange: editor.selectedRange())
+        #expect(candidates.numberOfRows == 1)
+        #expect(list.selectedRow == 0)
+        let label = try #require(candidates.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
+        #expect(label.stringValue == "~/Alpha")
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == folder.path && window.firstResponder === pane.table }
+        _ = pane.handle(key: KeyStroke("o", modifiers: .command))
+        try await waitFor { pane.directoryPath == root.path }
+        let reopened = try beginVisitedInput(in: window)
+        reopened.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(window.firstResponder === pane.table)
+        #expect(pane.directoryPath == root.path)
+    }
+}
+
+@Test @MainActor func visitedInputDropsMissingFolderAndKeepsTheEditorOpen() async throws {
+    let visits = VisitedFolderStore()
+    try await withBrowser(visitedFolders: visits) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let missing = root.appending(component: "missing", directoryHint: .isDirectory)
+        visits.record(missing.path)
+        let editor = try beginVisitedInput(in: window)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+        try await waitFor { status.stringValue == "フォルダが見つかりません" }
+        #expect(window.firstResponder === editor)
+        #expect(pane.directoryPath == root.path)
+        #expect(visits.candidates(matching: "", excluding: root.path, home: root.path).isEmpty)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(status.stringValue == "一致するフォルダがありません")
+        #expect(window.makeFirstResponder(pane.table))
+        let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+        try await waitFor { !field.isEditable }
+        #expect(pane.directoryPath == root.path)
+    }
+}
+
+@Test @MainActor func visitedFoldersAreRestoredFromTheInjectedDefaults() async throws {
+    let defaults = MemoryDefaults()
+    let visits = await VisitedFolderStore.load(defaults: defaults)
+    try await withBrowser(visitedFolders: visits) { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "Saved", directoryHint: .isDirectory)
+        try await visitFixtureFolder(folder, from: pane)
+        await visits.flush()
+
+        let restored = await VisitedFolderStore.load(defaults: defaults)
+        try await withBrowser(visitedFolders: restored) { reopened, window in
+            let editor = try beginVisitedInput(in: window)
+            editor.insertText("sav", replacementRange: editor.selectedRange())
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await waitFor { reopened.activePane.directoryPath == folder.path }
+        }
+    }
+}
+
+@Test @MainActor func visitedFolderStorageSkipsUnreadableEntriesAndKeepsTheOthersOnSave() async {
+    let defaults = MemoryDefaults()
+    let data = Data("""
+        {"entries":[
+          {"path":"/saved/First","count":2,"lastOpened":100},
+          {"path":"/saved/Broken","count":"two","lastOpened":100},
+          null,
+          {"path":"/saved/Second","count":1,"lastOpened":101}
+        ]}
+        """.utf8)
+    defaults.set(data, forKey: "visitedFolders")
+    let visits = await VisitedFolderStore.load(defaults: defaults)
+    let candidates = visits.candidates(matching: "", excluding: "/", home: "/saved")
+    #expect(candidates.map(\.displayPath) == ["~/First", "~/Second"])
+    visits.record("/saved/Third")
+    await visits.flush()
+    let reopened = await VisitedFolderStore.load(defaults: defaults)
+    let saved = reopened.candidates(matching: "", excluding: "/", home: "/saved")
+    #expect(saved.map(\.displayPath) == ["~/Third", "~/First", "~/Second"])
+}
+
+@Test @MainActor func visitedFolderStorageStartsEmptyWhenTheWholeValueIsUnreadable() async {
+    let defaults = MemoryDefaults()
+    defaults.set(Data(#"{"entries":"broken"}"#.utf8), forKey: "visitedFolders")
+    let visits = await VisitedFolderStore.load(defaults: defaults)
+    #expect(visits.candidates(matching: "", excluding: "/", home: "/saved").isEmpty)
+}
+
+@Test @MainActor func commandLSwitchesVisitedInputAndRestoresPathCompletionAppearance() async throws {
+    let visits = VisitedFolderStore()
+    try await withBrowser(visitedFolders: visits) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let parentName = String(repeating: "long-parent-", count: 16)
+        let folder = root.appending(path: parentName + "/EndFolder", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        visits.record(folder.path)
+        let editor = try beginVisitedInput(in: window)
+        editor.insertText("End", replacementRange: editor.selectedRange())
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? NSTableView)
+        let visited = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
+        #expect(visited.stringValue.hasSuffix("/EndFolder"))
+        #expect(visited.lineBreakMode == .byTruncatingHead)
+
+        window.sendEvent(try pathEntryKey(in: window))
+        #expect(window.firstResponder === editor)
+        #expect(editor.string == root.path + "/")
+        #expect(editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count))
+        let field = try #require(editor.delegate as? NSTextField)
+        #expect(field.placeholderString == nil)
+        try await waitFor { !list.isHidden }
+        let completion = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
+        #expect(completion.stringValue == parentName)
+        #expect(completion.lineBreakMode == .byTruncatingTail)
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@Test @MainActor func commandLKeyEquivalentKeepsTheEditorWhenSwitchingModesAndSelectingAll() async throws {
+    var isKeyWindow = false
+    try await withBrowser(keyWindowCheck: { _ in isKeyWindow }) { browser, window in
+        let pane = browser.activePane
+        let directoryPath = pane.directoryPath
+        let editor = try beginVisitedInput(in: window)
+        let commandL = try pathEntryKey(in: window)
+        #expect(!window.performKeyEquivalent(with: commandL))
+        #expect(editor.string.isEmpty)
+
+        isKeyWindow = true
+        #expect(window.performKeyEquivalent(with: commandL))
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        try #require(window.firstResponder === editor)
+        #expect(editor.string == directoryPath + "/")
+        #expect(editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count))
+
+        editor.insertText("alp", replacementRange: editor.selectedRange())
+        try #require(editor.selectedRange().length == 0)
+        #expect(window.performKeyEquivalent(with: commandL))
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(window.firstResponder === editor)
+        #expect(editor.string == "alp")
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 3))
+        #expect(pane.directoryPath == directoryPath)
+    }
 }
 
 @Test @MainActor func commandLSelectsCurrentPathAndEnterNavigatesAndRecordsHistory() async throws {

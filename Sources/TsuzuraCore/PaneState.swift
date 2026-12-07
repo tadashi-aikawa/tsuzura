@@ -13,7 +13,7 @@ public enum PaneEffect {
     case rename(FileEntry)
     case create
     case quit
-    case search, noMatch, togglePreview, enterPath
+    case search, noMatch, togglePreview, enterPath, visitFolder
     case targetsChanged([String])
 }
 
@@ -35,6 +35,8 @@ public struct PaneState {
     }
     public let fileSystem: any FileSystem
     private var pendingRead: DirectoryRead?
+    private var lastReadPath: String?
+    private var visitedPath: String?
     private static let historyLimit = 100
     private var history: [DirectoryVisit] = []
     private var pendingHistoryRead: UUID?
@@ -101,7 +103,7 @@ public struct PaneState {
         return result
     }
 
-    package mutating func beginPathEntry() {
+    package mutating func beginLocationEntry() {
         pendingHistoryRead = nil
         queuedBackCount = 0
         inputMode = .textEntry
@@ -146,9 +148,10 @@ public struct PaneState {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // 親移動と履歴は一覧に頼らないため、応答しないボリュームからも別のフォルダへ移れる。
         guard inputMode == .navigation,
-              !isLoading || [.parent, .back, .quit, .undo, .togglePreview, .enterPath].contains(command) else { return .none }
+              !isLoading || [.parent, .back, .quit, .undo, .togglePreview, .enterPath, .visitFolder].contains(command) else { return .none }
         switch command {
         case .enterPath: return .enterPath
+        case .visitFolder: return .visitFolder
         case .togglePreview: return .togglePreview
         case .toggleHidden:
             showsHiddenFiles.toggle()
@@ -263,6 +266,22 @@ public struct PaneState {
     }
 
     private mutating func navigate(to destination: URL, preferredPath: String?, focusesPathFile: Bool = false) -> DirectoryRead {
+        beginNavigation(to: destination)
+        return startRead(preferredPath: preferredPath, fallbackIndex: 0, focusesPathFile: focusesPathFile)
+    }
+
+    package func readVisitedFolder(at path: String) -> DirectoryRead {
+        DirectoryRead(directory: URL(filePath: path, directoryHint: .isDirectory), startupFallback: nil,
+                      showsHiddenFiles: showsHiddenFiles, preferredPath: nil, fallbackIndex: 0, fileSystem: fileSystem)
+    }
+
+    package mutating func navigate(using request: DirectoryRead, listing: DirectoryRead.Snapshot) {
+        beginNavigation(to: request.directory)
+        pendingRead = request
+        apply(listing)
+    }
+
+    private mutating func beginNavigation(to destination: URL) {
         let previousIndex = cursorIndex
         history.append(DirectoryVisit(directory: directory, cursorPath: cursorPath ?? pendingRead?.preferredPath,
                                       cursorIndex: previousIndex ?? pendingRead?.fallbackIndex ?? 0,
@@ -272,7 +291,6 @@ public struct PaneState {
         pendingHistoryRead = nil
         queuedBackCount = 0
         move(to: destination)
-        return startRead(preferredPath: preferredPath, fallbackIndex: 0, focusesPathFile: focusesPathFile)
     }
 
     private mutating func beginHistoryRead() -> PaneEffect {
@@ -344,6 +362,11 @@ public struct PaneState {
         guard let request = pendingRead, request.id == snapshot.requestID else { return false }
         pendingRead = nil
         startupFallback = nil
+        if snapshot.error == nil {
+            let path = snapshot.directory.path
+            if lastReadPath?.utf8.elementsEqual(path.utf8) != true { visitedPath = path }
+            lastReadPath = path
+        }
         let oldCursor = cursorIndex.map { entries[$0] }
         if !selectedPaths.isEmpty {
             let oldRows = selectedEntries(in: entries)
@@ -382,6 +405,11 @@ public struct PaneState {
             changedCursorName = oldCursor.name
         }
         return true
+    }
+
+    package mutating func takeVisitedPath() -> String? {
+        defer { visitedPath = nil }
+        return visitedPath
     }
 
     private func selectedEntries(in rows: [FileEntry]) -> [String: FileEntry?] {

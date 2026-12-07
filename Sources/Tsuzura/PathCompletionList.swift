@@ -21,8 +21,10 @@ final class PathField: NSTextField {
 final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, NSTableViewDelegate {
     private let table = NSTableView()
     private var names: [String] = []
+    private var lineBreakMode: NSLineBreakMode = .byTruncatingTail
     private lazy var listHeight = heightAnchor.constraint(equalToConstant: 0)
     var chooseRow: ((Int) -> Void)?
+    var numberOfCandidates: Int { names.count }
     var selectedRow: Int? { table.selectedRow >= 0 ? table.selectedRow : nil }
 
     init() {
@@ -53,8 +55,9 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ names: [String]) {
+    func show(_ names: [String], lineBreakMode: NSLineBreakMode = .byTruncatingTail) {
         self.names = names
+        self.lineBreakMode = lineBreakMode
         table.reloadData()
         table.deselectAll(nil)
         contentView.scroll(to: .zero)
@@ -79,7 +82,7 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
         let id = NSUserInterfaceItemIdentifier("folder")
         let label = tableView.makeView(withIdentifier: id, owner: self) as? NSTextField ?? NSTextField(labelWithString: "")
         label.identifier = id
-        label.lineBreakMode = .byTruncatingTail
+        label.lineBreakMode = lineBreakMode
         label.stringValue = names[row]
         return label
     }
