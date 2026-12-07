@@ -1,0 +1,84 @@
+import Foundation
+import Testing
+@testable import TsuzuraCore
+
+@Test func recentFilesExcludeOrdinaryFoldersLibraryHiddenPathsAndOldItems() {
+    let now = Date(timeIntervalSince1970: 2_000_000)
+    let cutoff = RecentFile.cutoff(at: now)
+    let home = "/home"
+    let files = [
+        RecentFile(path: "/home/Library/cache", modificationDate: now, kind: .file),
+        RecentFile(path: "/home/Work/.scratch/name.md", modificationDate: now, kind: .file),
+        RecentFile(path: "/home/Work/.env", modificationDate: now, kind: .file),
+        RecentFile(path: "/home/.\u{301}hidden/note", modificationDate: now, kind: .file),
+        RecentFile(path: "/home/Work", modificationDate: now, kind: .folder),
+        RecentFile(path: "/home-other/note.md", modificationDate: now, kind: .file),
+        RecentFile(path: "/home/old", modificationDate: cutoff.addingTimeInterval(-1), kind: .file),
+        RecentFile(path: "/home/Work/Library/notes", modificationDate: now, kind: .file),
+        RecentFile(path: "/home/Example.app", modificationDate: now, kind: .package),
+        RecentFile(path: "/home/boundary.txt", modificationDate: cutoff, kind: .file),
+    ]
+    let results = RecentFile.searchResults(files, in: home, since: cutoff)
+    #expect(results.map(\.path) == ["/home/Example.app", "/home/Work/Library/notes", "/home/boundary.txt"])
+}
+
+@Test func recentFilesSortAndLimitBeforeFilteringAndDisplayAtMost50() {
+    let now = Date(timeIntervalSince1970: 2_000_000)
+    let files = (0..<230).map {
+        RecentFile(path: "/home/Work/\($0).txt", modificationDate: now.addingTimeInterval(Double($0)), kind: .file)
+    }
+    let results = RecentFile.searchResults(files, in: "/home", since: RecentFile.cutoff(at: now))
+    #expect(results.map(\.path) == (30..<230).reversed().map { "/home/Work/\($0).txt" })
+    #expect(RecentFile.candidates(matching: "work txt", in: results).count == 50)
+    #expect(RecentFile.candidates(matching: "work 0.txt", in: results).allSatisfy { $0.path != "/home/Work/0.txt" })
+}
+
+@Test func recentFileReadingStopsAt200EligibleItemsInALargeResultSet() {
+    let now = Date(timeIntervalSince1970: 2_000_000)
+    var inspected = 0
+    let entries = (0..<10_500).lazy.map { index in
+        inspected += 1
+        let folder = index < 320 ? "Library" : "Work"
+        return RecentFile(path: "/home/\(folder)/\(index).txt", modificationDate: now, kind: .file)
+    }
+    let files = RecentFile.firstEligible(entries, in: "/home", since: RecentFile.cutoff(at: now))
+    #expect(files.count == 200)
+    #expect(inspected == 520)
+    #expect(files.last?.path == "/home/Work/519.txt")
+}
+
+@Test func recentFilesUseTheSameOrderedAndCanonicalPathMatchingAsVisitedFolders() {
+    let now = Date(timeIntervalSince1970: 2_000_000)
+    let nfd = "ガイド".decomposedStringWithCanonicalMapping
+    let guide = "/home/Work/Projects/\(nfd).md"
+    let files = [guide, "/home/Projects/Work/Note.md", "/home/Work/ガイド/Other.txt"].map {
+        RecentFile(path: $0, modificationDate: now, kind: .file)
+    }
+    #expect(RecentFile.candidates(matching: " WORK  pro ガイ", in: files).map(\.path) == [guide])
+    #expect(RecentFile.candidates(matching: "pro work note", in: files).map(\.path) == ["/home/Projects/Work/Note.md"])
+    #expect(RecentFile.candidates(matching: "pro Work ガイ", in: files).isEmpty)
+    #expect(RecentFile.candidates(matching: "ガイド", in: files).map(\.path) == [guide])
+}
+
+@Test func recentFilesCanStartDuringAReadWithoutQueueingCursorCommands() async throws {
+    try await withWorkspace { root, fileSystem, _ in
+        var pane = PaneState(directory: root, fileSystem: fileSystem)
+        let pending = pane.beginReload()
+        let request = try #require(pending)
+        let g = KeyStroke("g")
+        let firstKey = pane.interpret(g)
+        #expect(firstKey == .pending([g]))
+        let recentKey = pane.interpret(KeyStroke("r"))
+        #expect(recentKey == .command(.recentFiles))
+        let effect = pane.handle(.recentFiles)
+        guard case .recentFiles = effect else {
+            Issue.record("読み込み中に gr が開始しなかった")
+            return
+        }
+
+        _ = pane.interpret(g)
+        pane.apply(request.load())
+        let afterRead = pane.interpret(g)
+        #expect(afterRead == .pending([g]))
+    }
+}

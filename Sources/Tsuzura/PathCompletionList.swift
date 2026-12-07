@@ -20,7 +20,9 @@ final class PathField: NSTextField {
 
 final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, NSTableViewDelegate {
     private let table = NSTableView()
+    private let modifiedColumn = NSTableColumn(identifier: .init("modified"))
     private var names: [String] = []
+    private var modificationDates: [Date]?
     private var lineBreakMode: NSLineBreakMode = .byTruncatingTail
     private lazy var listHeight = heightAnchor.constraint(equalToConstant: 0)
     var chooseRow: ((Int) -> Void)?
@@ -37,13 +39,18 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
         table.headerView = nil
         table.refusesFirstResponder = true
         table.allowsTypeSelect = false
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.columnAutoresizingStyle = .noColumnAutoresizing
         table.autoresizingMask = [.width]
         table.intercellSpacing = .zero
         table.rowHeight = 20
         let column = NSTableColumn(identifier: .init("folder"))
         column.minWidth = 0
         table.addTableColumn(column)
+        modifiedColumn.width = 136
+        modifiedColumn.minWidth = 0
+        modifiedColumn.isHidden = true
+        modifiedColumn.resizingMask = []
+        table.addTableColumn(modifiedColumn)
         table.delegate = self
         table.dataSource = self
         table.target = self
@@ -55,15 +62,29 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func show(_ names: [String], lineBreakMode: NSLineBreakMode = .byTruncatingTail) {
+    override func tile() {
+        super.tile()
+        guard let nameColumn = table.tableColumns.first else { return }
+        let width = floor(contentView.bounds.width)
+        let dateWidth = modifiedColumn.isHidden ? 0 : min(136, floor(width * 0.45))
+        let nameWidth = max(0, width - dateWidth)
+        if !modifiedColumn.isHidden, modifiedColumn.width != dateWidth { modifiedColumn.width = dateWidth }
+        if nameColumn.width != nameWidth { nameColumn.width = nameWidth }
+    }
+
+    func show(_ names: [String], modificationDates: [Date]? = nil,
+              lineBreakMode: NSLineBreakMode = .byTruncatingTail) {
         self.names = names
+        self.modificationDates = modificationDates
         self.lineBreakMode = lineBreakMode
+        modifiedColumn.isHidden = modificationDates == nil
         table.reloadData()
         table.deselectAll(nil)
         contentView.scroll(to: .zero)
         reflectScrolledClipView(contentView)
         listHeight.constant = CGFloat(min(6, names.count)) * table.rowHeight + 2
         isHidden = names.isEmpty
+        tile()
     }
 
     func select(_ row: Int) {
@@ -79,11 +100,17 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
     func numberOfRows(in tableView: NSTableView) -> Int { names.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let id = NSUserInterfaceItemIdentifier("folder")
+        guard let id = tableColumn?.identifier else { return nil }
         let label = tableView.makeView(withIdentifier: id, owner: self) as? NSTextField ?? NSTextField(labelWithString: "")
         label.identifier = id
-        label.lineBreakMode = lineBreakMode
-        label.stringValue = names[row]
+        if tableColumn === modifiedColumn {
+            label.alignment = .right
+            label.lineBreakMode = .byTruncatingMiddle
+            label.stringValue = modificationDates?[row].formatted(date: .numeric, time: .shortened) ?? ""
+        } else {
+            label.lineBreakMode = lineBreakMode
+            label.stringValue = names[row]
+        }
         return label
     }
 }

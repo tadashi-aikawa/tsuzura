@@ -15,10 +15,36 @@ private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
 }
 
 @MainActor
+private final class RecentFileSearchFixture: RecentFileSearching {
+    private var pending: CheckedContinuation<[RecentFile], Never>?
+    private(set) var requests: [(home: URL, cutoff: Date)] = []
+    private(set) var cancellations = 0
+
+    func search(in home: URL, since cutoff: Date) async -> [RecentFile] {
+        requests.append((home, cutoff))
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { pending = $0 }
+        } onCancel: {
+            Task { @MainActor in
+                self.cancellations += 1
+                self.deliver([])
+            }
+        }
+    }
+
+    func deliver(_ files: [RecentFile]) {
+        let completion = pending
+        pending = nil
+        completion?.resume(returning: files)
+    }
+}
+
+@MainActor
 private func withBrowser(preview: PreviewController = PreviewController(),
                          pasteboard board: NSPasteboard = .withUniqueName(),
                          visitedFolders: VisitedFolderStore = VisitedFolderStore(),
                          keyWindowCheck: ((NSWindow) -> Bool)? = nil,
+                         recentFileSearch: any RecentFileSearching = RecentFileSearchFixture(),
                          _ test: @MainActor (BrowserWindowController, NSWindow) async throws -> Void) async throws {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let manager = FileManager.default
@@ -30,7 +56,8 @@ private func withBrowser(preview: PreviewController = PreviewController(),
                              recycle: { _ in throw CocoaError(.featureUnsupported) })
     defer { board.releaseGlobally() }
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fs), pasteboard: board,
-                              operations: PaneOperations(), home: root, visitedFolders: visitedFolders)
+                              operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
+                              recentFileSearch: recentFileSearch)
     let browser = BrowserWindowController(pane: pane, defaults: MemoryDefaults(), preview: preview,
                                           keyWindowCheck: keyWindowCheck)
     let window = try #require(browser.window)
@@ -432,6 +459,142 @@ private func beginVisitedInput(in window: NSWindow) throws -> NSTextView {
                                            characters: "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6))
     window.sendEvent(key)
     return try #require(window.firstResponder as? NSTextView)
+}
+
+@MainActor
+private func beginRecentFileInput(in window: NSWindow) throws -> NSTextView {
+    for (character, keyCode) in [("g", UInt16(5)), ("r", UInt16(15))] {
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                               timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                               characters: character, charactersIgnoringModifiers: character,
+                                               isARepeat: false, keyCode: keyCode))
+        window.sendEvent(key)
+    }
+    return try #require(window.firstResponder as? NSTextView)
+}
+
+@MainActor
+private func statusField(of pane: PaneController) throws -> NSTextField {
+    let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+    return try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+}
+
+@Test @MainActor func recentFileInputFiltersByPathAndNavigatesToTheFileWithBackHistory() async throws {
+    let search = RecentFileSearchFixture()
+    try await withBrowser(recentFileSearch: search) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "Work", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let note = folder.appending(component: "notes.txt")
+        let guide = folder.appending(component: "guide.txt")
+        for file in [note, guide] { try Data().write(to: file) }
+
+        let editor = try beginRecentFileInput(in: window)
+        let field = try #require(editor.delegate as? NSTextField)
+        #expect(field.placeholderString == "最近のファイルを絞り込む")
+        #expect(editor.string.isEmpty)
+        let status = try statusField(of: pane)
+        #expect(status.stringValue == "検索中…")
+        #expect(!pane.handle(key: KeyStroke("d")))
+        #expect(!pane.handle(key: KeyStroke("d")))
+        #expect(!pane.isOperating)
+        try await waitFor { search.requests.count == 1 }
+        #expect(search.requests.first?.home.path == root.path)
+
+        let now = Date()
+        search.deliver([
+            RecentFile(path: note.path, modificationDate: now.addingTimeInterval(-5), kind: .file),
+            RecentFile(path: guide.path, modificationDate: now, kind: .file),
+        ])
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? NSTableView)
+        try await waitFor { table.numberOfRows == 2 }
+        #expect(list.selectedRow == 0)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let first = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
+        let modified = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        #expect(first.stringValue == "~/Work/guide.txt")
+        #expect(modified.stringValue == now.formatted(date: .numeric, time: .shortened))
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        #expect(list.selectedRow == 1)
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(list.selectedRow == 1 && editor.string.isEmpty)
+        for (key, character, keyCode, row) in [("p", "\u{10}", 35, 0), ("n", "\u{e}", 45, 1)] {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control,
+                                                       timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                       characters: character, charactersIgnoringModifiers: key,
+                                                       isARepeat: false, keyCode: UInt16(keyCode)))
+            if !window.performKeyEquivalent(with: event) { editor.keyDown(with: event) }
+            #expect(list.selectedRow == row)
+        }
+
+        editor.insertText("work notes", replacementRange: editor.selectedRange())
+        #expect(table.numberOfRows == 1)
+        #expect(list.selectedRow == 0)
+        #expect(search.requests.count == 1)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == folder.path && pane.previewEntry?.path == note.path }
+        #expect(window.firstResponder === pane.table)
+
+        let back = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                characters: "o", charactersIgnoringModifiers: "o",
+                                                isARepeat: false, keyCode: 31))
+        window.sendEvent(back)
+        try await waitFor { pane.directoryPath == root.path }
+    }
+}
+
+@Test @MainActor func recentFileInputReportsMissingFileAndUnmatchedFilterWithoutClosing() async throws {
+    let search = RecentFileSearchFixture()
+    try await withBrowser(recentFileSearch: search) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let removed = root.appending(component: "removed.txt")
+        let editor = try beginRecentFileInput(in: window)
+        try await waitFor { search.requests.count == 1 }
+        search.deliver([RecentFile(path: removed.path, modificationDate: Date(), kind: .file)])
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        try await waitFor { list.selectedRow == 0 }
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        let status = try statusField(of: pane)
+        try await waitFor { status.stringValue == "ファイルが見つかりません" }
+        #expect(window.firstResponder === editor)
+        #expect(pane.directoryPath == root.path)
+
+        editor.insertText("unmatched", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(status.stringValue == "一致するファイルがありません")
+        #expect(window.firstResponder === editor)
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func leavingRecentFileInputStopsSearchAndReopeningStartsFresh(switchToPath: Bool) async throws {
+    let search = RecentFileSearchFixture()
+    try await withBrowser(keyWindowCheck: { _ in true }, recentFileSearch: search) { browser, window in
+        let pane = browser.activePane
+        let editor = try beginRecentFileInput(in: window)
+        try await waitFor { search.requests.count == 1 }
+        if switchToPath {
+            let commandL = try pathEntryKey(in: window)
+            #expect(window.performKeyEquivalent(with: commandL))
+            try await waitFor { search.cancellations == 1 }
+            #expect(window.firstResponder === editor)
+            #expect(editor.string == pane.directoryPath + "/")
+            #expect(editor.selectedRange().length == editor.string.utf16.count)
+        }
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await waitFor { search.cancellations == 1 }
+        #expect(window.firstResponder === pane.table)
+
+        _ = try beginRecentFileInput(in: window)
+        try await waitFor { search.requests.count == 2 }
+        search.deliver([])
+        let status = try statusField(of: pane)
+        try await waitFor { status.stringValue == "最近のファイルが見つかりません" }
+    }
 }
 
 @MainActor

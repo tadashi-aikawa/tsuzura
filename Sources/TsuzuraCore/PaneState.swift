@@ -13,7 +13,7 @@ public enum PaneEffect {
     case rename(FileEntry)
     case create
     case quit
-    case search, noMatch, togglePreview, enterPath, visitFolder
+    case search, noMatch, togglePreview, enterPath, visitFolder, recentFiles
     case targetsChanged([String])
 }
 
@@ -29,6 +29,7 @@ public struct PaneState {
     private var searchOrigin: String?
     public private(set) var readError: DirectoryReadError?
     public private(set) var pendingKeys: [KeyStroke] = []
+    private var pendingKeysStartedDuringRead = false
     public var showsHiddenFiles = true
     public var inputMode: InputMode = .navigation {
         didSet { pendingKeys = [] }
@@ -94,11 +95,17 @@ public struct PaneState {
     }
 
     public mutating func interpret(_ key: KeyStroke?) -> KeyResult {
-        let result = PaneKeys.interpret(key, after: pendingKeys, mode: inputMode)
-        if case .pending(let prefix) = result, !isLoading {
+        var result = PaneKeys.interpret(key, after: pendingKeys, mode: inputMode)
+        // 読み込み中の g は gr に使い、読み込み後の gg には持ち越さない。
+        if pendingKeysStartedDuringRead, !pendingKeys.isEmpty, result != .command(.recentFiles) {
+            result = PaneKeys.interpret(key, after: [], mode: inputMode)
+        }
+        if case .pending(let prefix) = result, !isLoading || PaneKeys.isRecentFilesPrefix(prefix) {
             pendingKeys = prefix
+            pendingKeysStartedDuringRead = isLoading
         } else {
             pendingKeys = []
+            pendingKeysStartedDuringRead = false
         }
         return result
     }
@@ -148,10 +155,11 @@ public struct PaneState {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // 親移動と履歴は一覧に頼らないため、応答しないボリュームからも別のフォルダへ移れる。
         guard inputMode == .navigation,
-              !isLoading || [.parent, .back, .quit, .undo, .togglePreview, .enterPath, .visitFolder].contains(command) else { return .none }
+              !isLoading || [.parent, .back, .quit, .undo, .togglePreview, .enterPath, .visitFolder, .recentFiles].contains(command) else { return .none }
         switch command {
         case .enterPath: return .enterPath
         case .visitFolder: return .visitFolder
+        case .recentFiles: return .recentFiles
         case .togglePreview: return .togglePreview
         case .toggleHidden:
             showsHiddenFiles.toggle()

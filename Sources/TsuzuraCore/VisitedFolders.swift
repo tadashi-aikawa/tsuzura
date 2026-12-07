@@ -71,36 +71,13 @@ package struct VisitedFolders: Codable, Sendable {
     }
 
     package func candidates(matching query: String, excluding currentPath: String, home: String, at now: Date) -> [Candidate] {
-        let words = query.split(whereSeparator: \.isWhitespace)
+        let filter = PathListFilter(query)
         let eligible = entries.filter { entry in
-            !entry.path.utf8.elementsEqual(currentPath.utf8) && Self.matches(entry.path, words: words)
+            !entry.path.utf8.elementsEqual(currentPath.utf8) && filter.matches(entry.path)
         }
-        let homePrefix = home.hasSuffix("/") ? home : home + "/"
         return ranked(eligible, at: now).prefix(50).map { entry in
-            let displayPath: String
-            if entry.path.utf8.elementsEqual(home.utf8) {
-                displayPath = "~"
-            } else if entry.path.utf8.starts(with: homePrefix.utf8) {
-                displayPath = "~/" + String(decoding: entry.path.utf8.dropFirst(homePrefix.utf8.count), as: UTF8.self)
-            } else {
-                displayPath = entry.path
-            }
-            return Candidate(path: entry.path, displayPath: displayPath)
+            Candidate(path: entry.path, displayPath: displayPath(entry.path, home: home))
         }
-    }
-
-    private static func matches(_ path: String, words: [Substring]) -> Bool {
-        guard let last = words.last else { return true }
-        var start = path.startIndex
-        for word in words.dropLast() {
-            guard let match = path.range(of: word, options: .caseInsensitive, range: start..<path.endIndex) else { return false }
-            start = match.upperBound
-        }
-        guard let match = path.range(of: last, options: [.caseInsensitive, .backwards], range: start..<path.endIndex) else {
-            return false
-        }
-        guard let slash = path.utf8.lastIndex(of: 0x2F) else { return true }
-        return match.upperBound > path.utf8.index(after: slash)
     }
 
     private func index(of path: String) -> Int? {

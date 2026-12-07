@@ -2,7 +2,7 @@ public enum PaneCommand: Equatable, Sendable {
     case down, up, first, last, parent, open, back
     case copy, cut, paste, trash, rename, create, undo, quit
     case toggleSelection, cancelSelection, search, nextMatch, previousMatch, toggleHidden, togglePreview, enterPath
-    case visitFolder
+    case visitFolder, recentFiles
 }
 
 public enum InputMode {
@@ -42,6 +42,7 @@ public enum PaneKeys {
         [KeyStroke("l")]: .open, [KeyStroke("\r")]: .open, [KeyStroke("o", modifiers: .command)]: .back,
         [KeyStroke("l", modifiers: .command)]: .enterPath,
         [KeyStroke("z")]: .visitFolder,
+        [KeyStroke("g"), KeyStroke("r")]: .recentFiles,
         [KeyStroke("y"), KeyStroke("y")]: .copy, [KeyStroke("x")]: .cut, [KeyStroke("p")]: .paste,
         [KeyStroke("d"), KeyStroke("d")]: .trash, [KeyStroke("r")]: .rename, [KeyStroke("o")]: .create,
         [KeyStroke("q")]: .quit,
@@ -50,6 +51,10 @@ public enum PaneKeys {
         [KeyStroke("/")]: .search, [KeyStroke("n")]: .nextMatch, [KeyStroke("n", modifiers: .shift)]: .previousMatch,
         [KeyStroke(".")]: .toggleHidden, [KeyStroke("p", modifiers: .shift)]: .togglePreview,
     ]
+
+    static func isRecentFilesPrefix(_ keys: [KeyStroke]) -> Bool {
+        bindings.contains { $0.value == .recentFiles && $0.key.starts(with: keys) }
+    }
 
     public static func interpret(_ key: KeyStroke?, after pending: [KeyStroke], mode: InputMode) -> KeyResult {
         guard mode == .navigation, let key else { return .unhandled }

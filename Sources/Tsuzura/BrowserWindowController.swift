@@ -74,6 +74,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     func windowWillClose(_ notification: Notification) {
         activePane.cursorDidChange = nil
+        panes.forEach { $0.cancelRecentFileSearch() }
         preview.update(nil)
     }
 
