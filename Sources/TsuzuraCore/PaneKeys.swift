@@ -1,0 +1,51 @@
+public enum PaneCommand: Equatable, Sendable {
+    case down, up, first, last, parent, open
+}
+
+public enum InputMode {
+    case navigation, textEntry
+}
+
+public struct KeyStroke: Hashable, Sendable {
+    public struct Modifiers: OptionSet, Hashable, Sendable {
+        public let rawValue: UInt8
+        public init(rawValue: UInt8) { self.rawValue = rawValue }
+        public static let shift = Self(rawValue: 1 << 0)
+        public static let control = Self(rawValue: 1 << 1)
+        public static let option = Self(rawValue: 1 << 2)
+        public static let command = Self(rawValue: 1 << 3)
+    }
+
+    public let key: String
+    public let modifiers: Modifiers
+
+    public init(_ key: String, modifiers: Modifiers = []) {
+        self.key = key
+        self.modifiers = modifiers
+    }
+}
+
+public enum KeyResult: Equatable {
+    case pending([KeyStroke])
+    case command(PaneCommand)
+    case unhandled
+}
+
+public enum PaneKeys {
+    private static let bindings: [[KeyStroke]: PaneCommand] = [
+        [KeyStroke("j")]: .down, [KeyStroke("k")]: .up,
+        [KeyStroke("g"), KeyStroke("g")]: .first, [KeyStroke("g", modifiers: .shift)]: .last,
+        [KeyStroke("h")]: .parent, [KeyStroke("l")]: .open, [KeyStroke("\r")]: .open,
+    ]
+
+    public static func interpret(_ key: KeyStroke?, after pending: [KeyStroke], mode: InputMode) -> KeyResult {
+        guard mode == .navigation, let key else { return .unhandled }
+        // 未完成のキー列は同じ表から判定する。別のキー列に移った場合は今回の1打から再開する。
+        let sequences = pending.isEmpty ? [[key]] : [pending + [key], [key]]
+        for sequence in sequences {
+            if let command = bindings[sequence] { return .command(command) }
+            if bindings.keys.contains(where: { $0.starts(with: sequence) }) { return .pending(sequence) }
+        }
+        return .unhandled
+    }
+}

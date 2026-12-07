@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG="${1:-debug}"
+VERSION="${2:-0.0.0-development}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+APP="$ROOT/.build/TSUZURA.app"
+
+case "$CONFIG" in debug|release) ;; *) echo "usage: $0 [debug|release] [version]" >&2; exit 1 ;; esac
+if [[ ! "$VERSION" =~ ^[A-Za-z0-9.+-]+$ ]]; then
+  echo "version must contain only letters, numbers, dots, + and -" >&2
+  exit 1
+fi
+
+swift build --package-path "$ROOT" -c "$CONFIG"
+BIN_DIR="$(swift build --package-path "$ROOT" -c "$CONFIG" --show-bin-path)"
+# 前回の署名やリソースを混ぜないよう、このスクリプトの生成先だけを作り直す。
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Licenses"
+cp "$BIN_DIR/Tsuzura" "$APP/Contents/MacOS/TSUZURA"
+sed "s/0\.0\.0-development/$VERSION/" "$ROOT/Resources/Info.plist" > "$APP/Contents/Info.plist"
+cp "$ROOT/LICENSE" "$APP/Contents/Resources/Licenses/TSUZURA.txt"
+
+# フォルダのアクセス許可を再ビルド後も引き継げるよう、専用の証明書を優先する。
+# 自己署名証明書も対象にするため、find-identityを有効な証明書だけに絞らない。
+IDENTITY="${CODESIGN_IDENTITY:-tsuzura-dev}"
+if [[ "$IDENTITY" != "-" ]] && ! security find-identity -p codesigning | grep -F -- "$IDENTITY" >/dev/null; then
+  echo "署名用証明書 $IDENTITY が見つからないため、ad-hoc署名を使います。" >&2
+  IDENTITY="-"
+fi
+codesign --force --timestamp=none --sign "$IDENTITY" "$APP"
+codesign --verify --deep --strict "$APP"
+echo "Built: $APP"

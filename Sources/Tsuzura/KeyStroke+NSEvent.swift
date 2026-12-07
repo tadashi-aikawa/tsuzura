@@ -1,0 +1,38 @@
+import AppKit
+import Carbon.HIToolbox
+import TsuzuraCore
+
+extension KeyStroke {
+    @MainActor
+    init?(event: NSEvent) {
+        guard let key = Self.layoutKey(for: event.keyCode) else { return nil }
+        // .functionは矢印キーにも立つ。文字と組み合わせる修飾キーだけをCoreへ渡す。
+        var modifiers: Modifiers = []
+        let flags = event.modifierFlags
+        if flags.contains(.shift) { modifiers.insert(.shift) }
+        if flags.contains(.control) { modifiers.insert(.control) }
+        if flags.contains(.option) { modifiers.insert(.option) }
+        if flags.contains(.command) { modifiers.insert(.command) }
+        self.init(key == "\u{3}" ? "\r" : key, modifiers: modifiers)
+    }
+
+    @MainActor
+    private static func layoutKey(for keyCode: UInt16) -> String? {
+        // IMEの合成中の文字には依存せず、現在のASCII配列で修飾なしの文字を引く。
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+        else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        var deadKey: UInt32 = 0
+        var length = 0
+        var characters = [UniChar](repeating: 0, count: 8)
+        let status = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> OSStatus in
+            guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return OSStatus(paramErr) }
+            return UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
+                                  OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKey,
+                                  characters.count, &length, &characters)
+        }
+        guard status == noErr, length > 0 else { return nil }
+        return String(utf16CodeUnits: characters, count: length)
+    }
+}
