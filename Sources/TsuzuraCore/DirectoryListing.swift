@@ -13,8 +13,14 @@ public struct FileReference: Codable, Sendable {
     }
 
     public func isSameItem(as other: Self) -> Bool {
-        url.path.utf8.elementsEqual(other.url.path.utf8) && volume != nil && inode != nil
-            && volume == other.volume && inode == other.inode
+        url.path.utf8.elementsEqual(other.url.path.utf8) && matchesFileIdentity(of: other) == true
+    }
+
+    package func matchesFileIdentity(of other: Self) -> Bool? {
+        guard let inode, let otherInode = other.inode else { return nil }
+        guard inode == otherInode else { return false }
+        guard let volume, let otherVolume = other.volume else { return nil }
+        return volume == otherVolume
     }
 }
 
@@ -53,6 +59,7 @@ public protocol DirectoryReading: Sendable {
 public protocol FileSystem: DirectoryReading {
     func reference(at url: URL) throws -> FileReference
     func copy(_ source: FileReference, into directory: URL) throws -> URL
+    func relocate(_ source: FileReference, into directory: URL) throws -> Relocation
     func trash(_ source: FileReference) async throws
     func rename(_ source: FileReference, to name: String) throws -> URL
     func create(named name: String, in directory: URL) throws -> URL
@@ -61,6 +68,7 @@ public protocol FileSystem: DirectoryReading {
 public struct LocalFileSystem: FileSystem {
     let trashDirectory: @Sendable (URL) throws -> URL
     let recycle: @Sendable (URL) async throws -> Void
+    let renameForMove: @Sendable (URL, URL) throws -> Void
 
     public init(recycle: @escaping @Sendable (URL) async throws -> Void) {
         self.init(trashDirectory: Self.systemTrashDirectory, recycle: recycle)
@@ -68,8 +76,15 @@ public struct LocalFileSystem: FileSystem {
 
     public init(trashDirectory: @escaping @Sendable (URL) throws -> URL,
                 recycle: @escaping @Sendable (URL) async throws -> Void) {
+        self.init(trashDirectory: trashDirectory, recycle: recycle, renameForMove: Self.moveExclusively)
+    }
+
+    init(trashDirectory: @escaping @Sendable (URL) throws -> URL,
+         recycle: @escaping @Sendable (URL) async throws -> Void,
+         renameForMove: @escaping @Sendable (URL, URL) throws -> Void) {
         self.trashDirectory = trashDirectory
         self.recycle = recycle
+        self.renameForMove = renameForMove
     }
 
     public func isMissingDirectory(_ url: URL) -> Bool {

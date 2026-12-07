@@ -18,7 +18,7 @@ private func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> V
 }
 
 @Test func fileCommandsRespectPrefixesModifiersAndTextEntry() {
-    for (keys, command): (String, PaneCommand) in [("yy", .copy), ("dd", .trash), ("p", .paste), ("r", .rename), ("o", .create), ("q", .quit)] {
+    for (keys, command): (String, PaneCommand) in [("yy", .copy), ("x", .cut), ("dd", .trash), ("p", .paste), ("r", .rename), ("o", .create), ("q", .quit)] {
         let strokes = keys.map { KeyStroke(String($0)) }
         let prefix = Array(strokes.dropLast())
         if let first = prefix.first {
@@ -29,6 +29,95 @@ private func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> V
         let modified = KeyStroke(String(keys.suffix(1)), modifiers: .command)
         let expected: KeyResult = command == .create ? .command(.back) : .unhandled
         #expect(PaneKeys.interpret(modified, after: prefix, mode: .navigation) == expected)
+    }
+}
+
+private func crossVolume(_ fs: LocalFileSystem) -> LocalFileSystem {
+    LocalFileSystem(trashDirectory: fs.trashDirectory, recycle: fs.recycle) { _, _ in
+        throw POSIXError(.EXDEV)
+    }
+}
+
+@Test(arguments: [false, true])
+func moveReportsEachOriginalAndPreservesConflictsAndReplacements(acrossVolumes: Bool) async throws {
+    try await withWorkspace { root, local, trash in
+        let fs = acrossVolumes ? crossVolume(local) : local
+        let destination = try fs.create(named: "dest/", in: root)
+        let files = try ["a", "b", "c"].map { try fs.reference(at: fs.create(named: $0, in: root)) }
+        let existing = destination.appending(component: "b")
+        try Data([2]).write(to: existing)
+        try Data([3]).write(to: files[2].url, options: .atomic)
+        let result = await FileActions(fileSystem: fs).move(files, into: destination)
+        #expect(result.items.map(\.source.path) == files.map(\.url.path))
+        #expect(result.movedDestinations.map(\.path) == [destination.appending(component: "a").path])
+        #expect(result.message.contains("1件を移動しました"))
+        #expect(result.message.contains("2件失敗"))
+        #expect(result.message.contains("「b」同じ名前の項目があります。"))
+        #expect(result.message.contains("「c」元のファイルと同じ実体"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).sorted() == ["a", "b"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path) == (acrossVolumes ? ["a"] : []))
+        #expect(!FileManager.default.fileExists(atPath: files[0].url.path))
+        #expect(try Data(contentsOf: files[1].url).isEmpty)
+        #expect(try Data(contentsOf: existing) == Data([2]))
+        #expect(try Data(contentsOf: files[2].url) == Data([3]))
+    }
+}
+
+@Test func moveToSameParentOrIntoSourceThroughAliasLeavesFolderInPlace() async throws {
+    try await withWorkspace { root, fs, _ in
+        let folder = try fs.create(named: "folder/", in: root)
+        _ = try fs.create(named: "child/", in: folder)
+        let alias = root.appending(component: "alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+        let actions = FileActions(fileSystem: fs)
+        let file = try fs.reference(at: folder)
+        for parent in [root, alias] {
+            let result = await actions.move([file], into: parent)
+            #expect(result.movedDestinations.isEmpty)
+            #expect(result.message == "「folder」同じフォルダです。")
+        }
+        for nested in [folder, alias.appending(path: "folder/child")] {
+            let result = await actions.move([file], into: nested)
+            #expect(result.message.contains("1件失敗"))
+            #expect(result.message.contains("その中に移動できません"))
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["child"])
+    }
+}
+
+@Test(arguments: [false, true])
+func movingDirectoryLinkIntoItsTargetMovesOnlyTheLink(acrossVolumes: Bool) async throws {
+    try await withWorkspace { root, local, _ in
+        let fs = acrossVolumes ? crossVolume(local) : local
+        let folder = try fs.create(named: "target/", in: root)
+        let contents = try fs.create(named: "data", in: folder)
+        let link = root.appending(component: "link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        let rows = try fs.contents(of: root, showsHiddenFiles: true)
+        let file = try #require(rows.first { $0.name == "link" }).reference
+        let result = await FileActions(fileSystem: fs).move([file], into: folder)
+        let moved = try #require(result.movedDestinations.first)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: moved.path) == folder.path)
+        #expect(!FileManager.default.fileExists(atPath: link.path))
+        #expect(try Data(contentsOf: contents).isEmpty)
+    }
+}
+
+@Test func crossVolumeTrashFailureReportsCompletedCopyAndRetainsOriginal() async throws {
+    try await withWorkspace { root, local, trash in
+        let fs = crossVolume(local)
+        let destination = try fs.create(named: "dest/", in: root)
+        let file = try fs.reference(at: fs.create(named: "a", in: root))
+        try Data([7]).write(to: file.url)
+        _ = try fs.create(named: "a", in: trash)
+        let result = await FileActions(fileSystem: fs).move([file], into: destination)
+        let item = try #require(result.items.first)
+        guard case .copiedOnly(let copy, _) = item.outcome else { Issue.record("コピー済みの結果がない"); return }
+        #expect(result.movedDestinations.isEmpty)
+        #expect(result.message.contains("「a」コピーはできましたが、元を残しました"))
+        #expect(copy.path == destination.appending(component: "a").path)
+        #expect(try Data(contentsOf: copy) == Data([7]))
+        #expect(try Data(contentsOf: item.source) == Data([7]))
     }
 }
 
@@ -124,6 +213,53 @@ private func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> V
         try refresh(&pane, removed: moved.destinations)
         guard case .trash(let next) = pane.handle(.trash) else { Issue.record("dd後のカーソル行を操作できない"); return }
         #expect(next.map(\.url.path) == [c.path])
+    }
+}
+
+private enum RemovalBeforeReturn: CaseIterable {
+    case move, trash, external, moveThenReplace
+}
+
+@Test(arguments: RemovalBeforeReturn.allCases)
+private func historyAllowsNeighborOnlyAfterOurOwnRemoval(_ removal: RemovalBeforeReturn) async throws {
+    try await withWorkspace { root, fs, _ in
+        let folder = try fs.create(named: "folder/", in: root)
+        let file = try fs.create(named: "a", in: folder)
+        let neighbor = try fs.create(named: "b", in: folder)
+        var pane = PaneState(directory: folder, fileSystem: fs)
+        let first = pane.beginReload()
+        pane.apply(try #require(first).load())
+        let targets = pane.targets()
+        try #require(targets.map(\.url.path) == [file.path])
+        guard case .read(let parent) = pane.handle(.parent) else { Issue.record("親へ移動できない"); return }
+        pane.apply(parent.load())
+
+        let actions = FileActions(fileSystem: fs)
+        let removed: [FileReference]
+        switch removal {
+        case .move, .moveThenReplace:
+            let result = await actions.move(targets, into: root)
+            removed = result.movedSources
+            if removal == .moveThenReplace { try Data([2]).write(to: file) }
+        case .trash:
+            let result = await actions.trash(targets)
+            try #require(result.destinations.map(\.path) == [file.path])
+            removed = targets
+        case .external:
+            try FileManager.default.removeItem(at: file)
+            removed = []
+        }
+        let reload = pane.beginReload(preferredPath: nil, afterRemoving: removed)
+        pane.apply(try #require(reload).load())
+        guard case .readHistory(let back) = pane.handle(.back) else { Issue.record("履歴がない"); return }
+        _ = pane.apply(back.load())
+        switch (removal, pane.handle(.trash)) {
+        case (.move, .trash(let files)), (.trash, .trash(let files)):
+            #expect(files.map(\.url.path) == [neighbor.path])
+        case (.external, .targetsChanged(let names)), (.moveThenReplace, .targetsChanged(let names)):
+            #expect(names == ["a"])
+        default: Issue.record("⌘Oで戻った行に対するddの判定が合わない")
+        }
     }
 }
 

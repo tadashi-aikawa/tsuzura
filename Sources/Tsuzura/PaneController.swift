@@ -21,6 +21,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var searchField: NSTextField?
     private var statusMessage = ""
     private let clipboard: FilePasteboard
+    private var clipboardChangeCount: Int?
+    private var cutFilesByURL: [String: FileReference] = [:]
     private let actions: FileActions
     private(set) var isOperating = false
     private enum EditKind {
@@ -108,6 +110,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func reload() {
+        refreshCutRows()
         guard !isOperating, edit == nil else { return }
         if let request = state.beginReload() { load(request) }
     }
@@ -141,6 +144,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func handle(key: KeyStroke?) -> Bool {
+        refreshCutRows()
         guard state.inputMode == .navigation else { return false }
         if !isOperating { setStatus("") }
         switch state.interpret(key) {
@@ -156,28 +160,46 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .search: beginSearch()
             case .quit: NSApp.terminate(nil)
             case .targetsChanged(let names):
+                if command == .copy || command == .cut { clipboard.clearOwnedCut() }
                 let items = names.map { "「" + $0 + "」" }.joined(separator: "、")
                 setStatus("\(names.count)件失敗　\(items)は変更されました。対象の行を選び直してください。")
                 reload()
-            case .copy(let targets):
+            case .copy(let targets), .cut(let targets):
+                let cut = command == .cut
+                clipboard.clearOwnedCut()
+                refreshCutRows()
                 updateRowColors()
-                operate("コピー中…") {
+                operate(cut ? "切り取り中…" : "コピー中…") {
                     let transfer = await FileIO.run { [actions = self.actions] in actions.transferable(targets) }
-                    return OperationResult(message: self.clipboard.write(transfer).message(verb: "コピーしました"))
+                    let report = self.clipboard.write(transfer, cut: cut)
+                    self.refreshCutRows()
+                    return OperationResult(message: report.message(verb: cut ? "切り取りました" : "コピーしました"))
                 }
             case .paste:
-                let sources = clipboard.read()
                 let directory = state.directory
-                operate("貼り付け中…") {
-                    let report = await self.actions.paste(sources, into: directory)
-                    return OperationResult(message: report.message(verb: "貼り付けました", empty: "クリップボードにファイルがありません"),
-                                           focus: report.destinations.first)
+                switch clipboard.takeForPaste() {
+                case .unavailable(let reason): setStatus(reason)
+                case .move(let files):
+                    refreshCutRows()
+                    operate("移動中…") {
+                        let report = await self.actions.move(files, into: directory)
+                        return OperationResult(message: report.message, focus: report.movedDestinations.first,
+                                               removed: report.movedSources)
+                    }
+                case .copy(let sources):
+                    operate("貼り付け中…") {
+                        let report = await self.actions.paste(sources, into: directory)
+                        return OperationResult(message: report.message(verb: "貼り付けました", empty: "クリップボードにファイルがありません"),
+                                               focus: report.destinations.first)
+                    }
                 }
             case .trash(let targets):
                 updateRowColors()
                 operate("ゴミ箱へ移動中…") {
                     let report = await self.actions.trash(targets)
-                    return OperationResult(message: report.message(verb: "ゴミ箱へ移しました"), removed: report.destinations)
+                    let removed = Set(report.destinations)
+                    return OperationResult(message: report.message(verb: "ゴミ箱へ移しました"),
+                                           removed: targets.filter { removed.contains($0.url) })
                 }
             case .rename(let entry): beginEditing(.rename(entry))
             case .create: beginEditing(.create)
@@ -363,7 +385,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private struct OperationResult {
         let message: String
         var focus: URL?
-        var removed: [URL] = []
+        var removed: [FileReference] = []
     }
 
     private func operate(_ progress: String, _ work: @escaping @MainActor () async -> OperationResult) {
@@ -374,7 +396,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let result = await work()
             isOperating = false
             setStatus(result.message)
-            if let request = state.beginReload(preferredPath: result.focus?.path, removed: result.removed) { load(request) }
+            if let request = state.beginReload(preferredPath: result.focus?.path, afterRemoving: result.removed) { load(request) }
         }
     }
 
@@ -439,6 +461,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         table.enumerateAvailableRowViews { rowView, row in self.color(rowView, at: row) }
     }
 
+    private func refreshCutRows() {
+        let count = clipboard.board.changeCount
+        guard clipboardChangeCount != count else { return }
+        clipboardChangeCount = count
+        cutFilesByURL.removeAll(keepingCapacity: true)
+        for file in clipboard.cutFiles() ?? [] { cutFilesByURL[file.url.path] = file }
+        updateRowColors()
+    }
+
     func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
         color(rowView, at: row)
     }
@@ -454,7 +485,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         (rowView as? FileRowView)?.searching = searchField != nil
         var index = row
         if let edit, edit.insertsRow, row >= edit.row { index = row == edit.row ? -1 : row - 1 }
-        let selected = state.entries.indices.contains(index) && state.selectedPaths.contains(state.entries[index].path)
+        let entry = state.entries.indices.contains(index) ? state.entries[index] : nil
+        let selected = entry.map { state.selectedPaths.contains($0.path) } ?? false
+        let cut = entry.flatMap { cutFilesByURL[$0.path]?.isSameItem(as: $0.reference) } ?? false
+        rowView.alphaValue = cut ? 0.5 : 1
         rowView.backgroundColor = selected ? NSColor.systemTeal.withAlphaComponent(0.22) : .clear
     }
 

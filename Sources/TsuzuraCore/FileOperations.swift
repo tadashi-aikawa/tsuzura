@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 enum FileOperationError: LocalizedError {
-    case changed, invalidName, nameInUse, insideSource, trashUnavailable
+    case changed, invalidName, nameInUse, insideSource, moveInsideSource, trashUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -10,6 +10,7 @@ enum FileOperationError: LocalizedError {
         case .invalidName: "この名前は使えません。"
         case .nameInUse: "同じ名前の項目があります。"
         case .insideSource: "フォルダをその中にコピーできません。"
+        case .moveInsideSource: "フォルダをその中に移動できません。"
         case .trashUnavailable: "このボリュームのゴミ箱を利用できません。"
         }
     }
@@ -76,7 +77,7 @@ extension LocalFileSystem {
         let destination = source.url.deletingLastPathComponent().appending(component: name, directoryHint: .notDirectory)
         try verify(source)
         if name.utf8.elementsEqual(source.url.lastPathComponent.utf8) { return source.url }
-        try moveExclusively(source.url, to: destination)
+        try Self.moveExclusively(source.url, destination)
         return destination
     }
 
@@ -86,7 +87,7 @@ extension LocalFileSystem {
         try validateName(name)
         let destination = directory.appending(component: name, directoryHint: folder ? .isDirectory : .notDirectory)
         if folder {
-            guard mkdir(destination.path, 0o777) == 0 else { throw writeError(errno) }
+            guard mkdir(destination.path, 0o777) == 0 else { throw Self.writeError(errno) }
         } else {
             do {
                 try Data().write(to: destination, options: .withoutOverwriting)
@@ -98,17 +99,44 @@ extension LocalFileSystem {
     }
 
     public func copy(_ source: FileReference, into directory: URL) throws -> URL {
-        let manager = FileManager.default
+        let kind = try checkedKind(of: source, into: directory, insideError: .insideSource)
+        return try stagedCopy(source, into: directory, kind: kind, keepName: false)
+    }
+
+    public func relocate(_ source: FileReference, into directory: URL) throws -> Relocation {
+        let kind = try checkedKind(of: source, into: directory, insideError: .moveInsideSource)
+        let parent = source.url.deletingLastPathComponent().resolvingSymlinksInPath()
+        var relationship = FileManager.URLRelationship.other
+        try FileManager.default.getRelationship(&relationship, ofDirectoryAt: parent,
+                                                toItemAt: directory.resolvingSymlinksInPath())
+        try verify(source)
+        if relationship == .same { return .sameFolder }
+        let destination = directory.appending(component: source.url.lastPathComponent, directoryHint: .notDirectory)
+        do {
+            try renameForMove(source.url, destination)
+            return .moved(destination)
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EXDEV) {
+            return .copied(try stagedCopy(source, into: directory, kind: kind, keepName: true))
+        }
+    }
+
+    private func checkedKind(of source: FileReference, into directory: URL,
+                             insideError: FileOperationError) throws -> URLResourceValues {
         try verify(source)
         let fresh = URL(filePath: source.url.path, directoryHint: .notDirectory)
         let kind = try fresh.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey])
         if kind.isDirectory == true, kind.isSymbolicLink != true {
             var relationship = FileManager.URLRelationship.other
-            try manager.getRelationship(&relationship, ofDirectoryAt: fresh.resolvingSymlinksInPath(),
-                                        toItemAt: directory.resolvingSymlinksInPath())
-            guard relationship == .other else { throw FileOperationError.insideSource }
+            try FileManager.default.getRelationship(&relationship, ofDirectoryAt: fresh.resolvingSymlinksInPath(),
+                                                    toItemAt: directory.resolvingSymlinksInPath())
+            guard relationship == .other else { throw insideError }
         }
+        return kind
+    }
 
+    private func stagedCopy(_ source: FileReference, into directory: URL,
+                            kind: URLResourceValues, keepName: Bool) throws -> URL {
+        let manager = FileManager.default
         // コピー途中の項目が完成名で見えないよう、同じボリュームで作り終えてから公開する。
         // 強制終了で残った一時フォルダは、隠しファイルを既定表示する一覧で確認できる。
         // 起動ごとに利用者のフォルダで削除を走らせないため、自動では片付けない。
@@ -118,10 +146,15 @@ extension LocalFileSystem {
         defer { try? manager.removeItem(at: staging) }
         let temporary = staging.appending(component: "item", directoryHint: .notDirectory)
         try verify(source)
-        try manager.copyItem(at: fresh, to: temporary)
+        try manager.copyItem(at: URL(filePath: source.url.path, directoryHint: .notDirectory), to: temporary)
         try verify(source)
 
         let name = source.url.lastPathComponent
+        if keepName {
+            let destination = directory.appending(component: name, directoryHint: .notDirectory)
+            try Self.moveExclusively(temporary, destination)
+            return destination
+        }
         let ext = kind.isDirectory == true && kind.isPackage != true ? "" : (name as NSString).pathExtension
         let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
         var candidate = name
@@ -135,7 +168,7 @@ extension LocalFileSystem {
         while true {
             let destination = directory.appending(component: candidate, directoryHint: .notDirectory)
             do {
-                try moveExclusively(temporary, to: destination)
+                try Self.moveExclusively(temporary, destination)
                 return destination
             } catch FileOperationError.nameInUse {
                 candidate = "\(base) \(number)" + (ext.isEmpty ? "" : "." + ext)
@@ -151,12 +184,12 @@ extension LocalFileSystem {
         }
     }
 
-    private func moveExclusively(_ source: URL, to destination: URL) throws {
+    static func moveExclusively(_ source: URL, _ destination: URL) throws {
         // 存在確認の直後に別アプリが同名で作っても上書きしないよう、OSに排他条件を渡す。
         guard renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) == 0 else { throw writeError(errno) }
     }
 
-    private func writeError(_ code: Int32) -> any Error {
+    private static func writeError(_ code: Int32) -> any Error {
         if code == EEXIST || code == ENOTEMPTY { return FileOperationError.nameInUse }
         return NSError(domain: NSPOSIXErrorDomain, code: Int(code))
     }

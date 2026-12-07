@@ -12,6 +12,7 @@ private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
 
 @MainActor
 private func withBrowser(preview: PreviewController = PreviewController(),
+                         pasteboard board: NSPasteboard = .withUniqueName(),
                          _ test: @MainActor (BrowserWindowController, NSWindow) async throws -> Void) async throws {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let manager = FileManager.default
@@ -21,7 +22,6 @@ private func withBrowser(preview: PreviewController = PreviewController(),
     for number in 0..<35 { try Data("text".utf8).write(to: root.appending(component: "\(number).txt")) }
     let fs = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                              recycle: { _ in throw CocoaError(.featureUnsupported) })
-    let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fs), pasteboard: board)
     let browser = BrowserWindowController(pane: pane, defaults: MemoryDefaults(), preview: preview)
@@ -31,12 +31,165 @@ private func withBrowser(preview: PreviewController = PreviewController(),
     #expect(!window.isVisible)
 }
 
+@Test(arguments: [false, true]) @MainActor
+func cutPasteMovesOnceAndFocusesFirstSuccessfulItem(allConflicting: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(pasteboard: board) { browser, _ in
+        let source = browser.activePane
+        let root = URL(filePath: source.directoryPath)
+        let destination = root.appending(component: "dest", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        try Data([7]).write(to: destination.appending(component: "0.txt"))
+        if allConflicting { try Data([8]).write(to: destination.appending(component: "1.txt")) }
+        let fs = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
+                                 recycle: { _ in throw CocoaError(.featureUnsupported) })
+        let receiver = PaneController(state: PaneState(directory: destination, fileSystem: fs), pasteboard: board)
+        _ = receiver.view
+        try await waitFor { receiver.table.numberOfRows == (allConflicting ? 2 : 1) }
+        _ = source.handle(key: KeyStroke("v"))
+        _ = source.handle(key: KeyStroke("j"))
+        _ = source.handle(key: KeyStroke("x"))
+        try await waitFor { !source.isOperating }
+        let clipboard = FilePasteboard(board: board)
+        #expect(clipboard.cutFiles()?.map(\.url.lastPathComponent) == ["0.txt", "1.txt"])
+        #expect(board.pasteboardItems?.allSatisfy { $0.string(forType: .fileURL) != nil } == true)
+        let footer = try #require(receiver.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+        var reloaded = false
+        receiver.cursorDidChange = { reloaded = true }
+        _ = receiver.handle(key: KeyStroke("p"))
+        #expect(receiver.isOperating && status.stringValue == "移動中…")
+        #expect(clipboard.cutFiles() == nil)
+        try await waitFor { reloaded }
+        #expect(receiver.previewEntry?.name == (allConflicting ? "0.txt" : "1.txt"))
+        #expect(status.stringValue.contains(allConflicting ? "2件失敗" : "1件を移動しました"))
+        #expect(status.stringValue.contains("「0.txt」同じ名前の項目があります。"))
+        #expect(FileManager.default.fileExists(atPath: root.appending(component: "1.txt").path) == allConflicting)
+        _ = receiver.handle(key: KeyStroke("p"))
+        try await waitFor { status.stringValue == "クリップボードにファイルがありません" }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).sorted() == ["0.txt", "1.txt"])
+        #expect(try Data(contentsOf: destination.appending(component: "0.txt")) == Data([7]))
+        #expect(try Data(contentsOf: root.appending(component: "0.txt")) == Data("text".utf8))
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func clipboardChangeRestoresCutRowOpacity(onReload: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(pasteboard: board) { browser, _ in
+        let pane = browser.activePane
+        _ = pane.handle(key: KeyStroke("x"))
+        try await waitFor { !pane.isOperating }
+        @MainActor func opacity() -> CGFloat? { pane.table.rowView(atRow: 0, makeIfNecessary: true)?.alphaValue }
+        #expect((opacity() ?? 1) < 1)
+        board.clearContents()
+        board.setString("置き換え", forType: .string)
+        if onReload { pane.reload() } else { _ = pane.handle(key: KeyStroke("j")) }
+        #expect(opacity() == 1)
+    }
+}
+
 @MainActor
 private func waitFor(_ ready: () -> Bool) async throws {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: .seconds(5))
     while !ready(), clock.now < deadline { try await Task.sleep(for: .milliseconds(15)) }
     try #require(ready())
+}
+
+@MainActor
+private func runFileCommand(_ keys: String, in pane: PaneController) async throws {
+    let previous = pane.cursorDidChange
+    var reloaded = false
+    pane.cursorDidChange = {
+        previous?()
+        reloaded = true
+    }
+    defer { pane.cursorDidChange = previous }
+    for key in keys { _ = pane.handle(key: KeyStroke(String(key))) }
+    reloaded = false
+    try await waitFor { reloaded && !pane.isOperating }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func overwrittenOrRestoredCutPastesAsCopy(restoreHistory: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(pasteboard: board) { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        try await runFileCommand("x", in: pane)
+        let count = board.changeCount
+        if restoreHistory {
+            let item = try #require(board.pasteboardItems?.first)
+            let restored = NSPasteboardItem()
+            for type in item.types {
+                let data = try #require(item.data(forType: type))
+                try #require(restored.setData(data, forType: type))
+            }
+            board.clearContents()
+            try #require(board.writeObjects([restored]))
+            _ = pane.handle(key: KeyStroke("j"))
+        } else {
+            try await runFileCommand("yy", in: pane)
+        }
+        #expect(board.changeCount != count)
+        #expect(FilePasteboard(board: board).cutFiles() == nil)
+        let row = try #require(pane.table.rowView(atRow: 0, makeIfNecessary: true))
+        #expect(row.alphaValue == 1)
+        try await runFileCommand("p", in: pane)
+        #expect(try Data(contentsOf: root.appending(component: "0 2.txt")) == Data("text".utf8))
+        #expect(try Data(contentsOf: root.appending(component: "0.txt")) == Data("text".utf8))
+    }
+}
+
+@Test(arguments: ["yy", "x"], [false, true]) @MainActor
+func emptyOrUnverifiableTransferClearsPreviousCut(keys: String, replaceTarget: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(pasteboard: board) { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let folder = root.appending(component: "child", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let target = folder.appending(component: "target.txt")
+        if replaceTarget { try Data([1]).write(to: target) }
+        try await runFileCommand("x", in: pane)
+        try #require(FilePasteboard(board: board).cutFiles()?.first?.url.lastPathComponent == "0.txt")
+        _ = pane.handle(key: KeyStroke("g"))
+        _ = pane.handle(key: KeyStroke("g"))
+        try #require(pane.previewEntry?.url.path == folder.path && pane.previewEntry?.isDirectory == true)
+        try await runFileCommand("l", in: pane)
+        if replaceTarget { try Data([2]).write(to: target, options: .atomic) }
+        try await runFileCommand(keys, in: pane)
+        #expect(board.pasteboardItems?.isEmpty != false)
+        try await runFileCommand("p", in: pane)
+        #expect(try Data(contentsOf: root.appending(component: "0.txt")) == Data("text".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == (replaceTarget ? ["target.txt"] : []))
+    }
+}
+
+@Test(arguments: ["yy", "x", "p"]) @MainActor
+func emptyFolderCommandPreservesExternalClipboardText(keys: String) async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(pasteboard: board) { browser, _ in
+        let pane = browser.activePane
+        let folder = URL(filePath: pane.directoryPath).appending(component: "empty", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try await runFileCommand("x", in: pane)
+        try #require(FilePasteboard(board: board).cutFiles()?.first?.url.lastPathComponent == "0.txt")
+        board.clearContents()
+        let text = "別のアプリでコピーした文字列"
+        try #require(board.setString(text, forType: .string))
+        let count = board.changeCount
+        _ = pane.handle(key: KeyStroke("g"))
+        _ = pane.handle(key: KeyStroke("g"))
+        try #require(pane.previewEntry?.url.path == folder.path && pane.previewEntry?.isDirectory == true)
+        try await runFileCommand("l", in: pane)
+        try #require(pane.directoryPath == folder.path && pane.table.numberOfRows == 0)
+        try await runFileCommand(keys, in: pane)
+        #expect(board.string(forType: .string) == text)
+        #expect(board.changeCount == count)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
 }
 
 @Test @MainActor func columnsFitClipAfterWindowDividerAndPreviewChanges() async throws {
@@ -76,6 +229,36 @@ private final class RecordingPreviewView: QLPreviewView {
     }
 }
 
+@MainActor
+private func checkPreviewWithMissingFileID(_ controller: PreviewController, view: RecordingPreviewView,
+                                           known: FileEntry) async throws {
+    try #require(known.isSameItem(as: known))
+    let file = known.url
+    func entryWithoutID() throws -> FileEntry {
+        let values = try URL(filePath: file.path).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        try #require(values.fileIdentifier == nil)
+        return FileEntry(url: file, isDirectory: false, values: values)
+    }
+    let original = try #require(view.previewItem)
+    let count = view.refreshCount
+    let unknown = try entryWithoutID()
+    for entry in [unknown, unknown, known] {
+        controller.update(entry)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(view.refreshCount == count)
+        #expect(view.previewItem === original)
+    }
+
+    let stamp = Date(timeIntervalSince1970: 120)
+    try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
+    controller.update(try entryWithoutID())
+    try await waitFor { view.refreshCount == count + 1 }
+    try Data(repeating: 7, count: try #require(known.itemSize) + 1).write(to: file)
+    try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
+    controller.update(try entryWithoutID())
+    try await waitFor { view.refreshCount == count + 2 }
+}
+
 @Test @MainActor func reloadRefreshesChangedPreviewAndClickAllowsNavigation() async throws {
     let controller = PreviewController { RecordingPreviewView(frame: .zero, style: .compact) }
     try await withBrowser(preview: controller) { browser, window in
@@ -111,6 +294,13 @@ private final class RecordingPreviewView: QLPreviewView {
         pane.reload()
         try await waitFor { quick.refreshCount == count + 2 }
         #expect(quick.previewItem === original)
+        let size = try Data(contentsOf: file).count
+        try Data(repeating: 7, count: size).write(to: file, options: .atomic)
+        try manager.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
+        pane.reload()
+        try await waitFor { quick.refreshCount == count + 3 }
+        let known = try #require(pane.previewEntry)
+        try await checkPreviewWithMissingFileID(controller, view: quick, known: known)
         window.contentView?.layoutSubtreeIfNeeded()
         let point = NSPoint(x: quick.bounds.midX, y: quick.bounds.midY)
         let target = try #require(preview.hitTest(quick.convert(point, to: preview.superview)))

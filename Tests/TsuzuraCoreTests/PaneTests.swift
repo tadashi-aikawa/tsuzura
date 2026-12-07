@@ -110,6 +110,11 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
         guard case .trash(let trash) = pane.handle(.trash) else { Issue.record("ゴミ箱の対象がない"); return }
         #expect(trash.map(\.url.lastPathComponent) == ["c", "d"])
         #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.down)
+        guard case .cut(let cut) = pane.handle(.cut) else { Issue.record("切り取り対象がない"); return }
+        #expect(cut.map(\.url.lastPathComponent) == ["c", "d"])
+        #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
         for command in [PaneCommand.toggleSelection, .cancelSelection] {
             _ = pane.handle(.toggleSelection)
             _ = pane.handle(command)

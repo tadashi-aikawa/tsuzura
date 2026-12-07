@@ -89,9 +89,10 @@ final class PreviewController: NSViewController {
         }
         guard let quickLook else { return }
         quickLook.isHidden = false
-        // 連続した要求はまとめられるので、最後に表示したファイルの更新日時とサイズを使う。
-        if let displayedFile, displayedFile.isSameItem(as: entry) {
-            if displayedFile.modificationDate != entry.modificationDate || displayedFile.itemSize != entry.itemSize {
+        // 同じURLを設定し直してもQuick Lookが古い内容を保つため、実体の変更も再読み込みする。
+        if let displayedFile, displayedFile.path.utf8.elementsEqual(entry.path.utf8) {
+            let replaced = displayedFile.reference.matchesFileIdentity(of: entry.reference) == false
+            if replaced || displayedFile.modificationDate != entry.modificationDate || displayedFile.itemSize != entry.itemSize {
                 quickLook.refreshPreviewItem()
             }
         } else {

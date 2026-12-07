@@ -6,6 +6,7 @@ public enum PaneEffect {
     case read(DirectoryRead)
     case readHistory(DirectoryHistoryRead), noPreviousDirectory
     case copy([FileReference])
+    case cut([FileReference])
     case paste
     case trash([FileReference])
     case rename(FileEntry)
@@ -106,6 +107,22 @@ public struct PaneState {
                          removed: removed, focusesResult: preferredPath != nil)
     }
 
+    public mutating func beginReload(preferredPath: String?, afterRemoving removed: [FileReference]) -> DirectoryRead? {
+        if !removed.isEmpty {
+            let byPath = Dictionary(grouping: removed, by: { $0.url.path })
+            for index in history.indices {
+                let visit = history[index]
+                guard let path = visit.cursorPath, let files = byPath[path] else { continue }
+                if files.contains(where: { file in
+                    visit.cursorEntry?.reference.isSameItem(as: file) ?? path.utf8.elementsEqual(file.url.path.utf8)
+                }) {
+                    history[index].cursorRemovedByOperation = true
+                }
+            }
+        }
+        return beginReload(preferredPath: preferredPath, removed: removed.map(\.url))
+    }
+
     public func targets(draggingRow: Int? = nil) -> [FileReference] {
         guard !isLoading, inputMode == .navigation else { return [] }
         if let row = draggingRow {
@@ -148,13 +165,14 @@ public struct PaneState {
             }
             placeCursor(at: index)
         case .quit: return .quit
-        case .copy, .trash:
+        case .copy, .cut, .trash:
             if selectedPaths.isEmpty {
                 if !lostSelectionNames.isEmpty { return .targetsChanged(lostSelectionNames) }
                 if let changedCursorName { return .targetsChanged([changedCursorName]) }
             }
             let files = targets()
             if isSelecting { endSelection() }
+            if command == .cut { return .cut(files) }
             return command == .copy ? .copy(files) : .trash(files)
         case .paste: return .paste
         case .rename:
@@ -262,11 +280,13 @@ public struct PaneState {
         pendingRead = destination.read
         apply(destination.listing)
         lostSelectionNames = visit.lostSelectionNames
-        if let previousEntry = visit.cursorEntry {
+        if visit.cursorRemovedByOperation, let path = visit.cursorPath, cursorPath?.utf8.elementsEqual(path.utf8) != true {
+            changedCursorName = visit.changedCursorName
+        } else if let previousEntry = visit.cursorEntry {
             let sameItem = cursorIndex.map { entries[$0].isSameItem(as: previousEntry) } == true
             changedCursorName = sameItem ? visit.changedCursorName : previousEntry.name
         } else if let preferredPath = visit.cursorPath {
-            let samePath = cursorPath?.utf8.elementsEqual(preferredPath.utf8) == true
+            let samePath = !visit.cursorRemovedByOperation && cursorPath?.utf8.elementsEqual(preferredPath.utf8) == true
             changedCursorName = samePath ? visit.changedCursorName : (preferredPath as NSString).lastPathComponent
         }
         guard queuedBackCount > 0 else { return PaneEffect.none }
