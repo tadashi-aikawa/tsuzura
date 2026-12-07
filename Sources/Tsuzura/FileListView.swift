@@ -1,5 +1,4 @@
 import AppKit
-import TsuzuraCore
 import UniformTypeIdentifiers
 
 final class FileListScrollView: NSScrollView {
@@ -65,6 +64,8 @@ final class FileIconCache {
 @MainActor
 final class FileIconLoader {
     static let shared = FileIconLoader()
+    private nonisolated static let readQueue = DispatchQueue(label: "com.tadashi-aikawa.tsuzura.icons",
+                                                             qos: .utility, attributes: .concurrent)
 
     private struct Request {
         let id = UUID()
@@ -91,19 +92,27 @@ final class FileIconLoader {
     private let read: @Sendable (String) async -> NSImage?
     private var requests: [FileIconCache.Key: Request] = [:]
     private var queued: [FileIconCache.Key] = []
-    private var occupiedSlots = 0
+    private(set) var occupiedSlots = 0
+    private var unfinishedReads = 0
     private var generation: UInt64 = 0
 
     init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-         read: @escaping @Sendable (String) async -> NSImage? = { path in
-             await FileIO.run {
-                 guard FileManager.default.fileExists(atPath: path) else { return nil }
-                 let icon = NSWorkspace.shared.icon(forFile: path)
-                 return icon.isValid ? icon : nil
-             }
-         }) {
+         read: @escaping @Sendable (String) async -> NSImage? = FileIconLoader.readIcon(at:)) {
         self.sleep = sleep
         self.read = read
+    }
+
+    private nonisolated static func readIcon(at path: String) async -> NSImage? {
+        await withCheckedContinuation { continuation in
+            readQueue.async {
+                guard FileManager.default.fileExists(atPath: path) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let icon = NSWorkspace.shared.icon(forFile: path)
+                continuation.resume(returning: icon.isValid ? icon : nil)
+            }
+        }
     }
 
     func nextGeneration() -> UInt64 {
@@ -129,12 +138,13 @@ final class FileIconLoader {
             requests[key] = nil
             return true
         }
-        while occupiedSlots < 4, !queued.isEmpty {
+        while occupiedSlots < 4, unfinishedReads < 16, !queued.isEmpty {
             let key = queued.removeFirst()
             guard let request = requests[key] else { continue }
             let (id, path) = (request.id, request.path)
             let startedIn = generation
             occupiedSlots += 1
+            unfinishedReads += 1
             requests[key]?.timeoutTask = Task { [weak self, sleep] in
                 do { try await sleep(.seconds(2)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
@@ -160,6 +170,7 @@ final class FileIconLoader {
         defer { startQueuedReads() }
         guard let request = requests[key], request.id == id else { return }
         releaseSlot(for: key, id: id)
+        unfinishedReads -= 1
         requests[key] = nil
         // 再読込より前に始まった取得が終わってから、同じパスの新しいアイコンを読む。
         let newer = request.listeners.filter { ($0.subscription?.generation ?? 0) > startedIn }

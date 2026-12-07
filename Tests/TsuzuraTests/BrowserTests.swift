@@ -1130,6 +1130,37 @@ private final class IconReadClock {
     withExtendedLifetime(views) {}
 }
 
+@Test @MainActor func timedOutIconReadsStillCountTowardTheUnfinishedReadLimit() async throws {
+    let fixture = IconReadFixture()
+    let clock = IconReadClock()
+    defer {
+        clock.close()
+        fixture.completePendingReads()
+    }
+    let loader = FileIconLoader(sleep: clock.sleep, read: fixture.read)
+    let cache = FileIconCache(loader: loader)
+    let views = (1...18).map { number in
+        let view = FileIconView(icons: cache)
+        view.show(path: "/\(number)", isDirectory: false)
+        return view
+    }
+
+    for batch in 1...4 {
+        try await waitFor { fixture.reads.count == batch * 4 && clock.waitingCount == 4 }
+        clock.advance(by: .seconds(2))
+    }
+    try await waitFor { loader.occupiedSlots == 0 || fixture.reads.count > 16 }
+    try #require(Set(fixture.reads) == Set((1...16).map { "/\($0)" }))
+
+    let late = NSImage(size: NSSize(width: 16, height: 16))
+    fixture.complete("/1", with: late)
+    try await waitFor { views[0].image === late && fixture.reads.contains("/17") }
+    #expect(fixture.reads.count == 17)
+    fixture.complete("/2", with: nil)
+    try await waitFor { fixture.reads.contains("/18") }
+    withExtendedLifetime(views) {}
+}
+
 @Test @MainActor func iconViewKeepsOnlyTheResultForItsNewPath() async throws {
     let fixture = IconReadFixture()
     defer { fixture.completePendingReads() }
