@@ -68,6 +68,208 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
     }
 }
 
+@Test func selectionSearchAndPreviewBindings() {
+    for (key, command): (KeyStroke, PaneCommand) in [
+        (KeyStroke("v"), .toggleSelection), (KeyStroke("\u{1b}"), .cancelSelection),
+        (KeyStroke("/"), .search), (KeyStroke("n"), .nextMatch), (KeyStroke("n", modifiers: .shift), .previousMatch),
+        (KeyStroke("."), .toggleHidden), (KeyStroke("p", modifiers: .shift), .togglePreview),
+    ] {
+        #expect(PaneKeys.interpret(key, after: [], mode: .navigation) == .command(command))
+        #expect(PaneKeys.interpret(key, after: [], mode: .textEntry) == .unhandled)
+    }
+}
+
+@Test func visualSelectionFollowsAnchorAndEndsBeforeOperations() throws {
+    try withFolder { root in
+        for name in ["a", "b", "c", "d"] { try Data().write(to: root.appending(path: name)) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        pane.placeCursor(at: 2)
+        _ = pane.handle(.toggleSelection)
+        #expect(pane.isSelecting && pane.selectedPaths == [pane.entries[2].path])
+        _ = pane.handle(.first)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["a", "b", "c"])
+        _ = pane.handle(.last)
+        guard case .copy(let copied) = pane.handle(.copy) else { Issue.record("コピー対象がない"); return }
+        #expect(copied.map(\.url.lastPathComponent) == ["c", "d"])
+        #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.up)
+        guard case .trash(let trash) = pane.handle(.trash) else { Issue.record("ゴミ箱の対象がない"); return }
+        #expect(trash.map(\.url.lastPathComponent) == ["c", "d"])
+        #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+        for command in [PaneCommand.toggleSelection, .cancelSelection] {
+            _ = pane.handle(.toggleSelection)
+            _ = pane.handle(command)
+            #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+        }
+    }
+}
+
+@Test func visualSelectionSurvivesOnlyForOriginalItemsAndClearsOnNavigation() throws {
+    try withFolder { root in
+        let folder = root.appending(path: "child")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let file = root.appending(path: "a")
+        try Data([1]).write(to: file)
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.last)
+        try Data([2]).write(to: file, options: .atomic)
+        pane.reload()
+        #expect(pane.isSelecting && pane.selectedPaths == [folder.path])
+        _ = pane.handle(.first)
+        _ = pane.perform(.open)
+        #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+        try Data().write(to: folder.appending(path: "inside"))
+        pane.reload()
+        _ = pane.handle(.toggleSelection)
+        _ = pane.perform(.parent)
+        #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+    }
+}
+
+@Test func searchWrapsBothWaysAndCancelRestoresCursorAndTerm() throws {
+    try withFolder { root in
+        let folder = root.appending(path: "child")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        for name in ["a-が.TxT", "b", "c-が.txt"] { try Data().write(to: root.appending(path: name)) }
+        try Data().write(to: folder.appending(path: "x-が.txt"))
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.last)
+        let last = pane.cursorPath
+        let query = "か\u{3099}.TXT"
+        _ = pane.handle(.search)
+        let key = pane.interpret(KeyStroke("j"))
+        #expect(key == .unhandled)
+        let matched = pane.updateSearch(query)
+        #expect(matched && pane.cursorPath == last)
+        pane.finishSearch(committing: query)
+        _ = pane.handle(.nextMatch)
+        #expect(pane.previewEntry?.name == "a-が.TxT")
+        _ = pane.handle(.previousMatch)
+        #expect(pane.cursorPath == last)
+        _ = pane.handle(.search)
+        let wrapped = pane.updateSearch("b")
+        #expect(wrapped && pane.previewEntry?.name == "b")
+        let missing = pane.updateSearch("zz")
+        #expect(!missing && pane.previewEntry?.name == "b")
+        pane.finishSearch(committing: nil)
+        #expect(pane.cursorPath == last && pane.searchTerm == query)
+        _ = pane.handle(.first)
+        _ = pane.perform(.open)
+        _ = pane.handle(.nextMatch)
+        #expect(pane.previewEntry?.name == "x-が.txt" && pane.searchTerm == query)
+        _ = pane.handle(.search)
+        pane.finishSearch(committing: "zz")
+        guard case .noMatch = pane.handle(.previousMatch) else { Issue.record("不一致の通知がない"); return }
+    }
+}
+
+@Test func togglingDotFilesPrunesSelectionAndPreviewTracksLoadedCursor() throws {
+    try withFolder { root in
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        #expect(pane.previewEntry == nil)
+        for name in [".a", "b"] { try Data().write(to: root.appending(path: name)) }
+        pane.reload()
+        _ = pane.handle(.last)
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.first)
+        #expect(pane.previewEntry?.name == ".a")
+        guard case .read(let read) = pane.handle(.toggleHidden) else { Issue.record("再読込されない"); return }
+        #expect(!pane.showsHiddenFiles && pane.previewEntry?.name == ".a")
+        pane.apply(read.load())
+        #expect(pane.previewEntry?.name == "b" && pane.selectedPaths == [root.appending(path: "b").path])
+        _ = pane.perform(.toggleHidden)
+        #expect(pane.previewEntry?.name == "b" && pane.selectedPaths.count == 1)
+        try FileManager.default.removeItem(at: root)
+        pane.reload()
+        #expect(pane.readError != nil && pane.previewEntry == nil)
+    }
+}
+
+@Test(arguments: [false, true])
+func hidingCursorOrEntireSelectionAllowsOperationsOnVisibleNeighbor(selected: Bool) throws {
+    try withFolder { root in
+        for name in [".foo", ".bar", "visible"] { try Data().write(to: root.appending(path: name)) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        if selected {
+            _ = pane.handle(.toggleSelection)
+            _ = pane.handle(.down)
+        }
+        _ = pane.perform(.toggleHidden)
+        #expect(pane.selectedPaths.isEmpty)
+        guard case .trash(let trash) = pane.handle(.trash), case .copy(let copy) = pane.handle(.copy) else {
+            Issue.record("非表示にした項目が次の操作を妨げた"); return
+        }
+        #expect(trash.map(\.url.lastPathComponent) == ["visible"])
+        #expect(copy.map(\.url.lastPathComponent) == ["visible"])
+    }
+}
+
+@Test(arguments: [false, true], ["", "不一致"])
+func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: String) throws {
+    try withFolder { root in
+        for name in ["a", "b"] { try Data().write(to: root.appending(path: name)) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        let removed = root.appending(path: lostSelection ? "b" : "a")
+        if lostSelection { pane.setSelected(true, path: removed.path) }
+        try FileManager.default.removeItem(at: removed)
+        pane.reload()
+        let origin = pane.cursorPath
+        _ = pane.handle(.search)
+        _ = pane.updateSearch(query)
+        pane.finishSearch(committing: query)
+        pane.reload()
+        #expect(pane.cursorPath == origin)
+        guard case .targetsChanged(let names) = pane.handle(.trash) else {
+            Issue.record("カーソルが動いていない検索で別の行にddが効いた"); return
+        }
+        #expect(names == [removed.lastPathComponent])
+    }
+}
+
+@Test func confirmingMissingMatchSelectsThroughLastIncrementalMatch() throws {
+    try withFolder { root in
+        for name in ["a", "b", "c"] { try Data().write(to: root.appending(path: name)) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.search)
+        _ = pane.updateSearch("c")
+        _ = pane.updateSearch("cx")
+        pane.finishSearch(committing: "cx")
+        #expect(pane.cursorIndex == 2 && pane.isSelecting)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["a", "b", "c"])
+    }
+}
+
+@Test func sameDirectoryReloadKeepsPreviewUntilNavigation() throws {
+    try withFolder { root in
+        try FileManager.default.createDirectory(at: root.appending(path: "child"), withIntermediateDirectories: false)
+        try Data().write(to: root.appending(path: "a.txt"))
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.last)
+        let original = try #require(pane.previewEntry)
+        #expect(original.contentType != nil)
+        let refresh = try pane.requireReload()
+        #expect(pane.previewEntry?.isSameItem(as: original) == true)
+        pane.apply(refresh.load())
+        #expect(pane.previewEntry?.isSameItem(as: original) == true)
+        _ = pane.handle(.first)
+        guard case .read(let move) = pane.handle(.open) else { Issue.record("フォルダへ移動できない"); return }
+        #expect(pane.previewEntry == nil)
+        pane.apply(move.load())
+        #expect(pane.previewEntry == nil)
+    }
+}
+
 @Test func listsFoldersFirstAndSortsNamesNaturally() throws {
     try withFolder { root in
         for name in ["folder10", "folder2"] {

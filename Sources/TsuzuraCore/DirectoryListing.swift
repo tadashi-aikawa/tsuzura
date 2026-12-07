@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 public struct FileReference: Codable, Sendable {
     public let url: URL
@@ -22,7 +23,9 @@ public struct FileEntry: Sendable {
     public var url: URL { reference.url }
     public let isDirectory: Bool
     public let modificationDate: Date?
-    public let size: Int?
+    public var size: Int? { isDirectory ? nil : itemSize }
+    public let itemSize: Int?
+    public let contentType: UTType?
 
     public var path: String { url.path }
     public var name: String { url.lastPathComponent }
@@ -31,7 +34,8 @@ public struct FileEntry: Sendable {
         reference = FileReference(url: url, values: values)
         self.isDirectory = isDirectory
         modificationDate = values?.contentModificationDate
-        size = isDirectory ? nil : values?.fileSize
+        itemSize = values?.fileSize
+        contentType = values?.contentType
     }
 
     // カーソルはパスを追うが、選択を引き継げるのは同じ場所に同じ実体がある場合だけ。
@@ -78,14 +82,15 @@ public struct LocalFileSystem: FileSystem {
     public func contents(of directory: URL, showsHiddenFiles: Bool) throws -> [FileEntry] {
         let keys: Set<URLResourceKey> = [
             .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .contentModificationDateKey,
-            .fileSizeKey, .fileIdentifierKey, .volumeUUIDStringKey,
+            .fileSizeKey, .fileIdentifierKey, .volumeUUIDStringKey, .contentTypeKey,
         ]
         // contentsOfDirectoryはフォルダへのシンボリックリンク自体を列挙できない。
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory.resolvingSymlinksInPath(), includingPropertiesForKeys: Array(keys),
-            options: showsHiddenFiles ? [] : [.skipsHiddenFiles]
+            options: []
         )
-        return urls.map { url in
+        return urls.compactMap { url in
+            guard showsHiddenFiles || !url.lastPathComponent.hasPrefix(".") else { return nil }
             // 読めない項目が1つあっても、列挙できた名前は一覧に残す。
             let values = try? url.resourceValues(forKeys: keys)
             var kind = values

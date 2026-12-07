@@ -1,6 +1,7 @@
 public enum PaneCommand: Equatable, Sendable {
     case down, up, first, last, parent, open
     case copy, paste, trash, rename, create, quit
+    case toggleSelection, cancelSelection, search, nextMatch, previousMatch, toggleHidden, togglePreview
 }
 
 public enum InputMode {
@@ -40,6 +41,9 @@ public enum PaneKeys {
         [KeyStroke("y"), KeyStroke("y")]: .copy, [KeyStroke("p")]: .paste,
         [KeyStroke("d"), KeyStroke("d")]: .trash, [KeyStroke("r")]: .rename, [KeyStroke("o")]: .create,
         [KeyStroke("q")]: .quit,
+        [KeyStroke("v")]: .toggleSelection, [KeyStroke("\u{1b}")]: .cancelSelection,
+        [KeyStroke("/")]: .search, [KeyStroke("n")]: .nextMatch, [KeyStroke("n", modifiers: .shift)]: .previousMatch,
+        [KeyStroke(".")]: .toggleHidden, [KeyStroke("p", modifiers: .shift)]: .togglePreview,
     ]
 
     public static func interpret(_ key: KeyStroke?, after pending: [KeyStroke], mode: InputMode) -> KeyResult {

@@ -15,6 +15,9 @@ let package = Package(
         .testTarget(name: "TsuzuraCoreTests", dependencies: [
             "TsuzuraCore", .product(name: "Testing", package: "swift-testing"),
         ]),
+        .testTarget(name: "TsuzuraTests", dependencies: [
+            "Tsuzura", "TsuzuraCore", .product(name: "Testing", package: "swift-testing"),
+        ]),
     ],
     swiftLanguageModes: [.v6]
 )

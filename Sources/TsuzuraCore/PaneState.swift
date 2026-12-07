@@ -10,6 +10,7 @@ public enum PaneEffect {
     case rename(FileEntry)
     case create
     case quit
+    case search, noMatch, togglePreview
     case targetsChanged([String])
 }
 
@@ -18,6 +19,11 @@ public struct PaneState {
     public private(set) var entries: [FileEntry] = []
     public private(set) var cursorPath: String?
     public private(set) var selectedPaths: Set<String> = []
+    private var selectionAnchor: String?
+    private var ambiguousPaths: Set<String> = []
+    public var isSelecting: Bool { selectionAnchor != nil }
+    public private(set) var searchTerm = ""
+    private var searchOrigin: String?
     public private(set) var readError: DirectoryReadError?
     public private(set) var pendingKeys: [KeyStroke] = []
     public var showsHiddenFiles = true
@@ -30,6 +36,11 @@ public struct PaneState {
     private var changedCursorName: String?
     private var lostSelectionNames: [String] = []
     public var isLoading: Bool { pendingRead != nil }
+    public var previewEntry: FileEntry? {
+        // 同じ場所の再読込中は直前の行を保つ。フォルダ移動ではnavigateが先に行を空にする。
+        guard readError == nil, let index = cursorIndex else { return nil }
+        return entries[index]
+    }
 
     public init(directory: URL, fileSystem: any FileSystem) {
         self.directory = directory
@@ -55,13 +66,17 @@ public struct PaneState {
         cursorPath = entries[index].path
         changedCursorName = nil
         lostSelectionNames = []
+        if let selectionAnchor, let anchor = entries.firstIndex(where: { $0.path == selectionAnchor }) {
+            let range = min(anchor, index)...max(anchor, index)
+            selectedPaths = Set(entries[range].map(\.path)).subtracting(ambiguousPaths)
+        }
     }
 
     public mutating func setSelected(_ selected: Bool, path: String) {
         guard !isLoading else { return }
         if selected {
             // Set<String>で区別できない正規化違いの名前は、別の行まで選択しないよう除く。
-            guard entries.filter({ $0.path == path }).count == 1 else { return }
+            guard !ambiguousPaths.contains(path), entries.contains(where: { $0.path == path }) else { return }
             selectedPaths.insert(path)
         } else {
             selectedPaths.remove(path)
@@ -101,15 +116,41 @@ public struct PaneState {
     public mutating func handle(_ command: PaneCommand) -> PaneEffect {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // hは現在のパスだけで決まるため、応答しないボリュームからも親へ戻れる。
-        guard inputMode == .navigation, !isLoading || command == .parent || command == .quit else { return .none }
+        guard inputMode == .navigation, !isLoading || [.parent, .quit, .togglePreview].contains(command) else { return .none }
         switch command {
+        case .togglePreview: return .togglePreview
+        case .toggleHidden:
+            showsHiddenFiles.toggle()
+            let hidden = showsHiddenFiles ? [] : entries.filter { $0.name.hasPrefix(".") }.map(\.url)
+            return .read(startRead(preferredPath: cursorPath, fallbackIndex: cursorIndex ?? 0, removed: hidden))
+        case .toggleSelection:
+            if isSelecting {
+                endSelection()
+            } else if let index = cursorIndex, !ambiguousPaths.contains(entries[index].path) {
+                selectionAnchor = entries[index].path
+                placeCursor(at: index)
+            }
+        case .cancelSelection:
+            if isSelecting { endSelection() }
+        case .search:
+            inputMode = .textEntry
+            searchOrigin = cursorPath
+            return .search
+        case .nextMatch, .previousMatch:
+            guard !searchTerm.isEmpty else { return .none }
+            guard let index = match(searchTerm, step: command == .nextMatch ? 1 : -1, includeCursor: false) else {
+                return .noMatch
+            }
+            placeCursor(at: index)
         case .quit: return .quit
         case .copy, .trash:
             if selectedPaths.isEmpty {
                 if !lostSelectionNames.isEmpty { return .targetsChanged(lostSelectionNames) }
                 if let changedCursorName { return .targetsChanged([changedCursorName]) }
             }
-            return command == .copy ? .copy(targets()) : .trash(targets())
+            let files = targets()
+            if isSelecting { endSelection() }
+            return command == .copy ? .copy(files) : .trash(files)
         case .paste: return .paste
         case .rename:
             if let changedCursorName { return .targetsChanged([changedCursorName]) }
@@ -133,11 +174,51 @@ public struct PaneState {
         return .none
     }
 
+    public mutating func updateSearch(_ query: String) -> Bool {
+        guard inputMode == .textEntry else { return false }
+        if query.isEmpty {
+            cursorPath = searchOrigin
+            return true
+        }
+        guard let index = match(query, step: 1, includeCursor: true) else { return false }
+        cursorPath = entries[index].path
+        return true
+    }
+
+    public mutating func finishSearch(committing query: String?) {
+        if let query {
+            searchTerm = query
+            // 検索前と同じ行での確定は、外部変更後の対象の選び直しには数えない。
+            if let cursorPath, searchOrigin?.utf8.elementsEqual(cursorPath.utf8) != true, let index = cursorIndex {
+                placeCursor(at: index)
+            }
+        } else {
+            cursorPath = searchOrigin
+        }
+        searchOrigin = nil
+        inputMode = .navigation
+    }
+
+    private func match(_ query: String, step: Int, includeCursor: Bool) -> Int? {
+        guard !entries.isEmpty else { return nil }
+        let start = cursorIndex ?? 0
+        for offset in 0..<entries.count {
+            let index = (start + step * (offset + (includeCursor ? 0 : 1)) + entries.count) % entries.count
+            if entries[index].name.range(of: query, options: .caseInsensitive) != nil { return index }
+        }
+        return nil
+    }
+
+    private mutating func endSelection() {
+        selectionAnchor = nil
+        selectedPaths.removeAll()
+    }
+
     private mutating func navigate(to destination: URL, preferredPath: String?) -> DirectoryRead {
         directory = destination
         entries = []
         cursorPath = nil
-        selectedPaths = []
+        endSelection()
         readError = nil
         startupFallback = nil
         changedCursorName = nil
@@ -177,6 +258,11 @@ public struct PaneState {
         }
         directory = snapshot.directory
         entries = snapshot.rows
+        var seen: Set<String> = []
+        ambiguousPaths = Set(entries.compactMap { seen.insert($0.path).inserted ? nil : $0.path })
+        if let selectionAnchor, !selectedPaths.contains(selectionAnchor) {
+            self.selectionAnchor = entries.first(where: { selectedPaths.contains($0.path) })?.path
+        }
         readError = snapshot.error
         cursorPath = request.preferredPath
         let preferredIndex = cursorIndex

@@ -13,6 +13,6 @@ jobs:
       - name: Build
         run: swift build
       - name: Test
-        run: swift test --filter TsuzuraCoreTests
+        run: swift test
       - name: Build app bundle
         run: ./scripts/make-app.sh release
