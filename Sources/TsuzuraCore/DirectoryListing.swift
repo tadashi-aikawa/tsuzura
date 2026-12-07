@@ -44,6 +44,13 @@ public struct FileEntry: Sendable {
     public var path: String { url.path }
     public var name: String { url.lastPathComponent }
 
+    package var renameSelection: NSRange {
+        let fileName = name as NSString
+        let selectsWholeName = isDirectory || fileName.hasPrefix(".") || fileName.pathExtension.isEmpty
+        let length = selectsWholeName ? fileName.length : fileName.deletingPathExtension.utf16.count
+        return NSRange(location: 0, length: length)
+    }
+
     public init(url: URL, isDirectory: Bool, values: URLResourceValues?) {
         reference = FileReference(url: url, values: values)
         self.isDirectory = isDirectory

@@ -673,14 +673,23 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             return
         }
         if case .rename(let entry) = kind, let editor = field.currentEditor() {
-            let stem = entry.isDirectory ? entry.name : (entry.name as NSString).deletingPathExtension
-            editor.selectedRange = NSRange(location: 0, length: stem.utf16.count)
+            editor.selectedRange = entry.renameSelection
         }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         // IMEの変換確定・取り消しはフィールドエディタに任せ、確定済みの入力だけを操作に渡す。
         guard !textView.hasMarkedText() else { return false }
+        // Home・Endの標準バインディングはスクロールだけなので、1行の入力欄では挿入位置を移す。
+        switch commandSelector {
+        case #selector(NSResponder.scrollToBeginningOfDocument(_:)):
+            textView.moveToBeginningOfDocument(nil)
+            return true
+        case #selector(NSResponder.scrollToEndOfDocument(_:)):
+            textView.moveToEndOfDocument(nil)
+            return true
+        default: break
+        }
         if locationEntry != nil, control === pathField { return handleLocationCommand(commandSelector, in: textView) }
         if control === searchField {
             switch commandSelector {

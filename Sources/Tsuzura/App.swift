@@ -11,6 +11,27 @@ enum TsuzuraApp {
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }
+
+    static func makeMainMenu() -> NSMenu {
+        let mainMenu = NSMenu()
+        let appMenu = NSMenu(title: "TSUZURA")
+        appMenu.addItem(withTitle: "TSUZURAを終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        appItem.submenu = appMenu
+
+        let editMenu = NSMenu(title: "編集")
+        editMenu.addItem(withTitle: "取り消し", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "切り取り", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "コピー", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "貼り付け", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "すべてを選択", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        editItem.submenu = editMenu
+        return mainMenu
+    }
 }
 
 @MainActor
@@ -20,13 +41,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private let lastDirectoryKey = "lastDirectoryPath"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let mainMenu = NSMenu()
-        let appMenu = NSMenu(title: "TSUZURA")
-        appMenu.addItem(withTitle: "TSUZURAを終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        let appItem = NSMenuItem()
-        mainMenu.addItem(appItem)
-        appItem.submenu = appMenu
-        NSApp.mainMenu = mainMenu
+        NSApp.mainMenu = TsuzuraApp.makeMainMenu()
 
         Task {
             let defaults = UserDefaults.standard

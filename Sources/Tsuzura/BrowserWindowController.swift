@@ -91,23 +91,30 @@ private final class BrowserWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // ⌘L はフィールドエディタへ渡る前に処理し、入力欄のフォーカスを保つ。
-        if event.type == .keyDown, event.modifierFlags.contains(.command),
-           let browser = windowController as? BrowserWindowController, browser.keyWindowCheck?(self) ?? isKeyWindow,
-           let key = KeyStroke(event: event),
-           PaneKeys.interpret(key, after: [], mode: .navigation) == .command(.enterPath),
-           browser.activePane.handle(key: key) {
+        if event.type == .keyDown, let browser = windowController as? BrowserWindowController,
+           browser.keyWindowCheck?(self) ?? isKeyWindow, handlePathKey(event, in: browser.activePane) {
             return true
         }
         return super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown,
-           let browser = windowController as? BrowserWindowController,
-           browser.activePane.handle(key: KeyStroke(event: event)) {
+        guard event.type == .keyDown, let browser = windowController as? BrowserWindowController else {
+            super.sendEvent(event)
             return
         }
-        super.sendEvent(event)
+        let pane = browser.activePane
+        if let editor = firstResponder as? NSTextView, editor.isFieldEditor {
+            // ⌘L 以外はフィールドエディタの入力コンテキストへ元のイベントを渡す。
+            if !handlePathKey(event, in: pane) { editor.keyDown(with: event) }
+        } else if !pane.handle(key: KeyStroke(event: event)) {
+            super.sendEvent(event)
+        }
+    }
+
+    private func handlePathKey(_ event: NSEvent, in pane: PaneController) -> Bool {
+        guard event.modifierFlags.contains(.command), let key = KeyStroke(event: event),
+              PaneKeys.interpret(key, after: [], mode: .navigation) == .command(.enterPath) else { return false }
+        return pane.handle(key: key)
     }
 }

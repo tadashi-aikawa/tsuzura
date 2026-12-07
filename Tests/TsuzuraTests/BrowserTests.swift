@@ -456,6 +456,159 @@ private func pathEntryKey(in window: NSWindow) throws -> NSEvent {
 }
 
 @MainActor
+private func sendEditorKey(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
+                           ignoringModifiers: String? = nil, in window: NSWindow) throws {
+    let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                              timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                              characters: characters, charactersIgnoringModifiers: ignoringModifiers ?? characters,
+                                              isARepeat: false, keyCode: code))
+    window.sendEvent(event)
+}
+
+@Test @MainActor func renameRightArrowMovesFromTheSelectionAndAppendsToTheName() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        #expect(pane.handle(key: KeyStroke("r")))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        #expect(editor.string == "0.txt")
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 1))
+        try sendEditorKey("\u{F703}", code: 124, modifiers: [.function, .numericPad], in: window)
+        #expect(editor.selectedRange() == NSRange(location: 1, length: 0))
+        editor.insertText("-more", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.previewEntry?.name == "0-more.txt" && !pane.isOperating }
+    }
+}
+
+@Test(arguments: ["r", "o"]) @MainActor func nameInputUsesTextMovementAndSelection(command: String) async throws {
+    try await withBrowser { browser, window in
+        #expect(browser.activePane.handle(key: KeyStroke(command)))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText("alpha beta", replacementRange: editor.selectedRange())
+        editor.selectedRange = NSRange(location: 5, length: 0)
+
+        let arrow: NSEvent.ModifierFlags = [.numericPad, .function]
+        try sendEditorKey("\u{F702}", code: 123, modifiers: arrow, in: window)
+        #expect(editor.selectedRange() == NSRange(location: 4, length: 0))
+        try sendEditorKey("\u{F703}", code: 124, modifiers: arrow.union(.shift), in: window)
+        #expect(editor.selectedRange() == NSRange(location: 4, length: 1))
+        try sendEditorKey("\u{F729}", code: 115, modifiers: .function, in: window)
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 0))
+        try sendEditorKey("\u{F72B}", code: 119, modifiers: .function, in: window)
+        #expect(editor.selectedRange() == NSRange(location: 10, length: 0))
+        try sendEditorKey("\u{F729}", code: 115, modifiers: [.function, .shift], in: window)
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 10))
+        try sendEditorKey("\u{F72B}", code: 119, modifiers: .function, in: window)
+        try sendEditorKey("\u{F702}", code: 123, modifiers: arrow.union(.option), in: window)
+        #expect(editor.selectedRange() == NSRange(location: 6, length: 0))
+        try sendEditorKey("\u{F703}", code: 124, modifiers: arrow.union(.option), in: window)
+        #expect(editor.selectedRange() == NSRange(location: 10, length: 0))
+        try sendEditorKey("\u{F702}", code: 123, modifiers: arrow.union(.command), in: window)
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 0))
+        try sendEditorKey("\u{F703}", code: 124, modifiers: arrow.union(.command), in: window)
+        #expect(editor.selectedRange() == NSRange(location: 10, length: 0))
+
+        for (key, character, code, location) in [("a", "\u{1}", 0, 0), ("f", "\u{6}", 3, 1),
+                                                  ("b", "\u{2}", 11, 0), ("e", "\u{5}", 14, 10)] {
+            try sendEditorKey(character, code: UInt16(code), modifiers: .control, ignoringModifiers: key, in: window)
+            #expect(editor.selectedRange() == NSRange(location: location, length: 0))
+        }
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@Test(arguments: [
+    ("report.txt", false, "report"), ("README", false, "README"), ("work.old", true, "work.old"),
+    (".zshrc", false, ".zshrc"), ("archive.tar.gz", false, "archive.tar"),
+]) @MainActor
+func renameFieldSelectsTheNameUpToTheLastExtension(name: String, isDirectory: Bool, expected: String) async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let url = URL(filePath: pane.directoryPath).appending(component: name)
+        if isDirectory { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
+        else { try Data().write(to: url) }
+        pane.reload()
+        try await waitFor { pane.table.numberOfRows == 36 }
+        let row = try #require((0..<pane.table.numberOfRows).first { row in
+            (pane.table.view(atColumn: 1, row: row, makeIfNecessary: true) as? NSTextField)?.stringValue == name
+        })
+        pane.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        #expect(pane.handle(key: KeyStroke("r")))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        #expect(editor.string == name)
+        #expect((editor.string as NSString).substring(with: editor.selectedRange()) == expected)
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@Test(arguments: ["r", "o"]) @MainActor func nameInputDefersToIMEAndCancelsWhenFocusLeaves(command: String) async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        #expect(pane.handle(key: KeyStroke(command)))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let field = try #require(editor.delegate as? NSTextField)
+        editor.setMarkedText("かな", selectedRange: NSRange(location: 1, length: 0), replacementRange: editor.selectedRange())
+        try #require(editor.hasMarkedText())
+        for action in [#selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveRight(_:)),
+                       #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:))] {
+            #expect(!pane.control(field, textView: editor, doCommandBy: action))
+        }
+        editor.insertText("仮名", replacementRange: editor.markedRange())
+        #expect(!editor.hasMarkedText() && !pane.isOperating)
+        for _ in 0..<2 { try sendEditorKey("d", code: 2, in: window) }
+        #expect(editor.string.contains("dd") && !pane.isOperating)
+        #expect(window.makeFirstResponder(pane.table))
+        try await waitFor { pane.table.numberOfRows == 35 && field.superview == nil }
+        #expect(pane.previewEntry?.name == "0.txt")
+    }
+}
+
+@Test @MainActor func editMenuUsesTheFieldEditorsStandardActions() async throws {
+    try await withBrowser { browser, window in
+        let menu = try #require(TsuzuraApp.makeMainMenu().items.compactMap(\.submenu).first { $0.title == "編集" })
+        #expect(browser.activePane.handle(key: KeyStroke("o")))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let actions: [(String, Selector)] = [("a", #selector(NSText.selectAll(_:))), ("c", #selector(NSText.copy(_:))),
+                                              ("x", #selector(NSText.cut(_:))), ("v", #selector(NSText.paste(_:))),
+                                              ("z", Selector(("undo:")))]
+        for (key, action) in actions {
+            let item = try #require(menu.items.first { $0.keyEquivalent == key })
+            #expect(item.keyEquivalentModifierMask == .command && item.action == action && item.target == nil)
+        }
+        editor.insertText("temporary", replacementRange: editor.selectedRange())
+        #expect(editor.tryToPerform(#selector(NSText.selectAll(_:)), with: nil))
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 9))
+        #expect(editor.tryToPerform(Selector(("undo:")), with: nil))
+        #expect(editor.string.isEmpty)
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@Test(arguments: ["path", "z", "gr", "/"]) @MainActor
+func locationAndSearchInputUseTheSameTextMovement(command: String) async throws {
+    try await withBrowser { browser, window in
+        switch command {
+        case "path": window.sendEvent(try pathEntryKey(in: window))
+        case "z": _ = try beginVisitedInput(in: window)
+        case "gr": _ = try beginRecentFileInput(in: window)
+        default: #expect(browser.activePane.handle(key: KeyStroke(command)))
+        }
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText("alpha beta", replacementRange: editor.selectedRange())
+        editor.selectAll(nil)
+        try sendEditorKey("\u{F703}", code: 124, modifiers: [.numericPad, .function], in: window)
+        #expect(editor.selectedRange() == NSRange(location: 10, length: 0))
+        try sendEditorKey("\u{F729}", code: 115, modifiers: .function, in: window)
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 0))
+        try sendEditorKey("\u{F72B}", code: 119, modifiers: .function, in: window)
+        #expect(editor.selectedRange() == NSRange(location: 10, length: 0))
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@MainActor
 private func beginVisitedInput(in window: NSWindow) throws -> NSTextView {
     let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                                            timestamp: 0, windowNumber: window.windowNumber, context: nil,

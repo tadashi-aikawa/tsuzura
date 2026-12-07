@@ -2,6 +2,17 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
+@Test(arguments: [
+    ("report.txt", false, "report"), ("README", false, "README"), ("work.old", true, "work.old"),
+    (".zshrc", false, ".zshrc"), (".env.local", false, ".env.local"), ("archive.tar.gz", false, "archive.tar"),
+    ("報告📁.pdf", false, "報告📁"), ("name.", false, "name."),
+])
+func renameSelectionUsesTheLastExtensionAndMeasuresUTF16(name: String, isDirectory: Bool, expected: String) {
+    let url = URL(filePath: "/" + name, directoryHint: isDirectory ? .isDirectory : .notDirectory)
+    let entry = FileEntry(url: url, isDirectory: isDirectory, values: nil)
+    #expect(entry.renameSelection == NSRange(location: 0, length: expected.utf16.count))
+}
+
 func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> Void) async throws {
     let manager = FileManager.default
     let root = manager.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
