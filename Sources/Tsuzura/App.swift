@@ -42,7 +42,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        browser?.panes.forEach { $0.reload() }
+        browser?.panes.forEach { $0.applicationDidBecomeActive() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

@@ -57,6 +57,11 @@ public struct FileEntry: Sendable {
     public func isSameItem(as other: FileEntry) -> Bool {
         reference.isSameItem(as: other.reference)
     }
+
+    static func listedBefore(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+        return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+    }
 }
 
 public protocol DirectoryReading: Sendable {
@@ -65,6 +70,7 @@ public protocol DirectoryReading: Sendable {
 }
 
 public protocol FileSystem: DirectoryReading {
+    func destination(forPath url: URL) -> PathDestination?
     func reference(at url: URL) throws -> FileReference
     func copyItem(_ source: FileReference, into directory: URL) throws -> FileReference
     func relocate(_ source: FileReference, into directory: URL) throws -> Relocation
@@ -103,6 +109,32 @@ public struct LocalFileSystem: FileSystem {
         return errno == ENOENT || errno == ENOTDIR
     }
 
+    public func destination(forPath url: URL) -> PathDestination? {
+        var info = stat()
+        let path = url.path
+        if stat(url.hasDirectoryPath && path != "/" ? path + "/" : path, &info) != 0 {
+            switch errno {
+            case EACCES, EPERM:
+                return .directory(urlWithActualNames(path, hint: .isDirectory))
+            case ENOENT:
+                guard !url.hasDirectoryPath, lstat(path, &info) == 0 else { return nil }
+            default: return nil
+            }
+        }
+        let isDirectory = (info.st_mode & S_IFMT) == S_IFDIR
+        // リンク先のパッケージ判定は一覧にそろえ、移動先のパスはリンク側の名前で組み立てる。
+        let isPackage = isDirectory && (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isPackageKey]).isPackage) == true
+        if isDirectory && !isPackage {
+            return .directory(urlWithActualNames(path, hint: .isDirectory))
+        }
+        return .file(urlWithActualNames(path, hint: .notDirectory))
+    }
+
+    private func urlWithActualNames(_ path: String, hint: URL.DirectoryHint) -> URL {
+        let actualPath = pathUsingDirectoryNames(path, namesInDirectory: FileManager.default.contentsOfDirectory(atPath:))
+        return URL(filePath: actualPath, directoryHint: hint)
+    }
+
     public func contents(of directory: URL, showsHiddenFiles: Bool) throws -> [FileEntry] {
         let keys: Set<URLResourceKey> = [
             .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .contentModificationDateKey,
@@ -129,4 +161,22 @@ public struct LocalFileSystem: FileSystem {
             return FileEntry(url: path, isDirectory: isDirectory, values: values)
         }
     }
+}
+
+func pathUsingDirectoryNames(_ path: String, namesInDirectory: (String) throws -> [String]) -> String {
+    var parent = "/"
+    for component in pathComponents(of: path) {
+        let names = (try? namesInDirectory(parent)) ?? []
+        // ボリュームの表示名はマウントポイントの名前と異なることがある。
+        let exact = names.first { $0.utf8.elementsEqual(component.utf8) }
+        let name: String
+        if let exact {
+            name = exact
+        } else {
+            let matches = names.lazy.filter { $0.compare(component, options: .caseInsensitive) == .orderedSame }.prefix(2)
+            name = matches.count == 1 ? matches.first ?? component : component
+        }
+        parent = (parent == "/" ? parent : parent + "/") + name
+    }
+    return parent
 }

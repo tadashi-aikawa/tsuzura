@@ -23,7 +23,8 @@ private func withBrowser(preview: PreviewController = PreviewController(),
     let fs = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                              recycle: { _ in throw CocoaError(.featureUnsupported) })
     defer { board.releaseGlobally() }
-    let pane = PaneController(state: PaneState(directory: root, fileSystem: fs), pasteboard: board, operations: PaneOperations())
+    let pane = PaneController(state: PaneState(directory: root, fileSystem: fs), pasteboard: board,
+                              operations: PaneOperations(), home: root)
     let browser = BrowserWindowController(pane: pane, defaults: MemoryDefaults(), preview: preview)
     let window = try #require(browser.window)
     try await waitFor { pane.table.numberOfRows == 35 }
@@ -407,6 +408,305 @@ private func checkPreviewWithMissingFileID(_ controller: PreviewController, view
         window.sendEvent(back)
         #expect(pane.directoryPath == root.path)
         #expect(status.stringValue == "戻る先のフォルダがありません")
+    }
+}
+
+@MainActor
+private func pathEntryKey(in window: NSWindow) throws -> NSEvent {
+    try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                                  timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                  characters: "l", charactersIgnoringModifiers: "l", isARepeat: false, keyCode: 37))
+}
+
+@Test @MainActor func commandLSelectsCurrentPathAndEnterNavigatesAndRecordsHistory() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let child = root.appending(component: "別 フォルダ", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        _ = pane.handle(key: KeyStroke("j"))
+        _ = pane.handle(key: KeyStroke("v"))
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        #expect(editor.string == root.path + "/")
+        #expect(editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count))
+
+        editor.insertText("~/別 フォルダ/", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == child.path && window.firstResponder === pane.table }
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+        #expect(status.stringValue.isEmpty)
+        _ = pane.handle(key: KeyStroke("o", modifiers: .command))
+        try await waitFor { pane.directoryPath == root.path && pane.previewEntry?.name == "1.txt" }
+    }
+}
+
+@Test @MainActor func pathEntryTurnsOnHiddenFilesAndKeepsFocusAfterReload() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "child", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        for name in ["0.txt", ".ガイド.txt", ".another.txt"] {
+            try Data().write(to: folder.appending(component: name))
+        }
+        _ = pane.handle(key: KeyStroke("."))
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText(folder.path + "/.ガイド.txt".decomposedStringWithCanonicalMapping, replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == folder.path && pane.previewEntry?.name == ".ガイド.txt" }
+        #expect(pane.table.numberOfRows == 3)
+        #expect(window.firstResponder === pane.table)
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+        #expect(status.stringValue.isEmpty)
+        try Data().write(to: folder.appending(component: ".later"))
+        pane.reload()
+        try await waitFor { pane.table.numberOfRows == 4 }
+        #expect(pane.previewEntry?.name == ".ガイド.txt")
+    }
+}
+
+@Test @MainActor func pathEntryMissingPathStaysOpenAndEscapeOrFocusLossCancels() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = pane.directoryPath
+        let file = URL(filePath: root).appending(component: "0.txt")
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        #expect(!pane.handle(key: KeyStroke("d")))
+        #expect(!pane.handle(key: KeyStroke("d")))
+        #expect(!pane.isOperating)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        editor.insertText("存在しない", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+        try await waitFor { status.stringValue == "フォルダが見つかりません" }
+        #expect(pane.directoryPath == root)
+        #expect(window.firstResponder === editor)
+        #expect(editor.selectedRange().length == 0)
+        window.sendEvent(try pathEntryKey(in: window))
+        #expect(editor.string == "存在しない")
+        #expect(editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count))
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(window.firstResponder === pane.table)
+        #expect(pane.directoryPath == root)
+
+        let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+        let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [],
+                                                   timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                   eventNumber: 1, clickCount: 1, pressure: 1))
+        field.mouseDown(with: click)
+        #expect(field.isEditable && field.currentEditor() === window.firstResponder)
+        #expect(window.makeFirstResponder(pane.table))
+        try await waitFor { !field.isEditable }
+        #expect(pane.directoryPath == root)
+    }
+}
+
+@Test @MainActor func pathEntryCompletesAndSelectsCandidatesWithTabArrowsAndControlKeys() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        for name in ["Project 10", "Project 2"] {
+            try FileManager.default.createDirectory(at: root.appending(component: name), withIntermediateDirectories: false)
+        }
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("pro", replacementRange: editor.selectedRange())
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        try await waitFor { editor.string == "Project " && !list.isHidden }
+        let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(list.frame.width == field.frame.width)
+        #expect(list.frame.maxY == field.frame.minY)
+
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(editor.string == "Project 2")
+        #expect(list.selectedRow == 0)
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        #expect(editor.string == "Project 10")
+        #expect(list.selectedRow == 1)
+        for (key, character, keyCode, expected) in [("p", "\u{10}", 35, "Project 2"), ("n", "\u{e}", 45, "Project 10")] {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control,
+                                                       timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                       characters: character, charactersIgnoringModifiers: key,
+                                                       isARepeat: false, keyCode: UInt16(keyCode)))
+            editor.keyDown(with: event)
+            #expect(editor.string == expected)
+        }
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(editor.string == "Project 10/")
+        #expect(list.isHidden)
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@Test @MainActor func pathEntryQueuesArrowAndReusesParentListingUntilItCloses() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let stage = root.appending(component: "Stage", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: stage.appending(component: "Path Alpha"), withIntermediateDirectories: true)
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("Stage/p", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try await waitFor { editor.string == "Stage/Path Alpha" }
+
+        try manager.createDirectory(at: stage.appending(component: "Path Beta"), withIntermediateDirectories: false)
+        editor.insertText("Stage/pa", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(editor.string == "Stage/Path Alpha/")
+        editor.insertText("Stage/p", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(editor.string == "Stage/Path Alpha/")
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+
+        window.sendEvent(try pathEntryKey(in: window))
+        let reopened = try #require(window.firstResponder as? NSTextView)
+        reopened.insertText("Stage/p", replacementRange: reopened.selectedRange())
+        reopened.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        try await waitFor { reopened.string == "Stage/Path " }
+        reopened.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@Test @MainActor func appActivationRefreshesCurrentAndPreviouslyListedPathCompletions() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let stage = root.appending(component: "Stage", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: stage.appending(component: "Path Alpha"), withIntermediateDirectories: true)
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let candidates = try #require(list.documentView as? NSTableView)
+        editor.insertText("Sta", replacementRange: editor.selectedRange())
+        try await waitFor { candidates.numberOfRows == 1 }
+        editor.insertText("Stage/Pa", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try await waitFor { candidates.numberOfRows == 1 }
+
+        try manager.createDirectory(at: stage.appending(component: "Path Beta"), withIntermediateDirectories: false)
+        try manager.createDirectory(at: root.appending(component: "Stage 2"), withIntermediateDirectories: false)
+        pane.applicationDidBecomeActive()
+        try await waitFor { candidates.numberOfRows == 2 }
+        #expect(window.firstResponder === editor)
+        #expect(editor.string == "Stage/Pa")
+        editor.insertText("Sta", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try await waitFor { candidates.numberOfRows == 2 }
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@Test @MainActor func appActivationCompletesThePathCurrentlyInTheEditor() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        for name in ["Project 2", "Project 10"] {
+            try FileManager.default.createDirectory(at: root.appending(component: name), withIntermediateDirectories: false)
+        }
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        editor.insertText("pro", replacementRange: editor.selectedRange())
+        try await waitFor { !list.isHidden }
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try #require(editor.string == "Project 10")
+
+        pane.applicationDidBecomeActive()
+        try await waitFor { !list.isHidden }
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(editor.string == "Project 10/")
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@Test @MainActor func enteringFilePathClearsRangeSelectionWithinSameFolder() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        _ = pane.handle(key: KeyStroke("v"))
+        _ = pane.handle(key: KeyStroke("j"))
+        let row = try #require(pane.table.rowView(atRow: 0, makeIfNecessary: true))
+        #expect(row.backgroundColor != .clear)
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("1.txt", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { window.firstResponder === pane.table && pane.previewEntry?.name == "1.txt" }
+        for index in 0...1 {
+            let row = try #require(pane.table.rowView(atRow: index, makeIfNecessary: true))
+            #expect(row.backgroundColor == .clear)
+        }
+    }
+}
+
+@Test @MainActor func longPathDisplayStaysOnOneLineAndEditorGetsEntirePath() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: String(repeating: "long-name-", count: 14) + "end", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText(folder.path, replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == folder.path }
+        let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+        #expect(field.usesSingleLineMode)
+        #expect(field.lineBreakMode == .byTruncatingHead)
+        #expect(field.stringValue == folder.path)
+        window.sendEvent(try pathEntryKey(in: window))
+        let reopened = try #require(window.firstResponder as? NSTextView)
+        #expect(reopened.string == folder.path + "/")
+        #expect(reopened.selectedRange().length == reopened.string.utf16.count)
+        reopened.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+}
+
+@Test @MainActor func pathEntryLeavesCommandsToIMEWhileTextIsMarked() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let field = try #require(editor.delegate as? NSTextField)
+        editor.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: editor.selectedRange())
+        try #require(editor.hasMarkedText())
+        for command in [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:)),
+                        #selector(NSResponder.insertTab(_:)), #selector(NSResponder.moveUp(_:)),
+                        #selector(NSResponder.moveDown(_:))] {
+            #expect(!pane.control(field, textView: editor, doCommandBy: command))
+        }
+        #expect(window.firstResponder === editor)
+        editor.unmarkText()
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(window.firstResponder === pane.table)
+    }
+}
+
+@Test @MainActor func pathEntryOpensUnreadableFolderAndDisplaysReadError() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let denied = URL(filePath: pane.directoryPath).appending(component: "denied", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: denied, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o300])
+        defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: denied.path) }
+        window.sendEvent(try pathEntryKey(in: window))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("denied", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor {
+            pane.view.subviews.compactMap { $0 as? NSTextField }
+                .contains { !$0.isHidden && $0.stringValue.hasPrefix("このフォルダは読めません。") }
+        }
+        #expect(pane.directoryPath == denied.path)
     }
 }
 

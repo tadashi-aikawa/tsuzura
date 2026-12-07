@@ -35,12 +35,14 @@ public struct DirectoryRead: Sendable {
     let fileSystem: any DirectoryReading
     var removedByOperation: Set<String> = []
     var focusesOperationResult = false
+    var focusesPathFile = false
 
     public struct Snapshot: Sendable {
         let requestID: UUID
         let directory: URL
         let rows: [FileEntry]
         let error: DirectoryReadError?
+        var focusedFilePath: String?
     }
 
     // 同期I/Oが止まってもSwiftの共有スレッドを占有せず、親フォルダは別途読めるようにする。
@@ -52,11 +54,17 @@ public struct DirectoryRead: Sendable {
         var location = directory
         if let startupFallback, fileSystem.isMissingDirectory(location) { location = startupFallback }
         do {
-            let rows = try fileSystem.contents(of: location, showsHiddenFiles: showsHiddenFiles).sorted { lhs, rhs in
-                if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            let rows = try fileSystem.contents(of: location, showsHiddenFiles: showsHiddenFiles)
+            var focusedFile: FileEntry?
+            if focusesPathFile, let preferredPath {
+                focusedFile = rows.first { !$0.isDirectory && $0.path.utf8.elementsEqual(preferredPath.utf8) }
+                if focusedFile == nil {
+                    let matches = rows.filter { !$0.isDirectory && $0.path == preferredPath }
+                    if matches.count == 1 { focusedFile = matches.first }
+                }
             }
-            return Snapshot(requestID: id, directory: location, rows: rows, error: nil)
+            return Snapshot(requestID: id, directory: location, rows: rows.sorted(by: FileEntry.listedBefore),
+                            error: nil, focusedFilePath: focusedFile?.path)
         } catch {
             return Snapshot(requestID: id, directory: location, rows: [], error: DirectoryReadError(error))
         }

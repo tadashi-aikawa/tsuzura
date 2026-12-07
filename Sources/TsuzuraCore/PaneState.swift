@@ -13,7 +13,7 @@ public enum PaneEffect {
     case rename(FileEntry)
     case create
     case quit
-    case search, noMatch, togglePreview
+    case search, noMatch, togglePreview, enterPath
     case targetsChanged([String])
 }
 
@@ -101,6 +101,12 @@ public struct PaneState {
         return result
     }
 
+    package mutating func beginPathEntry() {
+        pendingHistoryRead = nil
+        queuedBackCount = 0
+        inputMode = .textEntry
+    }
+
     public mutating func beginReload(preferredPath: String? = nil, removed: [URL] = []) -> DirectoryRead? {
         // 再アクティブ化が続いても、応答待ちの同じフォルダに同期I/Oを重ねない。
         guard !isLoading, inputMode == .navigation else { return nil }
@@ -139,8 +145,10 @@ public struct PaneState {
     public mutating func handle(_ command: PaneCommand) -> PaneEffect {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // 親移動と履歴は一覧に頼らないため、応答しないボリュームからも別のフォルダへ移れる。
-        guard inputMode == .navigation, !isLoading || [.parent, .back, .quit, .undo, .togglePreview].contains(command) else { return .none }
+        guard inputMode == .navigation,
+              !isLoading || [.parent, .back, .quit, .undo, .togglePreview, .enterPath].contains(command) else { return .none }
         switch command {
+        case .enterPath: return .enterPath
         case .togglePreview: return .togglePreview
         case .toggleHidden:
             showsHiddenFiles.toggle()
@@ -245,7 +253,16 @@ public struct PaneState {
         selectedPaths.removeAll()
     }
 
-    private mutating func navigate(to destination: URL, preferredPath: String?) -> DirectoryRead {
+    package mutating func navigate(to destination: PathDestination) -> DirectoryRead {
+        switch destination {
+        case .directory(let url): return navigate(to: url, preferredPath: nil)
+        case .file(let url):
+            if url.lastPathComponent.hasPrefix(".") { showsHiddenFiles = true }
+            return navigate(to: url.deletingLastPathComponent(), preferredPath: url.path, focusesPathFile: true)
+        }
+    }
+
+    private mutating func navigate(to destination: URL, preferredPath: String?, focusesPathFile: Bool = false) -> DirectoryRead {
         let previousIndex = cursorIndex
         history.append(DirectoryVisit(directory: directory, cursorPath: cursorPath ?? pendingRead?.preferredPath,
                                       cursorIndex: previousIndex ?? pendingRead?.fallbackIndex ?? 0,
@@ -255,7 +272,7 @@ public struct PaneState {
         pendingHistoryRead = nil
         queuedBackCount = 0
         move(to: destination)
-        return startRead(preferredPath: preferredPath, fallbackIndex: 0)
+        return startRead(preferredPath: preferredPath, fallbackIndex: 0, focusesPathFile: focusesPathFile)
     }
 
     private mutating func beginHistoryRead() -> PaneEffect {
@@ -309,12 +326,14 @@ public struct PaneState {
     }
 
     private mutating func startRead(preferredPath: String?, fallbackIndex: Int,
-                                    removed: [URL] = [], focusesResult: Bool = false) -> DirectoryRead {
+                                    removed: [URL] = [], focusesResult: Bool = false,
+                                    focusesPathFile: Bool = false) -> DirectoryRead {
         pendingKeys = []
         let request = DirectoryRead(directory: directory, startupFallback: startupFallback,
                                     showsHiddenFiles: showsHiddenFiles, preferredPath: preferredPath,
                                     fallbackIndex: fallbackIndex, fileSystem: fileSystem,
-                                    removedByOperation: Set(removed.map(\.path)), focusesOperationResult: focusesResult)
+                                    removedByOperation: Set(removed.map(\.path)), focusesOperationResult: focusesResult,
+                                    focusesPathFile: focusesPathFile)
         pendingRead = request
         return request
     }
@@ -346,7 +365,7 @@ public struct PaneState {
             self.selectionAnchor = entries.first(where: { selectedPaths.contains($0.path) })?.path
         }
         readError = snapshot.error
-        cursorPath = request.preferredPath
+        cursorPath = snapshot.focusedFilePath ?? request.preferredPath
         let preferredIndex = cursorIndex
         // 貼った行が既に消えていても、元のカーソル行が残っていれば並び順の変化を追う。
         if preferredIndex == nil { cursorPath = oldCursor?.path }

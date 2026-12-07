@@ -11,7 +11,25 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var readTask: Task<Void, Never>?
     private var historyReadTask: Task<Void, Never>?
     let table = NSTableView()
-    private let pathLabel = NSTextField(wrappingLabelWithString: "")
+    private let pathField = PathField(labelWithString: "")
+    private let pathCompletionList = PathCompletionList()
+    private let home: URL
+    private enum PathCompletionCommand { case tab, next, previous }
+    private enum PathListing {
+        case loading
+        case loaded([String])
+    }
+    private struct PathEntry {
+        let id = UUID()
+        let directory: URL
+        var query: PathCompletionQuery?
+        var listings: [Data: PathListing] = [:]
+        var queuedCommands: [PathCompletionCommand] = []
+    }
+    private var pathEntry: PathEntry?
+    private var pathCompletions: PathCompletions?
+    private var pathReadsInFlight: [Data: UUID] = [:]
+    private var pathSubmitTask: Task<Void, Never>?
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let scroll = FileListScrollView()
     private var isRendering = false
@@ -38,9 +56,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     private var edit: NameEdit?
 
-    init(state: PaneState, pasteboard: NSPasteboard = .general, operations: PaneOperations = .shared) {
+    init(state: PaneState, pasteboard: NSPasteboard = .general, operations: PaneOperations = .shared,
+         home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.state = state
         self.operations = operations
+        self.home = home
         actions = FileActions(fileSystem: state.fileSystem)
         clipboard = FilePasteboard(board: pasteboard)
         super.init(nibName: nil, bundle: nil)
@@ -51,32 +71,42 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     override func loadView() {
         view = NSView()
-        pathLabel.lineBreakMode = .byCharWrapping
-        pathLabel.setAccessibilityLabel("現在のフォルダ")
+        pathField.setEditing(false)
+        pathField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pathField.setAccessibilityLabel("現在のフォルダ")
+        pathField.delegate = self
+        pathField.beginEditing = { [weak self] in self?.beginPathEntry() }
+        pathCompletionList.chooseRow = { [weak self] row in
+            guard let self, let editor = pathField.currentEditor() as? NSTextView, !editor.hasMarkedText() else { return }
+            selectPathCompletion(row, in: editor)
+        }
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setAccessibilityLabel("操作結果")
         footer.orientation = .vertical
         footer.alignment = .leading
         footer.spacing = 2
         footer.addArrangedSubview(statusLabel)
-        for subview in [pathLabel, scroll, errorLabel, footer] {
+        for subview in [pathField, scroll, errorLabel, footer, pathCompletionList] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            pathLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-            pathLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-            pathLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-            scroll.topAnchor.constraint(equalTo: pathLabel.bottomAnchor, constant: 8),
+            pathField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            pathField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            pathField.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            pathCompletionList.leadingAnchor.constraint(equalTo: pathField.leadingAnchor),
+            pathCompletionList.trailingAnchor.constraint(equalTo: pathField.trailingAnchor),
+            pathCompletionList.topAnchor.constraint(equalTo: pathField.bottomAnchor),
+            scroll.topAnchor.constraint(equalTo: pathField.bottomAnchor, constant: 8),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -4),
-            footer.leadingAnchor.constraint(equalTo: pathLabel.leadingAnchor),
-            footer.trailingAnchor.constraint(equalTo: pathLabel.trailingAnchor),
+            footer.leadingAnchor.constraint(equalTo: pathField.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: pathField.trailingAnchor),
             footer.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
             statusLabel.widthAnchor.constraint(equalTo: footer.widthAnchor),
-            errorLabel.leadingAnchor.constraint(equalTo: pathLabel.leadingAnchor),
-            errorLabel.trailingAnchor.constraint(equalTo: pathLabel.trailingAnchor),
+            errorLabel.leadingAnchor.constraint(equalTo: pathField.leadingAnchor),
+            errorLabel.trailingAnchor.constraint(equalTo: pathField.trailingAnchor),
             errorLabel.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 8),
         ])
 
@@ -113,6 +143,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         table.addTableColumn(column)
     }
 
+    func applicationDidBecomeActive() {
+        if let pathEntry {
+            self.pathEntry?.listings = pathEntry.listings.filter { _, listing in
+                if case .loading = listing { return true }
+                return false
+            }
+            if let editor = pathField.currentEditor() { loadPathCompletions(for: editor.string) }
+        }
+        reload()
+    }
+
     func reload() {
         refreshCutRows()
         guard !isOperating, !state.isLoading, state.inputMode == .navigation else { return }
@@ -132,7 +173,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         historyReadTask = nil
         readTask?.cancel()
         // 再読込では表示中の行を保ち、フォルダ移動では直前の行をすぐに消す。
-        if pathLabel.stringValue != directoryPath { render() }
+        if pathEntry == nil, pathField.stringValue != directoryPath { render() }
         readTask = Task { [weak self] in
             let snapshot = await request.loadInBackground()
             guard let self, !Task.isCancelled, state.apply(snapshot) else { return }
@@ -158,8 +199,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func handle(key: KeyStroke?) -> Bool {
+        guard state.inputMode == .navigation else {
+            guard pathEntry != nil, PaneKeys.interpret(key, after: [], mode: .navigation) == .command(.enterPath),
+                  let editor = pathField.currentEditor() as? NSTextView, !editor.hasMarkedText() else { return false }
+            editor.selectAll(nil)
+            return true
+        }
         refreshCutRows()
-        guard state.inputMode == .navigation else { return false }
         if !isOperating { setStatus("") }
         switch state.interpret(key) {
         case .unhandled: return false
@@ -171,6 +217,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .noMatch: setStatus("一致する項目がありません")
             case .noPreviousDirectory: showNoPreviousDirectory()
             case .readHistory(let request): loadHistory(request)
+            case .enterPath: beginPathEntry()
             case .search: beginSearch()
             case .quit: NSApp.terminate(nil)
             case .undo:
@@ -258,6 +305,159 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         statusLabel.toolTip = text.isEmpty ? nil : text
     }
 
+    private func beginPathEntry() {
+        guard state.inputMode == .navigation, !operations.isOperating, !operations.isUndoing,
+              let window = view.window else { return }
+        state.beginPathEntry()
+        historyReadTask?.cancel()
+        historyReadTask = nil
+        pathEntry = PathEntry(directory: state.directory)
+        pathField.setEditing(true)
+        pathField.stringValue = directoryPath.hasSuffix("/") ? directoryPath : directoryPath + "/"
+        guard window.makeFirstResponder(pathField), let editor = pathField.currentEditor() else {
+            closePathEntry()
+            reload()
+            return
+        }
+        editor.selectAll(nil)
+        updatePathCompletions(editor.string)
+    }
+
+    private func updatePathCompletions(_ text: String) {
+        guard pathEntry != nil else { return }
+        pathSubmitTask?.cancel()
+        pathSubmitTask = nil
+        setStatus("")
+        pathEntry?.queuedCommands.removeAll()
+        loadPathCompletions(for: text)
+    }
+
+    private func loadPathCompletions(for text: String) {
+        guard let directory = pathEntry?.directory else { return }
+        guard !text.utf8.contains(0) else {
+            pathEntry?.query = nil
+            showPathCompletions(nil)
+            return
+        }
+        let query = PathInput(text, directory: directory, home: home).completionQuery
+        pathEntry?.query = query
+        let key = query.parentKey
+        if case .loaded(let folders) = pathEntry?.listings[key] {
+            showPathCompletions(query.completions(from: folders))
+            return
+        }
+        pathEntry?.listings[key] = .loading
+        showPathCompletions(nil)
+        guard pathReadsInFlight[key] == nil else { return }
+        let requestID = UUID()
+        pathReadsInFlight[key] = requestID
+        Task { [weak self, fileSystem = state.fileSystem] in
+            let folders = await query.folders(in: fileSystem)
+            guard let self, pathReadsInFlight[key] == requestID else { return }
+            pathReadsInFlight[key] = nil
+            guard case .loading = pathEntry?.listings[key] else { return }
+            pathEntry?.listings[key] = .loaded(folders)
+            guard let latest = pathEntry?.query, latest.parentKey == key else { return }
+            showPathCompletions(latest.completions(from: folders))
+            let commands = pathEntry?.queuedCommands ?? []
+            pathEntry?.queuedCommands.removeAll()
+            guard let editor = pathField.currentEditor() as? NSTextView, editor === view.window?.firstResponder,
+                  !editor.hasMarkedText() else { return }
+            for command in commands { completePath(command, in: editor) }
+        }
+    }
+
+    private func showPathCompletions(_ completions: PathCompletions?) {
+        pathCompletions = completions
+        pathCompletionList.show(completions?.names ?? [])
+    }
+
+    private func handlePathCommand(_ command: Selector, in editor: NSTextView) -> Bool {
+        switch command {
+        case #selector(NSResponder.insertNewline(_:)): submitPath(editor.string)
+        case #selector(NSResponder.cancelOperation(_:)):
+            closePathEntry()
+            reload()
+        case #selector(NSResponder.insertTab(_:)): completePath(.tab, in: editor)
+        case #selector(NSResponder.moveDown(_:)): completePath(.next, in: editor)
+        case #selector(NSResponder.moveUp(_:)): completePath(.previous, in: editor)
+        default: return false
+        }
+        return true
+    }
+
+    private func completePath(_ command: PathCompletionCommand, in editor: NSTextView) {
+        guard let pathCompletions else {
+            if pathEntry?.query != nil { pathEntry?.queuedCommands.append(command) }
+            return
+        }
+        switch command {
+        case .tab:
+            switch pathCompletions.tab(selectedRow: pathCompletionList.selectedRow) {
+            case .replace(let text):
+                replacePathText(text, in: editor)
+                updatePathCompletions(text)
+            case .selectFirst: selectPathCompletion(0, in: editor)
+            case nil: break
+            }
+        case .next, .previous:
+            let count = pathCompletions.names.count
+            guard count > 0 else { return }
+            let step = command == .next ? 1 : -1
+            let row = pathCompletionList.selectedRow ?? (step > 0 ? -1 : 0)
+            selectPathCompletion((row + step + count) % count, in: editor)
+        }
+    }
+
+    private func selectPathCompletion(_ row: Int, in editor: NSTextView) {
+        guard let pathCompletions else { return }
+        pathSubmitTask?.cancel()
+        pathSubmitTask = nil
+        setStatus("")
+        replacePathText(pathCompletions.text(for: row), in: editor)
+        pathCompletionList.select(row)
+    }
+
+    private func replacePathText(_ text: String, in editor: NSTextView) {
+        editor.string = text
+        editor.selectedRange = NSRange(location: text.utf16.count, length: 0)
+        editor.scrollRangeToVisible(editor.selectedRange)
+    }
+
+    private func submitPath(_ text: String) {
+        guard let pathEntry, pathSubmitTask == nil else { return }
+        self.pathEntry?.queuedCommands.removeAll()
+        let input = PathInput(text, directory: pathEntry.directory, home: home)
+        pathSubmitTask = Task { [weak self, fileSystem = state.fileSystem] in
+            let destination = await input.destination(in: fileSystem)
+            guard let self, !Task.isCancelled else { return }
+            pathSubmitTask = nil
+            guard let editor = pathField.currentEditor() as? NSTextView, editor === view.window?.firstResponder,
+                  !editor.hasMarkedText(), editor.string.utf8.elementsEqual(text.utf8) else { return }
+            guard let destination else {
+                setStatus("フォルダが見つかりません")
+                return
+            }
+            closePathEntry()
+            let request = state.navigate(to: destination)
+            render()
+            load(request)
+        }
+    }
+
+    private func closePathEntry(restoringFocus: Bool = true) {
+        pathEntry = nil
+        pathSubmitTask?.cancel()
+        pathSubmitTask = nil
+        state.inputMode = .navigation
+        pathField.abortEditing()
+        pathField.setEditing(false)
+        pathField.stringValue = directoryPath
+        showPathCompletions(nil)
+        setStatus("")
+        if restoringFocus { view.window?.makeFirstResponder(table) }
+    }
+
     private func beginSearch() {
         let field = NSTextField()
         field.placeholderString = "名前を検索"
@@ -272,6 +472,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func controlTextDidChange(_ notification: Notification) {
+        if pathEntry != nil, notification.object as? NSTextField === pathField {
+            updatePathCompletions(pathField.currentEditor()?.string ?? pathField.stringValue)
+            return
+        }
         guard let field = searchField, notification.object as? NSTextField === field else { return }
         let matched = state.updateSearch(field.currentEditor()?.string ?? field.stringValue)
         setStatus(matched ? "" : "一致する項目がありません")
@@ -328,6 +532,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         // IMEの変換確定・取り消しはフィールドエディタに任せ、確定済みの入力だけを操作に渡す。
         guard !textView.hasMarkedText() else { return false }
+        if pathEntry != nil, control === pathField { return handlePathCommand(commandSelector, in: textView) }
         if control === searchField {
             switch commandSelector {
             case #selector(NSResponder.cancelOperation(_:)): finishSearch(committing: nil)
@@ -371,6 +576,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
+        if field === pathField {
+            guard let id = pathEntry?.id else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, pathEntry?.id == id else { return }
+                closePathEntry(restoringFocus: false)
+                reload()
+            }
+            return
+        }
         // mouseDownが行を決めるまでは編集行と選択を保ち、最初のクリックは取り消しだけに使う。
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -393,7 +607,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func tableView(_ tableView: NSTableView, writeRowsWith rowIndexes: IndexSet, to pboard: NSPasteboard) -> Bool {
-        guard !isOperating, let row = rowIndexes.first else { return false }
+        guard state.inputMode == .navigation, !isOperating, let row = rowIndexes.first else { return false }
         // NSTableViewの選択行はカーソル1行。1行ごとのwriterではなくドラッグ全体のボードへ
         // 書き込み、ペイン独自の複数選択にも1ファイル1アイテムで対応する。
         let transfer = actions.transferable(state.targets(draggingRow: row))
@@ -435,14 +649,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         // reloadDataによる一時的な選択変更が、Coreで復元したカーソルを上書きしないようにする。
         isRendering = true
         defer { isRendering = false }
-        pathLabel.stringValue = state.directory.path
+        if pathEntry == nil { pathField.stringValue = directoryPath }
         let wasShowingError = scroll.isHidden
         errorLabel.stringValue = state.readError?.message ?? ""
         errorLabel.isHidden = state.readError == nil
         scroll.isHidden = state.readError != nil
         table.reloadData()
         showCursor()
-        if wasShowingError, !scroll.isHidden, let window = table.window,
+        if pathEntry == nil, wasShowingError, !scroll.isHidden, let window = table.window,
            (window.windowController as? BrowserWindowController)?.activePane === self {
             window.makeFirstResponder(table)
         }
