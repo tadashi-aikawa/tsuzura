@@ -14,6 +14,8 @@
     <string>TSUZURA</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>tsuzura.icns</string>
     <key>CFBundleShortVersionString</key>
     <string>0.0.0-development</string>
     <key>CFBundleVersion</key>

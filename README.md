@@ -1,6 +1,10 @@
-# TSUZURA
+<div align="center">
+    <h1>TSUZURA</h1>
+    <img src="Resources/tsuzura.png" alt="TSUZURAのロゴ" width="256" />
+    <p>Vimのキー操作でファイルを扱うmacOS用ファイルエクスプローラーです。</p>
+</div>
 
-Vimのキー操作でファイルを扱うmacOS用ファイルエクスプローラーです。
+---
 
 | キー | 操作 |
 | --- | --- |

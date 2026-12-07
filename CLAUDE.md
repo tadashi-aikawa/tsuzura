@@ -9,6 +9,8 @@ Vimのキー操作でフォルダを移動し、ファイルを既定のアプ�
 - `Tests/TsuzuraCoreTests/` にSwift Testingのテストがあります。
 - `Tests/TsuzuraTests/` に非表示ウィンドウで実行するAppKitの回帰テストがあります。
 - `Resources/Info.plist` と `scripts/make-app.sh` でアプリバンドルを組み立てます。
+- `Resources/tsuzura.png` は「雀のつづら」の元画像を変換したものです。元画像のパスと変換手順は [docs/logo.md](docs/logo.md) にあります。
+- `./scripts/make-icon.sh` で `Resources/tsuzura.png` から `Resources/tsuzura.icns` を再生成します。
 
 ## 設計の前提
 
