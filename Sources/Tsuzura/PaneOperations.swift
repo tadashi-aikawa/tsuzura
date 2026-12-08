@@ -19,8 +19,12 @@ final class PaneOperations {
 
     func reloadPeers(of initiator: PaneController, in folders: [URL]) {
         let paths = Set(folders.map { Data($0.path.utf8) })
-        for pane in panes.allObjects where pane !== initiator && paths.contains(Data(pane.directoryPath.utf8)) {
-            pane.reloadAfterOperation(focus: nil, removed: [])
+        for pane in panes.allObjects where pane !== initiator {
+            if paths.contains(Data(pane.directoryPath.utf8)) {
+                pane.reloadAfterOperation(focus: nil, removed: [])
+            } else if let entry = pane.previewEntry, entry.isDirectory, paths.contains(Data(entry.path.utf8)) {
+                pane.refreshFolderPreview()
+            }
         }
     }
 

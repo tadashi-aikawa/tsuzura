@@ -66,9 +66,28 @@ public struct FileEntry: Sendable {
     }
 
     static func listedBefore(_ lhs: Self, _ rhs: Self) -> Bool {
-        if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-        return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        directoryItemListedBefore(lhs.name, lhs.isDirectory, rhs.name, rhs.isDirectory)
     }
+}
+
+private func directoryItemListedBefore(_ lhs: String, _ lhsIsDirectory: Bool, _ rhs: String, _ rhsIsDirectory: Bool) -> Bool {
+    if lhsIsDirectory != rhsIsDirectory { return lhsIsDirectory }
+    return lhs.localizedStandardCompare(rhs) == .orderedAscending
+}
+
+public struct FolderPreviewListing: Sendable {
+    public struct Item: Sendable {
+        package let name: String
+        package let isDirectory: Bool
+
+        static func listedBefore(_ lhs: Self, _ rhs: Self) -> Bool {
+            directoryItemListedBefore(lhs.name, lhs.isDirectory, rhs.name, rhs.isDirectory)
+        }
+    }
+
+    package static let limit = 200
+    package let items: [Item]
+    package let totalCount: Int
 }
 
 public protocol DirectoryReading: Sendable {
@@ -77,6 +96,8 @@ public protocol DirectoryReading: Sendable {
 }
 
 public protocol FileSystem: DirectoryReading {
+    func folderModificationDate(at directory: URL) -> Date?
+    func previewContents(of directory: URL, showsHiddenFiles: Bool, isCancelled: @Sendable () -> Bool) throws -> FolderPreviewListing
     func destination(forPath url: URL) -> PathDestination?
     func reference(at url: URL) throws -> FileReference
     func copyItem(_ source: FileReference, into directory: URL) throws -> FileReference
@@ -142,31 +163,96 @@ public struct LocalFileSystem: FileSystem {
         return URL(filePath: actualPath, directoryHint: hint)
     }
 
+    private static let kindKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
+
+    public func folderModificationDate(at directory: URL) -> Date? {
+        var info = stat()
+        // リンク自身の属性ではなく、列挙先のフォルダの更新日時を調べる。
+        guard stat(directory.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        let time = info.st_mtimespec
+        return Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1_000_000_000)
+    }
+
     public func contents(of directory: URL, showsHiddenFiles: Bool) throws -> [FileEntry] {
-        let keys: Set<URLResourceKey> = [
-            .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .contentModificationDateKey,
+        let keys = Self.kindKeys.union([
+            .contentModificationDateKey,
             .fileSizeKey, .fileIdentifierKey, .volumeUUIDStringKey, .contentTypeKey,
-        ]
-        // contentsOfDirectoryはフォルダへのシンボリックリンク自体を列挙できない。
-        let urls = try FileManager.default.contentsOfDirectory(
-            at: directory.resolvingSymlinksInPath(), includingPropertiesForKeys: Array(keys),
-            options: []
-        )
-        return urls.compactMap { url in
-            guard showsHiddenFiles || !url.lastPathComponent.hasPrefix(".") else { return nil }
+        ])
+        var rows: [FileEntry] = []
+        try enumerateContents(of: directory, showsHiddenFiles: showsHiddenFiles, keys: keys) { url, name in
             // 読めない項目が1つあっても、列挙できた名前は一覧に残す。
             let values = try? url.resourceValues(forKeys: keys)
-            var kind = values
-            if values?.isSymbolicLink == true {
-                kind = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-            }
-            // パッケージとそのリンクは、並び順も開き方もFinderのファイルにそろえる。
-            let isDirectory = (kind?.isDirectory ?? url.hasDirectoryPath) && kind?.isPackage != true
+            let isDirectory = Self.isBrowsableFolder(url, values: values)
             // 列挙結果は /var を /private/var に展開することがある。hで元の場所へ戻れるよう、
             // 表示と移動にはペインがたどったパス、同一性には列挙結果のIDを使う。
-            let path = directory.appending(component: url.lastPathComponent, directoryHint: isDirectory ? .isDirectory : .notDirectory)
-            return FileEntry(url: path, isDirectory: isDirectory, values: values)
+            let path = directory.appending(component: name, directoryHint: isDirectory ? .isDirectory : .notDirectory)
+            rows.append(FileEntry(url: path, isDirectory: isDirectory, values: values))
         }
+        return rows
+    }
+
+    public func previewContents(of directory: URL, showsHiddenFiles: Bool,
+                                isCancelled: @Sendable () -> Bool) throws -> FolderPreviewListing {
+        let limit = FolderPreviewListing.limit
+        var best: [FolderPreviewListing.Item] = []
+        best.reserveCapacity(limit)
+        var totalCount = 0
+        try enumerateContents(of: directory, showsHiddenFiles: showsHiddenFiles, keys: Self.kindKeys,
+                              isCancelled: isCancelled) { url, name in
+            let values = try? url.resourceValues(forKeys: Self.kindKeys)
+            let item = FolderPreviewListing.Item(name: name, isDirectory: Self.isBrowsableFolder(url, values: values))
+            totalCount += 1
+            if best.count == limit, let last = best.last {
+                guard FolderPreviewListing.Item.listedBefore(item, last) else { return }
+                best.removeLast()
+            }
+            // 同順の項目の後ろに挿入し、ペインの安定ソートと同じ列挙順を保つ。
+            var lower = 0
+            var upper = best.count
+            while lower < upper {
+                let middle = lower + (upper - lower) / 2
+                if FolderPreviewListing.Item.listedBefore(item, best[middle]) { upper = middle }
+                else { lower = middle + 1 }
+            }
+            best.insert(item, at: lower)
+        }
+        return FolderPreviewListing(items: best, totalCount: totalCount)
+    }
+
+    private static func isBrowsableFolder(_ url: URL, values: URLResourceValues?) -> Bool {
+        var kind = values
+        if values?.isSymbolicLink == true {
+            kind = try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        }
+        // パッケージとそのリンクは、並び順も開き方もFinderのファイルにそろえる。
+        return (kind?.isDirectory ?? url.hasDirectoryPath) && kind?.isPackage != true
+    }
+
+    private func enumerateContents(of directory: URL, showsHiddenFiles: Bool, keys: Set<URLResourceKey>,
+                                   isCancelled: () -> Bool = { false }, visit: (URL, String) -> Void) throws {
+        if isCancelled() { throw CancellationError() }
+        // DirectoryEnumeratorは列挙元のリンクをたどらず、ファイルを渡すと空の結果を返すことがある。
+        let root = directory.resolvingSymlinksInPath()
+        guard !isMissingDirectory(root) else {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: directory])
+        }
+        var readError: (any Error)?
+        guard let urls = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+                                                         options: [.skipsSubdirectoryDescendants],
+                                                         errorHandler: { _, error in readError = error; return false }) else {
+            throw readError ?? CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: directory])
+        }
+        while !isCancelled() {
+            let hasNext = autoreleasepool {
+                guard let url = urls.nextObject() as? URL else { return false }
+                let name = url.lastPathComponent
+                if showsHiddenFiles || !name.hasPrefix(".") { visit(url, name) }
+                return true
+            }
+            if !hasNext { break }
+        }
+        if isCancelled() { throw CancellationError() }
+        if let readError { throw readError }
     }
 }
 

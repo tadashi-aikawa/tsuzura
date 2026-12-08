@@ -7,6 +7,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var directoryPath: String { state.directory.path }
     var isLoading: Bool { state.isLoading }
     var previewEntry: FileEntry? { state.previewEntry }
+    var previewFolderSource: PreviewController.FolderSource {
+        .init(fileSystem: state.fileSystem, showsHiddenFiles: state.showsHiddenFiles,
+              pane: ObjectIdentifier(self), revision: previewRevision)
+    }
+    private var previewRevision: UInt64 = 0
     var cursorDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
     var layoutCommand: ((LayoutCommand) -> Void)?
@@ -217,44 +222,22 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         ])
         pathField.setEditing(false)
 
-        table.style = .plain
-        table.headerView = nil
-        table.rowHeight = 26
-        table.intercellSpacing = .zero
-        table.backgroundColor = PaneStyle.list
-        scroll.backgroundColor = PaneStyle.list
-        scroll.automaticallyAdjustsContentInsets = false
-        addColumn("icon", title: "")
-        addColumn("name", title: "名前")
-        addColumn("modified", title: "更新日時")
-        addColumn("size", title: "サイズ")
-        table.columnAutoresizingStyle = .noColumnAutoresizing
-        table.autoresizingMask = [.width]
-        table.allowsColumnReordering = false
+        table.configureList()
+        table.addColumn("icon", title: "")
+        table.addColumn("name", title: "名前")
+        table.addColumn("modified", title: "更新日時")
+        table.addColumn("size", title: "サイズ")
         table.allowsMultipleSelection = false
         table.allowsEmptySelection = false
-        table.allowsTypeSelect = false
         table.delegate = self
         table.dataSource = self
         table.target = self
         table.action = #selector(chooseClickedRow)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.setDraggingSourceOperationMask([], forLocal: true)
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = false
-        scroll.horizontalScrollElasticity = .none
-        scroll.autohidesScrollers = true
-        scroll.documentView = table
+        scroll.configureList(table: table)
         isRendering = false
         reload()
-    }
-
-    private func addColumn(_ id: String, title: String) {
-        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
-        column.title = title
-        column.minWidth = 0
-        column.resizingMask = []
-        table.addTableColumn(column)
     }
 
     func applicationDidBecomeActive() {
@@ -284,6 +267,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         reload()
     }
 
+    func refreshFolderPreview() {
+        previewRevision &+= 1
+        cursorDidChange?()
+    }
+
     private func load(_ request: DirectoryRead) {
         historyReadTask?.cancel()
         historyReadTask = nil
@@ -295,6 +283,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let snapshot = await request.loadInBackground()
             guard let self, !Task.isCancelled, state.apply(snapshot) else { return }
             recordVisit()
+            previewRevision &+= 1
             fileIcons.invalidate()
             render()
             readTask = nil
@@ -308,6 +297,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let snapshot = await request.loadInBackground()
             guard let self, !Task.isCancelled, let effect = state.apply(snapshot) else { return }
             recordVisit()
+            previewRevision &+= 1
             historyReadTask = nil
             fileIcons.invalidate()
             render()
@@ -1067,30 +1057,23 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         let index = if let edit, edit.insertsRow, row > edit.row { row - 1 } else { row }
         let entry = state.entries[index]
-        let reused = tableView.makeView(withIdentifier: id, owner: self)
         if id.rawValue == "icon" {
-            let icon = reused as? FileIconView ?? FileIconView(icons: fileIcons)
-            icon.identifier = id
-            icon.show(path: entry.path, isDirectory: entry.isDirectory, contentType: entry.contentType)
-            return icon
+            return table.iconCell(path: entry.path, isDirectory: entry.isDirectory, contentType: entry.contentType,
+                                  cache: fileIcons, owner: self)
         }
+        if id.rawValue == "name" { return table.nameCell(entry.name, owner: self) }
+        let reused = tableView.makeView(withIdentifier: id, owner: self)
         let label = reused as? NSTextField ?? NSTextField(labelWithString: "")
         label.identifier = id
-        label.lineBreakMode = id.rawValue == "name" ? .byTruncatingTail : .byTruncatingMiddle
+        label.lineBreakMode = .byTruncatingMiddle
         switch id.rawValue {
-        case "name":
-            label.font = .systemFont(ofSize: 13)
-            label.stringValue = entry.name
         case "modified": label.stringValue = entry.modificationDate.map(FileListDate.string) ?? ""
         case "size":
-            label.alignment = .right
             label.stringValue = entry.size.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""
         default: return nil
         }
-        if id.rawValue != "name" {
-            label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-            label.alignment = .right
-        }
+        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        label.alignment = .right
         return label
     }
 }

@@ -1489,6 +1489,34 @@ private final class IconReadClock {
     }
 }
 
+@Test @MainActor func stalledFolderPreviewIconsLeaveSlotsForPaneIcons() async throws {
+    let fixture = IconReadFixture()
+    let clock = IconReadClock()
+    defer {
+        clock.close()
+        fixture.completePendingReads()
+    }
+    let loader = FileIconLoader(sleep: clock.sleep, read: fixture.read)
+    let preview = FileIconCache(loader: loader, isLowPriority: true)
+    let pane = FileIconCache(loader: loader)
+    let folderIcons = (1...4).map { index in
+        let view = FileIconView(icons: preview)
+        view.show(path: "/preview-\(index)", isDirectory: false)
+        return view
+    }
+    try await waitFor { fixture.reads == ["/preview-1"] && clock.waitingCount == 1 }
+    clock.advance(by: .seconds(2))
+    try await waitFor { loader.occupiedSlots == 0 }
+    let paneIcons = (1...4).map { index in
+        let view = FileIconView(icons: pane)
+        view.show(path: "/pane-\(index)", isDirectory: false)
+        return view
+    }
+    try await waitFor { fixture.reads.count == 5 }
+    #expect(Set(fixture.reads.dropFirst()) == Set((1...4).map { "/pane-\($0)" }))
+    withExtendedLifetime((folderIcons, paneIcons)) {}
+}
+
 @Test @MainActor func stalledIconReadsReleaseSlotsAndLateResultsDoNotReleaseThemAgain() async throws {
     let fixture = IconReadFixture()
     let clock = IconReadClock()

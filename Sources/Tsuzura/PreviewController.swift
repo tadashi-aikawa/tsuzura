@@ -5,11 +5,31 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class PreviewController: NSViewController {
+    struct FolderSource {
+        let fileSystem: any FileSystem
+        let showsHiddenFiles: Bool
+        let pane: ObjectIdentifier
+        let revision: UInt64
+    }
+
+    typealias ReadFolder = @Sendable (any FileSystem, URL, Bool, Date?) async -> FolderPreviewRead?
+
+    private struct FolderRequest {
+        let directory: URL
+        let source: FolderSource
+    }
+
     private var pending: Task<Void, Never>?
     private var requested: FileEntry?
+    private var requestedFolderSource: FolderSource?
+    private var queuedFolderRead: FolderRequest?
+    private var folderRead: Task<Void, Never>?
+    private var folderList: FolderPreviewList?
+    private var listedFolderModificationDate: Date?
     private var quickLook: QLPreviewView?
     private var displayedFile: FileEntry?
     private let makeQuickLook: () -> QLPreviewView?
+    private let readFolder: ReadFolder
     private let heading = NSTextField(labelWithString: "")
     private let kindValue = NSTextField(labelWithString: "")
     private let sizeValue = NSTextField(labelWithString: "")
@@ -20,12 +40,22 @@ final class PreviewController: NSViewController {
     private var emptyBottom: NSLayoutConstraint!
     private var metadataBottom: NSLayoutConstraint!
 
-    init(makeQuickLook: @escaping () -> QLPreviewView? = { QLPreviewView(frame: .zero, style: .compact) }) {
+    convenience init(makeQuickLook: @escaping () -> QLPreviewView? = { QLPreviewView(frame: .zero, style: .compact) }) {
+        self.init(readFolder: FolderPreviewRead.load, makeQuickLook: makeQuickLook)
+    }
+
+    init(readFolder: @escaping ReadFolder, makeQuickLook: @escaping () -> QLPreviewView?) {
         self.makeQuickLook = makeQuickLook
+        self.readFolder = readFolder
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    isolated deinit {
+        pending?.cancel()
+        folderRead?.cancel()
+    }
 
     override func loadView() {
         view = PreviewBackground()
@@ -70,17 +100,31 @@ final class PreviewController: NSViewController {
         metadata.isHidden = true
     }
 
-    func update(_ entry: FileEntry?, immediately: Bool = false) {
-        if let entry, let requested, entry.isSameItem(as: requested),
+    func update(_ entry: FileEntry?, immediately: Bool = false, folderSource: FolderSource? = nil) {
+        let source = entry?.isDirectory == true ? folderSource : nil
+        let retainsFolder = if let entry, entry.isDirectory, let requested, requested.isDirectory,
+                               let source, let previous = requestedFolderSource {
+            entry.path.utf8.elementsEqual(requested.path.utf8)
+                && entry.reference.matchesFileIdentity(of: requested.reference) != false
+                && source.pane == previous.pane && source.showsHiddenFiles == previous.showsHiddenFiles
+        } else { false }
+        if let entry, let requested,
+           (source != nil ? retainsFolder && source?.revision == requestedFolderSource?.revision : entry.isSameItem(as: requested)),
            entry.modificationDate == requested.modificationDate, entry.itemSize == requested.itemSize,
            !immediately || pending == nil { return }
         pending?.cancel()
         pending = nil
+        queuedFolderRead = nil
+        folderRead?.cancel()
         requested = entry
+        requestedFolderSource = source
+        if !retainsFolder {
+            listedFolderModificationDate = nil
+            folderList?.clear()
+            folderList?.scroll.isHidden = true
+        }
         guard let entry else {
-            quickLook?.previewItem = nil
-            displayedFile = nil
-            quickLook?.isHidden = true
+            clearQuickLook()
             if isViewLoaded {
                 metadataBottom.isActive = false
                 emptyBottom.isActive = true
@@ -88,20 +132,21 @@ final class PreviewController: NSViewController {
             }
             return
         }
+        if entry.isDirectory { clearQuickLook() }
         let type = entry.contentType ?? (entry.isDirectory ? UTType.folder : .data)
         if immediately {
-            display(entry, type: type)
+            display(entry, type: type, folderSource: source)
             return
         }
         pending = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self else { return }
             self.pending = nil
-            self.display(entry, type: type)
+            self.display(entry, type: type, folderSource: source)
         }
     }
 
-    private func display(_ entry: FileEntry, type: UTType) {
+    private func display(_ entry: FileEntry, type: UTType, folderSource: FolderSource?) {
         _ = view
         heading.stringValue = entry.name
         heading.toolTip = entry.name
@@ -114,9 +159,10 @@ final class PreviewController: NSViewController {
         emptyBottom.isActive = false
         metadataBottom.isActive = true
         if entry.isDirectory {
-            quickLook?.previewItem = nil
-            displayedFile = nil
-            quickLook?.isHidden = true
+            if let folderSource {
+                queuedFolderRead = FolderRequest(directory: entry.url, source: folderSource)
+                startFolderRead()
+            }
             return
         }
         if quickLook == nil, let preview = makeQuickLook() {
@@ -147,6 +193,57 @@ final class PreviewController: NSViewController {
         }
         displayedFile = entry
     }
+
+    private func clearQuickLook() {
+        quickLook?.previewItem = nil
+        quickLook?.isHidden = true
+        displayedFile = nil
+    }
+
+    private func startFolderRead() {
+        // 同期I/Oから戻るまでは次を始めず、最後に要求されたフォルダだけを待たせる。
+        guard folderRead == nil, let request = queuedFolderRead else { return }
+        queuedFolderRead = nil
+        folderRead = Task { [weak self, readFolder, listedFolderModificationDate] in
+            let result = await readFolder(request.source.fileSystem, request.directory, request.source.showsHiddenFiles,
+                                          listedFolderModificationDate)
+            guard let self else { return }
+            self.folderRead = nil
+            if !Task.isCancelled, let result {
+                switch result {
+                case .unchanged: break
+                case .loaded(let listing, let date):
+                    self.listedFolderModificationDate = date
+                    self.showFolder(.success(listing), at: request.directory)
+                case .failed(let error):
+                    self.listedFolderModificationDate = nil
+                    self.showFolder(.failure(error), at: request.directory)
+                }
+            }
+            self.startFolderRead()
+        }
+    }
+
+    private func showFolder(_ result: Result<FolderPreviewListing, DirectoryReadError>, at directory: URL) {
+        let list: FolderPreviewList
+        if let folderList {
+            list = folderList
+        } else {
+            list = FolderPreviewList()
+            let scroll = list.scroll
+            scroll.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(scroll)
+            NSLayoutConstraint.activate([
+                scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                scroll.topAnchor.constraint(equalTo: media.topAnchor),
+                scroll.bottomAnchor.constraint(equalTo: media.bottomAnchor),
+            ])
+            folderList = list
+        }
+        list.show(result, at: directory)
+        list.scroll.isHidden = false
+    }
 }
 
 private final class PreviewBackground: NSView {
@@ -159,8 +256,6 @@ private final class PreviewBackground: NSView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
 
     override func mouseDown(with event: NSEvent) {
-        if let browser = window?.windowController as? BrowserWindowController {
-            window?.makeFirstResponder(browser.activePane.table)
-        }
+        (window?.windowController as? BrowserWindowController)?.focusActivePaneTable()
     }
 }

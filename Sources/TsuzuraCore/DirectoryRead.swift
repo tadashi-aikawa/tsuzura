@@ -1,6 +1,7 @@
 import Foundation
+import os
 
-public enum DirectoryReadError: Equatable, Sendable {
+public enum DirectoryReadError: Error, Equatable, Sendable {
     case permissionDenied
     case other(String)
 
@@ -16,12 +17,44 @@ public enum DirectoryReadError: Equatable, Sendable {
     }
 
     public var message: String {
-        let detail: String
+        "このフォルダは読めません。\n" + detail
+    }
+
+    package var detail: String {
         switch self {
-        case .permissionDenied: detail = "システム設定の「プライバシーとセキュリティ」で許可できます。"
-        case .other(let description): detail = description
+        case .permissionDenied: "システム設定の「プライバシーとセキュリティ」で許可できます。"
+        case .other(let description): description
         }
-        return "このフォルダは読めません。\n" + detail
+    }
+}
+
+package enum FolderPreviewRead: Sendable {
+    case unchanged
+    case loaded(FolderPreviewListing, modificationDate: Date?)
+    case failed(DirectoryReadError)
+
+    package static func load(_ fileSystem: any FileSystem, directory: URL, showsHiddenFiles: Bool,
+                             previousModificationDate: Date?) async -> Self? {
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await FileIO.run {
+                guard !cancelled.withLock({ $0 }) else { return nil }
+                // 列挙中の変更を次の更新で拾うため、開始時点の更新日時を返す。
+                let modificationDate = fileSystem.folderModificationDate(at: directory)
+                if let modificationDate, modificationDate == previousModificationDate { return .unchanged }
+                do {
+                    let listing = try fileSystem.previewContents(of: directory, showsHiddenFiles: showsHiddenFiles,
+                                                                 isCancelled: { cancelled.withLock { $0 } })
+                    return .loaded(listing, modificationDate: modificationDate)
+                } catch is CancellationError {
+                    return nil
+                } catch {
+                    return .failed(DirectoryReadError(error))
+                }
+            }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+        }
     }
 }
 

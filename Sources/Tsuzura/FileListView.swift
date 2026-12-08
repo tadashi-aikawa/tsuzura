@@ -20,7 +20,46 @@ enum FileListDate {
     }
 }
 
-final class FileTableView: NSTableView {
+class FileTableView: NSTableView {
+    func configureList() {
+        style = .plain
+        headerView = nil
+        rowHeight = 26
+        intercellSpacing = .zero
+        backgroundColor = PaneStyle.list
+        columnAutoresizingStyle = .noColumnAutoresizing
+        autoresizingMask = [.width]
+        allowsColumnReordering = false
+        allowsTypeSelect = false
+    }
+
+    func addColumn(_ id: String, title: String) {
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+        column.title = title
+        column.minWidth = 0
+        column.resizingMask = []
+        addTableColumn(column)
+    }
+
+    func nameCell(_ name: String, owner: AnyObject) -> NSTextField {
+        let id = NSUserInterfaceItemIdentifier("name")
+        let label = makeView(withIdentifier: id, owner: owner) as? NSTextField ?? NSTextField(labelWithString: "")
+        label.identifier = id
+        label.font = .systemFont(ofSize: 13)
+        label.lineBreakMode = .byTruncatingTail
+        label.stringValue = name
+        return label
+    }
+
+    func iconCell(path: String, isDirectory: Bool, contentType: UTType? = nil, cache: FileIconCache,
+                  owner: AnyObject) -> FileIconView {
+        let id = NSUserInterfaceItemIdentifier("icon")
+        let icon = makeView(withIdentifier: id, owner: owner) as? FileIconView ?? FileIconView(icons: cache)
+        icon.identifier = id
+        icon.show(path: path, isDirectory: isDirectory, contentType: contentType)
+        return icon
+    }
+
     override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
         var rect = super.frameOfCell(atColumn: column, row: row)
         guard !rect.isEmpty else { return rect }
@@ -33,10 +72,26 @@ final class FileTableView: NSTableView {
 }
 
 final class FileListScrollView: NSScrollView {
+    func configureList(table: FileTableView) {
+        backgroundColor = PaneStyle.list
+        automaticallyAdjustsContentInsets = false
+        hasVerticalScroller = true
+        hasHorizontalScroller = false
+        horizontalScrollElasticity = .none
+        autohidesScrollers = true
+        documentView = table
+    }
+
     override func tile() {
         super.tile()
-        guard let table = documentView as? NSTableView, table.numberOfColumns == 4 else { return }
+        guard let table = documentView as? FileTableView else { return }
         let available = floor(contentView.bounds.width)
+        if table.numberOfColumns == 2 {
+            let widths: [CGFloat] = [34, max(0, available - 34)]
+            for (column, width) in zip(table.tableColumns, widths) where column.width != width { column.width = width }
+            return
+        }
+        guard table.numberOfColumns == 4 else { return }
         let hideSize = (superview?.bounds.width ?? 0) < 380
         let sizeColumn = table.tableColumns[3]
         if sizeColumn.isHidden != hideSize { sizeColumn.isHidden = hideSize }
@@ -64,9 +119,13 @@ final class FileIconCache {
     private var entries: [Key: Entry] = [:]
     private var accessOrder: [Key] = []
     let loader: FileIconLoader
+    let isLowPriority: Bool
     private(set) var generation: UInt64 = 0
 
-    init(loader: FileIconLoader = .shared) { self.loader = loader }
+    init(loader: FileIconLoader = .shared, isLowPriority: Bool = false) {
+        self.loader = loader
+        self.isLowPriority = isLowPriority
+    }
 
     subscript(key: Key) -> Entry? {
         guard let entry = entries[key] else { return nil }
@@ -111,10 +170,12 @@ final class FileIconLoader {
 
     final class Subscription {
         let generation: UInt64
+        let isLowPriority: Bool
         let receive: (NSImage?) -> Void
 
-        init(generation: UInt64, receive: @escaping (NSImage?) -> Void) {
+        init(generation: UInt64, isLowPriority: Bool, receive: @escaping (NSImage?) -> Void) {
             self.generation = generation
+            self.isLowPriority = isLowPriority
             self.receive = receive
         }
     }
@@ -125,6 +186,7 @@ final class FileIconLoader {
     private var queued: [FileIconCache.Key] = []
     private(set) var occupiedSlots = 0
     private var unfinishedReads = 0
+    private var unfinishedLowPriorityReads = 0
     private var generation: UInt64 = 0
 
     init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -151,9 +213,9 @@ final class FileIconLoader {
         return generation
     }
 
-    func load(path: String, key: FileIconCache.Key, generation: UInt64,
+    func load(path: String, key: FileIconCache.Key, generation: UInt64, isLowPriority: Bool = false,
               receive: @escaping (NSImage?) -> Void) -> Subscription {
-        let subscription = Subscription(generation: generation, receive: receive)
+        let subscription = Subscription(generation: generation, isLowPriority: isLowPriority, receive: receive)
         let listener = Listener(subscription: subscription)
         if requests[key] == nil { queued.append(key) }
         requests[key, default: Request(path: path)].listeners.removeAll { $0.subscription == nil }
@@ -170,12 +232,19 @@ final class FileIconLoader {
             return true
         }
         while occupiedSlots < 4, unfinishedReads < 16, !queued.isEmpty {
-            let key = queued.removeFirst()
+            let firstRegular = queued.firstIndex { key in
+                requests[key]?.listeners.contains { $0.subscription?.isLowPriority == false } == true
+            }
+            let isLowPriority = firstRegular == nil
+            // プレビューの取得がタイムアウトしたあとも、ペイン用の未完了枠を確保する。
+            if isLowPriority, unfinishedLowPriorityReads > 0 { break }
+            let key = queued.remove(at: firstRegular ?? queued.startIndex)
             guard let request = requests[key] else { continue }
             let (id, path) = (request.id, request.path)
             let startedIn = generation
             occupiedSlots += 1
             unfinishedReads += 1
+            if isLowPriority { unfinishedLowPriorityReads += 1 }
             requests[key]?.timeoutTask = Task { [weak self, sleep] in
                 do { try await sleep(.seconds(2)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
@@ -184,6 +253,7 @@ final class FileIconLoader {
             }
             Task { [weak self, read] in
                 let icon = await read(path)
+                if isLowPriority { self?.unfinishedLowPriorityReads -= 1 }
                 self?.finish(key, id: id, icon: icon, startedIn: startedIn)
             }
         }
@@ -255,7 +325,8 @@ final class FileIconView: NSImageView {
         }
         guard cached?.generation != generation else { return }
 
-        subscription = icons.loader.load(path: path, key: key, generation: generation) { [weak self] resolved in
+        subscription = icons.loader.load(path: path, key: key, generation: generation,
+                                         isLowPriority: icons.isLowPriority) { [weak self] resolved in
             guard let self, self.key == key, self.generation == generation else { return }
             icons.store(resolved, for: key, generation: generation)
             display(resolved)

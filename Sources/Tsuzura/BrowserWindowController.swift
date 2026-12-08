@@ -71,7 +71,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     private func updatePreview(immediately: Bool = false) {
         let visible = split.arrangedSubviews.count == 2
-        preview.update(visible ? activePane.previewEntry : nil, immediately: immediately)
+        preview.update(visible ? activePane.previewEntry : nil, immediately: immediately, folderSource: activePane.previewFolderSource)
+    }
+
+    func focusActivePaneTable() {
+        window?.makeFirstResponder(activePane.table)
     }
 
     func saveWindowState() {
