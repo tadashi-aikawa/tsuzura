@@ -90,7 +90,8 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
 @Test func selectionSearchAndPreviewBindings() {
     for (key, command): (KeyStroke, PaneCommand) in [
         (KeyStroke("v"), .toggleSelection), (KeyStroke("\u{1b}"), .cancelSelection),
-        (KeyStroke("/"), .search), (KeyStroke("n"), .nextMatch), (KeyStroke("n", modifiers: .shift), .previousMatch),
+        (KeyStroke("/"), .search), (KeyStroke("?"), .reverseSearch),
+        (KeyStroke("n"), .nextMatch), (KeyStroke("n", modifiers: .shift), .previousMatch),
         (KeyStroke("."), .toggleHidden), (KeyStroke("p", modifiers: .shift), .togglePreview),
     ] {
         #expect(PaneKeys.interpret(key, after: [], mode: .navigation) == .command(command))
@@ -199,6 +200,69 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
         _ = pane.handle(.search)
         pane.finishSearch(committing: "zz")
         guard case .noMatch = pane.handle(.previousMatch) else { Issue.record("不一致の通知がない"); return }
+    }
+}
+
+@Test(arguments: [("e-match", "c-match"), ("a-match", "e-match")])
+func reverseSearchStartsAboveItsOriginAndWraps(origin: String, match: String) throws {
+    try withFolder { root in
+        for name in ["a-match", "b-other", "c-match", "d-other", "e-match"] {
+            try Data().write(to: root.appending(component: name))
+        }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        pane.placeCursor(at: try #require(pane.entries.firstIndex { $0.name == origin }))
+        guard case .search(.backward) = pane.handle(.reverseSearch) else {
+            Issue.record("逆方向の検索を始められませんでした")
+            return
+        }
+        let prefixMatched = pane.updateSearch("mat")
+        #expect(prefixMatched && pane.previewEntry?.name == match)
+        let matched = pane.updateSearch("match")
+        #expect(matched && pane.previewEntry?.name == match)
+        pane.finishSearch(committing: nil)
+        #expect(pane.previewEntry?.name == origin && pane.inputMode == .navigation)
+    }
+}
+
+@Test func confirmedReverseSearchKeepsItsDirectionAfterCancellationAndFolderNavigation() throws {
+    try withFolder { root in
+        let folder = root.appending(component: "child", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        for name in ["a-match", "c-match", "d-other"] { try Data().write(to: root.appending(component: name)) }
+        for name in ["a-match", "m-other", "z-match"] { try Data().write(to: folder.appending(component: name)) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.last)
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.reverseSearch)
+        let matched = pane.updateSearch("match")
+        #expect(matched)
+        pane.finishSearch(committing: "match")
+        #expect(pane.previewEntry?.name == "c-match" && pane.isSelecting)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["c-match", "d-other"])
+
+        _ = pane.handle(.nextMatch)
+        #expect(pane.previewEntry?.name == "a-match")
+        _ = pane.handle(.previousMatch)
+        #expect(pane.previewEntry?.name == "c-match")
+
+        _ = pane.handle(.search)
+        let forwardMatched = pane.updateSearch("other")
+        #expect(forwardMatched)
+        pane.finishSearch(committing: nil)
+        #expect(pane.previewEntry?.name == "c-match")
+        _ = pane.handle(.nextMatch)
+        #expect(pane.previewEntry?.name == "a-match")
+
+        _ = pane.handle(.first)
+        _ = pane.perform(.open)
+        try #require(pane.directory.path == folder.path && !pane.isSelecting)
+        pane.placeCursor(at: 1)
+        _ = pane.handle(.nextMatch)
+        #expect(pane.previewEntry?.name == "a-match")
+        _ = pane.handle(.previousMatch)
+        #expect(pane.previewEntry?.name == "z-match")
     }
 }
 

@@ -886,6 +886,29 @@ func locationAndSearchInputUseTheSameTextMovement(command: String) async throws 
     }
 }
 
+@Test @MainActor func questionMarkStartsReverseSearchAndReachesTheFieldEditor() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let layout = try #require(ASCIIKeyboardLayout())
+        let directKey = layout.keyCode(for: "?")
+        let code = try #require(directKey ?? (UInt16(0)..<128).first { layout.key(for: $0, shifted: true) == "?" })
+        let modifiers: NSEvent.ModifierFlags = directKey == nil ? .shift : []
+
+        try sendEditorKey("?", code: code, modifiers: modifiers, in: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let field = try #require(editor.delegate as? NSTextField)
+        #expect(field.placeholderString == "? 名前を検索")
+
+        try sendEditorKey("?", code: code, modifiers: modifiers, in: window)
+        #expect(window.firstResponder === editor && editor.string == "?")
+        editor.selectAll(nil)
+        editor.insertText(".txt", replacementRange: editor.selectedRange())
+        #expect(pane.previewEntry?.name == "34.txt")
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(window.firstResponder === pane.table && pane.previewEntry?.name == "0.txt")
+    }
+}
+
 @MainActor
 private func beginVisitedInput(in window: NSWindow) throws -> NSTextView {
     let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],

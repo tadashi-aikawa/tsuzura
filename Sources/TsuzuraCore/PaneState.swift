@@ -1,5 +1,11 @@
 import Foundation
 
+public enum SearchDirection: Sendable {
+    case forward, backward
+
+    var step: Int { self == .forward ? 1 : -1 }
+}
+
 public enum PaneEffect {
     case none
     case open(URL)
@@ -12,7 +18,8 @@ public enum PaneEffect {
     case trash([FileReference])
     case rename(FileEntry)
     case create
-    case search, noMatch, togglePreview, enterPath, visitFolder, recentFiles
+    case search(SearchDirection)
+    case noMatch, togglePreview, enterPath, visitFolder, recentFiles
     case targetsChanged([String])
 }
 
@@ -24,8 +31,9 @@ public struct PaneState {
     private var selectionAnchor: String?
     private var ambiguousPaths: Set<String> = []
     public var isSelecting: Bool { selectionAnchor != nil }
-    public private(set) var searchTerm = ""
-    private var searchOrigin: String?
+    private var lastSearch = (term: "", direction: SearchDirection.forward)
+    public var searchTerm: String { lastSearch.term }
+    private var searchInput: (origin: String?, direction: SearchDirection)?
     public private(set) var readError: DirectoryReadError?
     public private(set) var pendingKeys: [KeyStroke] = []
     private var pendingKeysStartedDuringRead = false
@@ -73,8 +81,12 @@ public struct PaneState {
     }
 
     public var cursorIndex: Int? {
-        guard let cursorPath else { return nil }
-        return entries.firstIndex { $0.path.utf8.elementsEqual(cursorPath.utf8) }
+        index(of: cursorPath)
+    }
+
+    private func index(of path: String?) -> Int? {
+        guard let path else { return nil }
+        return entries.firstIndex { $0.path.utf8.elementsEqual(path.utf8) }
     }
 
     package func splitCopy() -> Self {
@@ -198,13 +210,16 @@ public struct PaneState {
         case .cancelSelection:
             if isSelecting { endSelection() }
             lostSelection?.wasSelecting = false
-        case .search:
+        case .search, .reverseSearch:
+            let direction: SearchDirection = command == .search ? .forward : .backward
             inputMode = .textEntry
-            searchOrigin = cursorPath
-            return .search
+            searchInput = (cursorPath, direction)
+            return .search(direction)
         case .nextMatch, .previousMatch:
             guard !searchTerm.isEmpty else { return .none }
-            guard let index = match(searchTerm, step: command == .nextMatch ? 1 : -1, includeCursor: false) else {
+            let step = lastSearch.direction.step
+            guard let index = match(searchTerm, from: cursorIndex ?? 0, step: command == .nextMatch ? step : -step,
+                                    includeStart: false) else {
                 return .noMatch
             }
             placeCursor(at: index)
@@ -250,35 +265,39 @@ public struct PaneState {
     }
 
     public mutating func updateSearch(_ query: String) -> Bool {
-        guard inputMode == .textEntry else { return false }
+        guard inputMode == .textEntry, let searchInput else { return false }
         if query.isEmpty {
-            cursorPath = searchOrigin
+            cursorPath = searchInput.origin
             return true
         }
-        guard let index = match(query, step: 1, includeCursor: true) else { return false }
+        // 逆方向では、入力を更新するたびに検索開始時の行のひとつ上から探す。
+        let direction = searchInput.direction
+        let start = direction == .forward ? cursorIndex : index(of: searchInput.origin)
+        guard let index = match(query, from: start ?? 0, step: direction.step,
+                                includeStart: direction == .forward) else { return false }
         cursorPath = entries[index].path
         return true
     }
 
     public mutating func finishSearch(committing query: String?) {
+        guard let searchInput else { return }
         if let query {
-            searchTerm = query
+            lastSearch = (query, searchInput.direction)
             // 検索前と同じ行での確定は、外部変更後の対象の選び直しには数えない。
-            if let cursorPath, searchOrigin?.utf8.elementsEqual(cursorPath.utf8) != true, let index = cursorIndex {
+            if let cursorPath, searchInput.origin?.utf8.elementsEqual(cursorPath.utf8) != true, let index = cursorIndex {
                 placeCursor(at: index)
             }
         } else {
-            cursorPath = searchOrigin
+            cursorPath = searchInput.origin
         }
-        searchOrigin = nil
+        self.searchInput = nil
         inputMode = .navigation
     }
 
-    private func match(_ query: String, step: Int, includeCursor: Bool) -> Int? {
+    private func match(_ query: String, from start: Int, step: Int, includeStart: Bool) -> Int? {
         guard !entries.isEmpty else { return nil }
-        let start = cursorIndex ?? 0
         for offset in 0..<entries.count {
-            let index = (start + step * (offset + (includeCursor ? 0 : 1)) + entries.count) % entries.count
+            let index = (start + step * (offset + (includeStart ? 0 : 1)) + entries.count) % entries.count
             if entries[index].name.range(of: query, options: .caseInsensitive) != nil { return index }
         }
         return nil

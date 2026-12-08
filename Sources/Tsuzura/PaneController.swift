@@ -372,7 +372,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .enterPath: beginLocationEntry(.path)
             case .visitFolder: beginLocationEntry(.visited)
             case .recentFiles: beginLocationEntry(.recent)
-            case .search: beginSearch()
+            case .search(let direction): beginSearch(direction: direction)
             case .undo, .redo:
                 guard !operations.isOperating else { return true }
                 let direction: FileHistoryDirection = command == .undo ? .undo : .redo
@@ -751,10 +751,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if restoringFocus { view.window?.makeFirstResponder(table) }
     }
 
-    private func beginSearch() {
+    private func beginSearch(direction: SearchDirection) {
         let field = NSTextField()
-        field.placeholderString = "名前を検索"
-        field.setAccessibilityLabel("名前を検索")
+        field.placeholderString = direction == .backward ? "? 名前を検索" : "名前を検索"
+        field.setAccessibilityLabel(direction == .backward ? "名前を逆方向に検索" : "名前を検索")
         field.usesSingleLineMode = true
         field.delegate = self
         searchField = field
