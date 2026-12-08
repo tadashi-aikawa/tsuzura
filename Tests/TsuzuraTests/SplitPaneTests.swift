@@ -42,6 +42,21 @@ private func status(_ pane: PaneController) throws -> String {
     return try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.last).stringValue
 }
 
+@Test @MainActor func unassignedQDoesNotQuitAndClearsPendingListKeys() async throws {
+    var terminations = 0
+    try await withBrowser(preview: PreviewController { nil }, terminate: { terminations += 1 }) { browser, window in
+        let pane = browser.activePane
+        try send("j", code: 38, to: window)
+        try #require(pane.previewEntry?.name == "1.txt")
+        try send("q", code: 12, to: window)
+        try send("g", code: 5, to: window)
+        try send("q", code: 12, to: window)
+        try send("g", code: 5, to: window)
+        #expect(pane.previewEntry?.name == "1.txt")
+        #expect(browser.panes.count == 1 && terminations == 0)
+    }
+}
+
 @Test @MainActor func colonQuitClosesTheActivePaneAndQuitsFromTheLastPane() async throws {
     var terminations = 0
     try await withBrowser(preview: PreviewController { nil }, terminate: { terminations += 1 }) { browser, window in
@@ -62,8 +77,6 @@ private func status(_ pane: PaneController) throws -> String {
         try #require(original.isLoading)
         try sendQuitCommand(to: window)
         #expect(browser.panes.count == 1 && terminations == 1)
-        try send("q", code: 12, to: window)
-        #expect(terminations == 2)
     }
 }
 
@@ -339,7 +352,7 @@ private func withTrashBrowser(keyWindowCheck: ((NSWindow) -> Bool)? = nil,
     }
 }
 
-@Test @MainActor func quitKeysReportWhyTheAppCannotQuitDuringAFileOperation() async throws {
+@Test @MainActor func colonQuitReportsWhyTheAppCannotQuitDuringAFileOperation() async throws {
     var terminations = 0
     try await withTrashBrowser(terminate: { terminations += 1 }) { browser, window, trash in
         let pane = browser.activePane
@@ -347,11 +360,11 @@ private func withTrashBrowser(keyWindowCheck: ((NSWindow) -> Bool)? = nil,
         try #require(pane.isOperating)
         let progress = try status(pane)
 
-        try sendQuitCommand(to: window)
-        #expect(try status(pane) == "ファイル操作中は終了できません")
-        #expect(terminations == 0 && browser.panes.count == 1 && pane.isOperating)
-        pane.setStatus(progress)
         try send("q", code: 12, to: window)
+        #expect(try status(pane) == progress)
+        #expect(terminations == 0 && browser.panes.count == 1 && pane.isOperating)
+
+        try sendQuitCommand(to: window)
         #expect(try status(pane) == "ファイル操作中は終了できません")
         #expect(terminations == 0 && browser.panes.count == 1 && pane.isOperating)
 

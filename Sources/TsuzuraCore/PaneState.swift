@@ -12,7 +12,6 @@ public enum PaneEffect {
     case trash([FileReference])
     case rename(FileEntry)
     case create
-    case quit
     case search, noMatch, togglePreview, enterPath, visitFolder, recentFiles
     case targetsChanged([String])
 }
@@ -178,7 +177,7 @@ public struct PaneState {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // 親移動と履歴は一覧に頼らないため、応答しないボリュームからも別のフォルダへ移れる。
         guard inputMode == .navigation,
-              !isLoading || [.parent, .back, .forward, .quit, .undo, .redo, .togglePreview, .enterPath, .visitFolder, .recentFiles].contains(command) else { return .none }
+              !isLoading || [.parent, .back, .forward, .undo, .redo, .togglePreview, .enterPath, .visitFolder, .recentFiles].contains(command) else { return .none }
         switch command {
         case .enterPath: return .enterPath
         case .visitFolder: return .visitFolder
@@ -207,7 +206,6 @@ public struct PaneState {
                 return .noMatch
             }
             placeCursor(at: index)
-        case .quit: return .quit
         case .copy, .cut, .trash:
             if selectedPaths.isEmpty {
                 if !lostSelectionNames.isEmpty { return .targetsChanged(lostSelectionNames) }

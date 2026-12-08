@@ -1,6 +1,6 @@
 public enum PaneCommand: Equatable, Sendable {
     case down, up, first, last, parent, open, back, forward
-    case copy, cut, paste, trash, rename, create, undo, redo, quit
+    case copy, cut, paste, trash, rename, create, undo, redo
     case toggleSelection, cancelSelection, search, nextMatch, previousMatch, toggleHidden, togglePreview, enterPath
     case visitFolder, recentFiles
 }
@@ -47,7 +47,6 @@ public enum PaneKeys {
         [KeyStroke("g"), KeyStroke("r")]: .recentFiles,
         [KeyStroke("y"), KeyStroke("y")]: .copy, [KeyStroke("x")]: .cut, [KeyStroke("p")]: .paste,
         [KeyStroke("d"), KeyStroke("d")]: .trash, [KeyStroke("r")]: .rename, [KeyStroke("o")]: .create,
-        [KeyStroke("q")]: .quit,
         [KeyStroke("u")]: .undo,
         [KeyStroke("r", modifiers: .command)]: .redo, [KeyStroke("r", modifiers: .control)]: .redo,
         [KeyStroke("v")]: .toggleSelection, [KeyStroke("\u{1b}")]: .cancelSelection,

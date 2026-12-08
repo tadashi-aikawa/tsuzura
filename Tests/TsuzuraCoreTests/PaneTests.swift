@@ -65,6 +65,7 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
     #expect(PaneKeys.interpret(g, after: [], mode: .navigation) == .pending([g]))
     #expect(PaneKeys.interpret(g, after: [g], mode: .navigation) == .command(.first))
     #expect(PaneKeys.interpret(KeyStroke("j"), after: [g], mode: .navigation) == .command(.down))
+    #expect(PaneKeys.interpret(KeyStroke("q"), after: [], mode: .navigation) == .unhandled)
     #expect(PaneKeys.interpret(nil, after: [g], mode: .navigation) == .unhandled)
     #expect(PaneKeys.interpret(g, after: [g], mode: .textEntry) == .unhandled)
 }

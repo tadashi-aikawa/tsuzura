@@ -48,7 +48,7 @@ brew install --cask tadashi-aikawa/tap/tsuzura
 | Ctrl+W → `c` / `o` | 今のペインを閉じる / 今のペインだけ残す |
 | Ctrl+W → `=` | ペインの幅と高さをそろえる |
 | `:q` → Enter | 今のペインを閉じる。最後のペインではTSUZURAを終了 |
-| `q` | TSUZURAを終了 |
+| ⌘Q | TSUZURAを終了 |
 
 Ctrl+W に続くキーはCtrlを押したままでも使えます。Escで分割のキー入力を取り消せます。
 `:` に続けて入力したコマンドはステータス行に表示します。Escで取り消せます。

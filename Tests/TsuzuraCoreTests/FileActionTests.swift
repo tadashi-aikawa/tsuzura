@@ -31,7 +31,7 @@ func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> Void) asy
 }
 
 @Test func fileCommandsRespectPrefixesModifiersAndTextEntry() {
-    for (keys, command): (String, PaneCommand) in [("yy", .copy), ("x", .cut), ("dd", .trash), ("p", .paste), ("r", .rename), ("o", .create), ("u", .undo), ("q", .quit)] {
+    for (keys, command): (String, PaneCommand) in [("yy", .copy), ("x", .cut), ("dd", .trash), ("p", .paste), ("r", .rename), ("o", .create), ("u", .undo)] {
         let strokes = keys.map { KeyStroke(String($0)) }
         let prefix = Array(strokes.dropLast())
         if let first = prefix.first {

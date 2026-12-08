@@ -318,7 +318,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .unhandled: return false
         case .pending: break
         case .command(let command):
-            guard command == .quit || (!isOperating && !operations.isReplayingHistory) else { return true }
+            guard !isOperating, !operations.isReplayingHistory else { return true }
             let effect = state.handle(command)
             switch effect {
             case .togglePreview: togglePreview?()
@@ -329,7 +329,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .visitFolder: beginLocationEntry(.visited)
             case .recentFiles: beginLocationEntry(.recent)
             case .search: beginSearch()
-            case .quit: quit()
             case .undo, .redo:
                 guard !operations.isOperating else { return true }
                 let direction: FileHistoryDirection = command == .undo ? .undo : .redo
