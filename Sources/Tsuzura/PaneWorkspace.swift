@@ -39,6 +39,7 @@ final class PaneWorkspace: NSView {
     var updatePreview: ((_ immediately: Bool) -> Void)?
     var togglePreview: (() -> Void)?
     var didChangeLayout: (() -> Void)?
+    var hideApplication: (() -> Void)?
     var reservesWindowButtonSpace = true { didSet { needsLayout = true } }
     var reservesSparrowSpace = true { didSet { needsLayout = true } }
     var panes: [PaneController] { arrangement.panes.compactMap { controllers[$0] } }
@@ -84,9 +85,9 @@ final class PaneWorkspace: NSView {
         case .next:
             arrangement.next()
             return
-        case .close, .closeOrQuit:
-            if command == .closeOrQuit, controllers.count == 1 {
-                original.quit()
+        case .close, .closeOrHide:
+            if command == .closeOrHide, controllers.count == 1 {
+                hideApplication?()
                 return
             }
             guard !original.isOperating else { original.setStatus("ファイル操作中のペインは閉じられません"); return }

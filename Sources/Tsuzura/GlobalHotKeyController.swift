@@ -31,9 +31,8 @@ final class GlobalHotKeyController {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
-        var activate: @MainActor () -> Bool = {
-            if NSApp.isHidden { NSApp.unhideWithoutActivation() }
-            return NSApp.isActive || NSRunningApplication.current.activate(options: [])
+        var activate: @MainActor (NSApplication.ActivationOptions) -> Bool = { options in
+            NSRunningApplication.current.activate(options: options)
         }
         var hide: @MainActor () -> Void = { NSApp.hide(nil) }
         var activationTimeout: Duration = .seconds(1)
@@ -46,22 +45,30 @@ final class GlobalHotKeyController {
     private var activationWatchdog: Task<Void, Never>?
     private var originalPresentation: (behavior: NSWindow.CollectionBehavior, level: NSWindow.Level)?
 
-    init(browser: BrowserWindowController, configuration: Result<GlobalHotKey?, TsuzuraConfig.LoadError>,
+    init(browser: BrowserWindowController, configuration: Result<GlobalHotKey?, TsuzuraConfig.LoadError> = .success(nil),
          environment: Environment = Environment(),
          register: Register = GlobalHotKeyController.registerWithCarbon) {
         self.browser = browser
         self.environment = environment
+        browser.hideApplication = { [weak self] in self?.hide() }
+        configure(configuration, register: register)
+    }
+
+    func configure(_ configuration: Result<GlobalHotKey?, TsuzuraConfig.LoadError>,
+                   register: Register = GlobalHotKeyController.registerWithCarbon) {
+        unregister?()
+        unregister = nil
         let binding: GlobalHotKey?
         switch configuration {
         case .success(let value):
             binding = value
         case .failure(let error):
-            browser.activePane.setStatus(error.localizedDescription)
+            browser?.activePane.setStatus(error.localizedDescription)
             return
         }
         guard let binding else { return }
         unregister = register(binding) { [weak self] in self?.toggle() }
-        if unregister == nil { browser.activePane.setStatus("グローバルホットキーを登録できません") }
+        if unregister == nil { browser?.activePane.setStatus("グローバルホットキーを登録できません") }
     }
 
     isolated deinit {
@@ -70,8 +77,20 @@ final class GlobalHotKeyController {
     }
 
     func applicationDidBecomeActive() {
-        if activationWatchdog == nil { previousApplication = nil }
+        if activationWatchdog == nil {
+            previousApplication = nil
+            showWindowIfNeeded()
+        }
         cancelActivationWatchdog()
+    }
+
+    func showWindowIfNeeded() {
+        guard let window = browser?.window, !isWindowVisible(window) else { return }
+        environment.show(window)
+    }
+
+    private func isWindowVisible(_ window: NSWindow) -> Bool {
+        !NSApp.isHidden && window.isVisible && !window.isMiniaturized
     }
 
     func applicationDidResignActive() {
@@ -90,33 +109,45 @@ final class GlobalHotKeyController {
     }
 
     private func toggle() {
-        guard let browser, let window = browser.window else { return }
-        if environment.isActive() {
-            browser.panes.forEach { $0.cancelInput() }
-            let returningTo = previousApplication
-            previousApplication = nil
-            if let returningTo, !returningTo.isTerminated() { returningTo.yieldActivation() }
-            environment.hide()
-            applicationDidResignActive()
-            if let returningTo, !returningTo.isTerminated() { returningTo.activate() }
-        } else {
-            applicationDidResignActive()
-            previousApplication = environment.frontmostApplication()
-            // アクティブ化の要求が受理されても、アプリが前面に出るとは限らない。
-            activationWatchdog = Task { [weak self, timeout = environment.activationTimeout] in
-                try? await Task.sleep(for: timeout)
-                guard !Task.isCancelled, let self else { return }
-                if environment.isActive() { applicationDidBecomeActive() }
-                else { applicationDidResignActive() }
-            }
-            if !window.styleMask.contains(.fullScreen) {
-                showInActiveSpace(window)
-            }
-            if !environment.activate() { applicationDidResignActive() }
+        guard let window = browser?.window else { return }
+        let isOnActiveSpace = window.isOnActiveSpace
+        if environment.isActive(), isWindowVisible(window), isOnActiveSpace {
+            hide()
+            return
+        }
+
+        applicationDidResignActive()
+        previousApplication = environment.frontmostApplication()
+        // アクティブ化の要求が受理されても、アプリが前面に出るとは限らない。
+        activationWatchdog = Task { [weak self, timeout = environment.activationTimeout] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled, let self else { return }
+            if environment.isActive() { applicationDidBecomeActive() }
+            else { applicationDidResignActive() }
+        }
+        // フルスクリーンのウィンドウは専用のSpaceにあるため、通常の呼び出しの配置を適用しない。
+        if !window.styleMask.contains(.fullScreen) { prepareForActiveSpace(window) }
+        environment.show(window)
+        // 別のSpaceにウィンドウがある場合は、アプリがアクティブでもそのウィンドウの前面化を要求する。
+        if !isOnActiveSpace || !environment.isActive() {
+            let options: NSApplication.ActivationOptions = isOnActiveSpace ? [] : .activateAllWindows
+            if !environment.activate(options) { applicationDidResignActive() }
         }
     }
 
-    private func showInActiveSpace(_ window: NSWindow) {
+    private func hide() {
+        guard let browser else { return }
+        browser.panes.forEach { $0.cancelInput() }
+        browser.saveActiveDirectory()
+        let returningTo = previousApplication
+        previousApplication = nil
+        if let returningTo, !returningTo.isTerminated() { returningTo.yieldActivation() }
+        environment.hide()
+        applicationDidResignActive()
+        if let returningTo, !returningTo.isTerminated() { returningTo.activate() }
+    }
+
+    private func prepareForActiveSpace(_ window: NSWindow) {
         originalPresentation = (window.collectionBehavior, window.level)
         // 呼び出し中だけ、今のSpaceとほかのアプリのフルスクリーンへ参加する。
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .canJoinAllApplications]
@@ -127,7 +158,6 @@ final class GlobalHotKeyController {
             window.setFrame(NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2,
                                    width: width, height: height), display: false)
         }
-        environment.show(window)
     }
 
     private func restorePresentation() {

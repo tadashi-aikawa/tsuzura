@@ -7,10 +7,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     fileprivate let workspace: PaneWorkspace
     var panes: [PaneController] { workspace.panes }
     var activePane: PaneController { workspace.activePane }
-    var canClose: Bool { !activePane.operations.isReplayingHistory && !panes.contains(where: \.isOperating) }
+    var hideApplication: (() -> Void)?
     let preview: PreviewController
     fileprivate let keyWindowCheck: ((NSWindow) -> Bool)?
     fileprivate let defaults: UserDefaults
+    static let lastDirectoryKey = "lastDirectoryPath"
     private let hiddenKey = "previewHidden"
     private let split = NSSplitView()
     private var previewFraction: CGFloat = 0.4
@@ -50,6 +51,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         workspace.updatePreview = { [weak self] immediately in self?.updatePreview(immediately: immediately) }
         workspace.togglePreview = { [weak self] in self?.togglePreview() }
         workspace.didChangeLayout = { [weak self] in self?.updateMinimumSize() }
+        workspace.hideApplication = { [weak self] in self?.hideApplication?() }
         if !defaults.bool(forKey: hiddenKey) { showPreview() }
         window.center()
         window.initialFirstResponder = pane.table
@@ -60,6 +62,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private func updatePreview(immediately: Bool = false) {
         let visible = split.arrangedSubviews.count == 2
         preview.update(visible ? activePane.previewEntry : nil, immediately: immediately)
+    }
+
+    func saveActiveDirectory() {
+        // 隠したまま強制終了しても、最後に操作したペインのフォルダを次回の起動で開けるようにする。
+        defaults.set(activePane.directoryPath, forKey: Self.lastDirectoryKey)
     }
 
     private func showPreview() {
@@ -127,7 +134,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool { canClose }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        hideApplication?()
+        return false
+    }
 }
 
 final class WindowSparrow: NSImageView {
@@ -181,6 +191,16 @@ class BrowserWindow: NSWindow {
     override func close() {
         cancelPathClick()
         super.close()
+    }
+
+    override func performClose(_ sender: Any?) {
+        guard let browser = windowController as? BrowserWindowController else {
+            super.performClose(sender)
+            return
+        }
+        // performClose の既定動作では、デリゲートが閉じる操作を止めると警告音が鳴る。
+        cancelPathClick()
+        browser.hideApplication?()
     }
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {

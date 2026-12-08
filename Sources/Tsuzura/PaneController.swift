@@ -38,7 +38,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let home: URL
     private let visitedFolders: VisitedFolderStore
     private let recentFileSearch: any RecentFileSearching
-    private let terminate: @MainActor () -> Void
     private enum LocationEntryKind { case path, visited, recent }
     private enum PathCompletionCommand { case tab, next, previous }
     private enum PathListing {
@@ -90,14 +89,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     init(state: PaneState, pasteboard: NSPasteboard = .general, operations: PaneOperations = .shared,
          home: URL = FileManager.default.homeDirectoryForCurrentUser, visitedFolders: VisitedFolderStore = VisitedFolderStore(),
-         recentFileSearch: any RecentFileSearching = SpotlightRecentFiles(),
-         terminate: @escaping @MainActor () -> Void) {
+         recentFileSearch: any RecentFileSearching = SpotlightRecentFiles()) {
         self.state = state
         self.operations = operations
         self.home = home
         self.visitedFolders = visitedFolders
         self.recentFileSearch = recentFileSearch
-        self.terminate = terminate
         actions = FileActions(fileSystem: state.fileSystem)
         clipboard = FilePasteboard(board: pasteboard)
         super.init(nibName: nil, bundle: nil)
@@ -108,7 +105,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func splitCopy() -> PaneController {
         PaneController(state: state.splitCopy(), pasteboard: clipboard.board, operations: operations,
-                       home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch, terminate: terminate)
+                       home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch)
     }
 
     func cancelPendingKeys() {
@@ -116,14 +113,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         prefixKeys = PanePrefixKeys()
         state.cancelPendingKeys()
         if wasEnteringCommand { updateStatus() }
-    }
-
-    func quit() {
-        guard !operations.isOperating, !operations.isReplayingHistory else {
-            setStatus("ファイル操作中は終了できません")
-            return
-        }
-        terminate()
     }
 
     func cancelInput() {

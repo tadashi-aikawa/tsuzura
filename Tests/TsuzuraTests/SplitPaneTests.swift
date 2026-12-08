@@ -43,8 +43,7 @@ private func status(_ pane: PaneController) throws -> String {
 }
 
 @Test @MainActor func unassignedQDoesNotQuitAndClearsPendingListKeys() async throws {
-    var terminations = 0
-    try await withBrowser(preview: PreviewController { nil }, terminate: { terminations += 1 }) { browser, window in
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
         try send("j", code: 38, to: window)
         try #require(pane.previewEntry?.name == "1.txt")
@@ -53,13 +52,13 @@ private func status(_ pane: PaneController) throws -> String {
         try send("q", code: 12, to: window)
         try send("g", code: 5, to: window)
         #expect(pane.previewEntry?.name == "1.txt")
-        #expect(browser.panes.count == 1 && terminations == 0)
+        #expect(browser.panes.count == 1)
     }
 }
 
-@Test @MainActor func colonQuitClosesTheActivePaneAndQuitsFromTheLastPane() async throws {
-    var terminations = 0
-    try await withBrowser(preview: PreviewController { nil }, terminate: { terminations += 1 }) { browser, window in
+@Test @MainActor func colonQuitClosesTheActivePaneAndHidesFromTheLastPane() async throws {
+    var hides = 0
+    try await withBrowser(preview: PreviewController { nil }, hide: { hides += 1 }) { browser, window in
         let original = browser.activePane
         try command("s", code: 1, in: window)
         let split = browser.activePane
@@ -68,22 +67,21 @@ private func status(_ pane: PaneController) throws -> String {
         #expect(try status(split) == ":")
         try send("q", code: 12, to: window)
         #expect(try status(split) == ":q")
-        #expect(browser.panes.count == 2 && terminations == 0)
+        #expect(browser.panes.count == 2 && hides == 0)
         try send("\r", code: 36, to: window)
         #expect(browser.panes.count == 1 && browser.activePane === original)
-        #expect(window.firstResponder === original.table && terminations == 0)
+        #expect(window.firstResponder === original.table && hides == 0)
 
         original.reload()
         try #require(original.isLoading)
         try sendQuitCommand(to: window)
-        #expect(browser.panes.count == 1 && terminations == 1)
+        #expect(browser.panes.count == 1 && hides == 1)
+        #expect(browser.window === window)
     }
 }
 
 @Test @MainActor func cancelledColonCommandDoesNotReplayTheCancellingKey() async throws {
-    var terminations = 0
-    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true },
-                          terminate: { terminations += 1 }) { browser, window in
+    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in
         let pane = browser.activePane
         let commandL = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "l",
@@ -106,13 +104,12 @@ private func status(_ pane: PaneController) throws -> String {
         #expect(try status(pane) == ":")
         try send("\u{1b}", code: 53, to: window)
         #expect(try status(pane) == selectionStatus)
-        #expect(browser.panes.count == 1 && terminations == 0)
+        #expect(browser.panes.count == 1)
     }
 }
 
 @Test @MainActor func resigningActiveDiscardsPendingKeysInEveryPane() async throws {
-    var terminations = 0
-    try await withBrowser(preview: PreviewController { nil }, terminate: { terminations += 1 }) { browser, window in
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let delegate = AppDelegate(browser: browser)
         let resign = Notification(name: NSApplication.didResignActiveNotification, object: NSApp)
         let become = Notification(name: NSApplication.didBecomeActiveNotification, object: NSApp)
@@ -139,7 +136,6 @@ private func status(_ pane: PaneController) throws -> String {
             try #require(pane.isLoading)
             try send("\r", code: 36, to: window)
             #expect(browser.panes.count == paneCount && browser.activePane === pane)
-            #expect(terminations == 0)
             try await waitFor { browser.panes.allSatisfy { !$0.isLoading } }
         }
 
@@ -340,7 +336,7 @@ private func status(_ pane: PaneController) throws -> String {
 @MainActor
 private func withTrashBrowser(pasteboard: NSPasteboard = .withUniqueName(), renameTrashedItems: Bool = false,
                               keyWindowCheck: ((NSWindow) -> Bool)? = nil,
-                              terminate: @escaping @MainActor () -> Void = recordUnexpectedTermination,
+                              hide: @escaping @MainActor () -> Void = recordUnexpectedHide,
                               _ test: @MainActor (BrowserWindowController, NSWindow, URL) async throws -> Void) async throws {
     let trash = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false)
@@ -352,7 +348,7 @@ private func withTrashBrowser(pasteboard: NSPasteboard = .withUniqueName(), rena
         return destination
     })
     try await withBrowser(pasteboard: pasteboard, keyWindowCheck: keyWindowCheck, fileSystem: fs,
-                          terminate: terminate) { browser, window in
+                          hide: hide) { browser, window in
         try await test(browser, window, trash)
     }
 }
@@ -511,9 +507,14 @@ private func pasteUsesTheTrashedItemOnceAndKeepsItsOriginalName(_ scenario: Tras
     }
 }
 
-@Test @MainActor func colonQuitReportsWhyTheAppCannotQuitDuringAFileOperation() async throws {
-    var terminations = 0
-    try await withTrashBrowser(terminate: { terminations += 1 }) { browser, window, trash in
+@Test @MainActor func closeAndColonQuitHideDuringAFileOperationAndCommandQWaits() async throws {
+    var hides = 0
+    try await withTrashBrowser(hide: { hides += 1 }) { browser, window, trash in
+        let delegate = AppDelegate(browser: browser)
+        let quitItem = try #require(TsuzuraApp.makeMainMenu().items.first?.submenu?.item(withTitle: "TSUZURAを終了"))
+        #expect(quitItem.keyEquivalent == "q" && quitItem.keyEquivalentModifierMask == .command)
+        #expect(quitItem.action == #selector(NSApplication.terminate(_:)))
+        #expect(delegate.applicationShouldTerminate(NSApp) == .terminateNow)
         let pane = browser.activePane
         for _ in 0..<2 { try send("d", code: 2, to: window) }
         try #require(pane.isOperating)
@@ -521,14 +522,18 @@ private func pasteUsesTheTrashedItemOnceAndKeepsItsOriginalName(_ scenario: Tras
 
         try send("q", code: 12, to: window)
         #expect(try status(pane) == progress)
-        #expect(terminations == 0 && browser.panes.count == 1 && pane.isOperating)
+        #expect(hides == 0 && browser.panes.count == 1 && pane.isOperating)
 
+        window.performClose(nil)
+        #expect(hides == 1 && browser.window === window && pane.isOperating)
         try sendQuitCommand(to: window)
-        #expect(try status(pane) == "ファイル操作中は終了できません")
-        #expect(terminations == 0 && browser.panes.count == 1 && pane.isOperating)
+        #expect(try status(pane) == progress)
+        #expect(hides == 2 && browser.panes.count == 1 && pane.isOperating)
+        #expect(delegate.applicationShouldTerminate(NSApp) == .terminateCancel)
 
         try await waitFor { !pane.isOperating && pane.table.numberOfRows == 34 }
         #expect(FileManager.default.fileExists(atPath: trash.appending(component: "0.txt").path))
+        #expect(delegate.applicationShouldTerminate(NSApp) == .terminateNow)
     }
 }
 
@@ -574,7 +579,7 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
         bottom.reload()
         try #require(bottom.isLoading)
         try sendRedo(viaKeyEquivalent: true)
-        #expect(bottom.isOperating && !browser.canClose)
+        #expect(bottom.isOperating)
         #expect(try status(bottom) == "やり直し中…")
         try command("w", code: 13, in: window)
         try sendRedo()

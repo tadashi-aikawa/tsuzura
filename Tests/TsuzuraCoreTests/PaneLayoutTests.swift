@@ -110,7 +110,7 @@ func equalizeSizesTheLeavesAndDraggingRespectsTheMinimum(axis: SplitAxis) throws
     #expect(keys.isPending && keys.commandLine == ":")
     #expect(keys.interpret(quit, mode: .navigation) == .consumed)
     #expect(keys.isPending && keys.commandLine == ":q")
-    #expect(keys.interpret(enter, mode: .navigation) == .command(.closeOrQuit))
+    #expect(keys.interpret(enter, mode: .navigation) == .command(.closeOrHide))
     #expect(!keys.isPending && keys.commandLine == nil)
 
     for invalid in [escape, KeyStroke("l"), KeyStroke("l", modifiers: .command), KeyStroke("w", modifiers: .control), nil] {

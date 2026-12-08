@@ -4,7 +4,7 @@ import Foundation
 package enum SplitAxis { case columns, rows }
 package enum PaneDirection { case left, down, up, right }
 package enum LayoutCommand: Equatable {
-    case split(SplitAxis), move(PaneDirection), next, close, closeOrQuit, only, equalize
+    case split(SplitAxis), move(PaneDirection), next, close, closeOrHide, only, equalize
 }
 
 package final class PaneLayout {

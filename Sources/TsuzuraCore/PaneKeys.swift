@@ -81,7 +81,7 @@ public enum PaneKeys {
 package struct PanePrefixKeys {
     package enum Result: Equatable { case pass, consumed, command(LayoutCommand) }
     private enum Prefix { case layout, commandLine(String) }
-    private static let commandLineBindings: [String: Result] = ["q": .command(.closeOrQuit)]
+    private static let commandLineBindings: [String: Result] = ["q": .command(.closeOrHide)]
     private var prefix: Prefix?
     package var isPending: Bool { prefix != nil }
     package var commandLine: String? {

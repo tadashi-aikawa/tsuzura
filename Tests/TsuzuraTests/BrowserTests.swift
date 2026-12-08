@@ -5,18 +5,18 @@ import Testing
 import TsuzuraCore
 import UniformTypeIdentifiers
 
-private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+final class MemoryDefaults: UserDefaults, @unchecked Sendable {
     var doubleClickAction: String?
     override func string(forKey key: String) -> String? {
-        key == "AppleActionOnDoubleClick" ? doubleClickAction : super.string(forKey: key)
+        key == "AppleActionOnDoubleClick" ? doubleClickAction : dataLock.withLock { values[key] as? String }
     }
     private var flags: [String: Bool] = [:]
     private let dataLock = NSLock()
-    private var values: [String: Data] = [:]
+    private var values: [String: Any] = [:]
     override func bool(forKey key: String) -> Bool { flags[key] ?? false }
     override func set(_ value: Bool, forKey key: String) { flags[key] = value }
-    override func data(forKey key: String) -> Data? { dataLock.withLock { values[key] } }
-    override func set(_ value: Any?, forKey key: String) { dataLock.withLock { values[key] = value as? Data } }
+    override func data(forKey key: String) -> Data? { dataLock.withLock { values[key] as? Data } }
+    override func set(_ value: Any?, forKey key: String) { dataLock.withLock { values[key] = value } }
 }
 
 @MainActor
@@ -45,8 +45,8 @@ private final class RecentFileSearchFixture: RecentFileSearching {
 }
 
 @MainActor
-func recordUnexpectedTermination() {
-    Issue.record("テスト中にアプリの終了が要求されました")
+func recordUnexpectedHide() {
+    Issue.record("テスト中にアプリを隠す操作が呼ばれました")
 }
 
 @MainActor
@@ -58,7 +58,7 @@ func withBrowser(preview: PreviewController = PreviewController(),
                          recentFileSearch: any RecentFileSearching = RecentFileSearchFixture(),
                          fileSystem: LocalFileSystem = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                                                                       recycle: { _ in throw CocoaError(.featureUnsupported) }),
-                         terminate: @escaping @MainActor () -> Void = recordUnexpectedTermination,
+                         hide: @escaping @MainActor () -> Void = recordUnexpectedHide,
                          _ test: @MainActor (BrowserWindowController, NSWindow) async throws -> Void) async throws {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let manager = FileManager.default
@@ -69,9 +69,10 @@ func withBrowser(preview: PreviewController = PreviewController(),
     defer { board.releaseGlobally() }
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fileSystem), pasteboard: board,
                               operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
-                              recentFileSearch: recentFileSearch, terminate: terminate)
+                              recentFileSearch: recentFileSearch)
     let browser = BrowserWindowController(pane: pane, defaults: defaults ?? MemoryDefaults(), preview: preview,
                                           keyWindowCheck: keyWindowCheck, window: testWindow ?? BrowserWindow())
+    browser.hideApplication = hide
     let window = try #require(browser.window)
     try await waitFor { pane.table.numberOfRows == 35 }
     try await test(browser, window)
@@ -91,7 +92,7 @@ func cutPasteMovesOnceAndFocusesFirstSuccessfulItem(allConflicting: Bool) async 
         let fs = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                                  recycle: { _ in throw CocoaError(.featureUnsupported) })
         let receiver = PaneController(state: PaneState(directory: destination, fileSystem: fs), pasteboard: board,
-                                      operations: source.operations, terminate: recordUnexpectedTermination)
+                                      operations: source.operations)
         _ = receiver.view
         try await waitFor { receiver.table.numberOfRows == (allConflicting ? 2 : 1) }
         _ = source.handle(key: KeyStroke("v"))
@@ -120,11 +121,11 @@ func cutPasteMovesOnceAndFocusesFirstSuccessfulItem(allConflicting: Bool) async 
         #expect(try Data(contentsOf: root.appending(component: "0.txt")) == Data("text".utf8))
         if !allConflicting {
             _ = source.handle(key: KeyStroke("u"))
-            #expect(source.isOperating && !browser.canClose)
+            #expect(source.isOperating)
             _ = receiver.handle(key: KeyStroke("u"))
             #expect(!receiver.isOperating)
             try await waitFor {
-                browser.canClose && source.previewEntry?.name == "1.txt" && receiver.table.numberOfRows == 1
+                !source.isOperating && source.previewEntry?.name == "1.txt" && receiver.table.numberOfRows == 1
             }
             #expect(try Data(contentsOf: root.appending(component: "1.txt")) == Data("text".utf8))
             _ = receiver.handle(key: KeyStroke("u"))
