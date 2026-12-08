@@ -13,7 +13,14 @@ jobs:
       - name: Build
         run: swift build
       - name: Test
-        run: swift test
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/swift-test.log"
+          swift test --no-parallel 2>&1 | tee "$log"
+          if ! grep -Eq '^[[:space:]]*(✔[[:space:]]+)?Test run with [1-9][0-9]* tests?( in [0-9]+ suites?)? passed([[:space:].]|$)' "$log"; then
+            echo "::error::Swift Testing did not report a passing test run."
+            exit 1
+          fi
       - name: Build app bundle
         run: ./scripts/make-app.sh release
         env:
