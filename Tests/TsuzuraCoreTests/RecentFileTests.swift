@@ -29,8 +29,8 @@ import Testing
     }
     let results = RecentFile.searchResults(files, in: "/home", since: RecentFile.cutoff(at: now))
     #expect(results.map(\.path) == (30..<230).reversed().map { "/home/Work/\($0).txt" })
-    #expect(RecentFile.candidates(matching: "work txt", in: results).count == 50)
-    #expect(RecentFile.candidates(matching: "work 0.txt", in: results).allSatisfy { $0.path != "/home/Work/0.txt" })
+    #expect(RecentFile.candidates(matching: "work txt", in: results, home: "/home").count == 50)
+    #expect(RecentFile.candidates(matching: "work 0.txt", in: results, home: "/home").allSatisfy { $0.path != "/home/Work/0.txt" })
 }
 
 @Test func recentFileReadingStopsAt200EligibleItemsInALargeResultSet() {
@@ -54,10 +54,10 @@ import Testing
     let files = [guide, "/home/Projects/Work/Note.md", "/home/Work/ガイド/Other.txt"].map {
         RecentFile(path: $0, modificationDate: now, kind: .file)
     }
-    #expect(RecentFile.candidates(matching: " WORK  pro ガイ", in: files).map(\.path) == [guide])
-    #expect(RecentFile.candidates(matching: "pro work note", in: files).map(\.path) == ["/home/Projects/Work/Note.md"])
-    #expect(RecentFile.candidates(matching: "pro Work ガイ", in: files).isEmpty)
-    #expect(RecentFile.candidates(matching: "ガイド", in: files).map(\.path) == [guide])
+    #expect(RecentFile.candidates(matching: " WORK  pro ガイ", in: files, home: "/home").map(\.path) == [guide])
+    #expect(RecentFile.candidates(matching: "pro work note", in: files, home: "/home").map(\.path) == ["/home/Projects/Work/Note.md"])
+    #expect(RecentFile.candidates(matching: "pro Work ガイ", in: files, home: "/home").isEmpty)
+    #expect(RecentFile.candidates(matching: "ガイド", in: files, home: "/home").map(\.path) == [guide])
 }
 
 @Test func recentFilesCanStartDuringAReadWithoutQueueingCursorCommands() async throws {

@@ -80,18 +80,22 @@ func globalHotKeyCentersExistingWindowAndFitsTheVisibleFrame(oversized: Bool) as
     }
 }
 
-private final class FullScreenHotKeyWindow: NSWindow {
+private final class FullScreenHotKeyWindow: BrowserWindow {
+    var simulatedFullScreen = false
     override var styleMask: NSWindow.StyleMask {
-        get { super.styleMask.union(.fullScreen) }
+        get { simulatedFullScreen ? super.styleMask.union(.fullScreen) : super.styleMask }
         set { super.styleMask = newValue.subtracting(.fullScreen) }
     }
 }
 
 @Test @MainActor func globalHotKeyOnlyActivatesAnAlreadyFullScreenWindow() async throws {
-    try await withBrowser { browser, originalWindow in
-        let window = FullScreenHotKeyWindow(contentRect: originalWindow.frame, styleMask: [.titled, .resizable],
-                                            backing: .buffered, defer: false)
-        browser.window = window
+    let window = FullScreenHotKeyWindow()
+    try await withBrowser(window: window) { browser, _ in
+        let pane = browser.activePane
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(pane.pathLeadingInset == 84)
+        window.simulatedFullScreen = true
+        browser.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: window))
         window.collectionBehavior = .fullScreenPrimary
         let frame = window.frame
         let level = window.level
@@ -99,11 +103,21 @@ private final class FullScreenHotKeyWindow: NSWindow {
         let controller = GlobalHotKeyController(browser: browser, configuration: .success(fixtureBinding),
                                                environment: fixture.environment, register: fixture.register)
         let press = try #require(fixture.press)
-        withExtendedLifetime(controller) { press() }
+        press()
         #expect(fixture.actions == ["activate TSUZURA"])
+        controller.applicationDidBecomeActive()
+        press()
+        withExtendedLifetime(controller) { press() }
+        #expect(fixture.actions == ["activate TSUZURA", "yield", "hide", "activate previous", "activate TSUZURA"])
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(pane.pathLeadingInset == 18)
         #expect(window.frame == frame && window.level == level)
         #expect(window.collectionBehavior == .fullScreenPrimary)
         #expect(!window.isVisible)
+        window.simulatedFullScreen = false
+        browser.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(pane.pathLeadingInset == 84)
     }
 }
 

@@ -39,7 +39,7 @@ final class VisitedFolderStore {
         if folders.remove(path) { scheduleSave() }
     }
 
-    func candidates(matching query: String, excluding path: String, home: String) -> [VisitedFolders.Candidate] {
+    func candidates(matching query: String, excluding path: String, home: String) -> [PathCandidate] {
         folders.candidates(matching: query, excluding: path, home: home, at: Date())
     }
 

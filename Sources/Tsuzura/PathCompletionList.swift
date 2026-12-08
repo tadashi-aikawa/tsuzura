@@ -1,36 +1,76 @@
 import AppKit
+import TsuzuraCore
 
 final class PathField: NSTextField {
     var beginEditing: (() -> Void)?
-
-    override func mouseDown(with event: NSEvent) {
-        if isEditable { super.mouseDown(with: event) }
-        else { beginEditing?() }
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
+    let ring = PathInputRing()
+    lazy var leadingInset = leadingAnchor.constraint(equalTo: ring.leadingAnchor)
+    private lazy var trailingInset = trailingAnchor.constraint(equalTo: ring.trailingAnchor)
+    private lazy var displayTrailing = trailingAnchor.constraint(lessThanOrEqualTo: ring.trailingAnchor)
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return isEditable ? hit : self
     }
 
     func setEditing(_ editing: Bool) {
         isEditable = editing
         isSelectable = editing
-        isBezeled = editing
-        drawsBackground = editing
+        isBezeled = false
+        isBordered = false
+        drawsBackground = false
+        focusRingType = .none
+        font = .systemFont(ofSize: 13)
+        textColor = .labelColor
         usesSingleLineMode = true
         lineBreakMode = editing ? .byClipping : .byTruncatingHead
+        leadingInset.constant = editing ? 7 : 0
+        trailingInset.constant = editing ? -7 : 0
+        trailingInset.isActive = isEditable
+        displayTrailing.isActive = !isEditable
+        ring.isHidden = !editing
+    }
+
+    func show(path: String, active: Bool) {
+        let base = NSFont.systemFont(ofSize: 13)
+        let value = NSMutableAttributedString(string: path, attributes: [.font: base, .foregroundColor: NSColor.secondaryLabelColor])
+        let ns = path as NSString
+        let slash = ns.range(of: "/", options: .backwards)
+        let start = slash.location == NSNotFound || path == "/" ? 0 : NSMaxRange(slash)
+        for index in 0..<ns.length where ns.character(at: index) == 47 {
+            value.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: NSRange(location: index, length: 1))
+        }
+        value.addAttributes([.font: NSFont.systemFont(ofSize: 13, weight: active ? .semibold : .regular),
+                             .foregroundColor: active ? NSColor.labelColor : .secondaryLabelColor],
+                            range: NSRange(location: start, length: ns.length - start))
+        attributedStringValue = value
+    }
+
+}
+
+final class PathHeader: NSView {
+    override var mouseDownCanMoveWindow: Bool { false }
+}
+
+final class PathInputRing: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5), xRadius: 5.5, yRadius: 5.5)
+        (effectiveAppearance.hasHighContrast ? PaneStyle.mode : PaneStyle.inputRing).setStroke()
+        ring.lineWidth = 3
+        ring.stroke()
     }
 }
 
-final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, NSTableViewDelegate {
-    struct Candidate {
-        let path: String
-        let name: String
-        var modificationDate: Date? = nil
-    }
-
+final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTableViewDelegate {
     private let icons: FileIconCache
-    private let table = NSTableView()
+    private let table = FileTableView()
+    private let scroll = NSScrollView()
+    var documentView: NSView? { scroll.documentView }
     private let iconColumn = NSTableColumn(identifier: .init("icon"))
-    private let nameColumn = NSTableColumn(identifier: .init("folder"))
+    private let nameColumn = NSTableColumn(identifier: .init("name"))
     private let modifiedColumn = NSTableColumn(identifier: .init("modified"))
-    private var candidates: [Candidate] = []
+    private var candidates: [PathCandidate] = []
     private var areDirectories = true
     private var lineBreakMode: NSLineBreakMode = .byTruncatingTail
     private lazy var listHeight = heightAnchor.constraint(equalToConstant: 0)
@@ -46,11 +86,22 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
         self.icons = icons
         super.init(frame: .zero)
         setAccessibilityLabel("パスの補完候補")
-        borderType = .lineBorder
-        hasVerticalScroller = true
-        autohidesScrollers = true
-        // ペイン一覧と同じplainスタイルの既定の行高でアイコンの高さをそろえる。
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        clipsToBounds = false
+        let dropShadow = NSShadow()
+        dropShadow.shadowOffset = NSSize(width: 0, height: -10)
+        dropShadow.shadowBlurRadius = 30
+        dropShadow.shadowColor = NSColor.black.withAlphaComponent(0.2)
+        shadow = dropShadow
+        scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        addSubview(scroll)
         table.style = .plain
+        table.rowHeight = 26
+        table.backgroundColor = PaneStyle.candidates
         table.headerView = nil
         table.refusesFirstResponder = true
         table.allowsTypeSelect = false
@@ -67,25 +118,34 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
         table.dataSource = self
         table.target = self
         table.action = #selector(rowClicked)
-        documentView = table
+        scroll.documentView = table
         listHeight.isActive = true
         isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    override func tile() {
-        super.tile()
-        let width = floor(contentView.bounds.width)
-        let dateWidth = modifiedColumn.isHidden ? 0 : min(136, floor(width * 0.45))
-        let iconWidth = FileIconView.columnWidth(for: width)
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        super.updateLayer()
+        layer?.backgroundColor = PaneStyle.candidates.cgColor
+        layer?.borderWidth = effectiveAppearance.hasHighContrast ? 1 : 0.5
+        layer?.borderColor = NSColor.separatorColor.cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        scroll.frame = NSRect(x: 5, y: 5, width: max(0, bounds.width - 10), height: max(0, bounds.height - 10))
+        let width = floor(scroll.contentView.bounds.width)
+        let dateWidth = modifiedColumn.isHidden ? 0 : min(102, floor(width * 0.45))
+        let iconWidth: CGFloat = 34
         let nameWidth = max(0, width - iconWidth - dateWidth)
         if iconColumn.width != iconWidth { iconColumn.width = iconWidth }
         if !modifiedColumn.isHidden, modifiedColumn.width != dateWidth { modifiedColumn.width = dateWidth }
         if nameColumn.width != nameWidth { nameColumn.width = nameWidth }
     }
 
-    func show(_ candidates: [Candidate], areDirectories: Bool = true,
+    func show(_ candidates: [PathCandidate], areDirectories: Bool = true,
               lineBreakMode: NSLineBreakMode = .byTruncatingTail) {
         self.candidates = candidates
         self.areDirectories = areDirectories
@@ -93,11 +153,11 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
         modifiedColumn.isHidden = !candidates.contains { $0.modificationDate != nil }
         table.reloadData()
         table.deselectAll(nil)
-        contentView.scroll(to: .zero)
-        reflectScrolledClipView(contentView)
-        listHeight.constant = CGFloat(min(6, candidates.count)) * table.rowHeight + 2
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        listHeight.constant = candidates.isEmpty ? 0 : CGFloat(min(6, candidates.count)) * table.rowHeight + 10
         isHidden = candidates.isEmpty
-        tile()
+        needsLayout = true
     }
 
     func select(_ row: Int) {
@@ -120,6 +180,14 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
 
     func numberOfRows(in tableView: NSTableView) -> Int { candidates.count }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let id = NSUserInterfaceItemIdentifier("candidateRow")
+        let view = tableView.makeView(withIdentifier: id, owner: self) as? FileRowView ?? FileRowView()
+        view.identifier = id
+        view.backgroundColor = .clear
+        return view
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let id = tableColumn?.identifier, candidates.indices.contains(row) else { return nil }
         let candidate = candidates[row]
@@ -135,10 +203,15 @@ final class PathCompletionList: NSScrollView, @MainActor NSTableViewDataSource, 
         if tableColumn === modifiedColumn {
             label.alignment = .right
             label.lineBreakMode = .byTruncatingMiddle
-            label.stringValue = candidate.modificationDate?.formatted(date: .numeric, time: .shortened) ?? ""
+            label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            label.stringValue = candidate.modificationDate.map(FileListDate.string) ?? ""
         } else {
             label.lineBreakMode = lineBreakMode
-            label.stringValue = candidate.name
+            let text = NSMutableAttributedString(string: candidate.displayPath, attributes: [.font: NSFont.systemFont(ofSize: 13)])
+            for range in candidate.matches {
+                text.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 13), range: range)
+            }
+            label.attributedStringValue = text
         }
         return label
     }

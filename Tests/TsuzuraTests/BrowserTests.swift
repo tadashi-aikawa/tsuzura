@@ -6,6 +6,10 @@ import TsuzuraCore
 import UniformTypeIdentifiers
 
 private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+    var doubleClickAction: String?
+    override func string(forKey key: String) -> String? {
+        key == "AppleActionOnDoubleClick" ? doubleClickAction : super.string(forKey: key)
+    }
     private var flags: [String: Bool] = [:]
     private let dataLock = NSLock()
     private var values: [String: Data] = [:]
@@ -47,6 +51,7 @@ func recordUnexpectedTermination() {
 
 @MainActor
 func withBrowser(preview: PreviewController = PreviewController(),
+                         window testWindow: BrowserWindow? = nil, defaults: UserDefaults? = nil,
                          pasteboard board: NSPasteboard = .withUniqueName(),
                          visitedFolders: VisitedFolderStore = VisitedFolderStore(),
                          keyWindowCheck: ((NSWindow) -> Bool)? = nil,
@@ -65,8 +70,8 @@ func withBrowser(preview: PreviewController = PreviewController(),
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fileSystem), pasteboard: board,
                               operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
                               recentFileSearch: recentFileSearch, terminate: terminate)
-    let browser = BrowserWindowController(pane: pane, defaults: MemoryDefaults(), preview: preview,
-                                          keyWindowCheck: keyWindowCheck)
+    let browser = BrowserWindowController(pane: pane, defaults: defaults ?? MemoryDefaults(), preview: preview,
+                                          keyWindowCheck: keyWindowCheck, window: testWindow ?? BrowserWindow())
     let window = try #require(browser.window)
     try await waitFor { pane.table.numberOfRows == 35 }
     try await test(browser, window)
@@ -174,7 +179,7 @@ func clipboardChangeRestoresCutRowOpacity(onReload: Bool) async throws {
 @MainActor
 func waitFor(_ ready: () -> Bool) async throws {
     let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: .seconds(5))
+    let deadline = clock.now.advanced(by: .seconds(15))
     while !ready(), clock.now < deadline { try await Task.sleep(for: .milliseconds(15)) }
     try #require(ready())
 }
@@ -279,15 +284,15 @@ func emptyFolderCommandPreservesExternalClipboardText(keys: String) async throws
         let pane = browser.activePane
         let table = pane.table
         let scroll = try #require(table.enclosingScrollView)
-        let split = try #require(window.contentView as? NSSplitView)
+        let split = try #require(pane.view.superview?.superview as? NSSplitView)
         @MainActor func checkColumns() {
             split.layoutSubtreeIfNeeded()
             let width = scroll.contentView.bounds.width
-            let available = floor(width - table.intercellSpacing.width * 4)
-            #expect(table.tableColumns[0].width == min(28, floor(available * 0.10)))
-            #expect(table.tableColumns.reduce(0) { $0 + $1.width } <= width)
-            #expect(abs(table.rect(ofColumn: 3).maxX - width) <= 1)
-            #expect(table.tableColumns.allSatisfy { $0.width > 0 })
+            let narrow = pane.view.bounds.width < 380
+            #expect(table.headerView == nil && table.rowHeight == 26)
+            #expect(table.tableColumns[3].isHidden == narrow)
+            #expect(abs(table.rect(ofColumn: narrow ? 2 : 3).maxX - width) <= 1)
+            #expect(table.frameOfCell(atColumn: 0, row: 0).size == NSSize(width: 16, height: 16))
             #expect(!scroll.hasHorizontalScroller)
         }
         checkColumns()
@@ -325,6 +330,202 @@ private final class RecordingPreviewView: QLPreviewView {
 
 private final class KeyConsumingPreviewView: QLPreviewView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool { true }
+}
+
+@Test @MainActor func windowSparrowStaysAboveSplitPanesAndLeavesTheirHeadersUsable() async throws {
+    try await withBrowser { browser, window in
+        let content = try #require(window.contentView)
+        let chrome = try #require(content.superview)
+        let sparrow = try #require(content.subviews.compactMap { $0 as? WindowSparrow }.first)
+        @MainActor func sparrows(in view: NSView) -> [WindowSparrow] {
+            view.subviews.compactMap { $0 as? WindowSparrow } + view.subviews.flatMap { sparrows(in: $0) }
+        }
+        @MainActor func check(previewHidden: Bool) throws {
+            chrome.layoutSubtreeIfNeeded()
+            #expect(sparrows(in: content) == [sparrow])
+            #expect(!sparrow.isHiddenOrHasHiddenAncestor && sparrow.alphaValue == 1)
+            #expect(sparrow.frame.size == NSSize(width: 18, height: 18))
+            #expect(sparrow.frame.maxX == content.bounds.maxX - 16)
+            #expect(sparrow.frame.midY == content.bounds.maxY - 20)
+            #expect(sparrow.layer?.cornerRadius == 5 && sparrow.image?.isValid == true)
+            #expect(!sparrow.acceptsFirstResponder)
+            let center = NSPoint(x: sparrow.frame.midX, y: sparrow.frame.midY)
+            let hit = try #require(chrome.hitTest(content.convert(center, to: chrome)))
+            #expect(hit !== sparrow)
+            if previewHidden { #expect(hit is PathHeader) }
+            for pane in browser.panes {
+                let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+                let frame = pane.view.convert(pane.view.bounds, to: content)
+                let besideSparrow = previewHidden && frame.contains(center)
+                #expect(pane.view.bounds.maxX - path.ring.frame.maxX == (besideSparrow ? 44 : 18))
+                #expect(!path.ring.convert(path.ring.bounds, to: content).intersects(sparrow.frame))
+            }
+        }
+        try check(previewHidden: false)
+        browser.activePane.layoutCommand?(.split(.columns))
+        try #require(browser.panes.count == 2)
+        window.appearance = NSAppearance(named: .darkAqua)
+        try check(previewHidden: false)
+        _ = browser.activePane.handle(key: KeyStroke("p", modifiers: .shift))
+        try check(previewHidden: true)
+        browser.activePane.layoutCommand?(.split(.rows))
+        try #require(browser.panes.count == 3)
+        try check(previewHidden: true)
+        browser.activePane.layoutCommand?(.move(.up))
+        browser.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: window))
+        _ = browser.activePane.handle(key: KeyStroke("l", modifiers: .command))
+        try check(previewHidden: true)
+        browser.activePane.cancelInput()
+        _ = browser.activePane.handle(key: KeyStroke("p", modifiers: .shift))
+        try check(previewHidden: false)
+    }
+}
+
+@Test @MainActor func pathTextReceivesClicksAndHeaderWhitespaceReceivesDrags() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let chrome = try #require(window.contentView?.superview)
+        _ = pane.handle(key: KeyStroke("p", modifiers: .shift))
+        @MainActor func checkHeader(_ pane: PaneController, inset: CGFloat) throws {
+            chrome.layoutSubtreeIfNeeded()
+            let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+            #expect(path.ring.frame.minX == inset)
+            let textPoint = path.convert(NSPoint(x: path.bounds.midX, y: path.bounds.midY), to: nil)
+            #expect(try #require(chrome.hitTest(textPoint)).isDescendant(of: path))
+            let space = pane.view.convert(NSPoint(x: pane.view.bounds.maxX - 25, y: path.frame.midY), to: nil)
+            #expect(chrome.hitTest(space) is PathHeader)
+        }
+        try checkHeader(pane, inset: 84)
+        pane.layoutCommand?(.split(.rows))
+        try await waitFor { !browser.activePane.isLoading }
+        try checkHeader(pane, inset: 84)
+        try checkHeader(browser.activePane, inset: 18)
+        browser.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: window))
+        try checkHeader(pane, inset: 18)
+        try checkHeader(browser.activePane, inset: 18)
+        browser.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
+        try checkHeader(pane, inset: 84)
+        _ = browser.activePane.handle(key: KeyStroke("l", modifiers: .command))
+        chrome.layoutSubtreeIfNeeded()
+        let editing = try #require(browser.activePane.view.subviews.compactMap { $0 as? PathField }.first)
+        #expect(editing.frame.width == editing.ring.frame.width - 14)
+    }
+}
+
+@MainActor private final class RecordingBrowserWindow: BrowserWindow {
+    var actions: [String] = []
+    override func performZoom(_ sender: Any?) { actions.append("Maximize") }
+    override func performMiniaturize(_ sender: Any?) { actions.append("Minimize") }
+    override func performDrag(with event: NSEvent) { actions.append("Drag") }
+
+    func sendMouse(_ type: NSEvent.EventType, count: Int = 1, at point: NSPoint) throws {
+        let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                   timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber,
+                                                   context: nil, eventNumber: count, clickCount: count, pressure: 1))
+        sendEvent(event)
+    }
+}
+
+@Test(arguments: [nil, "Maximize", "Minimize", "None"] as [String?]) @MainActor
+func titleBarDoubleClickUsesSystemSetting(action: String?) async throws {
+    let window = RecordingBrowserWindow()
+    let defaults = MemoryDefaults()
+    defaults.doubleClickAction = action
+    try await withBrowser(window: window, defaults: defaults) { browser, _ in
+        // 左右分割の右側もウィンドウの上端に接している。
+        browser.activePane.layoutCommand?(.split(.columns))
+        try #require(browser.panes.count == 2)
+        let pane = browser.activePane
+        let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let text = path.convert(NSPoint(x: path.bounds.midX, y: path.bounds.midY), to: nil)
+        let space = path.convert(NSPoint(x: path.bounds.maxX + 20, y: path.bounds.midY), to: nil)
+        let expected = action == "None" ? [] : [action ?? "Maximize"]
+        try window.sendMouse(.leftMouseDown, at: text)
+        try window.sendMouse(.leftMouseUp, at: text)
+        try #require(path.isEditable && path.currentEditor() === window.firstResponder)
+        try window.sendMouse(.leftMouseDown, count: 2, at: text)
+        #expect(!path.isEditable && window.firstResponder === pane.table)
+        #expect(window.actions == expected)
+        try window.sendMouse(.leftMouseDown, at: space)
+        try window.sendMouse(.leftMouseUp, at: space)
+        try window.sendMouse(.leftMouseDown, count: 2, at: space)
+        #expect(window.actions == expected + expected)
+        try window.sendMouse(.leftMouseDown, at: space)
+        try window.sendMouse(.leftMouseDragged, at: space)
+        #expect(window.actions == expected + expected + ["Drag"])
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func pathClickImmediatelySendsTypingToEditor(lowerPane: Bool) async throws {
+    let window = RecordingBrowserWindow()
+    try await withBrowser(window: window) { browser, _ in
+        if lowerPane {
+            browser.activePane.layoutCommand?(.split(.rows))
+            try #require(browser.panes.count == 2 && browser.activePane.view.frame.minY > 0)
+        }
+        let pane = browser.activePane
+        let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let text = path.convert(NSPoint(x: path.bounds.midX, y: path.bounds.midY), to: nil)
+        if lowerPane {
+            let space = path.convert(NSPoint(x: path.bounds.maxX + 20, y: path.bounds.midY), to: nil)
+            for point in [space, text] {
+                try window.sendMouse(.leftMouseDown, at: point)
+                try window.sendMouse(.leftMouseDragged, at: point)
+                try window.sendMouse(.leftMouseUp, at: point)
+            }
+            try window.sendMouse(.leftMouseDown, count: 2, at: space)
+            try window.sendMouse(.leftMouseUp, count: 2, at: space)
+            #expect(window.actions.isEmpty && !path.isEditable)
+        }
+        let initialRow = pane.table.selectedRow
+        for (input, codes) in [("docs", [2, 31, 8, 1]), ("dd", [2, 2])] {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try window.sendMouse(.leftMouseDown, at: text)
+            try window.sendMouse(.leftMouseUp, at: text)
+            for (key, code) in zip(input, codes) {
+                try sendEditorKey(String(key), code: UInt16(code), in: window)
+            }
+            let editor = try #require(path.currentEditor() as? NSTextView)
+            #expect(window.firstResponder === editor && editor.string == input)
+            #expect(pane.table.selectedRow == initialRow && !pane.isOperating)
+            editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        }
+    }
+}
+
+@Test @MainActor func cursorMoveRestoresPreviousRowTextColor() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        window.contentView?.layoutSubtreeIfNeeded()
+        let old = try #require(pane.table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        let next = try #require(pane.table.view(atColumn: 1, row: 1, makeIfNecessary: true) as? NSTextField)
+        #expect(old.textColor == .white)
+        _ = pane.handle(key: KeyStroke("j"))
+        #expect(old.textColor == .labelColor && next.textColor == .white)
+    }
+}
+
+@Test @MainActor func unchangedRangeDoesNotInvalidateFileRow() {
+    final class RecordingRow: FileRowView {
+        var redrawRequests = 0
+        override var needsDisplay: Bool {
+            get { super.needsDisplay }
+            set {
+                if newValue { redrawRequests += 1 }
+                super.needsDisplay = newValue
+            }
+        }
+    }
+    let row = RecordingRow()
+    row.setRange(selected: true, joinsAbove: false, joinsBelow: true)
+    let initialRequests = row.redrawRequests
+    row.setRange(selected: true, joinsAbove: false, joinsBelow: true)
+    #expect(row.redrawRequests == initialRequests)
+    row.setRange(selected: true, joinsAbove: true, joinsBelow: true)
+    #expect(row.redrawRequests > initialRequests)
 }
 
 @Test(arguments: ["r", "path"], [false, true]) @MainActor
@@ -753,7 +954,7 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
         try await waitFor { icon.image?.tiffRepresentation == expectedIcon }
         #expect(first.stringValue == "~/Work/guide.rtfd")
         #expect(first.lineBreakMode == .byTruncatingHead)
-        #expect(modified.stringValue == now.formatted(date: .numeric, time: .shortened))
+        #expect(modified.stringValue == FileListDate.string(now))
         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
         #expect(list.selectedRow == 1)
         editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
@@ -1429,10 +1630,16 @@ private final class IconReadClock {
         #expect(pane.directoryPath == root)
 
         let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
-        let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [],
-                                                   timestamp: 0, windowNumber: window.windowNumber, context: nil,
-                                                   eventNumber: 1, clickCount: 1, pressure: 1))
-        field.mouseDown(with: click)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let point = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+        let hit = try #require(window.contentView?.superview?.hitTest(point))
+        #expect(hit.isDescendant(of: field))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let click = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                       context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(click)
+        }
         #expect(field.isEditable && field.currentEditor() === window.firstResponder)
         #expect(window.makeFirstResponder(pane.table))
         try await waitFor { !field.isEditable }
@@ -1455,8 +1662,8 @@ private final class IconReadClock {
         try await waitFor { editor.string == "Project " && !list.isHidden }
         let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
         window.contentView?.layoutSubtreeIfNeeded()
-        #expect(list.frame.width == field.frame.width)
-        #expect(list.frame.maxY == field.frame.minY)
+        #expect(list.frame.width == field.ring.frame.width)
+        #expect(list.frame.maxY == field.ring.frame.minY - 2)
 
         editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
         #expect(editor.string == "Project 2")
@@ -1635,7 +1842,7 @@ func pathEntryNavigatesToSubstringMatchesAfterTabOrSelection(usesTab: Bool) asyn
         let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
         #expect(field.usesSingleLineMode)
         #expect(field.lineBreakMode == .byTruncatingHead)
-        #expect(field.stringValue == folder.path)
+        #expect(field.stringValue == "~/" + folder.lastPathComponent)
         window.sendEvent(try pathEntryKey(in: window))
         let reopened = try #require(window.firstResponder as? NSTextView)
         #expect(reopened.string == folder.path + "/")

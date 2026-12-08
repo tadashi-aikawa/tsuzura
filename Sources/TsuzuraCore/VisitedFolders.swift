@@ -18,11 +18,6 @@ package struct VisitedFolders: Codable, Sendable {
         }
     }
 
-    package struct Candidate: Sendable {
-        package let path: String
-        package let displayPath: String
-    }
-
     package private(set) var entries: [Entry] = []
     private enum CodingKeys: String, CodingKey { case entries }
 
@@ -70,14 +65,10 @@ package struct VisitedFolders: Codable, Sendable {
         return true
     }
 
-    package func candidates(matching query: String, excluding currentPath: String, home: String, at now: Date) -> [Candidate] {
+    package func candidates(matching query: String, excluding currentPath: String, home: String, at now: Date) -> [PathCandidate] {
         let filter = PathListFilter(query)
-        let eligible = entries.filter { entry in
-            !entry.path.utf8.elementsEqual(currentPath.utf8) && filter.matches(entry.path)
-        }
-        return ranked(eligible, at: now).prefix(50).map { entry in
-            Candidate(path: entry.path, displayPath: displayPath(entry.path, home: home))
-        }
+        return Array(ranked(entries, at: now).lazy.filter { !$0.path.utf8.elementsEqual(currentPath.utf8) }
+            .compactMap { filter.candidate($0.path, home: home) }.prefix(50))
     }
 
     private func index(of path: String) -> Int? {

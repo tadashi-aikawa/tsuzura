@@ -14,14 +14,25 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var awaitingPrefixKey: Bool { prefixKeys.isPending && state.inputMode == .navigation }
     var isActivePane = true {
         didSet {
-            pathField.textColor = isActivePane ? PaneStyle.activePath : PaneStyle.inactivePath
+            updatePath()
             updateRowColors()
         }
     }
     private var readTask: Task<Void, Never>?
     private var historyReadTask: Task<Void, Never>?
-    let table = NSTableView()
+    let table = FileTableView()
     private let pathField = PathField(labelWithString: "")
+    private var displayedDirectory: String?
+    private lazy var pathLeading = pathField.ring.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 84)
+    var pathLeadingInset: CGFloat {
+        get { pathLeading.constant }
+        set { if pathLeading.constant != newValue { pathLeading.constant = newValue } }
+    }
+    private lazy var pathTrailing = pathField.ring.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18)
+    var pathTrailingInset: CGFloat {
+        get { -pathTrailing.constant }
+        set { if pathTrailing.constant != -newValue { pathTrailing.constant = -newValue } }
+    }
     private let fileIcons = FileIconCache()
     private lazy var pathCompletionList = PathCompletionList(icons: fileIcons)
     private let home: URL
@@ -52,8 +63,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let scroll = FileListScrollView()
     private var isRendering = false
+    private var renderedSelection: Set<String> = []
     // 分割したときに他方の結果を消さないよう、操作結果はそのペインの下端に出す。
     private let statusLabel = NSTextField(labelWithString: "")
+    private let positionLabel = NSTextField(labelWithString: "")
     private let footer = NSStackView()
     private var searchField: NSTextField?
     private var statusMessage = ""
@@ -149,9 +162,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     override func loadView() {
         // 分割直後は既に行があり、テーブルの初期化でも選択変更の通知が届く。
         isRendering = true
-        view = NSView()
+        view = PaneBackground()
         view.clipsToBounds = false
-        pathField.setEditing(false)
         pathField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         pathField.setAccessibilityLabel("現在のフォルダ")
         pathField.delegate = self
@@ -162,35 +174,67 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setAccessibilityLabel("操作結果")
+        statusLabel.font = .systemFont(ofSize: 11)
+        statusLabel.textColor = .secondaryLabelColor
+        positionLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        positionLabel.textColor = .secondaryLabelColor
+        positionLabel.alignment = .right
+        positionLabel.setContentHuggingPriority(.required, for: .horizontal)
+        positionLabel.setAccessibilityLabel("カーソル位置")
+        let separator = NSBox()
+        separator.boxType = .separator
+        let header = PathHeader()
         footer.orientation = .vertical
         footer.alignment = .leading
-        footer.spacing = PaneStyle.footerSpacing
+        footer.spacing = 2
+        footer.edgeInsets = NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         footer.addArrangedSubview(statusLabel)
-        for subview in [pathField, scroll, errorLabel, footer, pathCompletionList] {
+        for subview in [header, pathField.ring, pathField, scroll, errorLabel, footer, positionLabel, separator, pathCompletionList] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            pathField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: PaneStyle.sideInset),
-            pathField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -PaneStyle.sideInset),
-            pathField.topAnchor.constraint(equalTo: view.topAnchor, constant: PaneStyle.pathInset),
-            pathCompletionList.leadingAnchor.constraint(equalTo: pathField.leadingAnchor),
-            pathCompletionList.trailingAnchor.constraint(equalTo: pathField.trailingAnchor),
-            pathCompletionList.topAnchor.constraint(equalTo: pathField.bottomAnchor),
-            scroll.topAnchor.constraint(equalTo: pathField.bottomAnchor, constant: PaneStyle.pathInset),
-            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -PaneStyle.footerInset),
-            footer.leadingAnchor.constraint(equalTo: pathField.leadingAnchor),
-            footer.trailingAnchor.constraint(equalTo: pathField.trailingAnchor),
-            footer.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -PaneStyle.footerInset),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            header.topAnchor.constraint(equalTo: view.topAnchor),
+            header.heightAnchor.constraint(equalToConstant: 40),
+            pathLeading,
+            pathTrailing,
+            pathField.ring.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
+            pathField.ring.heightAnchor.constraint(equalToConstant: 28),
+            pathField.leadingInset,
+            pathField.centerYAnchor.constraint(equalTo: pathField.ring.centerYAnchor),
+            pathCompletionList.leadingAnchor.constraint(equalTo: pathField.ring.leadingAnchor),
+            pathCompletionList.trailingAnchor.constraint(equalTo: pathField.ring.trailingAnchor),
+            pathCompletionList.topAnchor.constraint(equalTo: pathField.ring.bottomAnchor, constant: 2),
+            scroll.topAnchor.constraint(equalTo: view.topAnchor, constant: 40),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
+            scroll.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            footer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
+            footer.trailingAnchor.constraint(equalTo: positionLabel.leadingAnchor, constant: -8),
+            footer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             statusLabel.widthAnchor.constraint(equalTo: footer.widthAnchor),
-            errorLabel.leadingAnchor.constraint(equalTo: pathField.leadingAnchor),
-            errorLabel.trailingAnchor.constraint(equalTo: pathField.trailingAnchor),
-            errorLabel.topAnchor.constraint(equalTo: scroll.topAnchor, constant: PaneStyle.pathInset),
+            statusLabel.heightAnchor.constraint(equalToConstant: 14),
+            positionLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
+            positionLabel.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor),
+            separator.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            separator.topAnchor.constraint(equalTo: footer.topAnchor),
+            separator.heightAnchor.constraint(equalToConstant: 0.5),
+            errorLabel.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            errorLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
+            errorLabel.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 8),
         ])
+        pathField.setEditing(false)
 
         table.style = .plain
+        table.headerView = nil
+        table.rowHeight = 26
+        table.intercellSpacing = .zero
+        table.backgroundColor = PaneStyle.list
+        scroll.backgroundColor = PaneStyle.list
+        scroll.automaticallyAdjustsContentInsets = false
         addColumn("icon", title: "")
         addColumn("name", title: "名前")
         addColumn("modified", title: "更新日時")
@@ -256,7 +300,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         historyReadTask = nil
         readTask?.cancel()
         // 再読込では表示中の行を保ち、フォルダ移動では直前の行をすぐに消す。
-        if locationEntry == nil, pathField.stringValue != directoryPath { render() }
+        if locationEntry == nil, displayedDirectory != directoryPath { render() }
         readTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let snapshot = await request.loadInBackground()
@@ -414,8 +458,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func updateStatus() {
         let mode = state.isSelecting ? "選択モード　\(state.selectedPaths.count)件" : ""
         let hidden = state.showsHiddenFiles ? "" : "隠しファイルを非表示"
-        let text = prefixKeys.commandLine ?? [mode, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
-        statusLabel.stringValue = text.components(separatedBy: .newlines).joined(separator: " ")
+        let commandLine = prefixKeys.commandLine
+        let text = commandLine ?? [mode, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
+        let message = NSMutableAttributedString(string: text.components(separatedBy: .newlines).joined(separator: " "))
+        if commandLine == nil && !mode.isEmpty {
+            message.addAttributes([.foregroundColor: PaneStyle.mode, .font: NSFont.systemFont(ofSize: 11, weight: .semibold)],
+                                  range: NSRange(location: 0, length: mode.utf16.count))
+        }
+        statusLabel.attributedStringValue = message
+        positionLabel.stringValue = "\(state.cursorIndex.map { $0 + 1 } ?? 0) / \(state.entries.count)"
         statusLabel.toolTip = text.isEmpty ? nil : text
     }
 
@@ -434,6 +485,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         historyReadTask = nil
         locationEntry = LocationEntry(kind: kind, directory: state.directory)
         pathField.setEditing(true)
+        updateRowColors()
         switch kind {
         case .visited:
             pathField.stringValue = ""
@@ -502,13 +554,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func showPathCompletions(_ completions: PathCompletions?) {
         pathCompletions = completions
-        guard let completions, let parent = locationEntry?.query?.parent else {
-            pathCompletionList.show([])
-            return
-        }
-        pathCompletionList.show(completions.names.map { name in
-            .init(path: parent.appending(component: name, directoryHint: .isDirectory).path, name: name)
-        })
+        pathCompletionList.show(completions?.candidates ?? [])
     }
 
     private func startRecentFileSearch() {
@@ -537,18 +583,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .path: return
         case .visited:
             let candidates = visitedFolders.candidates(matching: query, excluding: directoryPath, home: home.path)
-            pathCompletionList.show(candidates.map { .init(path: $0.path, name: $0.displayPath) },
-                                    lineBreakMode: .byTruncatingHead)
+            pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead)
         case .recent:
             guard let files = entry.recentFiles else {
                 setStatus("検索中…")
                 pathCompletionList.show([])
                 return
             }
-            let candidates = RecentFile.candidates(matching: query, in: files)
-            pathCompletionList.show(candidates.map {
-                .init(path: $0.path, name: displayPath($0.path, home: home.path), modificationDate: $0.modificationDate)
-            }, areDirectories: false, lineBreakMode: .byTruncatingHead)
+            let candidates = RecentFile.candidates(matching: query, in: files, home: home.path)
+            pathCompletionList.show(candidates, areDirectories: false, lineBreakMode: .byTruncatingHead)
             setStatus(files.isEmpty ? "最近のファイルが見つかりません" : "")
         }
         if pathCompletionList.numberOfCandidates > 0 { pathCompletionList.select(0) }
@@ -692,7 +735,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         pathField.abortEditing()
         pathField.setEditing(false)
         pathField.placeholderString = nil
-        pathField.stringValue = directoryPath
+        updatePath()
+        updateRowColors()
         showPathCompletions(nil)
         setStatus("")
         if restoringFocus { view.window?.makeFirstResponder(table) }
@@ -902,7 +946,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         // reloadDataによる一時的な選択変更が、Coreで復元したカーソルを上書きしないようにする。
         isRendering = true
         defer { isRendering = false }
-        if locationEntry == nil { pathField.stringValue = directoryPath }
+        updatePath()
         let wasShowingError = scroll.isHidden
         errorLabel.stringValue = state.readError?.message ?? ""
         errorLabel.isHidden = state.readError == nil
@@ -930,6 +974,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         table.scrollRowToVisible(index)
     }
 
+    private func updatePath() {
+        guard locationEntry == nil else { return }
+        displayedDirectory = directoryPath
+        pathField.show(path: displayPath(directoryPath, home: home.path), active: isActivePane)
+        pathField.toolTip = directoryPath
+    }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
         if !isRendering, state.inputMode == .navigation, !isOperating {
             state.placeCursor(at: table.selectedRow)
@@ -950,12 +1001,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func cursorChanged() {
-        updateRowColors()
+        if renderedSelection != state.selectedPaths { updateRowColors() }
         updateStatus()
         cursorDidChange?()
     }
 
     private func updateRowColors() {
+        renderedSelection = state.selectedPaths
         table.enumerateAvailableRowViews { rowView, row in self.color(rowView, at: row) }
     }
 
@@ -980,17 +1032,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func color(_ rowView: NSTableRowView, at row: Int) {
-        if let fileRow = rowView as? FileRowView {
-            fileRow.paneActive = isActivePane
-            fileRow.searching = searchField != nil
-        }
+        guard let fileRow = rowView as? FileRowView else { return }
+        fileRow.paneActive = isActivePane
+        fileRow.searching = searchField != nil
+        fileRow.inputActive = locationEntry != nil || edit != nil
         var index = row
         if let edit, edit.insertsRow, row >= edit.row { index = row == edit.row ? -1 : row - 1 }
         let entry = state.entries.indices.contains(index) ? state.entries[index] : nil
         let selected = entry.map { state.selectedPaths.contains($0.path) } ?? false
         let cut = entry.flatMap { cutFilesByURL[$0.path]?.isSameItem(as: $0.reference) } ?? false
-        rowView.alphaValue = cut ? PaneStyle.cutOpacity : 1
-        rowView.backgroundColor = selected ? PaneStyle.selection : .clear
+        fileRow.isCut = cut
+        func inRange(_ index: Int) -> Bool {
+            state.entries.indices.contains(index) && state.selectedPaths.contains(state.entries[index].path)
+        }
+        fileRow.setRange(selected: selected, joinsAbove: selected && inRange(index - 1), joinsBelow: selected && inRange(index + 1))
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { state.entries.count + (edit?.insertsRow == true ? 1 : 0) }
@@ -1014,13 +1069,26 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         label.identifier = id
         label.lineBreakMode = id.rawValue == "name" ? .byTruncatingTail : .byTruncatingMiddle
         switch id.rawValue {
-        case "name": label.stringValue = entry.name
-        case "modified": label.stringValue = entry.modificationDate?.formatted(date: .numeric, time: .shortened) ?? ""
+        case "name":
+            label.font = .systemFont(ofSize: 13)
+            label.stringValue = entry.name
+        case "modified": label.stringValue = entry.modificationDate.map(FileListDate.string) ?? ""
         case "size":
             label.alignment = .right
             label.stringValue = entry.size.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""
         default: return nil
         }
+        if id.rawValue != "name" {
+            label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            label.alignment = .right
+        }
         return label
+    }
+}
+
+private final class PaneBackground: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        PaneStyle.list.setFill()
+        dirtyRect.intersection(bounds).fill()
     }
 }

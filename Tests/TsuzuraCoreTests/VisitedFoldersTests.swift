@@ -41,6 +41,22 @@ func visitScoreChangesAtTheSpecifiedBoundaries(age: Int, coefficient: Double) {
     #expect(matching("owl sh missing").isEmpty)
 }
 
+@Test func pathMatchesHighlightTheSameOccurrencesAfterAbbreviatingHome() throws {
+    let home = "/Users/テスト"
+    let path = home + "/src/app/src"
+    func ranges(_ query: String) throws -> [NSRange] {
+        let candidate = try #require(PathListFilter(query).candidate(path, home: home))
+        #expect(candidate.displayPath == "~/src/app/src")
+        return candidate.matches
+    }
+    #expect(try ranges("src") == [NSRange(location: 10, length: 3)])
+    #expect(try ranges("SRC src") == [NSRange(location: 2, length: 3), NSRange(location: 10, length: 3)])
+    #expect(try ranges("テスト/src src") == [NSRange(location: 0, length: 5), NSRange(location: 10, length: 3)])
+    let decomposed = "ガイド".decomposedStringWithCanonicalMapping
+    let guide = try #require(PathListFilter("ガイ").candidate(home + "/" + decomposed, home: home))
+    #expect((guide.displayPath as NSString).substring(with: try #require(guide.matches.first)) == "ガイ")
+}
+
 @Test func visitedHistoryKeeps500HighestScoringFoldersAndShowsAtMost50() {
     let now = Date(timeIntervalSince1970: 1_000_000)
     var folders = VisitedFolders()

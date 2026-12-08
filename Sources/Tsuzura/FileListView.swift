@@ -1,17 +1,48 @@
 import AppKit
 import UniformTypeIdentifiers
 
+@MainActor
+enum FileListDate {
+    private static func formatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = .autoupdatingCurrent
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = format
+        return formatter
+    }
+    private static let recent = formatter("M/d H:mm")
+    private static let older = formatter("yyyy/M/d")
+
+    static func string(_ date: Date) -> String {
+        let sameYear = Calendar.autoupdatingCurrent.isDate(date, equalTo: Date(), toGranularity: .year)
+        return (sameYear ? recent : older).string(from: date)
+    }
+}
+
+final class FileTableView: NSTableView {
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        var rect = super.frameOfCell(atColumn: column, row: row)
+        guard !rect.isEmpty else { return rect }
+        if column == 0 {
+            return NSRect(x: rect.minX + 10, y: floor(rect.midY - 8), width: 16, height: 16)
+        }
+        if tableColumns[column] === tableColumns.last(where: { !$0.isHidden }) { rect.size.width = max(0, rect.width - 10) }
+        return rect.insetBy(dx: 0, dy: 3)
+    }
+}
+
 final class FileListScrollView: NSScrollView {
     override func tile() {
         super.tile()
         guard let table = documentView as? NSTableView, table.numberOfColumns == 4 else { return }
-        // 縦スクローラーの有無も反映した表示幅から、列間の余白を先に除く。
-        let available = floor(max(0, contentView.bounds.width - table.intercellSpacing.width * 4))
-        let date = min(146, floor(available * 0.44))
-        let size = min(76, floor(available * 0.21))
-        let icon = FileIconView.columnWidth(for: available)
-        let widths = [icon, available - icon - date - size, date, size]
-        for (column, width) in zip(table.tableColumns, widths) where column.width != width {
+        let available = floor(contentView.bounds.width)
+        let hideSize = (superview?.bounds.width ?? 0) < 380
+        let sizeColumn = table.tableColumns[3]
+        if sizeColumn.isHidden != hideSize { sizeColumn.isHidden = hideSize }
+        let size: CGFloat = hideSize ? 0 : 62
+        let widths: [CGFloat] = [34, max(0, available - 34 - 92 - size - 10), hideSize ? 102 : 92, size + 10]
+        for (column, width) in zip(table.tableColumns, widths) where !column.isHidden && column.width != width {
             column.width = width
         }
     }
@@ -193,8 +224,6 @@ final class FileIconView: NSImageView {
     private var generation: UInt64?
     private var subscription: FileIconLoader.Subscription?
 
-    static func columnWidth(for available: CGFloat) -> CGFloat { min(28, floor(available * 0.10)) }
-
     init(icons: FileIconCache) {
         self.icons = icons
         super.init(frame: .zero)
@@ -241,14 +270,108 @@ final class FileIconView: NSImageView {
     }
 }
 
-final class FileRowView: NSTableRowView {
+class FileRowView: NSTableRowView {
     private var tableEmphasis = false
     var paneActive = true {
-        didSet { if oldValue != paneActive { updateEmphasis() } }
+        didSet {
+            guard oldValue != paneActive else { return }
+            updateEmphasis()
+            if isSelected { updateCursor() }
+        }
     }
     var searching = false {
         didSet {
             if searching != oldValue { updateEmphasis() }
+        }
+    }
+    var inputActive = false {
+        didSet { if oldValue != inputActive && isSelected { updateCursor() } }
+    }
+    override var isSelected: Bool {
+        didSet { if oldValue != isSelected { updateCursor() } }
+    }
+    private var usesWhiteText: Bool { isSelected && paneActive && !inputActive }
+    private var joinsAbove = false
+    private var joinsBelow = false
+
+    func setRange(selected: Bool, joinsAbove: Bool, joinsBelow: Bool) {
+        let fill: NSColor = selected ? PaneStyle.selection : .clear
+        guard fill != backgroundColor || joinsAbove != self.joinsAbove || joinsBelow != self.joinsBelow else { return }
+        self.joinsAbove = joinsAbove
+        self.joinsBelow = joinsBelow
+        backgroundColor = fill
+        needsDisplay = true
+    }
+
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        updateTextColor(of: subview)
+    }
+
+    private func updateCursor() {
+        subviews.forEach { updateTextColor(of: $0) }
+        needsDisplay = true
+    }
+
+    private func updateTextColor(of view: NSView) {
+        guard let label = view as? NSTextField, !label.isEditable else { return }
+        label.textColor = usesWhiteText ? .white : (label.identifier?.rawValue == "name" ? .labelColor : .secondaryLabelColor)
+    }
+    var isCut = false {
+        didSet { if oldValue != isCut { updateCutAppearance() } }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateCutAppearance()
+    }
+
+    private func updateCutAppearance() {
+        alphaValue = isCut && !effectiveAppearance.hasHighContrast ? PaneStyle.cutOpacity : 1
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        // 高コントラストでは文字の不透明度を保ち、アイコンの下の破線で切り取りを区別する。
+        if isCut && alphaValue == 1 {
+            let line = NSBezierPath()
+            line.move(to: NSPoint(x: 10, y: bounds.midY + (isFlipped ? 10 : -10)))
+            line.relativeLine(to: NSPoint(x: 16, y: 0))
+            line.setLineDash([2, 2], count: 2, phase: 0)
+            (usesWhiteText ? NSColor.white : .labelColor).setStroke()
+            line.stroke()
+        }
+    }
+
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        if backgroundColor != .clear {
+            backgroundColor.setFill()
+            NSGraphicsContext.saveGraphicsState()
+            bounds.clip()
+            var rect = bounds
+            if joinsAbove {
+                rect.size.height += 6
+                if isFlipped { rect.origin.y -= 6 }
+            }
+            if joinsBelow {
+                rect.size.height += 6
+                if !isFlipped { rect.origin.y -= 6 }
+            }
+            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        let fill = paneActive ? (inputActive ? PaneStyle.selection : PaneStyle.cursor) : PaneStyle.inactiveCursor
+        fill.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        if effectiveAppearance.hasHighContrast {
+            NSColor.labelColor.setStroke()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6).stroke()
         }
     }
 

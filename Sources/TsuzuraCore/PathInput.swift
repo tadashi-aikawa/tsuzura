@@ -86,26 +86,31 @@ package struct PathCompletionQuery: Sendable {
     package func completions(from folders: [String]) -> PathCompletions {
         let limit = 50
         let showsHidden = fragment.hasPrefix(".")
-        var prefixMatches: [String] = []
-        var substringMatches: [String] = []
+        var prefixMatches: [(String, [NSRange])] = []
+        var substringMatches: [(String, [NSRange])] = []
         for name in folders where showsHidden || !name.hasPrefix(".") {
             if fragment.isEmpty {
-                prefixMatches.append(name)
+                prefixMatches.append((name, []))
             } else if let match = name.range(of: fragment, options: [.caseInsensitive]) {
-                if match.lowerBound == name.startIndex { prefixMatches.append(name) }
-                else if substringMatches.count < limit { substringMatches.append(name) }
+                let result = (name, [NSRange(match, in: name)])
+                if match.lowerBound == name.startIndex { prefixMatches.append(result) }
+                else if substringMatches.count < limit { substringMatches.append(result) }
             }
             if prefixMatches.count == limit { break }
         }
-        let names = prefixMatches + substringMatches.prefix(limit - prefixMatches.count)
-        return PathCompletions(prefix: prefix, fragment: fragment, names: names, prefixMatchCount: prefixMatches.count)
+        let candidates = (prefixMatches + substringMatches.prefix(limit - prefixMatches.count)).map { name, ranges in
+            PathCandidate(path: parent.appending(component: name, directoryHint: .isDirectory).path,
+                          displayPath: name, matches: ranges, modificationDate: nil)
+        }
+        return PathCompletions(prefix: prefix, fragment: fragment, candidates: candidates, prefixMatchCount: prefixMatches.count)
     }
 }
 
 package struct PathCompletions: Sendable {
     let prefix: String
     let fragment: String
-    package let names: [String]
+    package let candidates: [PathCandidate]
+    var names: [String] { candidates.map(\.displayPath) }
     let prefixMatchCount: Int
 
     package enum Tab: Equatable {
@@ -113,7 +118,7 @@ package struct PathCompletions: Sendable {
         case selectFirst
     }
 
-    package func text(for row: Int) -> String { prefix + names[row] }
+    package func text(for row: Int) -> String { prefix + candidates[row].displayPath }
 
     package func tab(selectedRow: Int?) -> Tab? {
         if let selectedRow { return .replace(text(for: selectedRow) + "/") }

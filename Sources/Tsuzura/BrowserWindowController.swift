@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import TsuzuraCore
 
 @MainActor
@@ -9,31 +10,41 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     var canClose: Bool { !activePane.operations.isReplayingHistory && !panes.contains(where: \.isOperating) }
     let preview: PreviewController
     fileprivate let keyWindowCheck: ((NSWindow) -> Bool)?
-    private let defaults: UserDefaults
+    fileprivate let defaults: UserDefaults
     private let hiddenKey = "previewHidden"
     private let split = NSSplitView()
     private var previewFraction: CGFloat = 0.4
 
     init(pane: PaneController, defaults: UserDefaults = .standard, preview: PreviewController = PreviewController(),
-         keyWindowCheck: ((NSWindow) -> Bool)? = nil) {
+         keyWindowCheck: ((NSWindow) -> Bool)? = nil, window: BrowserWindow = BrowserWindow()) {
         self.preview = preview
         self.defaults = defaults
         self.keyWindowCheck = keyWindowCheck
         workspace = PaneWorkspace(pane: pane)
-        let window = BrowserWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 780, height: 488),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered, defer: false
-        )
         super.init(window: window)
         window.delegate = self
         window.title = "TSUZURA"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = PaneStyle.list
         window.contentMinSize = NSSize(width: 420, height: 200)
         split.isVertical = true
         split.dividerStyle = .thin
         split.delegate = self
-        window.contentView = split
         window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 780, height: 520)), display: false)
+        let content = window.contentView!
+        split.frame = content.bounds
+        split.autoresizingMask = [.width, .height]
+        content.addSubview(split)
+        let sparrow = WindowSparrow()
+        sparrow.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(sparrow)
+        NSLayoutConstraint.activate([
+            sparrow.widthAnchor.constraint(equalToConstant: 18),
+            sparrow.heightAnchor.constraint(equalTo: sparrow.widthAnchor),
+            sparrow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            sparrow.centerYAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+        ])
         workspace.frame = split.bounds
         split.addArrangedSubview(workspace)
         workspace.updatePreview = { [weak self] immediately in self?.updatePreview(immediately: immediately) }
@@ -47,12 +58,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     }
 
     private func updatePreview(immediately: Bool = false) {
-        preview.update(split.arrangedSubviews.count == 2 ? activePane.previewEntry : nil, immediately: immediately)
+        let visible = split.arrangedSubviews.count == 2
+        preview.update(visible ? activePane.previewEntry : nil, immediately: immediately)
     }
 
     private func showPreview() {
         preview.view.frame = split.bounds
         split.addArrangedSubview(preview.view)
+        workspace.reservesSparrowSpace = false
         updateMinimumSize()
         split.setPosition(max(workspace.arrangement.minimum.width, split.bounds.width * (1 - previewFraction)), ofDividerAt: 0)
     }
@@ -62,6 +75,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         if hide {
             previewFraction = preview.view.frame.width / max(1, split.bounds.width)
             preview.view.removeFromSuperview()
+            workspace.reservesSparrowSpace = true
             split.adjustSubviews()
             updateMinimumSize()
         } else {
@@ -103,6 +117,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     func windowDidResignKey(_ notification: Notification) { activePane.cancelPendingKeys() }
 
+    func windowDidEnterFullScreen(_ notification: Notification) { workspace.reservesWindowButtonSpace = false }
+    func windowDidExitFullScreen(_ notification: Notification) { workspace.reservesWindowButtonSpace = true }
+
     func windowWillClose(_ notification: Notification) {
         for pane in panes { pane.prepareForClose() }
         preview.update(nil)
@@ -113,7 +130,59 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     func windowShouldClose(_ sender: NSWindow) -> Bool { canClose }
 }
 
-private final class BrowserWindow: NSWindow {
+final class WindowSparrow: NSImageView {
+    private static let artwork: NSImage? = {
+        // swift run・swift testではアプリバンドルを組み立てない。
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Resources/tsuzura.png")
+        let url = Bundle.main.url(forResource: "tsuzura", withExtension: "png") ?? source
+        guard let file = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(file, 0, nil),
+              let crop = image.cropping(to: CGRect(x: 300, y: 330, width: 360, height: 360)) else { return nil }
+        return NSImage(cgImage: crop, size: NSSize(width: 18, height: 18))
+    }()
+
+    init() {
+        super.init(frame: .zero)
+        image = Self.artwork
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        layer?.masksToBounds = true
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var acceptsFirstResponder: Bool { false }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
+}
+
+class BrowserWindow: NSWindow {
+    private var headerPress: (event: NSEvent, path: PathField?, movesWindow: Bool)?
+    private weak var clickedPath: PathField?
+
+    convenience init() {
+        self.init(contentRect: NSRect(x: 0, y: 0, width: 780, height: 488),
+                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                  backing: .buffered, defer: false)
+    }
+
+    private func cancelPathClick() {
+        headerPress = nil
+        clickedPath = nil
+    }
+
+    override func resignKey() {
+        cancelPathClick()
+        super.resignKey()
+    }
+
+    override func close() {
+        cancelPathClick()
+        super.close()
+    }
+
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         if let browser = windowController as? BrowserWindowController, let target = responder as? NSView,
            browser.preview.isViewLoaded, target.isDescendant(of: browser.preview.view) { return false }
@@ -121,6 +190,7 @@ private final class BrowserWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown { cancelPathClick() }
         if event.type == .keyDown, let browser = windowController as? BrowserWindowController,
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
@@ -136,10 +206,45 @@ private final class BrowserWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDragged, let press = headerPress {
+            headerPress = nil
+            if press.movesWindow { performDrag(with: press.event) }
+            return
+        }
+        if event.type == .leftMouseUp, let press = headerPress {
+            headerPress = nil
+            if let path = press.path, path.bounds.contains(path.convert(event.locationInWindow, from: nil)) {
+                path.beginEditing?()
+                if press.movesWindow && path.isEditable { clickedPath = path }
+            }
+            return
+        }
+        if event.type == .keyDown { cancelPathClick() }
         if event.type == .leftMouseDown, let browser = windowController as? BrowserWindowController {
+            let firstClick = clickedPath
+            cancelPathClick()
             // ペインの外に出た候補は、hitTestで入力中のペインを維持しても通常のクリック配送では行が選択されない。
             if browser.activePane.chooseOverlappingCandidate(at: event.locationInWindow) { return }
             browser.workspace.focusPane(at: event.locationInWindow)
+            let pane = browser.activePane
+            let atTop = pane.view.frame.minY == browser.workspace.bounds.minY
+            // 文字の1打目で開いた入力欄だけ、2打目をタイトルバーに返す。
+            if atTop, event.clickCount == 2, let path = firstClick, path.isDescendant(of: pane.view),
+               path.isEditable, path.currentEditor() === firstResponder,
+               path.ring.bounds.contains(path.ring.convert(event.locationInWindow, from: nil)) {
+                pane.cancelInput()
+                _ = makeFirstResponder(pane.table)
+                titleBarDoubleClick(using: browser.defaults)
+                return
+            }
+            // タイトルバーに重なるとAppKitがmouseDownを先に扱う。信号ボタンと入力中のフィールドエディタは通常の配送へ戻す。
+            let hit = contentView?.superview?.hitTest(event.locationInWindow)
+            let path = hit as? PathField
+            if hit is PathHeader || path?.isEditable == false {
+                if atTop && event.clickCount == 2 { titleBarDoubleClick(using: browser.defaults) }
+                else { headerPress = (event, path, atTop) }
+                return
+            }
         }
         guard event.type == .keyDown, let browser = windowController as? BrowserWindowController else {
             super.sendEvent(event)
@@ -151,6 +256,14 @@ private final class BrowserWindow: NSWindow {
             if !handlePathKey(event, in: pane) { editor.keyDown(with: event) }
         } else if !pane.handle(key: KeyStroke(event: event)) {
             super.sendEvent(event)
+        }
+    }
+
+    private func titleBarDoubleClick(using defaults: UserDefaults) {
+        switch defaults.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": performMiniaturize(nil)
+        case "None": break
+        default: performZoom(nil)
         }
     }
 

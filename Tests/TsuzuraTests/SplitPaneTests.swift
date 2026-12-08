@@ -304,7 +304,7 @@ private func status(_ pane: PaneController) throws -> String {
         try await waitFor { !source.isOperating && !source.isLoading }
         for pane in [source, receiver] {
             let row = try #require(pane.table.rowView(atRow: 1, makeIfNecessary: true))
-            #expect(row.alphaValue == 0.5)
+            #expect(row.alphaValue == 0.45)
         }
         for _ in 0..<2 { try send("y", code: 16, to: window) }
         try await waitFor { !source.isOperating && !source.isLoading }

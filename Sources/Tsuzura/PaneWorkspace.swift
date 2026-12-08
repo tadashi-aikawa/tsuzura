@@ -1,17 +1,34 @@
 import AppKit
 import TsuzuraCore
 
+extension NSAppearance {
+    var hasHighContrast: Bool {
+        let match = bestMatch(from: [.accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua, .aqua, .darkAqua])
+        return match == .accessibilityHighContrastAqua || match == .accessibilityHighContrastDarkAqua
+    }
+}
+
 @MainActor
 enum PaneStyle {
-    static let sideInset: CGFloat = 10
-    static let pathInset: CGFloat = 8
-    static let footerInset: CGFloat = 4
-    static let footerSpacing: CGFloat = 2
-    static let activePath = NSColor.labelColor
-    static let inactivePath = NSColor.secondaryLabelColor
-    static let selection = NSColor.systemTeal.withAlphaComponent(0.22)
+    private static func color(_ name: String, _ light: Int, _ dark: Int,
+                              alpha: (CGFloat, CGFloat) = (1, 1)) -> NSColor {
+        NSColor(name: .init(name)) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let rgb = isDark ? dark : light
+            return NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: isDark ? alpha.1 : alpha.0)
+        }
+    }
+    static let list = color("FileList", 0xffffff, 0x1e1e1e)
+    static let preview = color("Preview", 0xf5f5f3, 0x262626)
+    static let candidates = color("Candidates", 0xffffff, 0x2c2c2c)
+    static let cursor = color("Cursor", 0x3d7a35, 0x3f7b37)
+    static let inactiveCursor = color("InactiveCursor", 0xe5e5e3, 0x3a3a3a)
+    static let selection = color("Range", 0xe2ecdc, 0x29382a)
+    static let inputRing = color("InputRing", 0x3d7a35, 0x78b464, alpha: (0.5, 0.55))
+    static let mode = color("Mode", 0x3d7a35, 0x8cc27a)
     static let divider = NSColor.separatorColor
-    static let cutOpacity: CGFloat = 0.5
+    static let cutOpacity: CGFloat = 0.45
 }
 
 @MainActor
@@ -22,6 +39,8 @@ final class PaneWorkspace: NSView {
     var updatePreview: ((_ immediately: Bool) -> Void)?
     var togglePreview: (() -> Void)?
     var didChangeLayout: (() -> Void)?
+    var reservesWindowButtonSpace = true { didSet { needsLayout = true } }
+    var reservesSparrowSpace = true { didSet { needsLayout = true } }
     var panes: [PaneController] { arrangement.panes.compactMap { controllers[$0] } }
     var activePane: PaneController { controllers[arrangement.active]! }
     override var isFlipped: Bool { true }
@@ -117,7 +136,13 @@ final class PaneWorkspace: NSView {
     override func layout() {
         super.layout()
         let frames = arrangement.frames(in: bounds)
-        for (id, frame) in frames.panes { controllers[id]?.view.frame = frame }
+        for (id, frame) in frames.panes {
+            controllers[id]?.view.frame = frame
+            let besideButtons = frame.minX == 0 && frame.minY == 0 && reservesWindowButtonSpace
+            controllers[id]?.pathLeadingInset = besideButtons ? 84 : 18
+            let besideSparrow = reservesSparrowSpace && frame.maxX == bounds.maxX && frame.minY == bounds.minY
+            controllers[id]?.pathTrailingInset = besideSparrow ? 44 : 18
+        }
         for (id, view) in dividers where frames.dividers[id] == nil {
             view.removeFromSuperview()
             dividers[id] = nil
