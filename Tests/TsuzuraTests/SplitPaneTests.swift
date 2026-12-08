@@ -5,11 +5,17 @@ import Testing
 import TsuzuraCore
 
 @MainActor
-private func send(_ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], to window: NSWindow) throws {
-    let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+private func keyEvent(_ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
+                      isARepeat: Bool = false, in window: NSWindow) throws -> NSEvent {
+    try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
         timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key,
-        charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
-    window.sendEvent(event)
+        charactersIgnoringModifiers: key, isARepeat: isARepeat, keyCode: code))
+}
+
+@MainActor
+private func send(_ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
+                  isARepeat: Bool = false, to window: NSWindow) throws {
+    window.sendEvent(try keyEvent(key, code: code, modifiers: modifiers, isARepeat: isARepeat, in: window))
 }
 
 @MainActor
@@ -42,16 +48,17 @@ private func status(_ pane: PaneController) throws -> String {
     return try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.last).stringValue
 }
 
-@Test @MainActor func unassignedQDoesNotQuitAndClearsPendingListKeys() async throws {
+@Test @MainActor func quitKeyCancelsPendingListAndLayoutKeys() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
         try send("j", code: 38, to: window)
         try #require(pane.previewEntry?.name == "1.txt")
-        try send("q", code: 12, to: window)
         try send("g", code: 5, to: window)
         try send("q", code: 12, to: window)
         try send("g", code: 5, to: window)
         #expect(pane.previewEntry?.name == "1.txt")
+        try command("q", code: 12, in: window)
+        #expect(!pane.awaitingPrefixKey)
         #expect(browser.panes.count == 1)
     }
 }
@@ -77,6 +84,87 @@ private func status(_ pane: PaneController) throws -> String {
         try sendQuitCommand(to: window)
         #expect(browser.panes.count == 1 && hides == 1)
         #expect(browser.window === window)
+    }
+}
+
+@Test @MainActor func quitKeyClosesTheLoadingPaneAndHidesFromTheLastPaneInSelectionMode() async throws {
+    var hides = 0
+    try await withBrowser(preview: PreviewController { nil }, hide: { hides += 1 }) { browser, window in
+        let original = browser.activePane
+        try command("s", code: 1, in: window)
+        try #require(browser.activePane !== original && browser.activePane.isLoading)
+        try send("q", code: 12, to: window)
+        #expect(browser.panes.count == 1 && browser.activePane === original)
+        #expect(window.firstResponder === original.table && hides == 0)
+
+        try send("v", code: 9, to: window)
+        let selectionStatus = try status(original)
+        try #require(selectionStatus.contains("選択モード"))
+        try send("q", code: 12, to: window)
+        #expect(browser.panes.count == 1 && hides == 1 && browser.window === window)
+        #expect(try status(original) == selectionStatus)
+        try sendQuitCommand(to: window)
+        #expect(hides == 2)
+        #expect(try status(original) == selectionStatus)
+    }
+}
+
+@Test @MainActor func repeatedQuitKeyIsConsumedWithoutClosingPanesOrChangingPendingCommands() async throws {
+    var hides = 0
+    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true },
+                          hide: { hides += 1 }) { browser, window in
+        let original = browser.activePane
+        let repeatedQuit = try keyEvent("q", code: 12, isARepeat: true, in: window)
+        try command("s", code: 1, in: window)
+        let split = browser.activePane
+        window.sendEvent(repeatedQuit)
+        try #require(browser.panes.count == 2 && browser.activePane === split && hides == 0)
+
+        try send("q", code: 12, to: window)
+        try #require(browser.panes.count == 1 && browser.activePane === original)
+        window.sendEvent(repeatedQuit)
+        #expect(hides == 0)
+        try send("j", code: 38, isARepeat: true, to: window)
+        #expect(original.previewEntry?.name == "1.txt")
+        try send("g", code: 5, to: window)
+        window.sendEvent(repeatedQuit)
+        try send("g", code: 5, to: window)
+        #expect(original.previewEntry?.name == "0.txt")
+        try send("j", code: 38, to: window)
+        try send("k", code: 40, isARepeat: true, to: window)
+        #expect(original.previewEntry?.name == "0.txt")
+
+        try send("w", code: 13, modifiers: .control, to: window)
+        #expect(window.performKeyEquivalent(with: repeatedQuit))
+        window.sendEvent(repeatedQuit)
+        #expect(original.awaitingPrefixKey)
+        try send("\u{1b}", code: 53, to: window)
+
+        try sendColon(to: window)
+        try send("q", code: 12, to: window)
+        #expect(window.performKeyEquivalent(with: repeatedQuit))
+        window.sendEvent(repeatedQuit)
+        #expect(try status(original) == ":q")
+        try send("\r", code: 36, to: window)
+        #expect(hides == 1)
+    }
+}
+
+@Test @MainActor func repeatedQuitKeyReachesTheFieldEditorWhileThePaneIsInNavigationMode() async throws {
+    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        field.isEditable = true
+        browser.activePane.view.addSubview(field)
+        try #require(window.makeFirstResponder(field))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        try #require(editor.isFieldEditor && browser.activePane.inputMode == .navigation)
+
+        editor.selectAll(nil)
+        try send("q", code: 12, to: window)
+        let repeatedQuit = try keyEvent("q", code: 12, isARepeat: true, in: window)
+        #expect(!window.performKeyEquivalent(with: repeatedQuit))
+        window.sendEvent(repeatedQuit)
+        #expect(editor.string == "qq" && window.firstResponder === editor)
     }
 }
 
@@ -388,7 +476,8 @@ func listCopyAndTrashNeedOneKeyOnlyInSelectionMode(_ key: String) async throws {
 }
 
 @Test @MainActor func singleDRequiresReselectingAfterReloadLosesTheSelection() async throws {
-    try await withTrashBrowser { browser, window, trash in
+    var hides = 0
+    try await withTrashBrowser(hide: { hides += 1 }) { browser, window, trash in
         let pane = browser.activePane
         let directory = URL(filePath: pane.directoryPath)
         let manager = FileManager.default
@@ -402,9 +491,13 @@ func listCopyAndTrashNeedOneKeyOnlyInSelectionMode(_ key: String) async throws {
         let neighbor = try #require(pane.previewEntry?.url)
 
         try send("d", code: 2, to: window)
-        #expect(try status(pane) == "2件失敗　「0.txt」、「1.txt」は変更されました。対象の行を選び直してください。")
+        let reselectionStatus = try status(pane)
+        #expect(reselectionStatus == "2件失敗　「0.txt」、「1.txt」は変更されました。対象の行を選び直してください。")
         #expect(!pane.isOperating)
         try await waitFor { !pane.isLoading }
+        try send("q", code: 12, to: window)
+        #expect(hides == 1 && browser.activePane === pane)
+        #expect(try status(pane) == reselectionStatus)
         #expect(manager.fileExists(atPath: neighbor.path))
         #expect(try manager.contentsOfDirectory(atPath: trash.path).isEmpty)
 
@@ -507,7 +600,7 @@ private func pasteUsesTheTrashedItemOnceAndKeepsItsOriginalName(_ scenario: Tras
     }
 }
 
-@Test @MainActor func closeAndColonQuitHideDuringAFileOperationAndCommandQWaits() async throws {
+@Test @MainActor func closeAndQuitKeysHideDuringAFileOperationAndCommandQWaits() async throws {
     var hides = 0
     try await withTrashBrowser(hide: { hides += 1 }) { browser, window, trash in
         let delegate = AppDelegate(browser: browser)
@@ -522,13 +615,13 @@ private func pasteUsesTheTrashedItemOnceAndKeepsItsOriginalName(_ scenario: Tras
 
         try send("q", code: 12, to: window)
         #expect(try status(pane) == progress)
-        #expect(hides == 0 && browser.panes.count == 1 && pane.isOperating)
+        #expect(hides == 1 && browser.panes.count == 1 && pane.isOperating)
 
         window.performClose(nil)
-        #expect(hides == 1 && browser.window === window && pane.isOperating)
+        #expect(hides == 2 && browser.window === window && pane.isOperating)
         try sendQuitCommand(to: window)
         #expect(try status(pane) == progress)
-        #expect(hides == 2 && browser.panes.count == 1 && pane.isOperating)
+        #expect(hides == 3 && browser.panes.count == 1 && pane.isOperating)
         #expect(delegate.applicationShouldTerminate(NSApp) == .terminateCancel)
 
         try await waitFor { !pane.isOperating && pane.table.numberOfRows == 34 }
@@ -539,7 +632,8 @@ private func pasteUsesTheTrashedItemOnceAndKeepsItsOriginalName(_ scenario: Tras
 
 @Test(arguments: [false, true]) @MainActor
 func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
-    try await withTrashBrowser(keyWindowCheck: { _ in true }) { browser, window, trash in
+    var hides = 0
+    try await withTrashBrowser(keyWindowCheck: { _ in true }, hide: { hides += 1 }) { browser, window, trash in
         let original = browser.activePane
         let modifiers: NSEvent.ModifierFlags = usesCommand ? .command : .control
         let redo = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
@@ -555,6 +649,10 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
         for _ in 0..<2 { try send("d", code: 2, to: window) }
         try await waitFor { original.table.numberOfRows == 34 }
         try send("u", code: 32, to: window)
+        try #require(original.isOperating)
+        try send("q", code: 12, to: window)
+        #expect(hides == 1 && original.isOperating)
+        #expect(try status(original) == "取り消し中…")
         try await waitFor { original.table.numberOfRows == 35 }
 
         try send("w", code: 13, modifiers: .control, to: window)
@@ -581,9 +679,16 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
         try sendRedo(viaKeyEquivalent: true)
         #expect(bottom.isOperating)
         #expect(try status(bottom) == "やり直し中…")
+        try send("q", code: 12, to: window)
+        #expect(browser.panes.count == 2 && browser.activePane === bottom && hides == 1)
+        #expect(try status(bottom) == "ファイル操作中のペインは閉じられません")
         try command("w", code: 13, in: window)
         try sendRedo()
         #expect(!original.isOperating)
+        try command("v", code: 9, in: window)
+        try #require(browser.panes.count == 3 && bottom.isOperating && !browser.activePane.isOperating)
+        try send("q", code: 12, to: window)
+        try #require(browser.panes.count == 2 && browser.activePane === original && hides == 1)
         try await waitFor { original.table.numberOfRows == 34 && bottom.table.numberOfRows == 34 }
         #expect(try status(bottom) == "1件をやり直しました")
         #expect(FileManager.default.fileExists(atPath: trash.appending(component: "0.txt").path))
@@ -625,7 +730,11 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
         try #require(bottom.isOperating)
         try sendQuitCommand(to: window)
         #expect(browser.panes.count == 2 && browser.activePane === bottom)
-        #expect(try status(bottom).contains("操作中"))
+        let quitStatus = try status(bottom)
+        #expect(quitStatus.contains("操作中"))
+        try send("q", code: 12, to: window)
+        #expect(browser.panes.count == 2 && browser.activePane === bottom)
+        #expect(try status(bottom) == quitStatus)
         try command("c", code: 8, in: window)
         #expect(try status(bottom).contains("操作中"))
         try command("w", code: 13, in: window)
@@ -755,7 +864,7 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
 }
 
 @Test(arguments: ["path", "z", "gr", "/", "r", "o"]) @MainActor
-func textInputKeepsColonAndControlWAndClickingPeerCancels(mode: String) async throws {
+func textInputKeepsColonQuitKeyAndControlWAndClickingPeerCancels(mode: String) async throws {
     try await withBrowser { browser, window in
         let original = browser.activePane
         try command("s", code: 1, in: window)
@@ -768,6 +877,11 @@ func textInputKeepsColonAndControlWAndClickingPeerCancels(mode: String) async th
         editor.selectAll(nil)
         try sendColon(to: window)
         #expect(editor.string == ":" && !bottom.awaitingPrefixKey)
+        try send("q", code: 12, to: window)
+        #expect(editor.string == ":q" && !bottom.awaitingPrefixKey && browser.activePane === bottom)
+        try send("q", code: 12, isARepeat: true, to: window)
+        #expect(editor.string == ":qq" && window.firstResponder === editor)
+        #expect(!bottom.handle(key: KeyStroke("q")))
         #expect(!bottom.handle(key: KeyStroke("w", modifiers: .control)))
         #expect(!bottom.handle(key: KeyStroke("s")))
         let point = original.view.convert(NSPoint(x: 2, y: 2), to: nil)

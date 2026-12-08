@@ -3,6 +3,7 @@ public enum PaneCommand: Equatable, Sendable {
     case copy, cut, paste, trash, rename, create, undo, redo
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
     case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles
+    case closeOrHide
 }
 
 public enum InputMode {
@@ -58,6 +59,7 @@ public enum PaneKeys {
         [KeyStroke("/")]: .search, [KeyStroke("?")]: .reverseSearch,
         [KeyStroke("n")]: .nextMatch, [KeyStroke("n", modifiers: .shift)]: .previousMatch,
         [KeyStroke(".")]: .toggleHidden, [KeyStroke("p", modifiers: .shift)]: .togglePreview,
+        [KeyStroke("q")]: .closeOrHide,
     ]
 
     static func isRecentFilesPrefix(_ keys: [KeyStroke]) -> Bool {
@@ -68,6 +70,8 @@ public enum PaneKeys {
                                  isSelecting: Bool = false) -> KeyResult {
         guard mode == .navigation, let key else { return .unhandled }
         if isSelecting, let command = selectionBindings[key] { return .command(command) }
+        // ペインを閉じるキーは、一覧キーの入力途中なら取り消しだけに使う。
+        if !pending.isEmpty, bindings[[key]] == .closeOrHide { return .unhandled }
         // 未完成のキー列は同じ表から判定する。別のキー列に移った場合は今回の1打から再開する。
         let sequences = pending.isEmpty ? [[key]] : [pending + [key], [key]]
         for sequence in sequences {
@@ -79,9 +83,9 @@ public enum PaneKeys {
 }
 
 package struct PanePrefixKeys {
-    package enum Result: Equatable { case pass, consumed, command(LayoutCommand) }
+    package enum Result: Equatable { case pass, consumed, command(LayoutCommand), paneCommand(PaneCommand) }
     private enum Prefix { case layout, commandLine(String) }
-    private static let commandLineBindings: [String: Result] = ["q": .command(.closeOrHide)]
+    private static let commandLineBindings: [String: Result] = ["q": .paneCommand(.closeOrHide)]
     private var prefix: Prefix?
     package var isPending: Bool { prefix != nil }
     package var commandLine: String? {

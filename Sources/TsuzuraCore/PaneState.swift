@@ -25,6 +25,7 @@ public enum PaneEffect {
     case search(SearchDirection)
     case enterPath(PathEntryStart)
     case noMatch, togglePreview, visitFolder, recentFiles
+    case closeOrHide
     case targetsChanged([String])
 }
 
@@ -135,7 +136,7 @@ public struct PaneState {
         let usesSelectionKeys = isSelecting || lostSelection?.wasSelecting == true
         var result = PaneKeys.interpret(key, after: pendingKeys, mode: inputMode, isSelecting: usesSelectionKeys)
         // 読み込み中の g は gr に使い、読み込み後の gg には持ち越さない。
-        if pendingKeysStartedDuringRead, !pendingKeys.isEmpty, result != .command(.recentFiles) {
+        if pendingKeysStartedDuringRead, result == .command(.first) {
             result = PaneKeys.interpret(key, after: [], mode: inputMode, isSelecting: usesSelectionKeys)
         }
         if case .pending(let prefix) = result, !isLoading || PaneKeys.isRecentFilesPrefix(prefix) {
@@ -196,8 +197,10 @@ public struct PaneState {
         // 親移動と履歴は一覧に頼らないため、応答しないボリュームからも別のフォルダへ移れる。
         guard inputMode == .navigation,
               !isLoading || [.parent, .back, .forward, .undo, .redo, .togglePreview,
-                             .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles].contains(command) else { return .none }
+                             .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles,
+                             .closeOrHide].contains(command) else { return .none }
         switch command {
+        case .closeOrHide: return .closeOrHide
         case .enterPath: return .enterPath(.selectCurrentPath)
         case .enterEmptyPath: return .enterPath(.empty)
         case .appendPath: return .enterPath(.appendToCurrentPath)

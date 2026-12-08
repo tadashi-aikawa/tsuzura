@@ -5,6 +5,7 @@ import TsuzuraCore
 final class PaneController: NSViewController, @MainActor NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private var state: PaneState
     var directoryPath: String { state.directory.path }
+    var inputMode: InputMode { state.inputMode }
     var isLoading: Bool { state.isLoading }
     var previewEntry: FileEntry? { state.previewEntry }
     var previewFolderSource: PreviewController.FolderSource {
@@ -313,13 +314,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let previousCommandLine = prefixKeys.commandLine
         let prefixResult = prefixKeys.interpret(key, mode: state.inputMode)
         if prefixKeys.commandLine != previousCommandLine { updateStatus() }
+        let result: KeyResult
         switch prefixResult {
-        case .pass: break
+        case .pass: result = state.interpret(key)
         case .consumed: state.cancelPendingKeys(); return true
         case .command(let command):
             state.cancelPendingKeys()
             layoutCommand?(command)
             return true
+        case .paneCommand(let command):
+            state.cancelPendingKeys()
+            result = .command(command)
         }
         guard state.inputMode == .navigation else {
             guard let kind = locationEntry?.kind, PaneKeys.interpret(key, after: [], mode: .navigation) == .command(.enterPath),
@@ -335,15 +340,19 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             editor.selectAll(nil)
             return true
         }
-        operations.refreshCutRows()
-        if !isOperating { setStatus("") }
-        switch state.interpret(key) {
+        let closesOrHides = result == .command(.closeOrHide)
+        if !closesOrHides {
+            operations.refreshCutRows()
+            if !isOperating { setStatus("") }
+        }
+        switch result {
         case .unhandled: return false
         case .pending: break
         case .command(let command):
-            guard !isOperating, !operations.isReplayingHistory else { return true }
+            guard closesOrHides || (!isOperating && !operations.isReplayingHistory) else { return true }
             let effect = state.handle(command)
             switch effect {
+            case .closeOrHide: layoutCommand?(.closeOrHide); return true
             case .togglePreview: togglePreview?()
             case .noMatch: setStatus("一致する項目がありません")
             case .noPreviousDirectory, .noNextDirectory: showHistoryBoundary(effect)

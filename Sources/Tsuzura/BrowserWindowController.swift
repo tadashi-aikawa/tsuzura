@@ -257,6 +257,7 @@ class BrowserWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isRepeatingQuitKey(event) { return true }
         if event.type == .keyDown { cancelPathClick() }
         if event.type == .keyDown, let browser = windowController as? BrowserWindowController,
            browser.keyWindowCheck?(self) ?? isKeyWindow {
@@ -273,6 +274,7 @@ class BrowserWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if isRepeatingQuitKey(event) { return }
         if event.type == .leftMouseDragged, let press = headerPress {
             headerPress = nil
             if press.movesWindow { performDrag(with: press.event) }
@@ -324,6 +326,14 @@ class BrowserWindow: NSWindow {
         } else if !pane.handle(key: KeyStroke(event: event)) {
             super.sendEvent(event)
         }
+    }
+
+    private func isRepeatingQuitKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.isARepeat,
+              let browser = windowController as? BrowserWindowController,
+              (firstResponder as? NSTextView)?.isFieldEditor != true else { return false }
+        return PaneKeys.interpret(KeyStroke(event: event), after: [], mode: browser.activePane.inputMode)
+            == .command(.closeOrHide)
     }
 
     private func titleBarDoubleClick(using defaults: UserDefaults) {

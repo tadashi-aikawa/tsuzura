@@ -65,9 +65,37 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
     #expect(PaneKeys.interpret(g, after: [], mode: .navigation) == .pending([g]))
     #expect(PaneKeys.interpret(g, after: [g], mode: .navigation) == .command(.first))
     #expect(PaneKeys.interpret(KeyStroke("j"), after: [g], mode: .navigation) == .command(.down))
-    #expect(PaneKeys.interpret(KeyStroke("q"), after: [], mode: .navigation) == .unhandled)
+    #expect(PaneKeys.interpret(KeyStroke("q"), after: [], mode: .navigation) == .command(.closeOrHide))
     #expect(PaneKeys.interpret(nil, after: [g], mode: .navigation) == .unhandled)
     #expect(PaneKeys.interpret(g, after: [g], mode: .textEntry) == .unhandled)
+}
+
+@Test func quitKeyClosesOrHidesWhileLoadingAndInSelectionMode() throws {
+    try withFolder { root in
+        try Data().write(to: root.appending(path: "file"))
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.toggleSelection)
+        try #require(pane.isSelecting)
+        _ = try pane.requireReload()
+        try #require(pane.isLoading && pane.isSelecting)
+
+        let quit = KeyStroke("q")
+        let g = KeyStroke("g")
+        #expect(pane.interpret(g) == .pending([g]))
+        #expect(pane.interpret(quit) == .unhandled)
+        #expect(pane.pendingKeys.isEmpty)
+        try #require(pane.interpret(quit) == .command(.closeOrHide))
+        guard case .closeOrHide = pane.handle(.closeOrHide) else {
+            Issue.record("読み込み中もペインを閉じるかTSUZURAを隠せる")
+            return
+        }
+        #expect(pane.isSelecting)
+        for firstKey in ["g", "y", "d"] {
+            #expect(PaneKeys.interpret(quit, after: [KeyStroke(firstKey)], mode: .navigation) == .unhandled)
+        }
+        #expect(PaneKeys.interpret(quit, after: [], mode: .textEntry) == .unhandled)
+    }
 }
 
 @Test func modifiedKeysOnlyMatchTheirExactBinding() {
@@ -83,6 +111,7 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
     for key in [KeyStroke("q", modifiers: .command), KeyStroke("w", modifiers: .control),
                 KeyStroke("g", modifiers: [.shift, .command]), KeyStroke("l", modifiers: .option),
                 KeyStroke("\t", modifiers: .control), KeyStroke("o", modifiers: [.shift, .command])] {
+        #expect(PaneKeys.interpret(key, after: [], mode: .navigation) == .unhandled)
         #expect(PaneKeys.interpret(key, after: [KeyStroke("g")], mode: .navigation) == .unhandled)
     }
 }

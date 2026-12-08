@@ -50,7 +50,7 @@ brew install --cask tadashi-aikawa/tap/tsuzura
 | Ctrl+W → `w` | 次のペインへ移動。最後からは最初へ戻る |
 | Ctrl+W → `c` / `o` | 今のペインを閉じる / 今のペインだけ残す |
 | Ctrl+W → `=` | ペインの幅と高さをそろえる |
-| `:q` → Enter | 今のペインを閉じる。最後のペインではTSUZURAを隠す |
+| `q` 1打、`:q` → Enter | 今のペインを閉じる。最後のペインではTSUZURAを隠す |
 | ⌘W・「閉じる」・赤い閉じるボタン | ウィンドウを残したままTSUZURAを隠す |
 | ⌘Q・「TSUZURAを終了」 | TSUZURAを終了 |
 
