@@ -10,8 +10,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var cursorDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
     var layoutCommand: ((LayoutCommand) -> Void)?
-    private var layoutKeys = PaneLayoutKeys()
-    var awaitingLayoutKey: Bool { layoutKeys.pending && state.inputMode == .navigation }
+    private var prefixKeys = PanePrefixKeys()
+    var awaitingPrefixKey: Bool { prefixKeys.isPending && state.inputMode == .navigation }
     var isActivePane = true {
         didSet {
             pathField.textColor = isActivePane ? PaneStyle.activePath : PaneStyle.inactivePath
@@ -27,6 +27,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let home: URL
     private let visitedFolders: VisitedFolderStore
     private let recentFileSearch: any RecentFileSearching
+    private let terminate: @MainActor () -> Void
     private enum LocationEntryKind { case path, visited, recent }
     private enum PathCompletionCommand { case tab, next, previous }
     private enum PathListing {
@@ -76,12 +77,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     init(state: PaneState, pasteboard: NSPasteboard = .general, operations: PaneOperations = .shared,
          home: URL = FileManager.default.homeDirectoryForCurrentUser, visitedFolders: VisitedFolderStore = VisitedFolderStore(),
-         recentFileSearch: any RecentFileSearching = SpotlightRecentFiles()) {
+         recentFileSearch: any RecentFileSearching = SpotlightRecentFiles(),
+         terminate: @escaping @MainActor () -> Void) {
         self.state = state
         self.operations = operations
         self.home = home
         self.visitedFolders = visitedFolders
         self.recentFileSearch = recentFileSearch
+        self.terminate = terminate
         actions = FileActions(fileSystem: state.fileSystem)
         clipboard = FilePasteboard(board: pasteboard)
         super.init(nibName: nil, bundle: nil)
@@ -92,12 +95,22 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func splitCopy() -> PaneController {
         PaneController(state: state.splitCopy(), pasteboard: clipboard.board, operations: operations,
-                       home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch)
+                       home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch, terminate: terminate)
     }
 
     func cancelPendingKeys() {
-        layoutKeys = PaneLayoutKeys()
+        let wasEnteringCommand = prefixKeys.commandLine != nil
+        prefixKeys = PanePrefixKeys()
         state.cancelPendingKeys()
+        if wasEnteringCommand { updateStatus() }
+    }
+
+    func quit() {
+        guard !operations.isOperating, !operations.isReplayingHistory else {
+            setStatus("ファイル操作中は終了できません")
+            return
+        }
+        terminate()
     }
 
     func cancelInput() {
@@ -274,10 +287,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func handle(key: KeyStroke?) -> Bool {
-        switch layoutKeys.interpret(key, mode: state.inputMode) {
+        let previousCommandLine = prefixKeys.commandLine
+        let prefixResult = prefixKeys.interpret(key, mode: state.inputMode)
+        if prefixKeys.commandLine != previousCommandLine { updateStatus() }
+        switch prefixResult {
         case .pass: break
         case .consumed: state.cancelPendingKeys(); return true
-        case .command(let command): layoutCommand?(command); return true
+        case .command(let command):
+            state.cancelPendingKeys()
+            layoutCommand?(command)
+            return true
         }
         guard state.inputMode == .navigation else {
             guard let kind = locationEntry?.kind, PaneKeys.interpret(key, after: [], mode: .navigation) == .command(.enterPath),
@@ -299,7 +318,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .unhandled: return false
         case .pending: break
         case .command(let command):
-            guard !isOperating, !operations.isReplayingHistory else { return true }
+            guard command == .quit || (!isOperating && !operations.isReplayingHistory) else { return true }
             let effect = state.handle(command)
             switch effect {
             case .togglePreview: togglePreview?()
@@ -310,7 +329,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .visitFolder: beginLocationEntry(.visited)
             case .recentFiles: beginLocationEntry(.recent)
             case .search: beginSearch()
-            case .quit: NSApp.terminate(nil)
+            case .quit: quit()
             case .undo, .redo:
                 guard !operations.isOperating else { return true }
                 let direction: FileHistoryDirection = command == .undo ? .undo : .redo
@@ -396,7 +415,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func updateStatus() {
         let mode = state.isSelecting ? "選択モード　\(state.selectedPaths.count)件" : ""
         let hidden = state.showsHiddenFiles ? "" : "隠しファイルを非表示"
-        let text = [mode, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
+        let text = prefixKeys.commandLine ?? [mode, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
         statusLabel.stringValue = text.components(separatedBy: .newlines).joined(separator: " ")
         statusLabel.toolTip = text.isEmpty ? nil : text
     }

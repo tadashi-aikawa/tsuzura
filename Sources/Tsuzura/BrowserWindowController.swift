@@ -125,7 +125,7 @@ private final class BrowserWindow: NSWindow {
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
             let key = KeyStroke(event: event)
-            if pane.awaitingLayoutKey { return pane.handle(key: key) }
+            if pane.awaitingPrefixKey { return pane.handle(key: key) }
             switch PaneKeys.interpret(key, after: [], mode: .navigation) {
             case .command(.enterPath), .command(.redo):
                 if pane.handle(key: key) { return true }

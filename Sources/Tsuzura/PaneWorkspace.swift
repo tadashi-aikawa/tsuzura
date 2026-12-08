@@ -65,7 +65,11 @@ final class PaneWorkspace: NSView {
         case .next:
             arrangement.next()
             return
-        case .close:
+        case .close, .closeOrQuit:
+            if command == .closeOrQuit, controllers.count == 1 {
+                original.quit()
+                return
+            }
             guard !original.isOperating else { original.setStatus("ファイル操作中のペインは閉じられません"); return }
             guard arrangement.close() else { original.setStatus("最後のペインは閉じられません"); return }
         case .only:

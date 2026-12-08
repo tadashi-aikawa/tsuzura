@@ -13,8 +13,9 @@ extension KeyStroke {
         if flags.contains(.control) { modifiers.insert(.control) }
         if flags.contains(.option) { modifiers.insert(.option) }
         if flags.contains(.command) { modifiers.insert(.command) }
-        if modifiers.contains(.shift), layout.key(for: event.keyCode, shifted: true) == "=" {
-            self.init("=", modifiers: modifiers.subtracting(.shift))
+        if modifiers.contains(.shift), let shifted = layout.key(for: event.keyCode, shifted: true),
+           shifted == "=" || shifted == ":" {
+            self.init(shifted, modifiers: modifiers.subtracting(.shift))
         } else {
             self.init(key == "\u{3}" ? "\r" : key, modifiers: modifiers)
         }

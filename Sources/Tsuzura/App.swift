@@ -35,11 +35,16 @@ enum TsuzuraApp {
 }
 
 @MainActor
-private final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private var browser: BrowserWindowController?
     private var globalHotKey: GlobalHotKeyController?
     private var visitedFolders: VisitedFolderStore?
     private let lastDirectoryKey = "lastDirectoryPath"
+
+    init(browser: BrowserWindowController? = nil) {
+        self.browser = browser
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = TsuzuraApp.makeMainMenu()
@@ -57,7 +62,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let pane = PaneController(state: PaneState(lastDirectoryPath: defaults.string(forKey: lastDirectoryKey),
                                                        home: home, fileSystem: fileSystem),
-                                      home: home, visitedFolders: visits)
+                                      home: home, visitedFolders: visits, terminate: { NSApp.terminate(nil) })
             let browser = BrowserWindowController(pane: pane)
             self.browser = browser
             globalHotKey = GlobalHotKeyController(browser: browser, configuration: defaults.object(forKey: "globalHotKey"))
@@ -72,6 +77,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        browser?.panes.forEach { $0.cancelPendingKeys() }
         globalHotKey?.applicationDidResignActive()
     }
 

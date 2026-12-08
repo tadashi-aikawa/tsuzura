@@ -6,36 +6,37 @@ import Testing
 private let bounds = CGRect(x: 0, y: 0, width: 1300, height: 800)
 
 @Test func nestedSplitsFollowTheirEdgesAndRememberPreviousFocus() throws {
-    let right = UUID(), bottom = UUID(), top = UUID(), upperRight = UUID()
-    let layout = PaneLayout(first: right)
-    #expect(layout.split(.columns, new: bottom, in: bounds))
-    #expect(layout.active == bottom)
-    #expect(layout.split(.rows, new: top, in: bounds))
-    #expect(layout.panes == [top, bottom, right])
+    let left = UUID(), upperRight = UUID(), lowerRight = UUID(), lowerLeft = UUID()
+    let layout = PaneLayout(first: left)
+    #expect(layout.split(.columns, new: upperRight, in: bounds))
+    #expect(layout.active == upperRight)
+    #expect(layout.split(.rows, new: lowerRight, in: bounds))
+    #expect(layout.active == lowerRight)
+    #expect(layout.panes == [left, upperRight, lowerRight])
     let positions = layout.frames(in: bounds).panes
-    let a = try #require(positions[top]), b = try #require(positions[bottom]), c = try #require(positions[right])
-    #expect(a.minX == b.minX && a.maxY < b.minY)
-    #expect(b.maxX < c.minX && c.height == bounds.height)
-    layout.move(.down, in: bounds)
-    #expect(layout.active == bottom)
+    let a = try #require(positions[left]), b = try #require(positions[upperRight]), c = try #require(positions[lowerRight])
+    #expect(b.minX == c.minX && b.maxY < c.minY)
+    #expect(a.maxX < b.minX && a.height == bounds.height)
+    #expect(abs(a.width - b.width) <= 1 && abs(b.height - c.height) <= 1)
+    layout.move(.left, in: bounds)
+    #expect(layout.active == left)
     layout.move(.right, in: bounds)
-    #expect(layout.active == right)
-    layout.move(.left, in: bounds)
-    #expect(layout.active == bottom)
+    #expect(layout.active == lowerRight)
     layout.move(.up, in: bounds)
-    #expect(layout.active == top)
-    layout.move(.left, in: bounds)
-    #expect(layout.active == top)
-    layout.focus(right)
-    #expect(layout.split(.rows, new: upperRight, in: bounds))
-    layout.focus(right)
+    #expect(layout.active == upperRight)
+    layout.move(.down, in: bounds)
+    #expect(layout.active == lowerRight)
+    layout.move(.right, in: bounds)
+    #expect(layout.active == lowerRight)
+    layout.focus(left)
+    #expect(layout.split(.rows, new: lowerLeft, in: bounds))
     let divider = try #require(layout.frames(in: bounds).dividers.values.first {
-        $0.axis == .rows && $0.bounds.minX > 0
+        $0.axis == .rows && $0.bounds.minX == bounds.minX
     })
     divider.move(to: 200)
-    // 右下からは左側の上下両方に隣接する。直前の右上は候補外なので左上へ移る。
-    layout.move(.left, in: bounds)
-    #expect(layout.active == top)
+    // 左下からは右側の上下両方に隣接する。直前の左上は候補外なので右上へ移る。
+    layout.move(.right, in: bounds)
+    #expect(layout.active == upperRight)
 }
 
 @Test func cycleCloseAndKeepOnlyPreserveTreeOrder() {
@@ -44,16 +45,16 @@ private let bounds = CGRect(x: 0, y: 0, width: 1300, height: 800)
     #expect(!layout.close())
     #expect(layout.split(.rows, new: b, in: bounds))
     #expect(layout.split(.columns, new: c, in: bounds))
-    for id in [b, a, c] {
+    for id in [a, b, c] {
         layout.next()
         #expect(layout.active == id)
     }
     #expect(layout.close())
-    #expect(layout.active == a && layout.panes == [b, a])
+    #expect(layout.active == b && layout.panes == [a, b])
     #expect(layout.frames(in: bounds).panes[b]?.width == bounds.width)
     layout.closeOthers()
-    #expect(layout.panes == [a])
-    #expect(layout.frames(in: bounds).panes[a] == bounds)
+    #expect(layout.panes == [b])
+    #expect(layout.frames(in: bounds).panes[b] == bounds)
     #expect(!layout.close())
 }
 
@@ -74,7 +75,7 @@ func equalizeSizesTheLeavesAndDraggingRespectsTheMinimum(axis: SplitAxis) throws
     #expect(try #require(equal.max()) - #require(equal.min()) <= 1)
     let small = CGRect(origin: .zero, size: PaneLayout.minimumPaneSize)
     #expect(!layout.split(axis, new: UUID(), in: small))
-    #expect(layout.panes == [c, b, a])
+    #expect(layout.panes == [a, b, c])
 }
 
 @Test func layoutPrefixConsumesExactlyOneKey() {
@@ -83,12 +84,12 @@ func equalizeSizesTheLeavesAndDraggingRespectsTheMinimum(axis: SplitAxis) throws
         "k": .move(.up), "l": .move(.right), "w": .next, "c": .close, "o": .only, "=": .equalize,
     ]
     let prefix = KeyStroke("w", modifiers: .control)
-    var keys = PaneLayoutKeys()
+    var keys = PanePrefixKeys()
     for (key, command) in commands {
         for modifiers: KeyStroke.Modifiers in [[], .control] {
             #expect(keys.interpret(prefix, mode: .navigation) == .consumed)
             #expect(keys.interpret(KeyStroke(key, modifiers: modifiers), mode: .navigation) == .command(command))
-            #expect(!keys.pending)
+            #expect(!keys.isPending)
         }
     }
     for key in [KeyStroke("\u{1b}"), KeyStroke("q"), KeyStroke("i"), KeyStroke("i", modifiers: .control),
@@ -98,4 +99,27 @@ func equalizeSizesTheLeavesAndDraggingRespectsTheMinimum(axis: SplitAxis) throws
         #expect(keys.interpret(KeyStroke("v"), mode: .navigation) == .pass)
     }
     #expect(keys.interpret(prefix, mode: .textEntry) == .pass)
+}
+
+@Test func commandLineRequiresEnterAndConsumesCancellationKeys() {
+    let colon = KeyStroke(":"), quit = KeyStroke("q"), enter = KeyStroke("\r"), escape = KeyStroke("\u{1b}")
+    var keys = PanePrefixKeys()
+    #expect(keys.interpret(colon, mode: .textEntry) == .pass)
+    #expect(!keys.isPending && keys.commandLine == nil)
+    #expect(keys.interpret(colon, mode: .navigation) == .consumed)
+    #expect(keys.isPending && keys.commandLine == ":")
+    #expect(keys.interpret(quit, mode: .navigation) == .consumed)
+    #expect(keys.isPending && keys.commandLine == ":q")
+    #expect(keys.interpret(enter, mode: .navigation) == .command(.closeOrQuit))
+    #expect(!keys.isPending && keys.commandLine == nil)
+
+    for invalid in [escape, KeyStroke("l"), KeyStroke("l", modifiers: .command), KeyStroke("w", modifiers: .control), nil] {
+        for afterQuit in [false, true] {
+            #expect(keys.interpret(colon, mode: .navigation) == .consumed)
+            if afterQuit { #expect(keys.interpret(quit, mode: .navigation) == .consumed) }
+            #expect(keys.interpret(invalid, mode: .navigation) == .consumed)
+            #expect(!keys.isPending && keys.commandLine == nil)
+            #expect(keys.interpret(enter, mode: .navigation) == .pass)
+        }
+    }
 }

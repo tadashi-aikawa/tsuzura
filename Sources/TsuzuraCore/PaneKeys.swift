@@ -71,31 +71,58 @@ public enum PaneKeys {
     }
 }
 
-package struct PaneLayoutKeys {
+package struct PanePrefixKeys {
     package enum Result: Equatable { case pass, consumed, command(LayoutCommand) }
-    package private(set) var pending = false
+    private enum Prefix { case layout, commandLine(String) }
+    private static let commandLineBindings: [String: Result] = ["q": .command(.closeOrQuit)]
+    private var prefix: Prefix?
+    package var isPending: Bool { prefix != nil }
+    package var commandLine: String? {
+        if case .commandLine(let text) = prefix { return ":" + text }
+        return nil
+    }
+
     package init() {}
 
     package mutating func interpret(_ key: KeyStroke?, mode: InputMode) -> Result {
-        guard mode == .navigation else { pending = false; return .pass }
-        if pending {
-            pending = false
-            guard let key, key.modifiers.subtracting(.control).isEmpty else { return .consumed }
-            switch key.key {
-            case "v": return .command(.split(.columns))
-            case "s": return .command(.split(.rows))
-            case "h": return .command(.move(.left))
-            case "j": return .command(.move(.down))
-            case "k": return .command(.move(.up))
-            case "l": return .command(.move(.right))
-            case "w": return .command(.next)
-            case "c": return .command(.close)
-            case "o": return .command(.only)
-            case "=": return .command(.equalize)
-            default: return .consumed
+        let pending = prefix
+        prefix = nil
+        guard mode == .navigation else { return .pass }
+        switch pending {
+        case .layout:
+            return Self.interpretLayoutKey(key)
+        case .commandLine(let text):
+            guard let key, key.modifiers.isEmpty else { return .consumed }
+            if key.key == "\r" { return Self.commandLineBindings[text] ?? .consumed }
+            let next = text + key.key
+            if Self.commandLineBindings.keys.contains(where: { $0.hasPrefix(next) }) {
+                prefix = .commandLine(next)
             }
+            return .consumed
+        case nil:
+            switch key {
+            case KeyStroke("w", modifiers: .control): prefix = .layout
+            case KeyStroke(":"): prefix = .commandLine("")
+            default: return .pass
+            }
+            return .consumed
         }
-        pending = key == KeyStroke("w", modifiers: .control)
-        return pending ? .consumed : .pass
+    }
+
+    private static func interpretLayoutKey(_ key: KeyStroke?) -> Result {
+        guard let key, key.modifiers.subtracting(.control).isEmpty else { return .consumed }
+        switch key.key {
+        case "v": return .command(.split(.columns))
+        case "s": return .command(.split(.rows))
+        case "h": return .command(.move(.left))
+        case "j": return .command(.move(.down))
+        case "k": return .command(.move(.up))
+        case "l": return .command(.move(.right))
+        case "w": return .command(.next)
+        case "c": return .command(.close)
+        case "o": return .command(.only)
+        case "=": return .command(.equalize)
+        default: return .consumed
+        }
     }
 }

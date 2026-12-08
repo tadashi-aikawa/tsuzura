@@ -41,6 +41,11 @@ private final class RecentFileSearchFixture: RecentFileSearching {
 }
 
 @MainActor
+func recordUnexpectedTermination() {
+    Issue.record("テスト中にアプリの終了が要求されました")
+}
+
+@MainActor
 func withBrowser(preview: PreviewController = PreviewController(),
                          pasteboard board: NSPasteboard = .withUniqueName(),
                          visitedFolders: VisitedFolderStore = VisitedFolderStore(),
@@ -48,6 +53,7 @@ func withBrowser(preview: PreviewController = PreviewController(),
                          recentFileSearch: any RecentFileSearching = RecentFileSearchFixture(),
                          fileSystem: LocalFileSystem = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                                                                       recycle: { _ in throw CocoaError(.featureUnsupported) }),
+                         terminate: @escaping @MainActor () -> Void = recordUnexpectedTermination,
                          _ test: @MainActor (BrowserWindowController, NSWindow) async throws -> Void) async throws {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let manager = FileManager.default
@@ -58,7 +64,7 @@ func withBrowser(preview: PreviewController = PreviewController(),
     defer { board.releaseGlobally() }
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fileSystem), pasteboard: board,
                               operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
-                              recentFileSearch: recentFileSearch)
+                              recentFileSearch: recentFileSearch, terminate: terminate)
     let browser = BrowserWindowController(pane: pane, defaults: MemoryDefaults(), preview: preview,
                                           keyWindowCheck: keyWindowCheck)
     let window = try #require(browser.window)
@@ -80,7 +86,7 @@ func cutPasteMovesOnceAndFocusesFirstSuccessfulItem(allConflicting: Bool) async 
         let fs = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                                  recycle: { _ in throw CocoaError(.featureUnsupported) })
         let receiver = PaneController(state: PaneState(directory: destination, fileSystem: fs), pasteboard: board,
-                                      operations: source.operations)
+                                      operations: source.operations, terminate: recordUnexpectedTermination)
         _ = receiver.view
         try await waitFor { receiver.table.numberOfRows == (allConflicting ? 2 : 1) }
         _ = source.handle(key: KeyStroke("v"))
@@ -300,10 +306,20 @@ func emptyFolderCommandPreservesExternalClipboardText(keys: String) async throws
 
 private final class RecordingPreviewView: QLPreviewView {
     private(set) var refreshCount = 0
+    private(set) var mouseDownCount = 0
 
     override func refreshPreviewItem() {
         refreshCount += 1
         super.refreshPreviewItem()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point).map { _ in self }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        mouseDownCount += 1
+        _ = window?.makeFirstResponder(self)
     }
 }
 
@@ -437,16 +453,15 @@ private func checkPreviewWithMissingFileID(_ controller: PreviewController, view
         window.contentView?.layoutSubtreeIfNeeded()
         let point = NSPoint(x: quick.bounds.midX, y: quick.bounds.midY)
         let target = try #require(preview.hitTest(quick.convert(point, to: preview.superview)))
-        #expect(target.isDescendant(of: quick))
+        try #require(target === quick)
         #expect(!window.makeFirstResponder(target))
         let location = quick.convert(point, to: nil)
-        @MainActor func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
-                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                            context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-        }
-        NSApp.postEvent(try mouse(.leftMouseUp), atStart: true)
-        target.mouseDown(with: try mouse(.leftMouseDown))
+        let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [],
+                                                   timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                   context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        // テスト中のpostEvent(atStart: true)はメインのランループを止めるため、クリックをビューへ直接渡す。
+        target.mouseDown(with: click)
+        #expect(quick.mouseDownCount == 1 && window.firstResponder === pane.table)
         let down = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                                                  windowNumber: window.windowNumber, context: nil, characters: "j",
                                                  charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38))

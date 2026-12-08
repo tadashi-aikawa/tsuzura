@@ -19,42 +19,157 @@ private func command(_ key: String, code: UInt16, in window: NSWindow, control: 
 }
 
 @MainActor
+private func sendColon(to window: NSWindow) throws {
+    let layout = try #require(ASCIIKeyboardLayout())
+    if let code = layout.keyCode(for: ":") {
+        try send(":", code: code, to: window)
+    } else {
+        let code = try #require((UInt16(0)..<128).first { layout.key(for: $0, shifted: true) == ":" })
+        try send(":", code: code, modifiers: .shift, to: window)
+    }
+}
+
+@MainActor
+private func sendQuitCommand(to window: NSWindow) throws {
+    try sendColon(to: window)
+    try send("q", code: 12, to: window)
+    try send("\r", code: 36, to: window)
+}
+
+@MainActor
 private func status(_ pane: PaneController) throws -> String {
     let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
     return try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.last).stringValue
 }
 
+@Test @MainActor func colonQuitClosesTheActivePaneAndQuitsFromTheLastPane() async throws {
+    var terminations = 0
+    try await withBrowser(preview: PreviewController { nil }, terminate: { terminations += 1 }) { browser, window in
+        let original = browser.activePane
+        try command("s", code: 1, in: window)
+        let split = browser.activePane
+        try #require(split !== original && split.isLoading)
+        try sendColon(to: window)
+        #expect(try status(split) == ":")
+        try send("q", code: 12, to: window)
+        #expect(try status(split) == ":q")
+        #expect(browser.panes.count == 2 && terminations == 0)
+        try send("\r", code: 36, to: window)
+        #expect(browser.panes.count == 1 && browser.activePane === original)
+        #expect(window.firstResponder === original.table && terminations == 0)
+
+        original.reload()
+        try #require(original.isLoading)
+        try sendQuitCommand(to: window)
+        #expect(browser.panes.count == 1 && terminations == 1)
+        try send("q", code: 12, to: window)
+        #expect(terminations == 2)
+    }
+}
+
+@Test @MainActor func cancelledColonCommandDoesNotReplayTheCancellingKey() async throws {
+    var terminations = 0
+    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true },
+                          terminate: { terminations += 1 }) { browser, window in
+        let pane = browser.activePane
+        let commandL = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "l",
+            charactersIgnoringModifiers: "l", isARepeat: false, keyCode: 37))
+        for afterQuit in [false, true] {
+            for (key, code): (String, UInt16) in [("\u{1b}", 53), ("j", 38)] {
+                try sendColon(to: window)
+                if afterQuit { try send("q", code: 12, to: window) }
+                try send(key, code: code, to: window)
+                #expect(try status(pane).isEmpty)
+                #expect(pane.previewEntry?.name == "0.txt" && !pane.awaitingPrefixKey)
+            }
+        }
+        try sendColon(to: window)
+        #expect(window.performKeyEquivalent(with: commandL))
+        #expect(window.firstResponder === pane.table && !pane.awaitingPrefixKey)
+        try send("v", code: 9, to: window)
+        let selectionStatus = try status(pane)
+        try sendColon(to: window)
+        #expect(try status(pane) == ":")
+        try send("\u{1b}", code: 53, to: window)
+        #expect(try status(pane) == selectionStatus)
+        #expect(browser.panes.count == 1 && terminations == 0)
+    }
+}
+
+@Test @MainActor func resigningActiveDiscardsPendingKeysInEveryPane() async throws {
+    var terminations = 0
+    try await withBrowser(preview: PreviewController { nil }, terminate: { terminations += 1 }) { browser, window in
+        let delegate = AppDelegate(browser: browser)
+        let resign = Notification(name: NSApplication.didResignActiveNotification, object: NSApp)
+        let become = Notification(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        let original = browser.activePane
+        for paneCount in [1, 2] {
+            if paneCount == 2 {
+                try command("s", code: 1, in: window)
+                try await waitFor { !browser.activePane.isLoading }
+                _ = original.handle(key: KeyStroke("w", modifiers: .control))
+                try #require(original.awaitingPrefixKey)
+            }
+            let pane = browser.activePane
+            try send("v", code: 9, to: window)
+            let selectionStatus = try status(pane)
+            try sendColon(to: window)
+            try send("q", code: 12, to: window)
+            try #require(try status(pane) == ":q")
+
+            delegate.applicationDidResignActive(resign)
+            #expect(browser.panes.allSatisfy { !$0.awaitingPrefixKey })
+            #expect(try status(pane) == selectionStatus)
+            delegate.applicationDidBecomeActive(become)
+            // 読み込み中にEnterを送ると、通常の一覧操作ではファイルを開かない。
+            try #require(pane.isLoading)
+            try send("\r", code: 36, to: window)
+            #expect(browser.panes.count == paneCount && browser.activePane === pane)
+            #expect(terminations == 0)
+            try await waitFor { browser.panes.allSatisfy { !$0.isLoading } }
+        }
+
+        let pane = browser.activePane
+        try send("d", code: 2, to: window)
+        delegate.applicationDidResignActive(resign)
+        try send("d", code: 2, to: window)
+        #expect(!pane.isOperating)
+    }
+}
+
 @Test @MainActor func splitFocusRoutesNavigationAndPreviewAndClosePreservesSelection() async throws {
     try await withBrowser { browser, window in
-        let right = browser.activePane
+        let left = browser.activePane
         try send("v", code: 9, to: window)
         try send("j", code: 38, to: window)
-        try #require(right.previewEntry?.name == "1.txt")
+        try #require(left.previewEntry?.name == "1.txt")
         try command("v", code: 9, in: window, control: true)
-        let left = browser.activePane
+        let right = browser.activePane
         try #require(left !== right && browser.panes.count == 2)
-        try await waitFor { !left.isLoading }
+        try await waitFor { !right.isLoading }
         #expect(left.view.frame.maxX < right.view.frame.minX)
+        #expect(abs(left.view.frame.width - right.view.frame.width) <= 1)
         #expect(left.directoryPath == right.directoryPath)
         #expect(right.previewEntry?.name == "1.txt")
         #expect(left.previewEntry?.name == "1.txt")
-        #expect(window.firstResponder === left.table)
+        #expect(window.firstResponder === right.table)
         try send("j", code: 38, to: window)
-        #expect(left.previewEntry?.name == "2.txt" && right.previewEntry?.name == "1.txt")
+        #expect(right.previewEntry?.name == "2.txt" && left.previewEntry?.name == "1.txt")
         @MainActor func previewName() -> String? {
             browser.preview.view.subviews.compactMap { $0 as? QLPreviewView }.first?.previewItem?.previewItemURL?.lastPathComponent
         }
         try await waitFor { previewName() == "2.txt" }
-        try command("l", code: 37, in: window)
-        #expect(previewName() == "1.txt")
-        #expect(window.firstResponder === right.table)
         try command("h", code: 4, in: window)
+        #expect(previewName() == "1.txt")
+        #expect(window.firstResponder === left.table)
+        try command("l", code: 37, in: window)
         try command("c", code: 8, in: window)
-        #expect(browser.panes.count == 1 && browser.activePane === right)
-        #expect(window.firstResponder === right.table && right.table.selectedRow == 1)
-        #expect(try status(right).contains("選択モード　2件"))
+        #expect(browser.panes.count == 1 && browser.activePane === left)
+        #expect(window.firstResponder === left.table && left.table.selectedRow == 1)
+        #expect(try status(left).contains("選択モード　2件"))
         try command("c", code: 8, in: window)
-        #expect(try status(right).contains("最後のペイン"))
+        #expect(try status(left).contains("最後のペイン"))
     }
 }
 
@@ -102,6 +217,9 @@ private func status(_ pane: PaneController) throws -> String {
         try command("s", code: 1, in: window)
         let secondCopy = browser.activePane
         try #require(secondCopy !== original)
+        #expect(original.view.frame.maxY < secondCopy.view.frame.minY)
+        #expect(abs(original.view.frame.height - secondCopy.view.frame.height) <= 1)
+        #expect(window.firstResponder === secondCopy.table)
         try await waitFor { !secondCopy.isLoading }
         try send("i", code: 34, modifiers: .command, to: window)
         #expect(try status(secondCopy).contains("次のフォルダがありません"))
@@ -120,10 +238,10 @@ private func status(_ pane: PaneController) throws -> String {
 
 @Test @MainActor func draggingSplitDividerAndEqualizingUsesVisiblePaneSizes() async throws {
     try await withBrowser { browser, window in
-        let right = browser.activePane
+        let left = browser.activePane
         window.setContentSize(NSSize(width: 1200, height: 580))
         try command("v", code: 9, in: window)
-        let left = browser.activePane
+        let right = browser.activePane
         try #require(left !== right)
         let host = try #require(left.view.superview)
         let divider = try #require(host.subviews.first { $0 !== right.view && $0 !== left.view })
@@ -134,11 +252,11 @@ private func status(_ pane: PaneController) throws -> String {
                 eventNumber: 1, clickCount: 1, pressure: 1))
         }
         divider.mouseDown(with: try mouse(.leftMouseDown, dx: 0))
-        divider.mouseDragged(with: try mouse(.leftMouseDragged, dx: -1000))
-        #expect(left.view.frame.width == PaneLayout.minimumPaneSize.width)
+        divider.mouseDragged(with: try mouse(.leftMouseDragged, dx: 1000))
+        #expect(right.view.frame.width == PaneLayout.minimumPaneSize.width)
         try command("v", code: 9, in: window)
         #expect(browser.panes.count == 2)
-        #expect(try status(left).contains("幅が足りません"))
+        #expect(try status(right).contains("幅が足りません"))
         // 「=」のキーコードとShiftの有無はASCII配列ごとに異なる。
         let equals = try #require([UInt16(24), 27].flatMap { code in
             [NSEvent.ModifierFlags(), .shift].compactMap { flags in
@@ -168,7 +286,7 @@ private func status(_ pane: PaneController) throws -> String {
         let receiver = browser.activePane
         try #require(receiver !== source)
         try await waitFor { !receiver.isLoading }
-        try command("j", code: 38, in: window)
+        try command("k", code: 40, in: window)
         try send("x", code: 7, to: window)
         try await waitFor { !source.isOperating && !source.isLoading }
         for pane in [source, receiver] {
@@ -177,7 +295,7 @@ private func status(_ pane: PaneController) throws -> String {
         }
         for _ in 0..<2 { try send("y", code: 16, to: window) }
         try await waitFor { !source.isOperating && !source.isLoading }
-        try command("k", code: 40, in: window)
+        try command("j", code: 38, in: window)
         try send("g", code: 5, to: window)
         try send("g", code: 5, to: window)
         try send("l", code: 37, to: window)
@@ -191,12 +309,12 @@ private func status(_ pane: PaneController) throws -> String {
         source.cursorDidChange = previous
         #expect(try Data(contentsOf: folder.appending(component: "0.txt")) == Data("text".utf8))
         #expect(FileManager.default.fileExists(atPath: root.appending(component: "0.txt").path))
-        try command("j", code: 38, in: window)
+        try command("k", code: 40, in: window)
         try await waitFor { !source.isLoading }
         try send("j", code: 38, to: window)
         try send("x", code: 7, to: window)
         try await waitFor { !source.isOperating && !source.isLoading }
-        try command("k", code: 40, in: window)
+        try command("j", code: 38, in: window)
         try send("p", code: 35, to: window)
         try await waitFor { receiver.table.numberOfRows == 2 && source.table.numberOfRows == 35 }
         #expect(receiver.previewEntry?.name == "1.txt")
@@ -206,6 +324,7 @@ private func status(_ pane: PaneController) throws -> String {
 
 @MainActor
 private func withTrashBrowser(keyWindowCheck: ((NSWindow) -> Bool)? = nil,
+                              terminate: @escaping @MainActor () -> Void = recordUnexpectedTermination,
                               _ test: @MainActor (BrowserWindowController, NSWindow, URL) async throws -> Void) async throws {
     let trash = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false)
@@ -215,8 +334,29 @@ private func withTrashBrowser(keyWindowCheck: ((NSWindow) -> Bool)? = nil,
         try FileManager.default.moveItem(at: source, to: destination)
         return destination
     })
-    try await withBrowser(keyWindowCheck: keyWindowCheck, fileSystem: fs) { browser, window in
+    try await withBrowser(keyWindowCheck: keyWindowCheck, fileSystem: fs, terminate: terminate) { browser, window in
         try await test(browser, window, trash)
+    }
+}
+
+@Test @MainActor func quitKeysReportWhyTheAppCannotQuitDuringAFileOperation() async throws {
+    var terminations = 0
+    try await withTrashBrowser(terminate: { terminations += 1 }) { browser, window, trash in
+        let pane = browser.activePane
+        for _ in 0..<2 { try send("d", code: 2, to: window) }
+        try #require(pane.isOperating)
+        let progress = try status(pane)
+
+        try sendQuitCommand(to: window)
+        #expect(try status(pane) == "ファイル操作中は終了できません")
+        #expect(terminations == 0 && browser.panes.count == 1 && pane.isOperating)
+        pane.setStatus(progress)
+        try send("q", code: 12, to: window)
+        #expect(try status(pane) == "ファイル操作中は終了できません")
+        #expect(terminations == 0 && browser.panes.count == 1 && pane.isOperating)
+
+        try await waitFor { !pane.isOperating && pane.table.numberOfRows == 34 }
+        #expect(FileManager.default.fileExists(atPath: trash.appending(component: "0.txt").path))
     }
 }
 
@@ -242,7 +382,7 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
 
         try send("w", code: 13, modifiers: .control, to: window)
         try sendRedo()
-        #expect(!original.isOperating && !original.awaitingLayoutKey)
+        #expect(!original.isOperating && !original.awaitingPrefixKey)
 
         for (key, code, flags): (String, UInt16, NSEvent.ModifierFlags) in [("r", 15, []), ("l", 37, .command)] {
             try send(key, code: code, modifiers: flags, to: window)
@@ -256,58 +396,66 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
         }
 
         try command("s", code: 1, in: window)
-        let top = browser.activePane
-        try await waitFor { !top.isLoading }
-        #expect(original.previewEntry?.name == "0.txt" && top.previewEntry?.name == "0.txt")
-        top.reload()
-        try #require(top.isLoading)
+        let bottom = browser.activePane
+        try await waitFor { !bottom.isLoading }
+        #expect(original.previewEntry?.name == "0.txt" && bottom.previewEntry?.name == "0.txt")
+        bottom.reload()
+        try #require(bottom.isLoading)
         try sendRedo(viaKeyEquivalent: true)
-        #expect(top.isOperating && !browser.canClose)
-        #expect(try status(top) == "やり直し中…")
+        #expect(bottom.isOperating && !browser.canClose)
+        #expect(try status(bottom) == "やり直し中…")
         try command("w", code: 13, in: window)
         try sendRedo()
         #expect(!original.isOperating)
-        try await waitFor { original.table.numberOfRows == 34 && top.table.numberOfRows == 34 }
-        #expect(try status(top) == "1件をやり直しました")
+        try await waitFor { original.table.numberOfRows == 34 && bottom.table.numberOfRows == 34 }
+        #expect(try status(bottom) == "1件をやり直しました")
         #expect(FileManager.default.fileExists(atPath: trash.appending(component: "0.txt").path))
         for _ in 0..<2 { try send("d", code: 2, to: window) }
         #expect(try status(original).contains("対象の行を選び直してください"))
         try await waitFor { !original.isLoading && !original.isOperating }
         try send("u", code: 32, to: window)
-        try await waitFor { original.table.numberOfRows == 35 && top.table.numberOfRows == 35 }
+        try await waitFor { original.table.numberOfRows == 35 && bottom.table.numberOfRows == 35 }
         #expect(try status(original) == "1件を元に戻しました")
     }
 }
 
-@Test @MainActor func cancelledSplitPrefixDiscardsPendingTrashKey() async throws {
+@Test @MainActor func cancelledPrefixesDiscardPendingTrashKey() async throws {
     try await withTrashBrowser { browser, window, trash in
         let pane = browser.activePane
-        try send("d", code: 2, to: window)
-        try command("\u{1b}", code: 53, in: window)
-        try send("d", code: 2, to: window)
-        #expect(!pane.isOperating && browser.panes.count == 1)
-        try await waitFor { !pane.isOperating && !pane.isLoading }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
-        #expect(FileManager.default.fileExists(atPath: pane.directoryPath + "/0.txt"))
+        for useColon in [false, true] {
+            pane.cancelPendingKeys()
+            try send("d", code: 2, to: window)
+            if useColon { try sendColon(to: window) }
+            else { try send("w", code: 13, modifiers: .control, to: window) }
+            try send("\u{1b}", code: 53, to: window)
+            try send("d", code: 2, to: window)
+            #expect(!pane.isOperating && !pane.awaitingPrefixKey && browser.panes.count == 1)
+            try await waitFor { !pane.isOperating && !pane.isLoading }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
+            #expect(FileManager.default.fileExists(atPath: pane.directoryPath + "/0.txt"))
+        }
     }
 }
 
-@Test @MainActor func trashRefreshesPeerAndBusyPaneSurvivesBothCloseCommands() async throws {
+@Test @MainActor func trashRefreshesPeerAndBusyPaneSurvivesCloseCommands() async throws {
     try await withTrashBrowser { browser, window, trash in
         let original = browser.activePane
         try command("s", code: 1, in: window)
-        let top = browser.activePane
-        try #require(original !== top)
-        try await waitFor { !top.isLoading }
+        let bottom = browser.activePane
+        try #require(original !== bottom)
+        try await waitFor { !bottom.isLoading }
         for _ in 0..<2 { try send("d", code: 2, to: window) }
-        try #require(top.isOperating)
+        try #require(bottom.isOperating)
+        try sendQuitCommand(to: window)
+        #expect(browser.panes.count == 2 && browser.activePane === bottom)
+        #expect(try status(bottom).contains("操作中"))
         try command("c", code: 8, in: window)
-        #expect(try status(top).contains("操作中"))
+        #expect(try status(bottom).contains("操作中"))
         try command("w", code: 13, in: window)
         try command("o", code: 31, in: window)
         #expect(try status(original).contains("操作中"))
         #expect(browser.panes.count == 2 && browser.activePane === original)
-        try await waitFor { top.table.numberOfRows == 34 && original.table.numberOfRows == 34 }
+        try await waitFor { bottom.table.numberOfRows == 34 && original.table.numberOfRows == 34 }
         #expect(FileManager.default.fileExists(atPath: trash.appending(component: "0.txt").path))
         try #require(original.previewEntry?.name == "1.txt")
         for _ in 0..<2 { try send("d", code: 2, to: window) }
@@ -315,9 +463,9 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
         try await waitFor { !original.isLoading && !original.isOperating }
         #expect(FileManager.default.fileExists(atPath: original.directoryPath + "/1.txt"))
         try send("u", code: 32, to: window)
-        try await waitFor { original.table.numberOfRows == 35 && top.table.numberOfRows == 35 }
+        try await waitFor { original.table.numberOfRows == 35 && bottom.table.numberOfRows == 35 }
         #expect(try status(original).contains("戻しました"))
-        #expect(try status(top).contains("ゴミ箱へ移しました"))
+        #expect(try status(bottom).contains("ゴミ箱へ移しました"))
         try command("o", code: 31, in: window)
         #expect(browser.panes.count == 1 && original === browser.activePane)
     }
@@ -332,17 +480,17 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
         try await waitFor { original.table.numberOfRows == 36 }
         let copy = try #require(original.previewEntry)
         try command("s", code: 1, in: window)
-        let top = browser.activePane
-        try await waitFor { !top.isLoading }
-        try #require(top.previewEntry?.path == copy.path)
-        try command("j", code: 38, in: window)
-        try send("u", code: 32, to: window)
-        try await waitFor { top.table.numberOfRows == 35 && original.table.numberOfRows == 35 }
+        let bottom = browser.activePane
+        try await waitFor { !bottom.isLoading }
+        try #require(bottom.previewEntry?.path == copy.path)
         try command("k", code: 40, in: window)
-        let neighbor = try #require(top.previewEntry)
+        try send("u", code: 32, to: window)
+        try await waitFor { bottom.table.numberOfRows == 35 && original.table.numberOfRows == 35 }
+        try command("j", code: 38, in: window)
+        let neighbor = try #require(bottom.previewEntry)
         for _ in 0..<2 { try send("d", code: 2, to: window) }
-        #expect(try status(top).contains("対象の行を選び直してください"))
-        try await waitFor { !top.isLoading && !top.isOperating }
+        #expect(try status(bottom).contains("対象の行を選び直してください"))
+        try await waitFor { !bottom.isLoading && !bottom.isOperating }
         #expect(FileManager.default.fileExists(atPath: neighbor.path))
     }
 }
@@ -395,14 +543,17 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
 
 @Test @MainActor func clickingCompletionOverPeerSelectsCandidateInActivePane() async throws {
     try await withBrowser { browser, window in
-        let lower = browser.activePane
-        let root = URL(filePath: lower.directoryPath)
+        let upper = browser.activePane
+        let root = URL(filePath: upper.directoryPath)
         for index in 0..<6 {
             try FileManager.default.createDirectory(at: root.appending(component: "folder\(index)"), withIntermediateDirectories: false)
         }
         window.setContentSize(NSSize(width: 780, height: 285))
         try command("s", code: 1, in: window)
-        let upper = browser.activePane
+        let lower = browser.activePane
+        try #require(lower !== upper)
+        try command("k", code: 40, in: window)
+        try #require(browser.activePane === upper)
         let list = try #require(upper.view.subviews.compactMap { $0 as? PathCompletionList }.first)
         let table = try #require(list.documentView as? NSTableView)
         table.rowHeight = 28
@@ -427,25 +578,28 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
 }
 
 @Test(arguments: ["path", "z", "gr", "/", "r", "o"]) @MainActor
-func textInputKeepsControlWAndClickingPeerCancels(mode: String) async throws {
+func textInputKeepsColonAndControlWAndClickingPeerCancels(mode: String) async throws {
     try await withBrowser { browser, window in
         let original = browser.activePane
         try command("s", code: 1, in: window)
-        let top = browser.activePane
-        try #require(original !== top)
-        try await waitFor { !top.isLoading }
+        let bottom = browser.activePane
+        try #require(original !== bottom)
+        try await waitFor { !bottom.isLoading }
         if mode == "path" { try send("l", code: 37, modifiers: .command, to: window) }
-        else { for key in mode { _ = top.handle(key: KeyStroke(String(key))) } }
-        try #require(window.firstResponder is NSTextView)
-        #expect(!top.handle(key: KeyStroke("w", modifiers: .control)))
-        #expect(!top.handle(key: KeyStroke("s")))
+        else { for key in mode { _ = bottom.handle(key: KeyStroke(String(key))) } }
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.selectAll(nil)
+        try sendColon(to: window)
+        #expect(editor.string == ":" && !bottom.awaitingPrefixKey)
+        #expect(!bottom.handle(key: KeyStroke("w", modifiers: .control)))
+        #expect(!bottom.handle(key: KeyStroke("s")))
         let point = original.view.convert(NSPoint(x: 2, y: 2), to: nil)
         let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
             timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         window.sendEvent(click)
         #expect(browser.activePane === original && browser.panes.count == 2)
-        try await waitFor { !top.isLoading }
+        try await waitFor { !bottom.isLoading }
         #expect(window.firstResponder === original.table)
-        #expect(top.table.numberOfRows == 35)
+        #expect(bottom.table.numberOfRows == 35)
     }
 }

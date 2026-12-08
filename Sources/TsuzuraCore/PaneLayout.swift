@@ -4,7 +4,7 @@ import Foundation
 package enum SplitAxis { case columns, rows }
 package enum PaneDirection { case left, down, up, right }
 package enum LayoutCommand: Equatable {
-    case split(SplitAxis), move(PaneDirection), next, close, only, equalize
+    case split(SplitAxis), move(PaneDirection), next, close, closeOrQuit, only, equalize
 }
 
 package final class PaneLayout {
@@ -124,7 +124,7 @@ package final class PaneLayout {
     @discardableResult
     package func split(_ axis: SplitAxis, new id: UUID, in bounds: CGRect) -> Bool {
         guard let frame = frames(in: bounds).panes[active] else { return false }
-        let replacement = Node.split(Divider(axis), .pane(id), .pane(active))
+        let replacement = Node.split(Divider(axis), .pane(active), .pane(id))
         guard frame.width >= replacement.minimum.width, frame.height >= replacement.minimum.height,
               let next = root.replacing(active, with: replacement) else { return false }
         root = next
