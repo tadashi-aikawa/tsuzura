@@ -369,7 +369,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .noMatch: setStatus("一致する項目がありません")
             case .noPreviousDirectory, .noNextDirectory: showHistoryBoundary(effect)
             case .readHistory(let request): loadHistory(request)
-            case .enterPath: beginLocationEntry(.path)
+            case .enterPath(let start): beginLocationEntry(.path, pathStart: start)
             case .visitFolder: beginLocationEntry(.visited)
             case .recentFiles: beginLocationEntry(.recent)
             case .search(let direction): beginSearch(direction: direction)
@@ -485,7 +485,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private var pathWithTrailingSlash: String { directoryPath.hasSuffix("/") ? directoryPath : directoryPath + "/" }
 
-    private func beginLocationEntry(_ kind: LocationEntryKind) {
+    private func beginLocationEntry(_ kind: LocationEntryKind, pathStart: PathEntryStart = .selectCurrentPath) {
         guard state.inputMode == .navigation, !isOperating, !operations.isReplayingHistory,
               let window = view.window else { return }
         cancelPendingKeys()
@@ -493,6 +493,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         historyReadTask?.cancel()
         historyReadTask = nil
         locationEntry = LocationEntry(kind: kind, directory: state.directory)
+        let appendsToCurrentPath = pathStart == .appendToCurrentPath
         pathField.setEditing(true)
         updateRowColors()
         switch kind {
@@ -503,14 +504,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             pathField.stringValue = ""
             pathField.placeholderString = "最近のファイルを絞り込む"
         case .path:
-            pathField.stringValue = pathWithTrailingSlash
+            pathField.stringValue = pathStart == .empty ? "" : pathWithTrailingSlash
         }
+        // 編集時の幅が確定してからフィールドエディタを作り、末尾へスクロールする。
+        if appendsToCurrentPath { view.layoutSubtreeIfNeeded() }
         guard window.makeFirstResponder(pathField), let editor = pathField.currentEditor() else {
             closeLocationEntry()
             reload()
             return
         }
-        editor.selectAll(nil)
+        if appendsToCurrentPath {
+            movePathCaretToEnd(in: editor)
+        } else {
+            editor.selectAll(nil)
+        }
         updateLocationCandidates(editor.string)
         if kind == .recent { startRecentFileSearch() }
     }
@@ -662,7 +669,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func replacePathText(_ text: String, in editor: NSTextView) {
         editor.string = text
-        editor.selectedRange = NSRange(location: text.utf16.count, length: 0)
+        movePathCaretToEnd(in: editor)
+    }
+
+    private func movePathCaretToEnd(in editor: NSText) {
+        editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
         editor.scrollRangeToVisible(editor.selectedRange)
     }
 

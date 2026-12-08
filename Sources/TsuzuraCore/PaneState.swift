@@ -6,6 +6,10 @@ public enum SearchDirection: Sendable {
     var step: Int { self == .forward ? 1 : -1 }
 }
 
+public enum PathEntryStart: Sendable {
+    case selectCurrentPath, empty, appendToCurrentPath
+}
+
 public enum PaneEffect {
     case none
     case open(URL)
@@ -19,7 +23,8 @@ public enum PaneEffect {
     case rename(FileEntry)
     case create
     case search(SearchDirection)
-    case noMatch, togglePreview, enterPath, visitFolder, recentFiles
+    case enterPath(PathEntryStart)
+    case noMatch, togglePreview, visitFolder, recentFiles
     case targetsChanged([String])
 }
 
@@ -190,9 +195,12 @@ public struct PaneState {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // 親移動と履歴は一覧に頼らないため、応答しないボリュームからも別のフォルダへ移れる。
         guard inputMode == .navigation,
-              !isLoading || [.parent, .back, .forward, .undo, .redo, .togglePreview, .enterPath, .visitFolder, .recentFiles].contains(command) else { return .none }
+              !isLoading || [.parent, .back, .forward, .undo, .redo, .togglePreview,
+                             .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles].contains(command) else { return .none }
         switch command {
-        case .enterPath: return .enterPath
+        case .enterPath: return .enterPath(.selectCurrentPath)
+        case .enterEmptyPath: return .enterPath(.empty)
+        case .appendPath: return .enterPath(.appendToCurrentPath)
         case .visitFolder: return .visitFolder
         case .recentFiles: return .recentFiles
         case .togglePreview: return .togglePreview

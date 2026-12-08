@@ -1599,6 +1599,69 @@ private final class IconReadClock {
     }
 }
 
+@Test(arguments: ["i", "a"]) @MainActor
+func pathEditingFromListSupportsTypingHistoryAndEscape(key: String) async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let directory = root.appending(component: String(repeating: "幅", count: 75), directoryHint: .isDirectory)
+        let child = directory.appending(component: "ia", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        window.sendEvent(try pathEntryKey(in: window))
+        let setupEditor = try #require(window.firstResponder as? NSTextView)
+        setupEditor.insertText(directory.path, replacementRange: setupEditor.selectedRange())
+        try sendEditorKey("\r", code: 36, in: window)
+        try await waitFor { pane.directoryPath == directory.path && pane.table.numberOfRows == 1 }
+
+        window.sendEvent(try pathEntryKey(in: window))
+        let commandLEditor = try #require(window.firstResponder as? NSTextView)
+        let currentPath = commandLEditor.string
+        #expect(currentPath == directory.path + "/")
+        try sendEditorKey("\u{1b}", code: 53, in: window)
+
+        let layout = try #require(ASCIIKeyboardLayout())
+        let i = try #require(layout.keyCode(for: "i"))
+        let a = try #require(layout.keyCode(for: "a"))
+        let startKeyCode = key == "i" ? i : a
+        let initialText = key == "i" ? "" : currentPath
+        for prefix in [KeyStroke("w", modifiers: .control), KeyStroke(":")] {
+            #expect(pane.handle(key: prefix))
+            try sendEditorKey(key, code: startKeyCode, in: window)
+            #expect(window.firstResponder === pane.table)
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKey(key, code: startKeyCode, in: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        #expect(editor.string == initialText)
+        #expect(editor.selectedRange() == NSRange(location: initialText.utf16.count, length: 0))
+        if key == "a" {
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(editor.visibleRect.minX > 0)
+            #expect(editor.visibleRect.maxX >= editor.bounds.maxX)
+        }
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        try await waitFor { list.numberOfCandidates == 1 }
+        try sendEditorKey("i", code: i, in: window)
+        try sendEditorKey("a", code: a, in: window)
+        #expect(window.firstResponder === editor)
+        #expect(editor.string == initialText + "ia")
+        try sendEditorKey("\r", code: 36, in: window)
+        try await waitFor { pane.directoryPath == child.path && window.firstResponder === pane.table }
+
+        _ = pane.handle(key: KeyStroke("o", modifiers: .command))
+        try await waitFor { pane.directoryPath == directory.path && pane.previewEntry?.path == child.path }
+        try sendEditorKey(key, code: startKeyCode, in: window)
+        try #require(window.firstResponder is NSTextView)
+        try sendEditorKey("\u{1b}", code: 53, in: window)
+        #expect(window.firstResponder === pane.table)
+        #expect(pane.directoryPath == directory.path)
+
+        let modifiers: NSEvent.ModifierFlags = key == "i" ? .control : .command
+        try sendEditorKey(key == "i" ? "\t" : "i", code: i, modifiers: modifiers, ignoringModifiers: "i", in: window)
+        try await waitFor { pane.directoryPath == child.path && window.firstResponder === pane.table }
+    }
+}
+
 @Test @MainActor func pathEntryTurnsOnHiddenFilesAndKeepsFocusAfterReload() async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane
@@ -1851,8 +1914,14 @@ func pathEntryNavigatesToSubstringMatchesAfterTabOrSelection(usesTab: Bool) asyn
     }
 }
 
-@Test @MainActor func longPathDisplayStaysOnOneLineAndEditorGetsEntirePath() async throws {
-    try await withBrowser { browser, window in
+enum PathEntryTrigger {
+    case commandL, click, insert, append
+}
+
+@Test(arguments: [PathEntryTrigger.commandL, .click, .insert, .append]) @MainActor
+func longPathScrollsDuringEditingAndTruncatesAfterClosing(trigger: PathEntryTrigger) async throws {
+    let window = RecordingBrowserWindow()
+    try await withBrowser(window: window) { browser, _ in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
         let folder = root.appending(component: String(repeating: "long-name-", count: 14) + "end", directoryHint: .isDirectory)
@@ -1863,14 +1932,43 @@ func pathEntryNavigatesToSubstringMatchesAfterTabOrSelection(usesTab: Bool) asyn
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await waitFor { pane.directoryPath == folder.path }
         let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+
+        window.contentView?.layoutSubtreeIfNeeded()
+        switch trigger {
+        case .commandL:
+            window.sendEvent(try pathEntryKey(in: window))
+        case .click:
+            let point = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+            try window.sendMouse(.leftMouseDown, at: point)
+            try window.sendMouse(.leftMouseUp, at: point)
+        case .insert, .append:
+            let key = trigger == .insert ? "i" : "a"
+            let layout = try #require(ASCIIKeyboardLayout())
+            try sendEditorKey(key, code: try #require(layout.keyCode(for: key)), in: window)
+        }
+        let reopened = try #require(window.firstResponder as? NSTextView)
+        if trigger == .commandL || trigger == .click {
+            #expect(reopened.string == folder.path + "/")
+            #expect(reopened.selectedRange() == NSRange(location: 0, length: reopened.string.utf16.count))
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let longText = String(repeating: "幅", count: 75) + "/end"
+        reopened.insertText(longText, replacementRange: reopened.selectedRange())
+        #expect(reopened.string.hasSuffix(longText))
+        let selection = reopened.selectedRange()
+        #expect(selection == NSRange(location: reopened.string.utf16.count, length: 0))
+        let caretOnScreen = reopened.firstRect(forCharacterRange: selection, actualRange: nil)
+        let caret = reopened.convert(window.convertFromScreen(caretOnScreen), from: nil)
+        #expect(reopened.visibleRect.minX > 0)
+        #expect(caret.height > 0)
+        #expect(reopened.visibleRect.contains(NSPoint(x: caret.midX, y: caret.midY)))
+
+        reopened.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(window.firstResponder === pane.table)
         #expect(field.usesSingleLineMode)
         #expect(field.lineBreakMode == .byTruncatingHead)
+        #expect(field.cell?.isScrollable == false)
         #expect(field.stringValue == "~/" + folder.lastPathComponent)
-        window.sendEvent(try pathEntryKey(in: window))
-        let reopened = try #require(window.firstResponder as? NSTextView)
-        #expect(reopened.string == folder.path + "/")
-        #expect(reopened.selectedRange().length == reopened.string.utf16.count)
-        reopened.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
     }
 }
 

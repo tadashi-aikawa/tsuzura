@@ -24,6 +24,7 @@ final class PathField: NSTextField {
         textColor = .labelColor
         usesSingleLineMode = true
         lineBreakMode = editing ? .byClipping : .byTruncatingHead
+        cell?.isScrollable = editing
         leadingInset.constant = editing ? 7 : 0
         trailingInset.constant = editing ? -7 : 0
         trailingInset.isActive = isEditable

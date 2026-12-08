@@ -87,6 +87,34 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
     }
 }
 
+@Test func pathEditingKeysWorkWhileLoadingAndInSelectionMode() throws {
+    try withFolder { root in
+        let file = root.appending(path: "file")
+        try Data().write(to: file)
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        let selectionKey = KeyStroke("v")
+        try #require(pane.interpret(selectionKey) == .command(.toggleSelection))
+        _ = pane.handle(.toggleSelection)
+        try #require(pane.isSelecting && pane.selectedPaths == [file.path])
+        _ = try pane.requireReload()
+        try #require(pane.isLoading && pane.isSelecting)
+        for (key, command, start): (KeyStroke, PaneCommand, PathEntryStart) in [
+            (KeyStroke("l", modifiers: .command), .enterPath, .selectCurrentPath),
+            (KeyStroke("i"), .enterEmptyPath, .empty),
+            (KeyStroke("a"), .appendPath, .appendToCurrentPath),
+        ] {
+            #expect(PaneKeys.interpret(key, after: [], mode: .textEntry) == .unhandled)
+            #expect(pane.interpret(key) == .command(command))
+            guard case .enterPath(let actualStart) = pane.handle(command) else {
+                Issue.record("読み込み中もパスを編集できる")
+                continue
+            }
+            #expect(actualStart == start)
+        }
+    }
+}
+
 @Test func selectionSearchAndPreviewBindings() {
     for (key, command): (KeyStroke, PaneCommand) in [
         (KeyStroke("v"), .toggleSelection), (KeyStroke("\u{1b}"), .cancelSelection),
