@@ -46,15 +46,20 @@ final class GlobalHotKeyController {
     private var activationWatchdog: Task<Void, Never>?
     private var originalPresentation: (behavior: NSWindow.CollectionBehavior, level: NSWindow.Level)?
 
-    init(browser: BrowserWindowController, configuration: Any?, environment: Environment = Environment(),
+    init(browser: BrowserWindowController, configuration: Result<GlobalHotKey?, TsuzuraConfig.LoadError>,
+         environment: Environment = Environment(),
          register: Register = GlobalHotKeyController.registerWithCarbon) {
         self.browser = browser
         self.environment = environment
-        guard let configuration else { return }
-        guard let text = configuration as? String, let binding = GlobalHotKey(text) else {
-            browser.activePane.setStatus("グローバルホットキーの指定を読めません")
+        let binding: GlobalHotKey?
+        switch configuration {
+        case .success(let value):
+            binding = value
+        case .failure(let error):
+            browser.activePane.setStatus(error.localizedDescription)
             return
         }
+        guard let binding else { return }
         unregister = register(binding) { [weak self] in self?.toggle() }
         if unregister == nil { browser.activePane.setStatus("グローバルホットキーを登録できません") }
     }

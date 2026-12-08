@@ -21,6 +21,8 @@ cp "$BIN_DIR/Tsuzura" "$APP/Contents/MacOS/TSUZURA"
 cp "$ROOT/Resources/tsuzura.icns" "$APP/Contents/Resources/"
 sed "s/0\.0\.0-development/$VERSION/" "$ROOT/Resources/Info.plist" > "$APP/Contents/Info.plist"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/Licenses/TSUZURA.txt"
+cp "$ROOT/.build/checkouts/TOMLKit/LICENSE" "$APP/Contents/Resources/Licenses/TOMLKit.txt"
+cp "$ROOT/Resources/tomlplusplus-LICENSE.txt" "$APP/Contents/Resources/Licenses/tomlplusplus.txt"
 
 # フォルダのアクセス許可を再ビルド後も引き継げるよう、専用の証明書を優先する。
 # 自己署名証明書も対象にするため、find-identityを有効な証明書だけに絞らない。

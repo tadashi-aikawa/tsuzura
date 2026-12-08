@@ -3,6 +3,8 @@ import Testing
 @testable import Tsuzura
 import TsuzuraCore
 
+private let fixtureBinding = GlobalHotKey("ctrl+opt+space")
+
 @MainActor
 private final class HotKeyFixture {
     var active = false
@@ -65,10 +67,10 @@ func globalHotKeyCentersExistingWindowAndFitsTheVisibleFrame(oversized: Bool) as
         let active = browser.activePane
         try #require(active !== previousPane)
         let directoryPath = active.directoryPath
-        let controller = GlobalHotKeyController(browser: browser, configuration: "ctrl+opt+space",
+        let controller = GlobalHotKeyController(browser: browser, configuration: .success(fixtureBinding),
                                                environment: fixture.environment, register: fixture.register)
         withExtendedLifetime(controller) { fixture.press?() }
-        #expect(fixture.bindings == [GlobalHotKey("ctrl+opt+space")])
+        #expect(fixture.bindings == [fixtureBinding])
         let frame = try #require(fixture.revealedFrame)
         #expect(frame.midX == fixture.visibleFrame.midX && frame.midY == fixture.visibleFrame.midY)
         #expect(frame.size == (oversized ? fixture.visibleFrame.size : previousSize))
@@ -94,7 +96,7 @@ private final class FullScreenHotKeyWindow: NSWindow {
         let frame = window.frame
         let level = window.level
         let fixture = HotKeyFixture()
-        let controller = GlobalHotKeyController(browser: browser, configuration: "ctrl+opt+space",
+        let controller = GlobalHotKeyController(browser: browser, configuration: .success(fixtureBinding),
                                                environment: fixture.environment, register: fixture.register)
         let press = try #require(fixture.press)
         withExtendedLifetime(controller) { press() }
@@ -115,7 +117,7 @@ private func globalHotKeyHidesAndReturnsToTheRememberedApplication(_ state: Prev
         let fixture = HotKeyFixture()
         let originalBehavior = window.collectionBehavior
         let originalLevel = window.level
-        let controller = GlobalHotKeyController(browser: browser, configuration: "ctrl+opt+space",
+        let controller = GlobalHotKeyController(browser: browser, configuration: .success(fixtureBinding),
                                                environment: fixture.environment, register: fixture.register)
         let press = try #require(fixture.press)
         press()
@@ -146,7 +148,7 @@ func failedGlobalHotKeyActivationForgetsThePreviousApplication(requestAccepted: 
         fixture.activationTimeout = .zero
         let originalBehavior = window.collectionBehavior
         let originalLevel = window.level
-        let controller = GlobalHotKeyController(browser: browser, configuration: "ctrl+opt+space",
+        let controller = GlobalHotKeyController(browser: browser, configuration: .success(fixtureBinding),
                                                environment: fixture.environment, register: fixture.register)
         let press = try #require(fixture.press)
         press()
@@ -165,7 +167,7 @@ func hidingWithTheGlobalHotKeyCancelsInput(entry: String) async throws {
     try await withBrowser { browser, window in
         let fixture = HotKeyFixture()
         fixture.active = true
-        let controller = GlobalHotKeyController(browser: browser, configuration: "ctrl+opt+space",
+        let controller = GlobalHotKeyController(browser: browser, configuration: .success(fixtureBinding),
                                                environment: fixture.environment, register: fixture.register)
         let press = try #require(fixture.press)
         let pane = browser.activePane
@@ -182,7 +184,7 @@ func hidingWithTheGlobalHotKeyCancelsInput(entry: String) async throws {
 }
 
 private enum HotKeySetting: CaseIterable {
-    case missing, invalidString, invalidType, registrationFailure
+    case missing, invalid, fileError, registrationFailure
 }
 
 @Test(arguments: HotKeySetting.allCases) @MainActor
@@ -190,11 +192,11 @@ private func globalHotKeyReadsOptionalConfigurationAndReportsErrors(_ setting: H
     try await withBrowser { browser, _ in
         let fixture = HotKeyFixture()
         fixture.registrationSucceeds = false
-        let configuration: Any? = switch setting {
-        case .missing: nil
-        case .invalidString: "space"
-        case .invalidType: 123
-        case .registrationFailure: "ctrl+opt+space"
+        let configuration: Result<GlobalHotKey?, TsuzuraConfig.LoadError> = switch setting {
+        case .missing: .success(nil)
+        case .invalid: .failure(.invalidGlobalHotKey)
+        case .fileError: .failure(.file(path: "~/.config/tsuzura/config.toml", reason: "パスがフォルダです"))
+        case .registrationFailure: .success(fixtureBinding)
         }
         let controller = GlobalHotKeyController(browser: browser, configuration: configuration,
                                                environment: fixture.environment, register: fixture.register)
@@ -206,7 +208,8 @@ private func globalHotKeyReadsOptionalConfigurationAndReportsErrors(_ setting: H
         let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.last)
         let expected = switch setting {
         case .missing: ""
-        case .invalidString, .invalidType: "グローバルホットキーの指定を読めません"
+        case .invalid: "グローバルホットキーの指定を読めません"
+        case .fileError: "設定ファイルを読めません: ~/.config/tsuzura/config.toml: パスがフォルダです"
         case .registrationFailure: "グローバルホットキーを登録できません"
         }
         #expect(status.stringValue == expected)

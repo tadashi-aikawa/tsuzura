@@ -78,18 +78,20 @@ Ctrl+W に続くキーはCtrlを押したままでも使えます。Escで分割
 
 設定すると、ほかのアプリからキー1つでTSUZURAを呼び出せます。もう一度入力するとTSUZURAが隠れ、呼び出す前のアプリに戻ります。
 
-```sh
-defaults write com.tadashi-aikawa.tsuzura globalHotKey "ctrl+opt+space"
+`~/.config/tsuzura/config.toml` を作成し、次のように設定します。
+
+```toml
+[hotkey]
+global = "ctrl+f"
 ```
 
 `cmd`・`ctrl`・`opt` のうち1つ以上の修飾キーと、英数字・`space`・`f1`〜`f12` などのキー1つを `+` でつなぎます。修飾キーには `shift` も追加できます。
 ホットキーの設定やASCIIキーボード配列を変更したら、TSUZURAを起動し直します。
 
-既定のグローバルホットキーはありません。設定を解除するには次のコマンドを実行し、TSUZURAを起動し直します。
+既定のグローバルホットキーはありません。設定を解除するには `global` の行を削除し、TSUZURAを起動し直します。
 
-```sh
-defaults delete com.tadashi-aikawa.tsuzura globalHotKey
-```
+設定ファイルはウィンドウを表示してから読み込みます。シンボリックリンクで別の場所にある設定ファイルも使えます。
+リンク切れや設定ファイルの読み込みエラーは、パスと原因をステータス行に表示します。TOMLの構文エラーでは行番号も表示します。
 
 ## ビルドと起動
 
@@ -99,3 +101,5 @@ macOS 26以降とSwift 6.2以降が必要です。
 ./scripts/make-app.sh debug
 open .build/TSUZURA.app
 ```
+
+アプリバンドルの `Contents/Resources/Licenses/` に TSUZURA、TOMLKit、toml++ のライセンスが入ります。

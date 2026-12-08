@@ -65,9 +65,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                       home: home, visitedFolders: visits, terminate: { NSApp.terminate(nil) })
             let browser = BrowserWindowController(pane: pane)
             self.browser = browser
-            globalHotKey = GlobalHotKeyController(browser: browser, configuration: defaults.object(forKey: "globalHotKey"))
             browser.showWindow(nil)
             NSApp.activate()
+
+            let config = await FileIO.run {
+                Result { () throws(TsuzuraConfig.LoadError) in
+                    try TsuzuraConfig.load(from: TsuzuraConfig.fileURL(in: home), home: home)
+                }
+            }
+            globalHotKey = GlobalHotKeyController(browser: browser, configuration: config.map(\.globalHotKey))
         }
     }
 

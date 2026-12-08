@@ -40,6 +40,8 @@ test -f "$EXTRACTED_APP/Contents/Info.plist"
 test -x "$EXTRACTED_APP/Contents/MacOS/TSUZURA"
 test -f "$EXTRACTED_APP/Contents/Resources/tsuzura.icns"
 test -f "$EXTRACTED_APP/Contents/Resources/Licenses/TSUZURA.txt"
+test -f "$EXTRACTED_APP/Contents/Resources/Licenses/TOMLKit.txt"
+test -f "$EXTRACTED_APP/Contents/Resources/Licenses/tomlplusplus.txt"
 codesign --verify --deep --strict "$EXTRACTED_APP"
 
 mv -f "$ARCHIVE" "$DIST_DIR/$ARCHIVE_NAME"

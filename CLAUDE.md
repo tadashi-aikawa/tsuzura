@@ -9,6 +9,8 @@ Vimのキー操作でフォルダを移動し、ファイルを既定のアプ�
 - `Tests/TsuzuraCoreTests/` にSwift Testingのテストがあります。
 - `Tests/TsuzuraTests/` に非表示ウィンドウで実行するAppKitの回帰テストがあります。
 - `Resources/Info.plist` と `scripts/make-app.sh` でアプリバンドルを組み立てます。
+  - アプリバンドルの `Contents/Resources/Licenses/` に TSUZURA、TOMLKit、toml++ のライセンスを同梱します。
+  - `Resources/tomlplusplus-LICENSE.txt` は TOMLKit が含む toml++ のライセンス文です。
 - `Resources/tsuzura.png` は「雀のつづら」の元画像を変換したものです。元画像のパスと変換手順は [docs/logo.md](docs/logo.md) にあります。
 - `./scripts/make-icon.sh` で `Resources/tsuzura.png` から `Resources/tsuzura.icns` を再生成します。
 
@@ -27,9 +29,16 @@ Vimのキー操作でフォルダを移動し、ファイルを既定のアプ�
 - ファイル操作で内容が変わったフォルダを表示するペインも読み直します。コピーではコピー先、移動では移動元と移動先が対象です。切り取り表示は全ペインで更新します。アプリがアクティブになると全ペインを読み直します。
   - 取り消しとやり直しでも、内容が変わったフォルダを表示するペインを読み直します。操作したペイン以外では外部の変更として扱います。
 - AppKitは現在のASCIIキーボード配列で文字を取得し、修飾キーとともにアクティブなペインへ渡します。キーの割り当てはCoreの `PaneKeys` と `PanePrefixKeys` にあります。
-- 起動時にUserDefaultsの `globalHotKey` があれば、Coreで書式を解釈してCarbonへグローバルホットキーを登録します。
+- 起動時はウィンドウを表示してから、バックグラウンドで `~/.config/tsuzura/config.toml` を一度読みます。
+  - `[hotkey]` の `global` があればCarbonへグローバルホットキーを登録します。
+  - CoreでTOMLとホットキーの書式を解釈します。設定ファイルと `global` は任意です。シンボリックリンクはリンク先を読み、未知のキーは無視します。
+  - リンク切れを含む設定ファイルのエラーは、パスと原因をステータス行に表示します。
+    - パスのホームは `~` に縮めます。
+    - TOMLの構文エラーには行番号とパーサーの説明を含めます。
+  - `global` の型や書式が無効な場合は、ステータス行に「グローバルホットキーの指定を読めません」と表示します。
+  - 終了時のフォルダ、プレビューの表示設定、`z` の記録はUserDefaultsに保存します。
   - `cmd`・`ctrl`・`opt` のいずれかが必須です。`shift` は追加できます。
-  - 文字のキーコードは起動時のASCIIキーボード配列から引きます。指定が無効か登録に失敗したときは、ステータス行に表示します。
+  - 文字のキーコードは起動時のASCIIキーボード配列から引きます。登録に失敗したときは、ステータス行にエラーを表示します。
   - 呼び出しでは、既存のウィンドウを現在のSpaceへ表示します。マウスカーソルのあるディスプレイの `visibleFrame` の中央に配置します。収まらない場合は縮めます。
     - TSUZURAのウィンドウ自体がフルスクリーンの場合は、既存のフルスクリーンのままアクティブにします。
   - 前面で同じキーを入力するとアプリを隠し、呼び出す前のアプリが起動中なら前面に戻します。Dockや⌘Tabなどで前面に出したときは、戻り先を消します。
@@ -115,6 +124,7 @@ open .build/TSUZURA.app
 ```
 
 - CIはビルド、CoreとAppKitのテスト、アプリバンドルの組み立てを検証します。
+- CoreのTOMLの解釈にはTOMLKit 0.6.0を使います。バージョンは `Package.swift` と `Package.resolved` で固定します。
 - テストのファイル操作は一時フォルダで行い、ゴミ箱にはテスト用の移動先を使います。
 - `CODESIGN_IDENTITY` の指定がなければ `tsuzura-dev` を探し、見つからなければ ad-hoc 署名を使います。通常の CI は `CODESIGN_IDENTITY=-` で ad-hoc 署名を指定します。
 
@@ -125,6 +135,7 @@ open .build/TSUZURA.app
   - タグを作成する前に、`git push --dry-run` で tap への認証を確認します。
 - Release ワークフローには `MACOS_CERT_P12_BASE64`、`MACOS_CERT_PASSWORD`、`TAP_GITHUB_TOKEN` が必要です。署名に使う PKCS#12 には `tsuzura-dev` と対応する秘密鍵を含めます。
 - `./scripts/build_release.sh <version>` で `dist/TSUZURA-<version>.zip` を作ります。`CI=true` では `tsuzura-dev` の署名が必要です。
+  - ZIPを展開し、同梱したライセンス3件を検証します。
 - `./scripts/render_cask.sh <version> <sha256>` で Cask を標準出力に書き出します。
 - semantic-release の依存は `.github/release/package.json` と `pnpm-lock.yaml` で固定します。pnpm を更新するときは `release.yml` と `package.json` のバージョンをそろえ、lockfile を作り直します。
 

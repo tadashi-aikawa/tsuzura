@@ -1,0 +1,111 @@
+import Foundation
+import Testing
+@testable import TsuzuraCore
+
+@Test func missingConfigUsesDefaultsWithoutCreatingAFile() async throws {
+    try await withWorkspace { home, _, _ in
+        let url = TsuzuraConfig.fileURL(in: home)
+        #expect(url.path == home.path + "/.config/tsuzura/config.toml")
+        let config = try TsuzuraConfig.load(from: url, home: home)
+        #expect(config.globalHotKey == nil)
+        #expect(!FileManager.default.fileExists(atPath: home.appending(component: ".config").path))
+    }
+}
+
+@Test(arguments: ["", "global = \"ctrl+f\"", "[hotkey]\nunknown = \"ctrl+f\""])
+func configWithoutHotKeySettingUsesDefaults(_ toml: String) async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        try Data(toml.utf8).write(to: url)
+        let config = try TsuzuraConfig.load(from: url, home: root)
+        #expect(config.globalHotKey == nil)
+    }
+}
+
+@Test(arguments: [false, true])
+func configLoadsGlobalHotKeyAndIgnoresUnknownKeys(symlink: Bool) async throws {
+    try await withWorkspace { home, _, _ in
+        let url = TsuzuraConfig.fileURL(in: home)
+        let manager = FileManager.default
+        try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let source = symlink ? home.appending(component: "linked.toml") : url
+        let toml = """
+        [hotkey]
+        global = "ctrl+f"
+        unknown = true
+        [unused]
+        global = 42
+        """
+        try Data(toml.utf8).write(to: source)
+        if symlink { try manager.createSymbolicLink(at: url, withDestinationURL: source) }
+        let hotKey = try #require(TsuzuraConfig.load(from: url, home: home).globalHotKey)
+        #expect(hotKey.key == .character("f") && hotKey.modifiers == .control)
+    }
+}
+
+@Test func configRejectsBrokenSymlink() async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        let missingTarget = root.appending(component: "missing.toml")
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: missingTarget)
+        #expect(throws: TsuzuraConfig.LoadError.file(path: "~/config.toml", reason: "シンボリックリンクのリンク先がありません")) {
+            try TsuzuraConfig.load(from: url, home: root)
+        }
+    }
+}
+
+@Test func configRejectsUnreadableFile() async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        try Data("[hotkey]\nglobal = \"ctrl+f\"".utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        #expect(throws: TsuzuraConfig.LoadError.file(path: "~/config.toml", reason: "読み取り権限がありません")) {
+            try TsuzuraConfig.load(from: url, home: root)
+        }
+    }
+}
+
+@Test func configRejectsDirectory() async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        #expect(throws: TsuzuraConfig.LoadError.file(path: "~/config.toml", reason: "パスがフォルダです")) {
+            try TsuzuraConfig.load(from: url, home: root)
+        }
+    }
+}
+
+@Test func configSyntaxErrorIncludesLineAndParserDescription() async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        try Data("# comment\n[hotkey".utf8).write(to: url)
+        do {
+            _ = try TsuzuraConfig.load(from: url, home: root)
+            Issue.record("TOMLの構文エラーが返りませんでした")
+        } catch {
+            #expect(error.localizedDescription.hasPrefix("設定ファイルを読めません: ~/config.toml: TOMLの2行目: "))
+            #expect(error.localizedDescription.contains("Error while parsing table header"))
+        }
+    }
+}
+
+@Test func configRejectsNonTableHotkeySection() async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        try Data("hotkey = true".utf8).write(to: url)
+        #expect(throws: TsuzuraConfig.LoadError.file(path: "~/config.toml", reason: "[hotkey] がテーブルではありません")) {
+            try TsuzuraConfig.load(from: url, home: root)
+        }
+    }
+}
+
+@Test(arguments: ["[hotkey]\nglobal = 42", "[hotkey]\nglobal = \"shift+f\"", "[hotkey]\nglobal = \"\""])
+func configRejectsInvalidGlobalHotKey(_ toml: String) async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        try Data(toml.utf8).write(to: url)
+        #expect(throws: TsuzuraConfig.LoadError.invalidGlobalHotKey) {
+            try TsuzuraConfig.load(from: url, home: root)
+        }
+    }
+}
