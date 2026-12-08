@@ -80,7 +80,7 @@ public protocol FileSystem: DirectoryReading {
     func destination(forPath url: URL) -> PathDestination?
     func reference(at url: URL) throws -> FileReference
     func copyItem(_ source: FileReference, into directory: URL) throws -> FileReference
-    func relocate(_ source: FileReference, into directory: URL) throws -> Relocation
+    func relocate(_ source: FileReference, into directory: URL, named name: String) throws -> Relocation
     @discardableResult func trash(_ source: FileReference) async throws -> URL
     func restore(_ source: FileReference, to destination: URL) throws
     func rename(_ source: FileReference, to name: String) throws -> URL

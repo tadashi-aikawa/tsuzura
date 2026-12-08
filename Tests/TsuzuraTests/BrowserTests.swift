@@ -229,7 +229,7 @@ func overwrittenOrRestoredCutPastesAsCopy(restoreHistory: Bool) async throws {
     }
 }
 
-@Test(arguments: ["yy", "x"], [false, true]) @MainActor
+@Test(arguments: ["yy", "x", "dd"], [false, true]) @MainActor
 func emptyOrUnverifiableTransferClearsPreviousCut(keys: String, replaceTarget: Bool) async throws {
     let board = NSPasteboard.withUniqueName()
     try await withBrowser(pasteboard: board) { browser, _ in
@@ -254,7 +254,7 @@ func emptyOrUnverifiableTransferClearsPreviousCut(keys: String, replaceTarget: B
     }
 }
 
-@Test(arguments: ["yy", "x", "p"]) @MainActor
+@Test(arguments: ["yy", "x", "dd", "p"]) @MainActor
 func emptyFolderCommandPreservesExternalClipboardText(keys: String) async throws {
     let board = NSPasteboard.withUniqueName()
     try await withBrowser(pasteboard: board) { browser, _ in

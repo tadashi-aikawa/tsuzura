@@ -6,32 +6,47 @@ struct FilePasteboard {
     let board: NSPasteboard
     private static let referenceType = NSPasteboard.PasteboardType("com.tadashi-aikawa.tsuzura.file-reference")
     private static let cutType = NSPasteboard.PasteboardType("com.tadashi-aikawa.tsuzura.cut")
+    private static let originalNameType = NSPasteboard.PasteboardType("com.tadashi-aikawa.tsuzura.original-name")
     // 履歴アプリが独自の型ごと復元しても、過去の切り取りを再実行しない。
     private static var cutChangeCounts: [NSPasteboard.Name: Int] = [:]
 
     func write(_ transfer: (files: [FileReference], report: FileReport), cut: Bool = false) -> FileReport {
-        guard !transfer.files.isEmpty else { return transfer.report }
-        guard let items = items(for: transfer.files, cut: cut) else {
-            return transfer.report.deliveryFailed("ファイルURLを準備できませんでした")
+        if let failure = writeItems(for: transfer.files.map { MoveSource($0) }, cut: cut) {
+            return transfer.report.deliveryFailed(failure)
         }
-        let count = board.clearContents()
-        Self.cutChangeCounts[board.name] = nil
-        guard board.writeObjects(items) else {
-            return transfer.report.deliveryFailed("ペーストボードに書き込めませんでした")
-        }
-        if cut { Self.cutChangeCounts[board.name] = count }
         return transfer.report
     }
 
-    private func items(for files: [FileReference], cut: Bool) -> [NSPasteboardItem]? {
+    func writeTrashed(_ report: FileReport) -> String? {
+        let sources = report.undoItems.compactMap { item -> MoveSource? in
+            guard case .restoreFromTrash(let file, let original) = item else { return nil }
+            return MoveSource(file, originalName: original.lastPathComponent)
+        }
+        return writeItems(for: sources, cut: true)
+    }
+
+    private func writeItems(for sources: [MoveSource], cut: Bool) -> String? {
+        guard !sources.isEmpty else { return nil }
+        guard let items = items(for: sources, cut: cut) else { return "ファイルURLを準備できませんでした" }
+        let count = board.clearContents()
+        Self.cutChangeCounts[board.name] = nil
+        guard board.writeObjects(items) else { return "ペーストボードに書き込めませんでした" }
+        if cut { Self.cutChangeCounts[board.name] = count }
+        return nil
+    }
+
+    private func items(for sources: [MoveSource], cut: Bool) -> [NSPasteboardItem]? {
         var items: [NSPasteboardItem] = []
-        for file in files {
+        for source in sources {
             let item = NSPasteboardItem()
+            let file = source.file
             // FinderやSlackはfileURLを読む。TSUZURA同士ではコピー後の入れ替わりも検出する。
             guard let data = try? JSONEncoder().encode(file),
                   item.setString(file.url.absoluteString, forType: .fileURL),
                   item.setData(data, forType: Self.referenceType),
                   !cut || item.setString("1", forType: Self.cutType) else { return nil }
+            if let originalName = source.originalName,
+               !item.setString(originalName, forType: Self.originalNameType) { return nil }
             items.append(item)
         }
         return items
@@ -44,14 +59,19 @@ struct FilePasteboard {
         return file
     }
 
-    func cutFiles() -> [FileReference]? {
+    private func cutSources() -> [MoveSource]? {
         guard Self.cutChangeCounts[board.name] == board.changeCount,
               board.types?.contains(Self.cutType) == true else { return nil }
         let items = board.pasteboardItems ?? []
-        let files = items.compactMap { item in
-            item.string(forType: Self.cutType) == "1" ? reference(in: item) : nil
+        let sources = items.compactMap { item -> MoveSource? in
+            guard item.string(forType: Self.cutType) == "1", let file = reference(in: item) else { return nil }
+            return MoveSource(file, originalName: item.string(forType: Self.originalNameType))
         }
-        return files.count == items.count ? files : []
+        return sources.count == items.count ? sources : []
+    }
+
+    func cutFiles() -> [FileReference]? {
+        cutSources()?.filter { $0.originalName == nil }.map(\.file)
     }
 
     @discardableResult
@@ -63,14 +83,14 @@ struct FilePasteboard {
     }
 
     enum Paste {
-        case copy([PasteSource]), move([FileReference]), unavailable(String)
+        case copy([PasteSource]), move([MoveSource]), unavailable(String)
     }
 
     func takeForPaste() -> Paste {
-        if let files = cutFiles() {
-            guard !files.isEmpty else { return .unavailable("切り取り元を確認できませんでした") }
+        if let sources = cutSources() {
+            guard !sources.isEmpty else { return .unavailable("切り取り元を確認できませんでした") }
             guard clearOwnedCut() else { return .unavailable("クリップボードが変更されました") }
-            return .move(files)
+            return .move(sources)
         }
         let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [NSURL] ?? []
         var references: [String: FileReference] = [:]

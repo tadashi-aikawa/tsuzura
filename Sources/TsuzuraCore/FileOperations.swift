@@ -28,6 +28,10 @@ extension FileSystem {
     public func verify(_ source: FileReference) throws {
         guard source.isSameItem(as: try reference(at: source.url)) else { throw FileOperationError.changed }
     }
+
+    public func relocate(_ source: FileReference, into directory: URL) throws -> Relocation {
+        try relocate(source, into: directory, named: source.url.lastPathComponent)
+    }
 }
 
 extension LocalFileSystem {
@@ -113,23 +117,24 @@ extension LocalFileSystem {
 
     public func copyItem(_ source: FileReference, into directory: URL) throws -> FileReference {
         let kind = try checkedKind(of: source, into: directory, insideError: .insideSource)
-        return try stagedCopy(source, into: directory, kind: kind, keepName: false)
+        return try stagedCopy(source, into: directory, named: source.url.lastPathComponent, kind: kind, keepName: false)
     }
 
-    public func relocate(_ source: FileReference, into directory: URL) throws -> Relocation {
+    public func relocate(_ source: FileReference, into directory: URL, named name: String) throws -> Relocation {
+        try validateName(name)
         let kind = try checkedKind(of: source, into: directory, insideError: .moveInsideSource)
         let parent = source.url.deletingLastPathComponent().resolvingSymlinksInPath()
         var relationship = FileManager.URLRelationship.other
         try FileManager.default.getRelationship(&relationship, ofDirectoryAt: parent,
                                                 toItemAt: directory.resolvingSymlinksInPath())
         try verify(source)
-        if relationship == .same { return .sameFolder }
-        let destination = directory.appending(component: source.url.lastPathComponent, directoryHint: .notDirectory)
+        if relationship == .same, name.utf8.elementsEqual(source.url.lastPathComponent.utf8) { return .sameFolder }
+        let destination = directory.appending(component: name, directoryHint: .notDirectory)
         do {
             try renameForMove(source.url, destination)
             return .moved(destination)
         } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EXDEV) {
-            return .copied(try stagedCopy(source, into: directory, kind: kind, keepName: true))
+            return .copied(try stagedCopy(source, into: directory, named: name, kind: kind, keepName: true))
         }
     }
 
@@ -159,7 +164,7 @@ extension LocalFileSystem {
         return try publish(staging.appending(component: "item", directoryHint: .notDirectory))
     }
 
-    private func stagedCopy(_ source: FileReference, into directory: URL,
+    private func stagedCopy(_ source: FileReference, into directory: URL, named name: String,
                             kind: URLResourceValues, keepName: Bool) throws -> FileReference {
         try withStagedItem(in: directory) { temporary in
             try verify(source)
@@ -167,14 +172,13 @@ extension LocalFileSystem {
             try verify(source)
             // 完成名を公開した後にIDを取ると、その間に置き換わった別の項目を取り消しうる。
             let item = try reference(at: temporary)
-            let destination = try publishCopy(temporary, of: source, into: directory, kind: kind, keepName: keepName)
+            let destination = try publishCopy(temporary, into: directory, named: name, kind: kind, keepName: keepName)
             return item.relocated(to: destination)
         }
     }
 
-    private func publishCopy(_ temporary: URL, of source: FileReference, into directory: URL,
+    private func publishCopy(_ temporary: URL, into directory: URL, named name: String,
                              kind: URLResourceValues, keepName: Bool) throws -> URL {
-        let name = source.url.lastPathComponent
         if keepName {
             let destination = directory.appending(component: name, directoryHint: .notDirectory)
             try Self.moveExclusively(temporary, destination)

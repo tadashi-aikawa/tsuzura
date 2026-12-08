@@ -4,12 +4,12 @@ public enum FileUndoItem: Sendable {
     case trash(FileReference)
     case restore(FileReference, to: URL)
     case restoreFromTrash(FileReference, to: URL)
-    case crossVolume(active: FileReference, trashed: FileReference, destination: URL)
+    case crossVolume(active: FileReference, trashed: FileReference, destination: URL, originalTrashURL: URL? = nil)
 
     var name: String {
         switch self {
         case .trash(let file): file.url.lastPathComponent
-        case .restore(_, let destination), .restoreFromTrash(_, let destination), .crossVolume(_, _, let destination):
+        case .restore(_, let destination), .restoreFromTrash(_, let destination), .crossVolume(_, _, let destination, _):
             destination.lastPathComponent
         }
     }
@@ -117,18 +117,23 @@ extension FileActions {
                         inverse = .restore(restored, to: file.url)
                     }
                     result.report.recordChange(item.name) { (destination, inverse) }
-                case .crossVolume(let active, let trashed, let destination):
+                case .crossVolume(let active, let trashed, let destination, let originalTrashURL):
+                    let staysInTrash = originalTrashURL != nil && trashed.url.path.utf8.elementsEqual(destination.path.utf8)
                     try await FileIO.run {
                         Result {
                             try fileSystem.verify(active)
-                            try fileSystem.restore(trashed, to: destination)
+                            if staysInTrash {
+                                try fileSystem.verify(trashed)
+                            } else {
+                                try fileSystem.restore(trashed, to: destination)
+                            }
                         }
                     }.get()
                     result.restored.append(destination)
-                    result.removed.append(trashed)
+                    if !staysInTrash { result.removed.append(trashed) }
                     let recycled: URL
                     do {
-                        recycled = try await fileSystem.trash(active)
+                        recycled = try await trashAfterCrossVolumeMove(active, originalTrashURL: originalTrashURL)
                     } catch {
                         let folder = destination.deletingLastPathComponent().lastPathComponent
                         let reason = direction == .undo
@@ -137,12 +142,15 @@ extension FileActions {
                         result.report.recordFailure(item.name, reason: reason + error.localizedDescription)
                         continue
                     }
-                    result.removed.append(active)
+                    if !active.url.path.utf8.elementsEqual(recycled.path.utf8) {
+                        result.removed.append(active)
+                        result.recycled.append(recycled)
+                    }
                     result.restoredFromTrash.insert(destination)
-                    result.recycled.append(recycled)
                     result.report.recordChange(item.name) {
                         (destination, .crossVolume(active: trashed.relocated(to: destination),
-                                                   trashed: active.relocated(to: recycled), destination: active.url))
+                                                   trashed: active.relocated(to: recycled), destination: active.url,
+                                                   originalTrashURL: originalTrashURL))
                     }
                 }
             } catch {

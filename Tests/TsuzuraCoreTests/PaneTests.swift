@@ -109,14 +109,24 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
         _ = pane.handle(.first)
         #expect(pane.targets().map(\.url.lastPathComponent) == ["a", "b", "c"])
         _ = pane.handle(.last)
-        guard case .copy(let copied) = pane.handle(.copy) else { Issue.record("コピー対象がない"); return }
+        let y = KeyStroke("y")
+        guard case .command(let copy) = pane.interpret(y),
+              case .copy(let copied) = pane.handle(copy) else { Issue.record("コピー対象がない"); return }
         #expect(copied.map(\.url.lastPathComponent) == ["c", "d"])
         #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+        #expect(pane.interpret(y) == .pending([y]))
+        _ = pane.interpret(KeyStroke("\u{1b}"))
+        #expect(pane.pendingKeys.isEmpty)
         _ = pane.handle(.toggleSelection)
         _ = pane.handle(.up)
-        guard case .trash(let trash) = pane.handle(.trash) else { Issue.record("ゴミ箱の対象がない"); return }
+        let d = KeyStroke("d")
+        guard case .command(let delete) = pane.interpret(d),
+              case .trash(let trash) = pane.handle(delete) else { Issue.record("ゴミ箱の対象がない"); return }
         #expect(trash.map(\.url.lastPathComponent) == ["c", "d"])
         #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+        #expect(pane.interpret(d) == .pending([d]))
+        _ = pane.interpret(KeyStroke("\u{1b}"))
+        #expect(pane.pendingKeys.isEmpty)
         _ = pane.handle(.toggleSelection)
         _ = pane.handle(.down)
         guard case .cut(let cut) = pane.handle(.cut) else { Issue.record("切り取り対象がない"); return }

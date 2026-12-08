@@ -50,7 +50,7 @@ public struct PaneState {
     private var queuedHistoryMoves: [HistoryDirection] = []
     private var startupFallback: URL?
     private var changedCursorName: String?
-    private var lostSelectionNames: [String] = []
+    private var lostSelection: (names: [String], wasSelecting: Bool)?
     public var isLoading: Bool { pendingRead != nil || pendingHistoryRead != nil }
     public var previewEntry: FileEntry? {
         // 同じ場所の再読込中は直前の行を保つ。フォルダ移動ではnavigateが先に行を空にする。
@@ -95,7 +95,7 @@ public struct PaneState {
         guard !isLoading, entries.indices.contains(index) else { return }
         cursorPath = entries[index].path
         changedCursorName = nil
-        lostSelectionNames = []
+        lostSelection = nil
         if let selectionAnchor, let anchor = entries.firstIndex(where: { $0.path == selectionAnchor }) {
             let range = min(anchor, index)...max(anchor, index)
             selectedPaths = Set(entries[range].map(\.path)).subtracting(ambiguousPaths)
@@ -111,14 +111,15 @@ public struct PaneState {
         } else {
             selectedPaths.remove(path)
         }
-        lostSelectionNames = []
+        lostSelection = nil
     }
 
     public mutating func interpret(_ key: KeyStroke?) -> KeyResult {
-        var result = PaneKeys.interpret(key, after: pendingKeys, mode: inputMode)
+        let usesSelectionKeys = isSelecting || lostSelection?.wasSelecting == true
+        var result = PaneKeys.interpret(key, after: pendingKeys, mode: inputMode, isSelecting: usesSelectionKeys)
         // 読み込み中の g は gr に使い、読み込み後の gg には持ち越さない。
         if pendingKeysStartedDuringRead, !pendingKeys.isEmpty, result != .command(.recentFiles) {
-            result = PaneKeys.interpret(key, after: [], mode: inputMode)
+            result = PaneKeys.interpret(key, after: [], mode: inputMode, isSelecting: usesSelectionKeys)
         }
         if case .pending(let prefix) = result, !isLoading || PaneKeys.isRecentFilesPrefix(prefix) {
             pendingKeys = prefix
@@ -196,6 +197,7 @@ public struct PaneState {
             }
         case .cancelSelection:
             if isSelecting { endSelection() }
+            lostSelection?.wasSelecting = false
         case .search:
             inputMode = .textEntry
             searchOrigin = cursorPath
@@ -208,7 +210,7 @@ public struct PaneState {
             placeCursor(at: index)
         case .copy, .cut, .trash:
             if selectedPaths.isEmpty {
-                if !lostSelectionNames.isEmpty { return .targetsChanged(lostSelectionNames) }
+                if let lostSelection { return .targetsChanged(lostSelection.names) }
                 if let changedCursorName { return .targetsChanged([changedCursorName]) }
             }
             let files = targets()
@@ -327,7 +329,7 @@ public struct PaneState {
         return DirectoryVisit(directory: directory, cursorPath: cursorPath ?? pendingRead?.preferredPath,
                               cursorIndex: index ?? pendingRead?.fallbackIndex ?? 0,
                               cursorEntry: index.map { entries[$0] },
-                              changedCursorName: changedCursorName, lostSelectionNames: lostSelectionNames)
+                              changedCursorName: changedCursorName, lostSelectionNames: lostSelection?.names ?? [])
     }
 
     private mutating func beginHistoryRead(_ direction: HistoryDirection) -> PaneEffect {
@@ -352,7 +354,7 @@ public struct PaneState {
         move(to: destination.read.directory)
         pendingRead = destination.read
         apply(destination.listing)
-        lostSelectionNames = visit.lostSelectionNames
+        lostSelection = visit.lostSelectionNames.isEmpty ? nil : (visit.lostSelectionNames, false)
         if visit.cursorRemovedByOperation, let path = visit.cursorPath, cursorPath?.utf8.elementsEqual(path.utf8) != true {
             changedCursorName = visit.changedCursorName
         } else if let previousEntry = visit.cursorEntry {
@@ -384,7 +386,7 @@ public struct PaneState {
         readError = nil
         startupFallback = nil
         changedCursorName = nil
-        lostSelectionNames = []
+        lostSelection = nil
     }
 
     private mutating func startRead(preferredPath: String?, fallbackIndex: Int,
@@ -420,8 +422,9 @@ public struct PaneState {
                 return old.isSameItem(as: new)
             }
             if selectedPaths.isEmpty {
-                lostSelectionNames = oldRows.keys.filter { !request.removedByOperation.contains($0) }
+                let names = oldRows.keys.filter { !request.removedByOperation.contains($0) }
                     .map { ($0 as NSString).lastPathComponent }.sorted()
+                lostSelection = names.isEmpty ? nil : (names, isSelecting)
             }
         }
         directory = snapshot.directory
@@ -443,7 +446,7 @@ public struct PaneState {
         // 利用者が行を選ぶか、自分の操作で移動先が決まったときに新しい対象を使う。
         if request.focusesOperationResult, preferredIndex != nil {
             changedCursorName = nil
-            lostSelectionNames = []
+            lostSelection = nil
         } else if let oldCursor, !request.removedByOperation.contains(oldCursor.path),
                   newCursor.map({ oldCursor.isSameItem(as: $0) }) != true {
             changedCursorName = oldCursor.name

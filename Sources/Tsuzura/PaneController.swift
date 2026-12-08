@@ -387,7 +387,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                                            focus: focus, removed: result.removed)
                 }
             case .targetsChanged(let names):
-                if command == .copy || command == .cut { clipboard.clearOwnedCut(); operations.refreshCutRows() }
+                if command == .copy || command == .cut || command == .trash {
+                    clipboard.clearOwnedCut()
+                    operations.refreshCutRows()
+                }
                 let items = names.map { "「" + $0 + "」" }.joined(separator: "、")
                 setStatus("\(names.count)件失敗　\(items)は変更されました。対象の行を選び直してください。")
                 reload()
@@ -406,10 +409,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 let directory = state.directory
                 switch clipboard.takeForPaste() {
                 case .unavailable(let reason): setStatus(reason)
-                case .move(let files):
+                case .move(let sources):
                     operations.refreshCutRows()
                     operate("移動中…") {
-                        let report = await self.actions.move(files, into: directory)
+                        let report = await self.actions.move(sources: sources, into: directory)
                         return OperationResult(message: report.message, focus: report.movedDestinations.first,
                                                removed: report.movedSources, undoItems: report.undoItems)
                     }
@@ -421,11 +424,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     }
                 }
             case .trash(let targets):
+                clipboard.clearOwnedCut()
+                operations.refreshCutRows()
                 updateRowColors()
                 operate("ゴミ箱へ移動中…") {
                     let report = await self.actions.trash(targets)
+                    let clipboardFailure = self.clipboard.writeTrashed(report)
+                    self.operations.refreshCutRows()
                     let removed = Set(report.destinations)
-                    return OperationResult(message: report.message(verb: "ゴミ箱へ移しました"),
+                    var message = report.message(verb: "ゴミ箱へ移しました")
+                    if let clipboardFailure { message += "　" + clipboardFailure }
+                    return OperationResult(message: message,
                                            removed: targets.filter { removed.contains($0.url) }, undoItems: report.undoItems)
                 }
             case .rename(let entry): beginEditing(.rename(entry))

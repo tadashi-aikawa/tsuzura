@@ -144,7 +144,9 @@ private func status(_ pane: PaneController) throws -> String {
         }
 
         let pane = browser.activePane
+        try send("\u{1b}", code: 53, to: window)
         try send("d", code: 2, to: window)
+        try #require(!pane.isOperating)
         delegate.applicationDidResignActive(resign)
         try send("d", code: 2, to: window)
         #expect(!pane.isOperating)
@@ -336,19 +338,176 @@ private func status(_ pane: PaneController) throws -> String {
 }
 
 @MainActor
-private func withTrashBrowser(keyWindowCheck: ((NSWindow) -> Bool)? = nil,
+private func withTrashBrowser(pasteboard: NSPasteboard = .withUniqueName(), renameTrashedItems: Bool = false,
+                              keyWindowCheck: ((NSWindow) -> Bool)? = nil,
                               terminate: @escaping @MainActor () -> Void = recordUnexpectedTermination,
                               _ test: @MainActor (BrowserWindowController, NSWindow, URL) async throws -> Void) async throws {
     let trash = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: trash) }
     let fs = LocalFileSystem(trashDirectory: { _ in trash }, recycle: { source in
-        let destination = trash.appending(component: source.lastPathComponent)
+        let name = renameTrashedItems ? "trashed-" + source.lastPathComponent : source.lastPathComponent
+        let destination = trash.appending(component: name)
         try FileManager.default.moveItem(at: source, to: destination)
         return destination
     })
-    try await withBrowser(keyWindowCheck: keyWindowCheck, fileSystem: fs, terminate: terminate) { browser, window in
+    try await withBrowser(pasteboard: pasteboard, keyWindowCheck: keyWindowCheck, fileSystem: fs,
+                          terminate: terminate) { browser, window in
         try await test(browser, window, trash)
+    }
+}
+
+@Test(arguments: ["y", "d"]) @MainActor
+func listCopyAndTrashNeedOneKeyOnlyInSelectionMode(_ key: String) async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withTrashBrowser(pasteboard: board) { browser, window, trash in
+        let pane = browser.activePane
+        let code: UInt16 = key == "y" ? 16 : 2
+        try send(key, code: code, to: window)
+        #expect(!pane.isOperating)
+        #expect(board.pasteboardItems?.isEmpty != false)
+        try send("\u{1b}", code: 53, to: window)
+        try send("v", code: 9, to: window)
+        try send("j", code: 38, to: window)
+        try #require(try status(pane).hasPrefix("選択モード　2件"))
+        let second = URL(filePath: pane.directoryPath).appending(component: "1.txt")
+        if key == "d" { try Data([9]).write(to: second, options: .atomic) }
+
+        try send(key, code: code, to: window)
+        try #require(pane.isOperating)
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(!(try status(pane)).contains("選択モード"))
+        let urls = board.pasteboardItems?.compactMap { $0.string(forType: .fileURL).flatMap(URL.init(string:)) } ?? []
+        if key == "y" {
+            #expect(urls.map(\.lastPathComponent) == ["0.txt", "1.txt"])
+            #expect(pane.table.numberOfRows == 35)
+        } else {
+            #expect(urls.map(\.path) == [trash.appending(component: "0.txt").path])
+            #expect(pane.table.numberOfRows == 34)
+            #expect(try status(pane).contains("1件失敗"))
+            #expect(!FileManager.default.fileExists(atPath: trash.appending(component: "1.txt").path))
+            #expect(try Data(contentsOf: second) == Data([9]))
+        }
+    }
+}
+
+@Test @MainActor func singleDRequiresReselectingAfterReloadLosesTheSelection() async throws {
+    try await withTrashBrowser { browser, window, trash in
+        let pane = browser.activePane
+        let directory = URL(filePath: pane.directoryPath)
+        let manager = FileManager.default
+        try send("v", code: 9, to: window)
+        try send("j", code: 38, to: window)
+        try #require(try status(pane).hasPrefix("選択モード　2件"))
+
+        for name in ["0.txt", "1.txt"] { try manager.removeItem(at: directory.appending(component: name)) }
+        pane.reload()
+        try await waitFor { !pane.isLoading && pane.table.numberOfRows == 33 }
+        let neighbor = try #require(pane.previewEntry?.url)
+
+        try send("d", code: 2, to: window)
+        #expect(try status(pane) == "2件失敗　「0.txt」、「1.txt」は変更されました。対象の行を選び直してください。")
+        #expect(!pane.isOperating)
+        try await waitFor { !pane.isLoading }
+        #expect(manager.fileExists(atPath: neighbor.path))
+        #expect(try manager.contentsOfDirectory(atPath: trash.path).isEmpty)
+
+        try send("v", code: 9, to: window)
+        try send("d", code: 2, to: window)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 32 }
+        #expect(!manager.fileExists(atPath: neighbor.path))
+        #expect(manager.fileExists(atPath: trash.appending(component: neighbor.lastPathComponent).path))
+    }
+}
+
+private enum TrashPasteScenario: CaseIterable {
+    case move, conflict, undone, externalClipboard
+}
+
+@Test(arguments: TrashPasteScenario.allCases) @MainActor
+private func pasteUsesTheTrashedItemOnceAndKeepsItsOriginalName(_ scenario: TrashPasteScenario) async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withTrashBrowser(pasteboard: board, renameTrashedItems: true) { browser, window, trash in
+        let source = browser.activePane
+        let root = URL(filePath: source.directoryPath)
+        let folder = root.appending(component: "dest", directoryHint: .isDirectory)
+        let original = root.appending(component: "0.txt")
+        let recycled = trash.appending(component: "trashed-0.txt")
+        let pasted = folder.appending(component: "0.txt")
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        if scenario == .conflict { try Data([9]).write(to: pasted) }
+        source.reload()
+        try await waitFor { !source.isLoading }
+        try command("s", code: 1, in: window)
+        let receiver = browser.activePane
+        try #require(receiver !== source)
+        try await waitFor { !receiver.isLoading }
+        for _ in 0..<2 { try send("g", code: 5, to: window) }
+        try send("l", code: 37, to: window)
+        try await waitFor { receiver.directoryPath == folder.path && !receiver.isLoading }
+
+        try command("k", code: 40, in: window)
+        try send("j", code: 38, to: window)
+        for _ in 0..<2 { try send("y", code: 16, to: window) }
+        try await waitFor { !source.isOperating && !source.isLoading }
+        #expect(board.pasteboardItems?.first?.string(forType: .fileURL)?.hasSuffix("/1.txt") == true)
+        try send("k", code: 40, to: window)
+        for _ in 0..<2 { try send("d", code: 2, to: window) }
+        try await waitFor { !source.isOperating && !source.isLoading }
+        #expect(board.pasteboardItems?.compactMap { $0.string(forType: .fileURL) } == [recycled.absoluteString])
+        #expect(FilePasteboard(board: board).cutFiles()?.isEmpty == true)
+        #expect(!manager.fileExists(atPath: original.path))
+        #expect(try Data(contentsOf: recycled) == Data("text".utf8))
+        if scenario == .undone {
+            try send("u", code: 32, to: window)
+            try await waitFor { !source.isOperating && !source.isLoading }
+            #expect(manager.fileExists(atPath: original.path) && !manager.fileExists(atPath: recycled.path))
+        }
+        let external = root.appending(component: "1.txt")
+        if scenario == .externalClipboard {
+            board.clearContents()
+            try #require(board.setString(external.absoluteString, forType: .fileURL))
+        }
+
+        try command("j", code: 38, in: window)
+        try send("p", code: 35, to: window)
+        try await waitFor { !receiver.isOperating && !receiver.isLoading }
+        if scenario != .externalClipboard { #expect(board.pasteboardItems?.isEmpty != false) }
+        switch scenario {
+        case .externalClipboard:
+            #expect(try manager.contentsOfDirectory(atPath: folder.path) == ["1.txt"])
+            #expect(try Data(contentsOf: recycled) == Data("text".utf8))
+            #expect(try Data(contentsOf: external) == Data("text".utf8))
+            #expect(board.string(forType: .fileURL) == external.absoluteString)
+        case .conflict:
+            #expect(try status(receiver).contains("同じ名前の項目があります"))
+            #expect(try Data(contentsOf: pasted) == Data([9]))
+            #expect(manager.fileExists(atPath: recycled.path) && !manager.fileExists(atPath: original.path))
+        case .undone:
+            #expect(try status(receiver).hasPrefix("1件失敗　「0.txt」"))
+            #expect(!manager.fileExists(atPath: pasted.path) && manager.fileExists(atPath: original.path))
+        case .move:
+            #expect(try Data(contentsOf: pasted) == Data("text".utf8))
+            #expect(!manager.fileExists(atPath: recycled.path))
+            try send("p", code: 35, to: window)
+            try await waitFor { !receiver.isOperating && !receiver.isLoading }
+            #expect(try status(receiver) == "クリップボードにファイルがありません")
+            #expect(try manager.contentsOfDirectory(atPath: folder.path) == ["0.txt"])
+
+            try send("u", code: 32, to: window)
+            try await waitFor { !receiver.isOperating && !receiver.isLoading }
+            #expect(manager.fileExists(atPath: recycled.path) && !manager.fileExists(atPath: pasted.path))
+            try send("r", code: 15, modifiers: .command, to: window)
+            try await waitFor { !receiver.isOperating && !receiver.isLoading }
+            #expect(manager.fileExists(atPath: pasted.path) && !manager.fileExists(atPath: recycled.path))
+            for _ in 0..<2 {
+                try send("u", code: 32, to: window)
+                try await waitFor { !receiver.isOperating && !receiver.isLoading }
+            }
+            #expect(try Data(contentsOf: original) == Data("text".utf8))
+            #expect(!manager.fileExists(atPath: recycled.path) && !manager.fileExists(atPath: pasted.path))
+        }
     }
 }
 

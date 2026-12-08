@@ -4,6 +4,17 @@ public enum Relocation: Sendable {
     case sameFolder, moved(URL), copied(FileReference)
 }
 
+package struct MoveSource: Sendable {
+    package let file: FileReference
+    package let originalName: String?
+    var name: String { originalName ?? file.url.lastPathComponent }
+
+    package init(_ file: FileReference, originalName: String? = nil) {
+        self.file = file
+        self.originalName = originalName
+    }
+}
+
 public struct MoveReport: Sendable {
     public struct Item: Sendable {
         public enum Outcome: Sendable {
@@ -15,6 +26,8 @@ public struct MoveReport: Sendable {
 
         public let original: FileReference
         public var source: URL { original.url }
+        let name: String
+        let retainedInTrash: Bool
         public let outcome: Outcome
     }
 
@@ -26,14 +39,14 @@ public struct MoveReport: Sendable {
     }
 
     public var movedSources: [FileReference] {
-        items.compactMap { if case .moved = $0.outcome { $0.original } else { nil } }
+        items.compactMap { if case .moved = $0.outcome, !$0.retainedInTrash { $0.original } else { nil } }
     }
 
     public var message: String {
         var failures: [String] = []
         var skipped: [String] = []
         for item in items {
-            let name = "「\(item.source.lastPathComponent)」"
+            let name = "「\(item.name)」"
             switch item.outcome {
             case .moved: break
             case .sameFolder: skipped.append(name + "同じフォルダです。")
@@ -51,21 +64,33 @@ public struct MoveReport: Sendable {
 
 extension FileActions {
     public func move(_ files: [FileReference], into directory: URL) async -> MoveReport {
+        await move(sources: files.map { MoveSource($0) }, into: directory)
+    }
+
+    package func move(sources: [MoveSource], into directory: URL) async -> MoveReport {
         var items: [MoveReport.Item] = []
         var undoItems: [FileUndoItem] = []
-        for file in files {
+        for source in sources {
+            let file = source.file
             let outcome: MoveReport.Item.Outcome
+            var retainedInTrash = false
             do {
-                switch try await FileIO.run({ Result { try fileSystem.relocate(file, into: directory) } }).get() {
+                let relocation = try await FileIO.run {
+                    Result { try fileSystem.relocate(file, into: directory, named: source.name) }
+                }.get()
+                switch relocation {
                 case .sameFolder: outcome = .sameFolder
                 case .moved(let destination):
                     outcome = .moved(to: destination)
                     undoItems.append(.restore(file.relocated(to: destination), to: file.url))
                 case .copied(let copy):
                     do {
-                        let trashed = try await fileSystem.trash(file)
+                        let originalTrashURL = source.originalName.map { _ in file.url }
+                        let trashed = try await trashAfterCrossVolumeMove(file, originalTrashURL: originalTrashURL)
+                        retainedInTrash = originalTrashURL != nil
                         outcome = .moved(to: copy.url)
-                        undoItems.append(.crossVolume(active: copy, trashed: file.relocated(to: trashed), destination: file.url))
+                        undoItems.append(.crossVolume(active: copy, trashed: file.relocated(to: trashed),
+                                                      destination: file.url, originalTrashURL: originalTrashURL))
                     } catch {
                         outcome = .copiedOnly(to: copy.url, reason: error.localizedDescription)
                         undoItems.append(.trash(copy))
@@ -74,8 +99,21 @@ extension FileActions {
             } catch {
                 outcome = .failed(error.localizedDescription)
             }
-            items.append(.init(original: file, outcome: outcome))
+            items.append(.init(original: file, name: source.name, retainedInTrash: retainedInTrash, outcome: outcome))
         }
         return MoveReport(items: items, undoItems: undoItems)
+    }
+
+    func trashAfterCrossVolumeMove(_ file: FileReference, originalTrashURL: URL?) async throws -> URL {
+        if let originalTrashURL, file.url.path.utf8.elementsEqual(originalTrashURL.path.utf8) {
+            // すでにゴミ箱にある元の項目は、利用者が戻せるよう照合して同じ名前のまま残す。
+            return try await FileIO.run {
+                Result {
+                    try fileSystem.verify(file)
+                    return file.url
+                }
+            }.get()
+        }
+        return try await fileSystem.trash(file)
     }
 }

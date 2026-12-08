@@ -35,6 +35,10 @@ public enum KeyResult: Equatable {
 }
 
 public enum PaneKeys {
+    private static let selectionBindings: [KeyStroke: PaneCommand] = [
+        KeyStroke("y"): .copy, KeyStroke("d"): .trash,
+    ]
+
     private static let bindings: [[KeyStroke]: PaneCommand] = [
         [KeyStroke("j")]: .down, [KeyStroke("k")]: .up,
         [KeyStroke("g"), KeyStroke("g")]: .first, [KeyStroke("g", modifiers: .shift)]: .last,
@@ -58,8 +62,10 @@ public enum PaneKeys {
         bindings.contains { $0.value == .recentFiles && $0.key.starts(with: keys) }
     }
 
-    public static func interpret(_ key: KeyStroke?, after pending: [KeyStroke], mode: InputMode) -> KeyResult {
+    public static func interpret(_ key: KeyStroke?, after pending: [KeyStroke], mode: InputMode,
+                                 isSelecting: Bool = false) -> KeyResult {
         guard mode == .navigation, let key else { return .unhandled }
+        if isSelecting, let command = selectionBindings[key] { return .command(command) }
         // 未完成のキー列は同じ表から判定する。別のキー列に移った場合は今回の1打から再開する。
         let sequences = pending.isEmpty ? [[key]] : [pending + [key], [key]]
         for sequence in sequences {

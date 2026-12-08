@@ -217,6 +217,70 @@ private enum CrossVolumeRedoFailure: CaseIterable {
     case replacedSource, replacedTrashedCopy, occupiedDestination, recycleFailure
 }
 
+@Test(arguments: [false, true])
+func crossVolumeMoveFromTrashKeepsTheOriginalRecoverableForUndoAndRedo(replaceOriginal: Bool) async throws {
+    try await withWorkspace { root, local, sourceTrash in
+        let manager = FileManager.default
+        let destination = try local.create(named: "dest/", in: root)
+        let destinationTrash = try local.create(named: "dest-trash/", in: root)
+        let original = root.appending(component: "a.txt")
+        let recycled = sourceTrash.appending(component: "renamed-a.txt")
+        let pasted = destination.appending(component: "a.txt")
+        try Data([5]).write(to: original)
+        let originalReference = try local.reference(at: original)
+        let fs = LocalFileSystem(trashDirectory: { url in
+            url.deletingLastPathComponent().path == destination.path ? destinationTrash : sourceTrash
+        }, recycle: { url in
+            guard url.deletingLastPathComponent().path != sourceTrash.path else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let target = url.path == original.path ? recycled : destinationTrash.appending(component: url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: target)
+            return target
+        }, renameForMove: { _, _ in throw POSIXError(.EXDEV) })
+        let actions = FileActions(fileSystem: fs)
+        let deletion = await actions.trash([originalReference])
+        guard case .restoreFromTrash(let trashed, let originalURL) = try #require(deletion.undoItems.first) else {
+            Issue.record("ゴミ箱への移動を取り消せません")
+            return
+        }
+        let move = await actions.move(sources: [MoveSource(trashed, originalName: originalURL.lastPathComponent)],
+                                      into: destination)
+        try #require(move.movedDestinations.map(\.path) == [pasted.path])
+        #expect(move.movedSources.isEmpty)
+        #expect(try manager.contentsOfDirectory(atPath: sourceTrash.path) == ["renamed-a.txt"])
+        #expect(try trashed.isSameItem(as: fs.reference(at: recycled)))
+        #expect(try Data(contentsOf: pasted) == Data([5]))
+
+        if replaceOriginal {
+            try Data([9]).write(to: recycled, options: .atomic)
+            let undo = await actions.undo(move.undoItems)
+            #expect(undo.restored.isEmpty && undo.report.undoItems.isEmpty)
+            #expect(undo.message(in: root).contains("元のファイルと同じ実体であることを確認できません"))
+            #expect(try Data(contentsOf: recycled) == Data([9]))
+            #expect(try Data(contentsOf: pasted) == Data([5]))
+            return
+        }
+
+        let undo = await actions.undo(move.undoItems)
+        try #require(undo.restored.map(\.path) == [recycled.path])
+        #expect(try trashed.isSameItem(as: fs.reference(at: recycled)))
+        #expect(!manager.fileExists(atPath: pasted.path))
+        let redo = await actions.applyHistory(undo.report.undoItems, direction: .redo)
+        try #require(redo.restored.map(\.path) == [pasted.path])
+        #expect(try manager.contentsOfDirectory(atPath: sourceTrash.path) == ["renamed-a.txt"])
+        #expect(try trashed.isSameItem(as: fs.reference(at: recycled)))
+
+        let undoAgain = await actions.undo(redo.report.undoItems)
+        try #require(undoAgain.restored.map(\.path) == [recycled.path])
+        let restored = await actions.undo(deletion.undoItems)
+        #expect(restored.restored.map(\.path) == [original.path])
+        #expect(try originalReference.isSameItem(as: fs.reference(at: original)))
+        #expect(try manager.contentsOfDirectory(atPath: sourceTrash.path).isEmpty)
+        #expect(!manager.fileExists(atPath: pasted.path))
+    }
+}
+
 @Test(arguments: CrossVolumeRedoFailure.allCases)
 private func redoCrossVolumeMoveFailsWithoutDiscardingEitherItem(_ failure: CrossVolumeRedoFailure) async throws {
     try await withWorkspace { root, local, trash in
