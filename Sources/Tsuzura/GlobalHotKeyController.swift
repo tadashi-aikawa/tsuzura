@@ -138,7 +138,7 @@ final class GlobalHotKeyController {
     private func hide() {
         guard let browser else { return }
         browser.panes.forEach { $0.cancelInput() }
-        browser.saveActiveDirectory()
+        browser.saveWindowState()
         let returningTo = previousApplication
         previousApplication = nil
         if let returningTo, !returningTo.isTerminated() { returningTo.yieldActivation() }
@@ -153,10 +153,7 @@ final class GlobalHotKeyController {
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .canJoinAllApplications]
         window.level = .floating
         if let visible = environment.visibleFrameAtPointer() {
-            let width = min(window.frame.width, visible.width)
-            let height = min(window.frame.height, visible.height)
-            window.setFrame(NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2,
-                                   width: width, height: height), display: false)
+            browser?.positionWindow(in: visible)
         }
     }
 

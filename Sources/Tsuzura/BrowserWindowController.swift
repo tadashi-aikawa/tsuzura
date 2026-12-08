@@ -12,12 +12,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     fileprivate let keyWindowCheck: ((NSWindow) -> Bool)?
     fileprivate let defaults: UserDefaults
     static let lastDirectoryKey = "lastDirectoryPath"
+    static let windowSizeKey = "windowSize"
     private let hiddenKey = "previewHidden"
     private let split = NSSplitView()
     private var previewFraction: CGFloat = 0.4
+    private var userWindowSize: NSSize?
+    private var liveResizeStartSize: NSSize?
 
     init(pane: PaneController, defaults: UserDefaults = .standard, preview: PreviewController = PreviewController(),
-         keyWindowCheck: ((NSWindow) -> Bool)? = nil, window: BrowserWindow = BrowserWindow()) {
+         keyWindowCheck: ((NSWindow) -> Bool)? = nil, window: BrowserWindow = BrowserWindow(),
+         startupVisibleFrame: NSRect? = nil) {
         self.preview = preview
         self.defaults = defaults
         self.keyWindowCheck = keyWindowCheck
@@ -32,7 +36,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         split.isVertical = true
         split.dividerStyle = .thin
         split.delegate = self
-        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 780, height: 520)), display: false)
         let content = window.contentView!
         split.frame = content.bounds
         split.autoresizingMask = [.width, .height]
@@ -53,7 +56,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         workspace.didChangeLayout = { [weak self] in self?.updateMinimumSize() }
         workspace.hideApplication = { [weak self] in self?.hideApplication?() }
         if !defaults.bool(forKey: hiddenKey) { showPreview() }
-        window.center()
+        let minimum = minimumFrameSize(of: window)
+        if let data = defaults.data(forKey: Self.windowSizeKey),
+           let saved = try? JSONDecoder().decode(NSSize.self, from: data),
+           saved.width.isFinite, saved.height.isFinite,
+           saved.width >= minimum.width, saved.height >= minimum.height {
+            userWindowSize = saved
+        }
+        positionWindow(in: startupVisibleFrame ?? (NSScreen.main ?? window.screen)?.visibleFrame)
         window.initialFirstResponder = pane.table
         _ = window.makeFirstResponder(pane.table)
         updatePreview()
@@ -64,9 +74,29 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         preview.update(visible ? activePane.previewEntry : nil, immediately: immediately)
     }
 
-    func saveActiveDirectory() {
-        // 隠したまま強制終了しても、最後に操作したペインのフォルダを次回の起動で開けるようにする。
+    func saveWindowState() {
+        // 隠したまま強制終了しても、アクティブなペインのフォルダを次回の起動で開けるようにする。
         defaults.set(activePane.directoryPath, forKey: Self.lastDirectoryKey)
+        guard let userWindowSize, let data = try? JSONEncoder().encode(userWindowSize) else { return }
+        defaults.set(data, forKey: Self.windowSizeKey)
+    }
+
+    private func minimumFrameSize(of window: NSWindow) -> NSSize {
+        window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
+    }
+
+    func positionWindow(in visibleFrame: NSRect?) {
+        guard let window else { return }
+        // ディスプレイに合わせたサイズはその場で計算し、利用者が選んだサイズは次の表示に使う。
+        let preferred = userWindowSize ?? BrowserWindow.defaultFrameSize
+        let available = visibleFrame?.size ?? preferred
+        let minimum = minimumFrameSize(of: window)
+        let width = max(minimum.width, min(preferred.width, available.width))
+        let height = max(minimum.height, min(preferred.height, available.height))
+        let placement = visibleFrame ?? window.frame
+        window.setFrame(NSRect(x: placement.midX - width / 2, y: placement.midY - height / 2,
+                               width: width, height: height), display: false)
+        if visibleFrame == nil { window.center() }
     }
 
     private func showPreview() {
@@ -124,6 +154,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     func windowDidResignKey(_ notification: Notification) { activePane.cancelPendingKeys() }
 
+    func windowWillStartLiveResize(_ notification: Notification) {
+        liveResizeStartSize = window?.frame.size
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        defer { liveResizeStartSize = nil }
+        guard let window, let liveResizeStartSize, window.frame.size != liveResizeStartSize,
+              !window.isZoomed, !window.styleMask.contains(.fullScreen) else { return }
+        userWindowSize = window.frame.size
+    }
+
     func windowDidEnterFullScreen(_ notification: Notification) { workspace.reservesWindowButtonSpace = false }
     func windowDidExitFullScreen(_ notification: Notification) { workspace.reservesWindowButtonSpace = true }
 
@@ -169,13 +210,15 @@ final class WindowSparrow: NSImageView {
 }
 
 class BrowserWindow: NSWindow {
+    static let defaultFrameSize = NSSize(width: 1120, height: 700)
     private var headerPress: (event: NSEvent, path: PathField?, movesWindow: Bool)?
     private weak var clickedPath: PathField?
 
     convenience init() {
-        self.init(contentRect: NSRect(x: 0, y: 0, width: 780, height: 488),
-                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                  backing: .buffered, defer: false)
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        let frame = NSRect(origin: .zero, size: Self.defaultFrameSize)
+        self.init(contentRect: Self.contentRect(forFrameRect: frame, styleMask: style),
+                  styleMask: style, backing: .buffered, defer: false)
     }
 
     private func cancelPathClick() {

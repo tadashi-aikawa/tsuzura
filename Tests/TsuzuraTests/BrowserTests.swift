@@ -52,6 +52,7 @@ func recordUnexpectedHide() {
 @MainActor
 func withBrowser(preview: PreviewController = PreviewController(),
                          window testWindow: BrowserWindow? = nil, defaults: UserDefaults? = nil,
+                         startupVisibleFrame: NSRect? = nil,
                          pasteboard board: NSPasteboard = .withUniqueName(),
                          visitedFolders: VisitedFolderStore = VisitedFolderStore(),
                          keyWindowCheck: ((NSWindow) -> Bool)? = nil,
@@ -71,12 +72,85 @@ func withBrowser(preview: PreviewController = PreviewController(),
                               operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
                               recentFileSearch: recentFileSearch)
     let browser = BrowserWindowController(pane: pane, defaults: defaults ?? MemoryDefaults(), preview: preview,
-                                          keyWindowCheck: keyWindowCheck, window: testWindow ?? BrowserWindow())
+                                          keyWindowCheck: keyWindowCheck, window: testWindow ?? BrowserWindow(),
+                                          startupVisibleFrame: startupVisibleFrame)
     browser.hideApplication = hide
     let window = try #require(browser.window)
     try await waitFor { pane.table.numberOfRows == 35 }
     try await test(browser, window)
     #expect(!window.isVisible)
+}
+
+private let roomyVisibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
+
+@MainActor
+func resizeWindowAsUser(_ browser: BrowserWindowController, window: NSWindow, to frame: NSRect) {
+    browser.windowWillStartLiveResize(Notification(name: NSWindow.willStartLiveResizeNotification, object: window))
+    window.setFrame(frame, display: false)
+    browser.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: window))
+}
+
+@Test @MainActor func browserStartsAtTheDefaultWindowSizeWithTheUsualPreviewSplit() async throws {
+    try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { browser, window in
+        #expect(window.frame.size == NSSize(width: 1120, height: 700))
+        #expect(roomyVisibleFrame.contains(window.frame))
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(abs(browser.preview.view.frame.width - 1120 * 0.4) <= 2)
+    }
+}
+
+private enum StartupWindowSize: CaseIterable {
+    case defaultOnSmallDisplay, visibleFrameBelowMinimum, malformed, narrowerThanMinimum, shorterThanMinimum, oversized
+}
+
+@Test(arguments: StartupWindowSize.allCases) @MainActor
+private func startupFitsTheWindowSizeToTheVisibleFrame(_ scenario: StartupWindowSize) async throws {
+    let defaults = MemoryDefaults()
+    let smallDisplay = NSRect(x: 50, y: 60, width: 960, height: 620)
+    let visibleFrame = switch scenario {
+    case .defaultOnSmallDisplay, .oversized: smallDisplay
+    case .visibleFrameBelowMinimum: NSRect(x: 100, y: 80, width: 400, height: 180)
+    default: roomyVisibleFrame
+    }
+    let data: Data? = switch scenario {
+    case .defaultOnSmallDisplay, .visibleFrameBelowMinimum: nil
+    case .malformed: Data("{\"width\":900}".utf8)
+    case .narrowerThanMinimum: try JSONEncoder().encode(NSSize(width: 419, height: 600))
+    case .shorterThanMinimum: try JSONEncoder().encode(NSSize(width: 900, height: 199))
+    case .oversized: try JSONEncoder().encode(NSSize(width: 1800, height: 500))
+    }
+    defaults.set(data, forKey: BrowserWindowController.windowSizeKey)
+    try await withBrowser(defaults: defaults, startupVisibleFrame: visibleFrame) { browser, window in
+        let expected = switch scenario {
+        case .defaultOnSmallDisplay: visibleFrame.size
+        case .visibleFrameBelowMinimum: window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
+        case .oversized: NSSize(width: 960, height: 500)
+        default: NSSize(width: 1120, height: 700)
+        }
+        #expect(window.frame.size == expected)
+        #expect(window.frame.midX == visibleFrame.midX && window.frame.midY == visibleFrame.midY)
+        resizeWindowAsUser(browser, window: window, to: window.frame)
+        browser.saveWindowState()
+        #expect(defaults.data(forKey: BrowserWindowController.windowSizeKey) == data)
+    }
+}
+
+@Test @MainActor func quittingSavesTheWindowSizeAndTheNextLaunchRestoresIt() async throws {
+    let defaults = MemoryDefaults()
+    let adjusted = NSRect(x: 80, y: 90, width: 920, height: 580)
+    try await withBrowser(defaults: defaults, startupVisibleFrame: roomyVisibleFrame) { browser, window in
+        resizeWindowAsUser(browser, window: window, to: adjusted)
+        let delegate = AppDelegate(browser: browser)
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification, object: NSApp))
+        let data = try #require(defaults.data(forKey: BrowserWindowController.windowSizeKey))
+        #expect(try JSONDecoder().decode(NSSize.self, from: data) == adjusted.size)
+        #expect(defaults.string(forKey: BrowserWindowController.lastDirectoryKey) == browser.activePane.directoryPath)
+    }
+    try await withBrowser(defaults: defaults, startupVisibleFrame: roomyVisibleFrame) { browser, window in
+        #expect(window.frame.size == adjusted.size && window.frame.origin != adjusted.origin)
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(abs(browser.preview.view.frame.width - adjusted.width * 0.4) <= 2)
+    }
 }
 
 @Test(arguments: [false, true]) @MainActor

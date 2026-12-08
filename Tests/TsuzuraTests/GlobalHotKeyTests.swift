@@ -9,10 +9,12 @@ private class HotKeyWindow: BrowserWindow {
     var simulatedVisible = false
     var simulatedActiveSpace = true
     var simulatedMiniaturized = false
+    var simulatedZoomed = false
     private(set) var windowActions: [String] = []
     override var isVisible: Bool { simulatedVisible }
     override var isOnActiveSpace: Bool { simulatedActiveSpace }
     override var isMiniaturized: Bool { simulatedMiniaturized }
+    override var isZoomed: Bool { simulatedZoomed }
 
     override func deminiaturize(_ sender: Any?) {
         windowActions.append("deminiaturize")
@@ -34,7 +36,9 @@ private class HotKeyWindow: BrowserWindow {
 @MainActor
 private func withHotKeyBrowser(window: HotKeyWindow = HotKeyWindow(), defaults: UserDefaults? = nil,
                                _ test: @MainActor (BrowserWindowController, HotKeyWindow) async throws -> Void) async throws {
-    try await withBrowser(window: window, defaults: defaults, keyWindowCheck: { _ in true }) { browser, _ in
+    let visibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
+    try await withBrowser(window: window, defaults: defaults, startupVisibleFrame: visibleFrame,
+                          keyWindowCheck: { _ in true }) { browser, _ in
         defer { window.simulatedVisible = false }
         try await test(browser, window)
     }
@@ -50,7 +54,7 @@ private final class HotKeyFixture {
     var previousTerminated = false
     var registrationSucceeds = true
     var revealedFrame: NSRect?
-    var visibleFrame = NSRect(x: 50, y: 60, width: 900, height: 650)
+    var visibleFrame = NSRect(x: 50, y: 60, width: 1400, height: 900)
     private(set) var bindings: [GlobalHotKey] = []
     private(set) var actions: [String] = []
     private(set) var activationOptions: [NSApplication.ActivationOptions] = []
@@ -133,13 +137,17 @@ private final class FullScreenHotKeyWindow: HotKeyWindow {
 
 @Test @MainActor func globalHotKeyRevealsAnAlreadyFullScreenWindowInPlace() async throws {
     let window = FullScreenHotKeyWindow()
-    try await withHotKeyBrowser(window: window) { browser, _ in
+    let defaults = MemoryDefaults()
+    let saved = try JSONEncoder().encode(NSSize(width: 970, height: 610))
+    defaults.set(saved, forKey: BrowserWindowController.windowSizeKey)
+    try await withHotKeyBrowser(window: window, defaults: defaults) { browser, _ in
         let pane = browser.activePane
         window.contentView?.layoutSubtreeIfNeeded()
         #expect(pane.pathLeadingInset == 84)
         window.simulatedFullScreen = true
         browser.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: window))
         window.collectionBehavior = .fullScreenPrimary
+        resizeWindowAsUser(browser, window: window, to: NSRect(x: 0, y: 0, width: 1360, height: 800))
         let frame = window.frame
         let level = window.level
         let fixture = HotKeyFixture(window)
@@ -150,6 +158,11 @@ private final class FullScreenHotKeyWindow: HotKeyWindow {
         #expect(fixture.actions == ["show", "activate TSUZURA"])
         controller.applicationDidBecomeActive()
         press()
+        #expect(defaults.data(forKey: BrowserWindowController.windowSizeKey) == saved)
+        #expect(defaults.string(forKey: BrowserWindowController.lastDirectoryKey) == pane.directoryPath)
+        let delegate = AppDelegate(browser: browser)
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification, object: NSApp))
+        #expect(defaults.data(forKey: BrowserWindowController.windowSizeKey) == saved)
         withExtendedLifetime(controller) { press() }
         #expect(fixture.actions == ["show", "activate TSUZURA", "yield", "hide", "activate previous", "show", "activate TSUZURA"])
         window.contentView?.layoutSubtreeIfNeeded()
@@ -161,6 +174,56 @@ private final class FullScreenHotKeyWindow: HotKeyWindow {
         browser.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
         window.contentView?.layoutSubtreeIfNeeded()
         #expect(pane.pathLeadingInset == 84)
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func globalHotKeyRestoresThePreferredSizeAfterHidingOnASmallDisplay(userResized: Bool) async throws {
+    let defaults = MemoryDefaults()
+    try await withHotKeyBrowser(defaults: defaults) { browser, window in
+        let adjusted = NSSize(width: 990, height: 660)
+        let preferred = userResized ? adjusted : NSSize(width: 1120, height: 700)
+        if userResized {
+            resizeWindowAsUser(browser, window: window, to: NSRect(origin: window.frame.origin, size: adjusted))
+        }
+        let fixture = HotKeyFixture(window)
+        let largeDisplay = fixture.visibleFrame
+        fixture.visibleFrame.size = NSSize(width: 680, height: 420)
+        let controller = GlobalHotKeyController(browser: browser, configuration: .success(fixtureBinding),
+                                               environment: fixture.environment, register: fixture.register)
+        let press = try #require(fixture.press)
+        press()
+        #expect(window.frame.size == fixture.visibleFrame.size)
+        controller.applicationDidBecomeActive()
+        press()
+        #expect(!window.isVisible)
+        let saved = try defaults.data(forKey: BrowserWindowController.windowSizeKey)
+            .map { try JSONDecoder().decode(NSSize.self, from: $0) }
+        #expect(saved == (userResized ? adjusted : nil))
+        fixture.visibleFrame = largeDisplay
+        withExtendedLifetime(controller) { press() }
+        #expect(window.isVisible && window.frame.size == preferred)
+    }
+}
+
+@Test @MainActor func hidingAZoomedWindowPreservesTheUserSizeForNextLaunch() async throws {
+    let defaults = MemoryDefaults()
+    let adjusted = NSSize(width: 940, height: 600)
+    try await withHotKeyBrowser(defaults: defaults) { browser, window in
+        let fixture = HotKeyFixture(window)
+        fixture.active = true
+        window.simulatedVisible = true
+        resizeWindowAsUser(browser, window: window, to: NSRect(origin: window.frame.origin, size: adjusted))
+        window.simulatedZoomed = true
+        resizeWindowAsUser(browser, window: window, to: fixture.visibleFrame)
+        let controller = GlobalHotKeyController(browser: browser, environment: fixture.environment)
+        withExtendedLifetime(controller) { window.performClose(nil) }
+        #expect(!window.isVisible)
+        let saved = try #require(defaults.data(forKey: BrowserWindowController.windowSizeKey))
+        #expect(try JSONDecoder().decode(NSSize.self, from: saved) == adjusted)
+    }
+    try await withHotKeyBrowser(defaults: defaults) { _, window in
+        #expect(window.frame.size == adjusted)
     }
 }
 
@@ -291,6 +354,8 @@ private func closingHidesTheExistingWindowAndTheHotKeyReopensIt(_ action: Window
         _ = pane.handle(key: KeyStroke("s"))
         pane = browser.activePane
         try await waitFor { !pane.isLoading }
+        resizeWindowAsUser(browser, window: window,
+                           to: NSRect(origin: window.frame.origin, size: NSSize(width: 930, height: 610)))
         _ = pane.handle(key: KeyStroke("l", modifiers: .command))
         let editor = try #require(window.firstResponder as? NSTextView)
         editor.string = "unconfirmed"
@@ -315,6 +380,8 @@ private func closingHidesTheExistingWindowAndTheHotKeyReopensIt(_ action: Window
         #expect(!window.isVisible && window.windowActions == ["order front"])
         #expect(window.firstResponder !== editor)
         #expect(defaults.string(forKey: BrowserWindowController.lastDirectoryKey) == pane.directoryPath)
+        let size = try #require(defaults.data(forKey: BrowserWindowController.windowSizeKey))
+        #expect(try JSONDecoder().decode(NSSize.self, from: size) == window.frame.size)
         press()
         #expect(window.isVisible && browser.window === window)
         #expect(browser.activePane === pane && browser.panes.count == 2)
