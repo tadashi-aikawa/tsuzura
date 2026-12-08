@@ -65,7 +65,7 @@ extension FileActions {
                     do {
                         let trashed = try await fileSystem.trash(file)
                         outcome = .moved(to: copy.url)
-                        undoItems.append(.crossVolume(copy: copy, trashed: file.relocated(to: trashed), original: file.url))
+                        undoItems.append(.crossVolume(active: copy, trashed: file.relocated(to: trashed), destination: file.url))
                     } catch {
                         outcome = .copiedOnly(to: copy.url, reason: error.localizedDescription)
                         undoItems.append(.trash(copy))

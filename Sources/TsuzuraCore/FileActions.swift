@@ -116,7 +116,7 @@ public struct FileActions: Sendable {
                 result = .failure(error)
             }
             report.recordChange(file.url.lastPathComponent) {
-                (file.url, .restore(file.relocated(to: try result.get()), to: file.url))
+                (file.url, .restoreFromTrash(file.relocated(to: try result.get()), to: file.url))
             }
         }
         return report

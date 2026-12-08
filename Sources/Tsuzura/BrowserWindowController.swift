@@ -6,7 +6,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     fileprivate let workspace: PaneWorkspace
     var panes: [PaneController] { workspace.panes }
     var activePane: PaneController { workspace.activePane }
-    var canClose: Bool { !activePane.operations.isUndoing && !panes.contains(where: \.isOperating) }
+    var canClose: Bool { !activePane.operations.isReplayingHistory && !panes.contains(where: \.isOperating) }
     let preview: PreviewController
     fileprivate let keyWindowCheck: ((NSWindow) -> Bool)?
     private let defaults: UserDefaults
@@ -124,8 +124,13 @@ private final class BrowserWindow: NSWindow {
         if event.type == .keyDown, let browser = windowController as? BrowserWindowController,
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
-            if pane.awaitingLayoutKey { return pane.handle(key: KeyStroke(event: event)) }
-            if handlePathKey(event, in: pane) { return true }
+            let key = KeyStroke(event: event)
+            if pane.awaitingLayoutKey { return pane.handle(key: key) }
+            switch PaneKeys.interpret(key, after: [], mode: .navigation) {
+            case .command(.enterPath), .command(.redo):
+                if pane.handle(key: key) { return true }
+            default: break
+            }
         }
         return super.performKeyEquivalent(with: event)
     }

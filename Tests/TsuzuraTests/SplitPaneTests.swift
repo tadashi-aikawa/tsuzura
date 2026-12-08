@@ -205,7 +205,8 @@ private func status(_ pane: PaneController) throws -> String {
 }
 
 @MainActor
-private func withTrashBrowser(_ test: @MainActor (BrowserWindowController, NSWindow, URL) async throws -> Void) async throws {
+private func withTrashBrowser(keyWindowCheck: ((NSWindow) -> Bool)? = nil,
+                              _ test: @MainActor (BrowserWindowController, NSWindow, URL) async throws -> Void) async throws {
     let trash = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: trash) }
@@ -214,7 +215,68 @@ private func withTrashBrowser(_ test: @MainActor (BrowserWindowController, NSWin
         try FileManager.default.moveItem(at: source, to: destination)
         return destination
     })
-    try await withBrowser(fileSystem: fs) { browser, window in try await test(browser, window, trash) }
+    try await withBrowser(keyWindowCheck: keyWindowCheck, fileSystem: fs) { browser, window in
+        try await test(browser, window, trash)
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
+    try await withTrashBrowser(keyWindowCheck: { _ in true }) { browser, window, trash in
+        let original = browser.activePane
+        let modifiers: NSEvent.ModifierFlags = usesCommand ? .command : .control
+        let redo = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: usesCommand ? "r" : "\u{12}",
+            charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15))
+        @MainActor func sendRedo(viaKeyEquivalent: Bool = false) throws {
+            if usesCommand || viaKeyEquivalent { try #require(window.performKeyEquivalent(with: redo)) }
+            else { window.sendEvent(redo) }
+        }
+
+        try sendRedo()
+        #expect(try status(original) == "やり直す操作がありません")
+        for _ in 0..<2 { try send("d", code: 2, to: window) }
+        try await waitFor { original.table.numberOfRows == 34 }
+        try send("u", code: 32, to: window)
+        try await waitFor { original.table.numberOfRows == 35 }
+
+        try send("w", code: 13, modifiers: .control, to: window)
+        try sendRedo()
+        #expect(!original.isOperating && !original.awaitingLayoutKey)
+
+        for (key, code, flags): (String, UInt16, NSEvent.ModifierFlags) in [("r", 15, []), ("l", 37, .command)] {
+            try send(key, code: code, modifiers: flags, to: window)
+            let editor = try #require(window.firstResponder as? NSTextView)
+            #expect(editor.isFieldEditor)
+            #expect(!window.performKeyEquivalent(with: redo))
+            if !usesCommand { window.sendEvent(redo) }
+            #expect(!original.isOperating && window.firstResponder === editor)
+            try send("\u{1b}", code: 53, to: window)
+            try await waitFor { !original.isLoading }
+        }
+
+        try command("s", code: 1, in: window)
+        let top = browser.activePane
+        try await waitFor { !top.isLoading }
+        #expect(original.previewEntry?.name == "0.txt" && top.previewEntry?.name == "0.txt")
+        top.reload()
+        try #require(top.isLoading)
+        try sendRedo(viaKeyEquivalent: true)
+        #expect(top.isOperating && !browser.canClose)
+        #expect(try status(top) == "やり直し中…")
+        try command("w", code: 13, in: window)
+        try sendRedo()
+        #expect(!original.isOperating)
+        try await waitFor { original.table.numberOfRows == 34 && top.table.numberOfRows == 34 }
+        #expect(try status(top) == "1件をやり直しました")
+        #expect(FileManager.default.fileExists(atPath: trash.appending(component: "0.txt").path))
+        for _ in 0..<2 { try send("d", code: 2, to: window) }
+        #expect(try status(original).contains("対象の行を選び直してください"))
+        try await waitFor { !original.isLoading && !original.isOperating }
+        try send("u", code: 32, to: window)
+        try await waitFor { original.table.numberOfRows == 35 && top.table.numberOfRows == 35 }
+        #expect(try status(original) == "1件を元に戻しました")
+    }
 }
 
 @Test @MainActor func cancelledSplitPrefixDiscardsPendingTrashKey() async throws {

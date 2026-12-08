@@ -40,9 +40,16 @@ func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> Void) asy
         #expect(PaneKeys.interpret(strokes.last, after: prefix, mode: .navigation) == .command(command))
         #expect(PaneKeys.interpret(strokes.last, after: prefix, mode: .textEntry) == .unhandled)
         let modified = KeyStroke(String(keys.suffix(1)), modifiers: .command)
-        let expected: KeyResult = command == .create ? .command(.back) : .unhandled
+        let expected: KeyResult = switch command {
+        case .create: .command(.back)
+        case .rename: .command(.redo)
+        default: .unhandled
+        }
         #expect(PaneKeys.interpret(modified, after: prefix, mode: .navigation) == expected)
     }
+    let controlR = KeyStroke("r", modifiers: .control)
+    #expect(PaneKeys.interpret(controlR, after: [], mode: .navigation) == .command(.redo))
+    #expect(PaneKeys.interpret(controlR, after: [], mode: .textEntry) == .unhandled)
 }
 
 private func crossVolume(_ fs: LocalFileSystem) -> LocalFileSystem {

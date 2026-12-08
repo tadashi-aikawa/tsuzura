@@ -3,8 +3,8 @@ import Testing
 @testable import TsuzuraCore
 
 private extension FileUndoHistory {
-    mutating func requireLast() throws -> [FileUndoItem] {
-        let items = takeLast()
+    mutating func requireLast(_ direction: FileHistoryDirection = .undo) throws -> [FileUndoItem] {
+        let items = takeLast(direction)
         return try #require(items)
     }
 }
@@ -12,8 +12,8 @@ private extension FileUndoHistory {
 @Test(arguments: ["note", "folder/"])
 func undoTrashRenameAndCreationInReverseOrder(name: String) async throws {
     try await withWorkspace { root, _, trash in
-        let recycled = trash.appending(component: "別の名前")
         let fs = LocalFileSystem(trashDirectory: { _ in trash }) { file in
+            let recycled = trash.appending(component: UUID().uuidString)
             try FileManager.default.moveItem(at: file, to: recycled)
             return recycled
         }
@@ -21,21 +21,247 @@ func undoTrashRenameAndCreationInReverseOrder(name: String) async throws {
         var history = FileUndoHistory()
         let create = await actions.create(name, in: root)
         let original = try #require(create.destinations.first)
+        let created = try fs.reference(at: original)
         history.record(create.undoItems)
         let rename = await actions.rename(try fs.reference(at: original), to: "renamed")
         let renamed = try #require(rename.destinations.first)
         history.record(rename.undoItems)
         history.record(await actions.trash([try fs.reference(at: renamed)]).undoItems)
-        let restoreTrash = await actions.undo(try history.requireLast())
-        #expect(restoreTrash.restored.map(\.path) == [renamed.path])
-        #expect(!FileManager.default.fileExists(atPath: recycled.path))
-        let restoreName = await actions.undo(try history.requireLast())
-        #expect(restoreName.restored.map(\.path) == [original.path])
-        let removeCreated = await actions.undo(try history.requireLast())
-        #expect(removeCreated.removed.map(\.url.path) == [original.path])
-        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
-        #expect(FileManager.default.fileExists(atPath: recycled.path))
+        for cycle in 0..<3 {
+            let restoreTrash = await actions.undo(try history.requireLast())
+            history.recordInverse(of: .undo, restoreTrash)
+            #expect(restoreTrash.restored.map(\.path) == [renamed.path])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
+            let restoreName = await actions.undo(try history.requireLast())
+            history.recordInverse(of: .undo, restoreName)
+            #expect(restoreName.restored.map(\.path) == [original.path])
+            let removeCreated = await actions.undo(try history.requireLast())
+            history.recordInverse(of: .undo, removeCreated)
+            #expect(removeCreated.removed.map(\.url.path) == [original.path])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).count == 1)
+            #expect(history.takeLast() == nil)
+            if cycle == 2 { break }
+
+            let redoCreate = await actions.applyHistory(try history.requireLast(.redo), direction: .redo)
+            history.recordInverse(of: .redo, redoCreate)
+            #expect(try created.isSameItem(as: fs.reference(at: original)))
+            let redoRename = await actions.applyHistory(try history.requireLast(.redo), direction: .redo)
+            history.recordInverse(of: .redo, redoRename)
+            #expect(try created.relocated(to: renamed).isSameItem(as: fs.reference(at: renamed)))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["renamed"])
+            let redoTrash = await actions.applyHistory(try history.requireLast(.redo), direction: .redo)
+            history.recordInverse(of: .redo, redoTrash)
+            #expect(redoTrash.message(in: root, direction: .redo) == "1件をやり直しました")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).count == 1)
+            #expect(history.takeLast(.redo) == nil)
+        }
+    }
+}
+
+@Test func redoBatchKeepsCopiedNamesAndConsumesFailedItems() async throws {
+    try await withWorkspace { root, fs, trash in
+        let actions = FileActions(fileSystem: fs)
+        let sources = try ["a", "b", "c"].map { try fs.create(named: $0, in: root) }
+        for source in sources { try Data([1]).write(to: source) }
+        let pasted = await actions.paste(sources.map(PasteSource.external), into: root)
+        let copies = pasted.destinations
+        #expect(copies.map(\.lastPathComponent) == ["a 2", "b 2", "c 2"])
+        let copied = try copies.map(fs.reference)
+        var history = FileUndoHistory()
+        history.record(pasted.undoItems)
+        let undo = await actions.undo(try history.requireLast())
+        history.recordInverse(of: .undo, undo)
+
+        try Data([2]).write(to: copies[1], options: .withoutOverwriting)
+        let replaced = trash.appending(component: "c 2")
+        try Data([3]).write(to: replaced, options: .atomic)
+        try Data([4]).write(to: sources[0])
+        let redo = await actions.applyHistory(try history.requireLast(.redo), direction: .redo)
+        history.recordInverse(of: .redo, redo)
+        #expect(redo.message(in: root, direction: .redo).hasPrefix("1件をゴミ箱から戻しました　2件失敗"))
+        #expect(try copied[0].isSameItem(as: fs.reference(at: copies[0])))
+        #expect(try Data(contentsOf: copies[0]) == Data([1]))
+        #expect(try Data(contentsOf: copies[1]) == Data([2]))
+        #expect(try Data(contentsOf: replaced) == Data([3]))
+        #expect(!FileManager.default.fileExists(atPath: copies[2].path))
+        #expect(history.takeLast(.redo) == nil)
+
+        let undoRedo = await actions.undo(try history.requireLast())
+        #expect(undoRedo.removed.map(\.url.path) == [copies[0].path])
+        #expect(try Data(contentsOf: copies[1]) == Data([2]))
+        #expect(try Data(contentsOf: sources[0]) == Data([4]))
         #expect(history.takeLast() == nil)
+    }
+}
+
+@Test func redoCopyNamesTheFolderItRestoredTheCopyTo() async throws {
+    try await withWorkspace { root, fs, _ in
+        let actions = FileActions(fileSystem: fs)
+        let source = try fs.create(named: "a", in: root)
+        let destination = try fs.create(named: "dest/", in: root)
+        let copy = await actions.paste([.external(source)], into: destination)
+        let undo = await actions.undo(copy.undoItems)
+        let redo = await actions.applyHistory(undo.report.undoItems, direction: .redo)
+        #expect(redo.message(in: root, direction: .redo) == "1件を「dest」へ戻しました")
+        #expect(redo.message(in: destination, direction: .redo) == "1件をゴミ箱から戻しました")
+    }
+}
+
+@Test(arguments: [false, true])
+func newOperationWithoutChangesPreservesRedo(fails: Bool) async throws {
+    try await withWorkspace { root, fs, _ in
+        let actions = FileActions(fileSystem: fs)
+        let occupied = try fs.create(named: "occupied", in: root)
+        try Data([2]).write(to: occupied)
+        let created = await actions.create("a", in: root)
+        let original = try fs.reference(at: #require(created.destinations.first))
+        var history = FileUndoHistory()
+        history.record(created.undoItems)
+        let undo = await actions.undo(try history.requireLast())
+        history.recordInverse(of: .undo, undo)
+
+        let unchanged: FileReport
+        if fails {
+            unchanged = await actions.create("occupied", in: root)
+            #expect(unchanged.message(verb: "作成しました") == "1件失敗　「occupied」同じ名前の項目があります。")
+        } else {
+            unchanged = await actions.paste([], into: root)
+            #expect(unchanged.items.isEmpty)
+        }
+        history.record(unchanged.undoItems)
+
+        _ = await actions.applyHistory(try history.requireLast(.redo), direction: .redo)
+        #expect(try original.isSameItem(as: fs.reference(at: original.url)))
+        #expect(try Data(contentsOf: occupied) == Data([2]))
+        #expect(history.takeLast(.redo) == nil)
+    }
+}
+
+@Test(arguments: [false, true])
+func redoMoveOrRenameFailsWhenDestinationIsOccupied(renaming: Bool) async throws {
+    try await withWorkspace { root, fs, trash in
+        let actions = FileActions(fileSystem: fs)
+        let original = try fs.create(named: "a", in: root)
+        try Data([1]).write(to: original)
+        let file = try fs.reference(at: original)
+        let target: URL
+        let items: [FileUndoItem]
+        if renaming {
+            let rename = await actions.rename(file, to: "b")
+            target = try #require(rename.destinations.first)
+            items = rename.undoItems
+        } else {
+            let destination = try fs.create(named: "dest/", in: root)
+            let move = await actions.move([file], into: destination)
+            target = try #require(move.movedDestinations.first)
+            items = move.undoItems
+        }
+        let undo = await actions.undo(items)
+        try #require(undo.restored.map(\.path) == [original.path])
+        try Data([2]).write(to: target, options: .withoutOverwriting)
+        let occupied = try fs.reference(at: target)
+
+        let redo = await actions.applyHistory(undo.report.undoItems, direction: .redo)
+        #expect(redo.message(in: root, direction: .redo) == "1件失敗　「\(target.lastPathComponent)」同じ名前の項目があります。")
+        #expect(redo.changedFolders.isEmpty && redo.report.undoItems.isEmpty)
+        #expect(try file.isSameItem(as: fs.reference(at: original)))
+        #expect(try occupied.isSameItem(as: fs.reference(at: target)))
+        #expect(try Data(contentsOf: original) == Data([1]))
+        #expect(try Data(contentsOf: target) == Data([2]))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
+    }
+}
+
+@Test(arguments: [false, true])
+func redoMovePreservesBothIdentitiesAcrossCycles(crossVolume: Bool) async throws {
+    try await withWorkspace { root, local, trash in
+        let destination = try local.create(named: "dest/", in: root)
+        let source = try local.create(named: "a", in: root)
+        try Data([5]).write(to: source)
+        let original = try local.reference(at: source)
+        let fs = crossVolume ? LocalFileSystem(trashDirectory: { _ in trash }, recycle: { file in
+            let recycled = trash.appending(component: UUID().uuidString)
+            try FileManager.default.moveItem(at: file, to: recycled)
+            return recycled
+        }, renameForMove: { _, _ in throw POSIXError(.EXDEV) }) : local
+        let actions = FileActions(fileSystem: fs)
+        let move = await actions.move([original], into: destination)
+        let moved = try #require(move.movedDestinations.first)
+        let movedItem = try fs.reference(at: moved)
+        var history = FileUndoHistory()
+        history.record(move.undoItems)
+        for _ in 0..<3 {
+            let undo = await actions.undo(try history.requireLast())
+            history.recordInverse(of: .undo, undo)
+            #expect(try original.isSameItem(as: fs.reference(at: source)))
+            #expect(!FileManager.default.fileExists(atPath: moved.path))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).count == (crossVolume ? 1 : 0))
+
+            let redo = await actions.applyHistory(try history.requireLast(.redo), direction: .redo)
+            history.recordInverse(of: .redo, redo)
+            let verb = crossVolume ? "戻しました" : "移しました"
+            #expect(redo.message(in: root, direction: .redo) == "1件を「dest」へ\(verb)")
+            #expect(try movedItem.isSameItem(as: fs.reference(at: moved)))
+            #expect(try Data(contentsOf: moved) == Data([5]))
+            #expect(!FileManager.default.fileExists(atPath: source.path))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).count == (crossVolume ? 1 : 0))
+            let expectedFolders = crossVolume ? [destination.path, root.path, trash.path] : [destination.path, root.path]
+            #expect(Set(redo.changedFolders.map(\.path)) == Set(expectedFolders))
+        }
+    }
+}
+
+private enum CrossVolumeRedoFailure: CaseIterable {
+    case replacedSource, replacedTrashedCopy, occupiedDestination, recycleFailure
+}
+
+@Test(arguments: CrossVolumeRedoFailure.allCases)
+private func redoCrossVolumeMoveFailsWithoutDiscardingEitherItem(_ failure: CrossVolumeRedoFailure) async throws {
+    try await withWorkspace { root, local, trash in
+        let destination = try local.create(named: "dest/", in: root)
+        let source = try local.create(named: "a", in: root)
+        try Data([1]).write(to: source)
+        let original = try local.reference(at: source)
+        let moved = destination.appending(component: "a")
+        let trashedOriginal = trash.appending(component: "original")
+        let trashedCopy = trash.appending(component: "copy")
+        let denyRecycle = root.appending(component: "deny-recycle")
+        let fs = LocalFileSystem(trashDirectory: { _ in trash }, recycle: { file in
+            if FileManager.default.fileExists(atPath: denyRecycle.path) {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let recycled = file.path == source.path ? trashedOriginal : trashedCopy
+            try FileManager.default.moveItem(at: file, to: recycled)
+            return recycled
+        }, renameForMove: { _, _ in throw POSIXError(.EXDEV) })
+        let actions = FileActions(fileSystem: fs)
+        let move = await actions.move([original], into: destination)
+        try #require(move.movedDestinations.map(\.path) == [moved.path])
+        let undo = await actions.undo(move.undoItems)
+        try #require(undo.restored.map(\.path) == [source.path])
+
+        switch failure {
+        case .replacedSource: try Data([3]).write(to: source, options: .atomic)
+        case .replacedTrashedCopy: try Data([3]).write(to: trashedCopy, options: .atomic)
+        case .occupiedDestination: try Data([3]).write(to: moved, options: .withoutOverwriting)
+        case .recycleFailure: try Data().write(to: denyRecycle)
+        }
+        let redo = await actions.applyHistory(undo.report.undoItems, direction: .redo)
+        #expect(redo.message(in: root, direction: .redo).hasPrefix("1件失敗　「a」"))
+        #expect(redo.report.undoItems.isEmpty)
+        #expect(try Data(contentsOf: source) == Data([failure == .replacedSource ? 3 : 1]))
+        #expect(!FileManager.default.fileExists(atPath: trashedOriginal.path))
+        if failure == .recycleFailure {
+            #expect(redo.message(in: root, direction: .redo).contains("元の項目をゴミ箱へ移せませんでした"))
+            #expect(try Data(contentsOf: moved) == Data([1]))
+            #expect(!FileManager.default.fileExists(atPath: trashedCopy.path))
+        } else {
+            #expect(try Data(contentsOf: trashedCopy) == Data([failure == .replacedTrashedCopy ? 3 : 1]))
+            if failure == .occupiedDestination { #expect(try Data(contentsOf: moved) == Data([3])) }
+            else { #expect(!FileManager.default.fileExists(atPath: moved.path)) }
+        }
     }
 }
 
@@ -224,7 +450,7 @@ func undoStatusNamesOnlyASingleOtherFolder(multipleFolders: Bool) async throws {
     }
 }
 
-@Test func undoHistoryKeepsOnlyLastFiftyNonemptyOperations() async throws {
+@Test func fileHistoryKeepsOnlyLastFiftyOperationsAndDiscardsRedoAfterANewChange() async throws {
     try await withWorkspace { root, fs, _ in
         let actions = FileActions(fileSystem: fs)
         var history = FileUndoHistory()
@@ -234,9 +460,24 @@ func undoStatusNamesOnlyASingleOtherFolder(multipleFolders: Bool) async throws {
         history.record(await actions.create("50", in: root).undoItems)
         for index in (1...50).reversed() {
             let undo = await actions.undo(try history.requireLast())
+            history.recordInverse(of: .undo, undo)
             #expect(undo.removed.map(\.url.lastPathComponent) == [String(index)])
         }
         #expect(history.takeLast() == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["0"])
+        for index in 1...50 {
+            let redo = await actions.applyHistory(try history.requireLast(.redo), direction: .redo)
+            history.recordInverse(of: .redo, redo)
+            #expect(redo.restored.map(\.lastPathComponent) == [String(index)])
+        }
+        #expect(history.takeLast(.redo) == nil)
+        for _ in 0..<2 {
+            let undo = await actions.undo(try history.requireLast())
+            history.recordInverse(of: .undo, undo)
+        }
+        history.record(await actions.create("new", in: root).undoItems)
+        #expect(history.takeLast(.redo) == nil)
+        let undo = await actions.undo(try history.requireLast())
+        #expect(undo.removed.map(\.url.lastPathComponent) == ["new"])
     }
 }

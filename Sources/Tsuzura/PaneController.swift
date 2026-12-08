@@ -299,7 +299,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .unhandled: return false
         case .pending: break
         case .command(let command):
-            guard !isOperating, !operations.isUndoing else { return true }
+            guard !isOperating, !operations.isReplayingHistory else { return true }
             let effect = state.handle(command)
             switch effect {
             case .togglePreview: togglePreview?()
@@ -311,16 +311,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .recentFiles: beginLocationEntry(.recent)
             case .search: beginSearch()
             case .quit: NSApp.terminate(nil)
-            case .undo:
+            case .undo, .redo:
                 guard !operations.isOperating else { return true }
-                guard let items = operations.beginUndo() else {
-                    setStatus("取り消せる操作がありません")
+                let direction: FileHistoryDirection = command == .undo ? .undo : .redo
+                guard let items = operations.beginHistory(direction) else {
+                    setStatus(direction == .undo ? "取り消せる操作がありません" : "やり直す操作がありません")
                     return true
                 }
-                operate("取り消し中…") {
-                    let result = await self.actions.undo(items)
-                    let focus = self.operations.finishUndo(startedIn: self, result: result)
-                    return OperationResult(message: result.message(in: self.state.directory),
+                operate(direction == .undo ? "取り消し中…" : "やり直し中…") {
+                    let result = await self.actions.applyHistory(items, direction: direction)
+                    let focus = self.operations.finishHistory(direction, startedIn: self, result: result)
+                    return OperationResult(message: result.message(in: self.state.directory, direction: direction),
                                            focus: focus, removed: result.removed)
                 }
             case .targetsChanged(let names):
@@ -407,7 +408,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var pathWithTrailingSlash: String { directoryPath.hasSuffix("/") ? directoryPath : directoryPath + "/" }
 
     private func beginLocationEntry(_ kind: LocationEntryKind) {
-        guard state.inputMode == .navigation, !isOperating, !operations.isUndoing,
+        guard state.inputMode == .navigation, !isOperating, !operations.isReplayingHistory,
               let window = view.window else { return }
         cancelPendingKeys()
         state.beginLocationEntry()
@@ -777,7 +778,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             closeEditor()
             reload()
         case #selector(NSResponder.insertNewline(_:)):
-            guard !operations.isUndoing else { return true }
+            guard !operations.isReplayingHistory else { return true }
             let name = textView.string
             closeEditor()
             switch edit.kind {

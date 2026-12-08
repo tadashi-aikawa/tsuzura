@@ -6,7 +6,7 @@ final class PaneOperations {
     static let shared = PaneOperations()
     var history = FileUndoHistory()
     private let panes = NSHashTable<PaneController>.weakObjects()
-    private(set) var isUndoing = false
+    private(set) var isReplayingHistory = false
     var isOperating: Bool { panes.allObjects.contains(where: \.isOperating) }
 
     func register(_ pane: PaneController) { panes.add(pane) }
@@ -24,16 +24,16 @@ final class PaneOperations {
         }
     }
 
-    func beginUndo() -> [FileUndoItem]? {
-        guard !isOperating, let items = history.takeLast() else { return nil }
-        isUndoing = true
+    func beginHistory(_ direction: FileHistoryDirection) -> [FileUndoItem]? {
+        guard !isOperating, let items = history.takeLast(direction) else { return nil }
+        isReplayingHistory = true
         return items
     }
 
-    func finishUndo(startedIn initiator: PaneController, result: FileUndoResult) -> URL? {
-        isUndoing = false
-        let changed = result.restored + result.removed.map(\.url)
-        reloadPeers(of: initiator, in: changed.map { $0.deletingLastPathComponent() })
+    func finishHistory(_ direction: FileHistoryDirection, startedIn initiator: PaneController, result: FileUndoResult) -> URL? {
+        history.recordInverse(of: direction, result)
+        isReplayingHistory = false
+        reloadPeers(of: initiator, in: result.changedFolders)
         return result.restored.first { $0.deletingLastPathComponent().path.utf8.elementsEqual(initiator.directoryPath.utf8) }
     }
 }

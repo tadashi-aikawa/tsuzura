@@ -3,86 +3,147 @@ import Foundation
 public enum FileUndoItem: Sendable {
     case trash(FileReference)
     case restore(FileReference, to: URL)
-    case crossVolume(copy: FileReference, trashed: FileReference, original: URL)
+    case restoreFromTrash(FileReference, to: URL)
+    case crossVolume(active: FileReference, trashed: FileReference, destination: URL)
 
     var name: String {
         switch self {
         case .trash(let file): file.url.lastPathComponent
-        case .restore(_, let original), .crossVolume(_, _, let original): original.lastPathComponent
+        case .restore(_, let destination), .restoreFromTrash(_, let destination), .crossVolume(_, _, let destination):
+            destination.lastPathComponent
         }
     }
 }
 
+public enum FileHistoryDirection: Sendable {
+    case undo, redo
+
+    fileprivate var opposite: Self { self == .undo ? .redo : .undo }
+}
+
 public struct FileUndoHistory {
-    private var operations: [[FileUndoItem]] = []
+    private var operations: [FileHistoryDirection: [[FileUndoItem]]] = [:]
 
     public init() {}
 
     public mutating func record(_ items: [FileUndoItem]) {
         guard !items.isEmpty else { return }
-        operations.append(items)
-        if operations.count > 50 { operations.removeFirst() }
+        operations.removeValue(forKey: .redo)
+        append(items, to: .undo)
     }
 
-    public mutating func takeLast() -> [FileUndoItem]? { operations.popLast() }
+    public mutating func takeLast(_ direction: FileHistoryDirection = .undo) -> [FileUndoItem]? {
+        operations[direction]?.popLast()
+    }
+
+    public mutating func recordInverse(of direction: FileHistoryDirection, _ result: FileUndoResult) {
+        // 直前の操作の終わりから戻せるように、成功した項目を逆順に積む。
+        append(Array(result.report.undoItems.reversed()), to: direction.opposite)
+    }
+
+    private mutating func append(_ items: [FileUndoItem], to direction: FileHistoryDirection) {
+        guard !items.isEmpty else { return }
+        operations[direction, default: []].append(items)
+        if let count = operations[direction]?.count, count > 50 { operations[direction]?.removeFirst() }
+    }
 }
 
 public struct FileUndoResult: Sendable {
     public fileprivate(set) var report = FileReport()
     public fileprivate(set) var restored: [URL] = []
     public fileprivate(set) var removed: [FileReference] = []
+    fileprivate var restoredFromTrash: Set<URL> = []
+    fileprivate var recycled: [URL] = []
 
-    public func message(in directory: URL) -> String {
+    public var changedFolders: [URL] {
+        (restored + removed.map(\.url) + recycled).map { $0.deletingLastPathComponent() }
+    }
+
+    public func message(in directory: URL, direction: FileHistoryDirection = .undo) -> String {
+        let undoing = direction == .undo
+        let successes = report.destinations
+        let verb: String
+        if undoing {
+            verb = "元に戻しました"
+        } else if !successes.isEmpty && successes.allSatisfy(restoredFromTrash.contains) {
+            verb = "ゴミ箱から戻しました"
+        } else {
+            verb = "やり直しました"
+        }
         guard let folder = restored.first?.deletingLastPathComponent(),
               !folder.path.utf8.elementsEqual(directory.path.utf8),
               restored.allSatisfy({ $0.deletingLastPathComponent().path.utf8.elementsEqual(folder.path.utf8) }) else {
-            return report.message(verb: "元に戻しました")
+            return report.message(verb: verb)
         }
         let restoredURLs = Set(restored)
-        let successes = report.destinations
-        let namedCount = successes.filter { restoredURLs.contains($0) }.count
-        if namedCount == 0 { return report.message(verb: "元に戻しました") }
-        if namedCount < successes.count {
-            return report.message(verb: "元に戻しました　うち\(namedCount)件の戻し先は「\(folder.lastPathComponent)」です")
+        let namedDestinations = successes.filter { restoredURLs.contains($0) }
+        guard !namedDestinations.isEmpty else { return report.message(verb: verb) }
+        let returning = undoing || namedDestinations.allSatisfy(restoredFromTrash.contains)
+        if namedDestinations.count < successes.count {
+            let label = returning ? "戻し先" : "移動先"
+            return report.message(verb: "\(verb)　うち\(namedDestinations.count)件の\(label)は「\(folder.lastPathComponent)」です")
         }
-        return report.message(verb: "「\(folder.lastPathComponent)」へ戻しました")
+        return report.message(verb: "「\(folder.lastPathComponent)」へ\(returning ? "戻しました" : "移しました")")
     }
 }
 
 extension FileActions {
     public func undo(_ items: [FileUndoItem]) async -> FileUndoResult {
+        await applyHistory(items, direction: .undo)
+    }
+
+    public func applyHistory(_ items: [FileUndoItem], direction: FileHistoryDirection) async -> FileUndoResult {
         var result = FileUndoResult()
         for item in items {
             do {
                 switch item {
                 case .trash(let file):
-                    try await fileSystem.trash(file)
+                    let trashed = try await fileSystem.trash(file)
                     result.removed.append(file)
-                    result.report.record(item.name) { file.url }
-                case .restore(let file, let original):
-                    try await restore(file, to: original)
-                    result.restored.append(original)
+                    result.recycled.append(trashed)
+                    result.report.recordChange(item.name) {
+                        (file.url, .restoreFromTrash(file.relocated(to: trashed), to: file.url))
+                    }
+                case .restore(let file, let destination), .restoreFromTrash(let file, let destination):
+                    try await restore(file, to: destination)
+                    result.restored.append(destination)
                     result.removed.append(file)
-                    result.report.record(item.name) { original }
-                case .crossVolume(let copy, let trashed, let original):
+                    let restored = file.relocated(to: destination)
+                    let inverse: FileUndoItem
+                    if case .restoreFromTrash = item {
+                        result.restoredFromTrash.insert(destination)
+                        inverse = .trash(restored)
+                    } else {
+                        inverse = .restore(restored, to: file.url)
+                    }
+                    result.report.recordChange(item.name) { (destination, inverse) }
+                case .crossVolume(let active, let trashed, let destination):
                     try await FileIO.run {
                         Result {
-                            try fileSystem.verify(copy)
-                            try fileSystem.restore(trashed, to: original)
+                            try fileSystem.verify(active)
+                            try fileSystem.restore(trashed, to: destination)
                         }
                     }.get()
-                    result.restored.append(original)
+                    result.restored.append(destination)
                     result.removed.append(trashed)
+                    let recycled: URL
                     do {
-                        try await fileSystem.trash(copy)
+                        recycled = try await fileSystem.trash(active)
                     } catch {
-                        let folder = original.deletingLastPathComponent().lastPathComponent
-                        let reason = "元の項目を「\(folder)」へ戻しましたが、移動先のコピーをゴミ箱へ移せませんでした。"
+                        let folder = destination.deletingLastPathComponent().lastPathComponent
+                        let reason = direction == .undo
+                            ? "元の項目を「\(folder)」へ戻しましたが、移動先のコピーをゴミ箱へ移せませんでした。"
+                            : "コピーを「\(folder)」へ戻しましたが、元の項目をゴミ箱へ移せませんでした。"
                         result.report.recordFailure(item.name, reason: reason + error.localizedDescription)
                         continue
                     }
-                    result.removed.append(copy)
-                    result.report.record(item.name) { original }
+                    result.removed.append(active)
+                    result.restoredFromTrash.insert(destination)
+                    result.recycled.append(recycled)
+                    result.report.recordChange(item.name) {
+                        (destination, .crossVolume(active: trashed.relocated(to: destination),
+                                                   trashed: active.relocated(to: recycled), destination: active.url))
+                    }
                 }
             } catch {
                 result.report.recordFailure(item.name, reason: error.localizedDescription)
