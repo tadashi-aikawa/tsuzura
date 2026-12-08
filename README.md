@@ -72,6 +72,23 @@ Ctrl+W に続くキーはCtrlを押したままでも使えます。Escで分割
 行をFinderなどにドラッグするとコピーできます。
 一覧を読み直すと、更新日時やサイズが変わったファイルのプレビューも更新されます。ファイルIDを取得できる場合は、同じパスでのファイルの入れ替わりも反映します。
 
+## グローバルホットキー
+
+設定すると、ほかのアプリからキー1つでTSUZURAを呼び出せます。もう一度入力するとTSUZURAが隠れ、呼び出す前のアプリに戻ります。
+
+```sh
+defaults write com.tadashi-aikawa.tsuzura globalHotKey "ctrl+opt+space"
+```
+
+`cmd`・`ctrl`・`opt` のうち1つ以上の修飾キーと、英数字・`space`・`f1`〜`f12` などのキー1つを `+` でつなぎます。修飾キーには `shift` も追加できます。
+ホットキーの設定やASCIIキーボード配列を変更したら、TSUZURAを起動し直します。
+
+既定のグローバルホットキーはありません。設定を解除するには次のコマンドを実行し、TSUZURAを起動し直します。
+
+```sh
+defaults delete com.tadashi-aikawa.tsuzura globalHotKey
+```
+
 ## ビルドと起動
 
 macOS 26以降とSwift 6.2以降が必要です。

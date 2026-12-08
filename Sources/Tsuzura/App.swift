@@ -37,6 +37,7 @@ enum TsuzuraApp {
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var browser: BrowserWindowController?
+    private var globalHotKey: GlobalHotKeyController?
     private var visitedFolders: VisitedFolderStore?
     private let lastDirectoryKey = "lastDirectoryPath"
 
@@ -57,14 +58,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             let pane = PaneController(state: PaneState(lastDirectoryPath: defaults.string(forKey: lastDirectoryKey),
                                                        home: home, fileSystem: fileSystem),
                                       home: home, visitedFolders: visits)
-            browser = BrowserWindowController(pane: pane)
-            browser?.showWindow(nil)
+            let browser = BrowserWindowController(pane: pane)
+            self.browser = browser
+            globalHotKey = GlobalHotKeyController(browser: browser, configuration: defaults.object(forKey: "globalHotKey"))
+            browser.showWindow(nil)
             NSApp.activate()
         }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        globalHotKey?.applicationDidBecomeActive()
         browser?.panes.forEach { $0.applicationDidBecomeActive() }
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        globalHotKey?.applicationDidResignActive()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -78,6 +86,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        globalHotKey = nil
         // 終了時点のアクティブな場所を復元する。遅れて終わった別ペインの読み込みでは上書きしない。
         if let pane = browser?.activePane {
             UserDefaults.standard.set(pane.directoryPath, forKey: lastDirectoryKey)
