@@ -32,6 +32,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var layoutCommand: ((LayoutCommand) -> Void)?
     weak var workspace: PaneWorkspace?
     private var jumpQuery: String?
+    private var jumpHasNoMatches = false
     private var jumpMatches: [Int: RowJump.Match] = [:]
     private var prefixKeys = PanePrefixKeys()
     var awaitingPrefixKey: Bool { prefixKeys.isPending && state.inputMode == .navigation }
@@ -660,7 +661,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         let mode = state.isSelecting ? "選択モード　\(state.selectedPaths.count)件" : ""
         let hidden = state.showsHiddenFiles ? "" : "隠しファイルを非表示"
-        let commandLine = jumpQuery.flatMap { isActivePane ? "s" + $0 : nil } ?? prefixKeys.commandLine
+        let commandLine = if let jumpQuery, isActivePane {
+            "s" + jumpQuery + (jumpHasNoMatches ? "　一致なし" : "")
+        } else {
+            prefixKeys.commandLine
+        }
         let text = commandLine ?? [mode, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
         let message = NSMutableAttributedString(string: text.components(separatedBy: .newlines).joined(separator: " "))
         if commandLine == nil && !mode.isEmpty {
@@ -1370,8 +1375,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return (range.location..<NSMaxRange(range)).map { RowJump.Row(pane: pane, row: $0, name: state.entries[$0].name) }
     }
 
-    func displayJump(query: String?, matches: [Int: RowJump.Match]) {
+    func displayJump(query: String?, hasNoMatches: Bool, matches: [Int: RowJump.Match]) {
         jumpQuery = query
+        jumpHasNoMatches = hasNoMatches
         jumpMatches = matches
         updateRowColors()
         updateStatus()

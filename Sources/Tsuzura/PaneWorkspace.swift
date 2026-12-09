@@ -31,6 +31,8 @@ enum PaneStyle {
     static let divider = NSColor.separatorColor
     static let cutOpacity: CGFloat = 0.45
     static let jumpLabel = color("JumpLabel", 0xffcf54, 0xffcf54)
+    static let jumpEnterLabel = color("JumpEnterLabel", 0x4e340c, 0xc5ffff)
+    static let jumpEnterLabelText = color("JumpEnterLabelText", 0xffcf54, 0x000000)
     static let jumpMatch = color("JumpMatch", 0x144f91, 0x94c9ff)
     static let jumpCursorMatch = color("JumpCursorMatch", 0xc5ffff, 0xc5ffff)
 }
@@ -192,7 +194,8 @@ final class PaneWorkspace: NSView {
         let byPane = jump.map { Dictionary(grouping: $0.matches, by: { $0.key.pane }) } ?? [:]
         for (id, pane) in controllers where pane.fileEditor == nil {
             let matches = byPane[id] ?? []
-            pane.displayJump(query: jump?.query, matches: Dictionary(uniqueKeysWithValues: matches.map { ($0.key.row, $0.value) }))
+            pane.displayJump(query: jump?.query, hasNoMatches: jump?.hasNoMatches == true,
+                             matches: Dictionary(uniqueKeysWithValues: matches.map { ($0.key.row, $0.value) }))
         }
     }
 

@@ -16,13 +16,16 @@ private func makeJump(_ names: [String], cursor: Int = 0) -> (RowJump, [RowJump.
     #expect(jump.matches[targets[2]] == nil)
 }
 
-@Test func jumpAvoidsContinuationsOfRepeatedAndOverlappingMatches() {
+@Test func jumpAvoidsContinuationsOfRepeatedAndOverlappingMatches() throws {
     var (jump, targets) = makeJump(["XXxAS", "xxD", "xxF"])
     #expect(jump.input(KeyStroke("x")) == .update)
     #expect(jump.input(KeyStroke("x")) == .update)
     let labels = targets.compactMap { jump.matches[$0]?.label }
     #expect(labels == ["s", "g", "h"])
-    #expect(jump.input(KeyStroke("a")) == .move(targets[0]))
+    #expect(jump.input(KeyStroke("a")) == .update)
+    #expect(jump.matches.count == 1)
+    let label = try #require(jump.matches[targets[0]]?.label)
+    #expect(jump.input(KeyStroke(String(label))) == .move(targets[0]))
 }
 
 @Test func jumpKeepsSurvivingLabelsAndOnlyLabelsTheNearestRows() throws {
@@ -52,19 +55,60 @@ private func makeJump(_ names: [String], cursor: Int = 0) -> (RowJump, [RowJump.
     #expect(jump.input(KeyStroke(String(label))) == .move(target))
 }
 
-@Test func jumpEnterUniqueZeroBackspaceAndEscape() {
+@Test func jumpMarksTheEnterTargetAndKeepsTheOnlyMatchUntilConfirmed() throws {
     var (jump, targets) = makeJump(["apple", "ample", "banana"], cursor: 1)
+    #expect(jump.matches.isEmpty)
     #expect(jump.input(KeyStroke("\r")) == .move(targets[1]))
     #expect(jump.input(KeyStroke("a")) == .update)
+    #expect(jump.matches[targets[0]]?.isEnterTarget == false)
+    #expect(jump.matches[targets[1]]?.isEnterTarget == true)
+    #expect(jump.matches[targets[2]]?.isEnterTarget == false)
     #expect(jump.input(KeyStroke("\r")) == .move(targets[1]))
-    #expect(jump.input(KeyStroke("p")) == .move(targets[0]))
-    #expect(jump.input(KeyStroke("\u{7f}")) == .update)
-    #expect(jump.query == "a" && jump.matches.count == 3)
+    #expect(jump.input(KeyStroke("p")) == .update)
+    #expect(jump.matches.count == 1 && jump.matches[targets[0]]?.isEnterTarget == true)
+    let label = try #require(jump.matches[targets[0]]?.label)
+    #expect(jump.input(KeyStroke(String(label))) == .move(targets[0]))
+    #expect(jump.input(KeyStroke("\r")) == .move(targets[0]))
+}
+
+@Test func jumpKeepsInputWithoutMatchesAndBackspaceRestoresCandidates() {
+    var (jump, targets) = makeJump(["ab", "ac"])
+    #expect(jump.input(KeyStroke("a")) == .update)
+    #expect(jump.input(KeyStroke("!")) == .update)
+    #expect(jump.hasNoMatches && jump.matches.isEmpty)
+    #expect(jump.input(KeyStroke("\r")) == .update)
+    #expect(jump.query == "a!")
     #expect(jump.input(KeyStroke("\u{1b}")) == .cancel)
-    #expect(jump.input(KeyStroke("!")) == .cancel)
-    var (empty, _) = makeJump(["ab", "ac"])
-    #expect(empty.input(KeyStroke("a")) == .update)
-    #expect(empty.input(KeyStroke("\u{7f}")) == .update)
-    #expect(empty.query.isEmpty && empty.matches.isEmpty)
-    #expect(empty.input(KeyStroke("\u{7f}")) == .cancel)
+    #expect(jump.input(KeyStroke("\u{7f}")) == .update)
+    #expect(!jump.hasNoMatches && jump.matches.count == 2)
+    #expect(jump.matches[targets[0]]?.isEnterTarget == true)
+    #expect(jump.input(KeyStroke("\u{7f}")) == .update)
+    #expect(jump.query.isEmpty && jump.matches.isEmpty)
+    #expect(jump.input(KeyStroke("\u{7f}")) == .cancel)
+}
+
+@Test func jumpRestoresLabelsAfterBackspacingThroughNoMatches() {
+    var (jump, targets) = makeJump(["ba", "ab"])
+    #expect(jump.input(KeyStroke("a")) == .update)
+    #expect(jump.matches[targets[1]]?.label == "s")
+    #expect(jump.input(KeyStroke("b")) == .update)
+    #expect(jump.matches[targets[1]]?.label == "s")
+    #expect(jump.input(KeyStroke("!")) == .update)
+    #expect(jump.matches.isEmpty)
+    #expect(jump.input(KeyStroke("s")) == .update)
+    #expect(jump.query == "ab!s")
+    #expect(jump.input(KeyStroke("\u{7f}")) == .update)
+    #expect(jump.input(KeyStroke("\u{7f}")) == .update)
+    #expect(jump.matches[targets[1]]?.label == "s")
+    #expect(jump.input(KeyStroke("s")) == .move(targets[1]))
+}
+
+@Test func jumpShowsNoMatchesOnlyAfterTypingInAnEmptyList() {
+    var (jump, _) = makeJump([])
+    #expect(!jump.hasNoMatches)
+    #expect(jump.input(KeyStroke("\r")) == .update)
+    #expect(jump.input(KeyStroke("a")) == .update)
+    #expect(jump.hasNoMatches)
+    #expect(jump.input(KeyStroke("\u{7f}")) == .update)
+    #expect(!jump.hasNoMatches)
 }

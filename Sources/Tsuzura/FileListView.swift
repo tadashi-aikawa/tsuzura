@@ -91,10 +91,12 @@ final class FileNameField: NSTextField {
         guard let label = match.label else { return }
         let x = nameRect.minX + min(ceil(nameCell.cellSize.width), nameRect.width) + gap
         let rect = NSRect(x: x, y: floor(bounds.midY - 9), width: labelWidth, height: 18)
-        PaneStyle.jumpLabel.setFill()
+        let background = match.isEnterTarget ? PaneStyle.jumpEnterLabel : PaneStyle.jumpLabel
+        let foreground = match.isEnterTarget ? PaneStyle.jumpEnterLabelText : NSColor.black
+        background.setFill()
         NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
         let key = NSAttributedString(string: String(label), attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold), .foregroundColor: NSColor.black,
+            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold), .foregroundColor: foreground,
         ])
         key.draw(at: NSPoint(x: floor(rect.midX - key.size().width / 2), y: floor(rect.midY - key.size().height / 2)))
     }

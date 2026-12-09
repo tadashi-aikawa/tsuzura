@@ -25,6 +25,10 @@ import TsuzuraCore
             } else {
                 try send(key, code: code, to: window)
             }
+            if key == "i" {
+                try #require(try status(pane) == "si　一致なし")
+                try send("\u{1b}", code: 53, to: window)
+            }
             try #require(try status(pane).isEmpty)
             if key == "e" { #expect(pane.table.selectedRow > 0) }
             if key == "\u{1b}" { try send("v", code: 9, to: window) }
@@ -103,8 +107,16 @@ import TsuzuraCore
         try send("s", code: 1, to: window)
         try send("3", code: 20, to: window)
         try send("4", code: 21, to: window)
-        #expect(try status(right).isEmpty)
+        #expect(try status(right) == "s34　一致なし")
+        try send("\r", code: 36, to: window)
+        #expect(try status(right) == "s34　一致なし")
+        try send("q", code: 12, to: window)
+        #expect(try status(right) == "s34q　一致なし")
         #expect(browser.activePane === right && right.table.selectedRow == 0)
+        try send("\u{7f}", code: 51, to: window)
+        try send("\u{7f}", code: 51, to: window)
+        #expect(try status(right) == "s3")
+        try send("\u{1b}", code: 53, to: window)
 
         try send("s", code: 1, to: window)
         try send("1", code: 18, to: window)
@@ -145,7 +157,14 @@ import TsuzuraCore
         try await waitFor { !split.isLoading }
         try send("s", code: 1, to: window)
         try send("3", code: 20, to: window)
-        // 高さを半分にした一覧で「3」は1件。エディター側の一覧を数えると確定できない。
+        // 高さを半分にした一覧で「3」は1件。エディター側の一覧は候補に含まれない。
+        #expect(try status(split) == "s3")
+        #expect(split.previewEntry?.name == "0.txt")
+        let target = try #require(split.table.view(atColumn: 1, row: 3, makeIfNecessary: true) as? FileNameField)
+        #expect(target.jumpMatch?.isEnterTarget == true)
+        let label = String(try #require(target.jumpMatch?.label))
+        try send(label, code: #require(ASCIIKeyboardLayout()?.keyCode(for: label)), to: window)
+        #expect(try status(split).isEmpty)
         #expect(split.previewEntry?.name == "3.txt")
         #expect(pane.fileEditor != nil && window.firstResponder === split.table)
     }
@@ -164,6 +183,7 @@ import TsuzuraCore
         try #require(pane.isLoading)
         try send("s", code: 1, to: window)
         try send("8", code: 28, to: window)
+        #expect(try status(pane) == "s8" && table.selectedRow != 8)
         try send("\r", code: 36, to: window)
         #expect(table.selectedRow == 8)
         try await waitFor { !pane.isLoading }
@@ -205,7 +225,7 @@ private func captureWindow(_ frame: NSView) throws -> NSBitmapImageRep {
     frame.layoutSubtreeIfNeeded()
     let bitmap = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
     frame.cacheDisplay(in: frame.bounds, to: bitmap)
-    return bitmap
+    return try #require(bitmap.converting(to: .sRGB, renderingIntent: .relativeColorimetric))
 }
 
 @MainActor
@@ -215,14 +235,15 @@ private func pixels(in rect: NSRect, frame: NSView, bitmap: NSBitmapImageRep) ->
     var colors: [NSColor] = []
     for y in Int(ceil(top * scale))..<Int(floor((top + rect.height) * scale)) {
         for x in Int(ceil(rect.minX * scale))..<Int(floor(rect.maxX * scale)) {
-            if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) { colors.append(color) }
+            // colorAt はビットマップの sRGB 成分を Generic RGB として返す。
+            if let color = bitmap.colorAt(x: x, y: y) { colors.append(color) }
         }
     }
     return colors
 }
 
-@Test(arguments: [false, true]) @MainActor
-func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool) async throws {
+@Test(arguments: [false, true], [false, true]) @MainActor
+func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool, onCursor: Bool) async throws {
     let defaults = MemoryDefaults()
     defaults.set(true, forKey: "previewHidden")
     try await withBrowser(preview: PreviewController { nil }, defaults: defaults,
@@ -248,7 +269,9 @@ func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool) async t
         let right = browser.activePane
         right.open(path: root.appending(component: "Tests").path)
         try await waitFor { right.directoryTitle == "Tests" && !right.isLoading }
-        try send("j", code: 38, to: window)
+        let enterRow = 1
+        if onCursor { try send("j", code: 38, to: window) }
+        try #require((right.table.selectedRow == enterRow) == onCursor)
         let frame = try #require(window.contentView?.superview)
         for narrow in [false, true] {
             if narrow { window.setFrame(NSRect(x: 0, y: 0, width: 700, height: 700), display: false) }
@@ -258,7 +281,7 @@ func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool) async t
             })
             let longRect = left.table.convert(left.table.frameOfCell(atColumn: 1, row: longRow), to: frame)
             let dimRect = left.table.convert(left.table.frameOfCell(atColumn: 1, row: 0), to: frame)
-            let cursorRect = right.table.convert(right.table.frameOfCell(atColumn: 1, row: right.table.selectedRow), to: frame)
+            let enterRect = right.table.convert(right.table.frameOfCell(atColumn: 1, row: enterRow), to: frame)
             try send("s", code: 1, to: window)
             try send("p", code: 35, to: window)
             try send("a", code: 0, to: window)
@@ -275,9 +298,31 @@ func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool) async t
             #expect(original.elementsEqual(highlighted))
             let prefix = NSRect(x: longRect.minX, y: longRect.minY, width: 18, height: longRect.height)
             #expect(pixels(in: prefix, frame: frame, bitmap: after).contains { $0.blueComponent - $0.redComponent > 0.2 })
-            for rect in [longRect, cursorRect] {
-                let colors = pixels(in: rect, frame: frame, bitmap: after)
-                #expect(colors.filter { $0.redComponent > 0.88 && $0.greenComponent > 0.65 && $0.blueComponent < 0.5 }.count > 90)
+            let otherFill = pixels(in: longRect, frame: frame, bitmap: after).filter {
+                $0.redComponent > 0.88 && $0.greenComponent > 0.65 && $0.blueComponent < 0.5
+            }
+            #expect(otherFill.count > 90)
+            // 名前の「Pa」の強調を外し、ラベルの背景を測る。
+            let labelArea = NSRect(x: enterRect.minX + 24, y: enterRect.minY,
+                                   width: enterRect.width - 24, height: enterRect.height)
+            let enterColors = pixels(in: labelArea, frame: frame, bitmap: after)
+            let enterFill = enterColors.filter {
+                if dark { return $0.greenComponent > 0.9 && $0.blueComponent - $0.redComponent > 0.14 }
+                return (0.25...0.55).contains($0.redComponent) && $0.redComponent - $0.greenComponent > 0.07
+                    && $0.greenComponent - $0.blueComponent > 0.11
+            }
+            #expect(enterFill.count > 90)
+            if dark {
+                func luminance(_ color: NSColor) -> CGFloat {
+                    let components = [color.redComponent, color.greenComponent, color.blueComponent]
+                    let linear = components.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+                    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+                }
+                let enterLuminance = try #require(enterFill.map(luminance).max())
+                let otherLuminance = try #require(otherFill.map(luminance).max())
+                let rowLuminance = luminance(try #require(enterColors.last))
+                #expect((enterLuminance + 0.05) / (rowLuminance + 0.05) >= 4.5)
+                #expect(enterLuminance > otherLuminance)
             }
             @MainActor func ink(_ bitmap: NSBitmapImageRep) throws -> CGFloat {
                 let colors = pixels(in: dimRect, frame: frame, bitmap: bitmap)
@@ -288,7 +333,9 @@ func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool) async t
             let dimInk = try ink(after)
             #expect(originalInk > 5 && dimInk > originalInk * 0.05 && dimInk < originalInk * 0.55)
             if !narrow, let path = ProcessInfo.processInfo.environment["TSUZURA_JUMP_SHOTS"] {
-                let file = URL(filePath: path).appending(component: dark ? "dark.tiff" : "light.tiff")
+                let appearance = dark ? "dark" : "light"
+                let row = onCursor ? "cursor" : "row"
+                let file = URL(filePath: path).appending(component: "\(appearance)-\(row).tiff")
                 let data = try #require(after.tiffRepresentation)
                 try data.write(to: file)
             }

@@ -29,6 +29,7 @@ package struct RowJump {
 
     package struct Match {
         package let range: NSRange
+        package let isEnterTarget: Bool
         package fileprivate(set) var label: Character?
     }
 
@@ -40,7 +41,9 @@ package struct RowJump {
     private let rows: [Row]
     package private(set) var query = ""
     package private(set) var matches: [Target: Match] = [:]
+    private var previousLabels: [Target: Character] = [:]
     private var first: Target?
+    package var hasNoMatches: Bool { !query.isEmpty && first == nil }
 
     /// 他ペインの行はレイアウト順、各ペイン内では上から順に渡す。
     package init(rows: [Row], active: UUID, cursor: Int) {
@@ -54,7 +57,7 @@ package struct RowJump {
     package mutating func input(_ key: KeyStroke?) -> Result {
         guard let key, key.modifiers.isEmpty else { return .cancel }
         switch key.key {
-        case "\r": return first.map(Result.move) ?? .cancel
+        case "\r": return first.map(Result.move) ?? .update
         case "\u{7f}", "\u{08}":
             guard !query.isEmpty else { return .cancel }
             query.removeLast()
@@ -70,23 +73,24 @@ package struct RowJump {
         }
         guard !query.isEmpty else {
             matches = [:]
+            previousLabels = [:]
             first = rows.first?.target
             return .update
         }
-        return matchRows()
+        matchRows()
+        return .update
     }
 
-    private mutating func matchRows() -> Result {
-        let previous = matches
+    private mutating func matchRows() {
         matches.removeAll(keepingCapacity: true)
         var ordered: [Target] = []
         var blocked: Set<Character> = []
         for row in rows {
             let name = row.name
             guard var range = name.nameMatch(query) else { continue }
+            matches[row.target] = Match(range: NSRange(range, in: name), isEnterTarget: ordered.isEmpty)
             ordered.append(row.target)
-            matches[row.target] = Match(range: NSRange(range, in: name))
-            // 強調は先頭だけ。ラベルは重なりを含む全一致の続きと衝突させない。
+            // 名前の強調は最初の一致だけ。ラベルは重なりを含む全一致の続きと衝突させない。
             while range.upperBound < name.endIndex {
                 blocked.formUnion(String(name[range.upperBound]).folding(options: .caseInsensitive, locale: nil))
                 let next = name.index(after: range.lowerBound)
@@ -95,14 +99,13 @@ package struct RowJump {
             }
         }
         first = ordered.first
-        guard let first else { return .cancel }
-        if ordered.count == 1 { return .move(first) }
+        guard !ordered.isEmpty else { return }
 
         let available = Self.alphabet.filter { !blocked.contains($0) }
         let labeled = ordered.prefix(available.count)
         var unused = Set(available)
         for target in labeled {
-            if let label = previous[target]?.label, unused.remove(label) != nil {
+            if let label = previousLabels[target], unused.remove(label) != nil {
                 matches[target]?.label = label
             }
         }
@@ -110,6 +113,6 @@ package struct RowJump {
         for target in labeled where matches[target]?.label == nil {
             matches[target]?.label = remaining.next()
         }
-        return .update
+        previousLabels = matches.compactMapValues(\.label)
     }
 }
