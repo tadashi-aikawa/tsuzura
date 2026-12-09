@@ -11,12 +11,15 @@ extension NSParagraphStyle {
 }
 
 @MainActor
-final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
+final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     var file: EditorFile
     private(set) var model: VimEditor
     let textView = EditorTextView(frame: .zero)
+    let scrollView: NSScrollView = EditorScrollView()
     var statusChanged: (() -> Void)?
     private let board: NSPasteboard
+    private let lineNumbers = EditorLineNumbers(frame: .zero)
+    private lazy var lineNumberWidth = lineNumbers.widthAnchor.constraint(equalToConstant: 0)
     private static var linewiseWrites: [NSPasteboard.Name: Int] = [:]
     private var rendering = false
     private var yankTimer: Task<Void, Never>?
@@ -36,11 +39,13 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
         // 行番号と本文の描画を、共用のステータス行の手前で切り取る。
         clipsToBounds = true
         let size = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        hasHorizontalScroller = true
-        hasVerticalScroller = true
-        autohidesScrollers = true
-        borderType = .noBorder
-        backgroundColor = PaneStyle.list
+        scrollView.clipsToBounds = true
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.hasHorizontalScroller = true
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.backgroundColor = PaneStyle.list
         textView.isRichText = false
         textView.allowsUndo = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
@@ -64,11 +69,29 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
         textView.textContainer?.containerSize = size
         textView.layoutManager?.allowsNonContiguousLayout = true
         textView.owner = self
-        documentView = textView
+        scrollView.documentView = textView
         textView.textStorage?.delegate = self
-        verticalRulerView = EditorLineNumbers(scrollView: self, orientation: .verticalRuler)
-        hasVerticalRuler = true
-        rulersVisible = true
+        // 行番号の幅をスクロールビューの外で確保し、横原点が0でも本文と重ならないようにする。
+        lineNumbers.editor = self
+        lineNumbers.clipsToBounds = true
+        lineNumbers.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(lineNumbers)
+        addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            lineNumbers.leadingAnchor.constraint(equalTo: leadingAnchor),
+            lineNumbers.topAnchor.constraint(equalTo: topAnchor),
+            lineNumbers.bottomAnchor.constraint(equalTo: bottomAnchor),
+            lineNumberWidth,
+            scrollView.leadingAnchor.constraint(equalTo: lineNumbers.trailingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        let clip = scrollView.contentView
+        clip.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scrollBoundsChanged),
+            name: NSView.boundsDidChangeNotification, object: clip)
         setupRegister()
         render()
     }
@@ -78,17 +101,6 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
     private func updateSelectionColor() {
         textView.selectedTextAttributes = [.backgroundColor: active ? PaneStyle.selection : PaneStyle.inactiveCursor,
                                            .foregroundColor: NSColor.labelColor]
-    }
-
-    override func tile() {
-        super.tile()
-        var minimum = contentSize
-        if rulersVisible { minimum.width = max(0, minimum.width - (verticalRulerView?.ruleThickness ?? 0)) }
-        textView.minSize = minimum
-        if textView.frame.width < minimum.width || textView.frame.height < minimum.height {
-            textView.setFrameSize(NSSize(width: max(textView.frame.width, minimum.width),
-                                         height: max(textView.frame.height, minimum.height)))
-        }
     }
 
     private func setupRegister() {
@@ -131,24 +143,25 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
         model.placeCursor(offset)
         if inserting { model.key("i") }
         setupRegister()
-        render()
+        render(resetHorizontalScroll: true)
     }
 
     func key(_ character: Character) -> VimEditor.Action? {
         if model.mode == .insert { model.placeCursor(textView.selectedRange().location, moving: false) }
-        model.halfPage = max(1, Int(contentSize.height / max(1, textView.lineHeight) / 2))
+        model.halfPage = max(1, Int(scrollView.contentSize.height / max(1, textView.lineHeight) / 2))
         let oldRow = model.row
-        let origin = contentView.bounds.origin
+        let clip = scrollView.contentView
+        let origin = clip.bounds.origin
         let action = model.key(character)
         render()
         if character == "\u{04}" || character == "\u{15}" {
-            contentView.scroll(to: NSPoint(x: origin.x, y: origin.y + CGFloat(model.row - oldRow) * textView.lineHeight))
-            reflectScrolledClipView(contentView)
+            clip.scroll(to: NSPoint(x: origin.x, y: origin.y + CGFloat(model.row - oldRow) * textView.lineHeight))
+            scrollView.reflectScrolledClipView(clip)
         }
         return action
     }
 
-    func render() {
+    func render(resetHorizontalScroll: Bool = false) {
         rendering = true
         defer { rendering = false }
         if !(textView.string as NSString).isEqual(to: model.text) { textView.string = model.text }
@@ -156,17 +169,25 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
         textView.isSelectable = true
         textView.insertionPointColor = model.mode == .insert ? .labelColor : .clear
         textView.setSelectedRange(model.selection)
-        textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
-        textView.needsDisplay = true
         updateLineNumbers()
+        if resetHorizontalScroll {
+            layoutSubtreeIfNeeded()
+            let clip = scrollView.contentView
+            clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY))
+            scrollView.reflectScrolledClipView(clip)
+        }
+        if window != nil { textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0)) }
+        textView.needsDisplay = true
         statusChanged?()
     }
 
     private func updateLineNumbers() {
         let width = CGFloat(max(2, String(model.lineCount).count) * 8 + 10)
-        if verticalRulerView?.ruleThickness != width { verticalRulerView?.ruleThickness = width }
-        verticalRulerView?.needsDisplay = true
+        if lineNumberWidth.constant != width { lineNumberWidth.constant = width }
+        lineNumbers.needsDisplay = true
     }
+
+    @objc private func scrollBoundsChanged(_: Notification) { lineNumbers.needsDisplay = true }
 
     func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                      range editedRange: NSRange, changeInLength delta: Int) {
@@ -177,6 +198,19 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
         model.insert((textStorage.string as NSString).substring(with: inserted), replacing: original)
         updateLineNumbers()
         statusChanged?()
+    }
+}
+
+private final class EditorScrollView: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard let textView = documentView as? EditorTextView else { return }
+        let minimum = contentSize
+        textView.minSize = minimum
+        if textView.frame.width < minimum.width || textView.frame.height < minimum.height {
+            textView.setFrameSize(NSSize(width: max(textView.frame.width, minimum.width),
+                                         height: max(textView.frame.height, minimum.height)))
+        }
     }
 }
 
@@ -307,12 +341,29 @@ final class EditorTextView: NSTextView {
     }
 }
 
-private final class EditorLineNumbers: NSRulerView {
-    override func drawHashMarksAndLabels(in rect: NSRect) {
-        guard let editor = scrollView as? FileEditorView, let layout = editor.textView.layoutManager,
+private final class EditorLineNumbers: NSView {
+    weak var editor: FileEditorView?
+    override var isFlipped: Bool { true }
+
+    override func scrollWheel(with event: NSEvent) {
+        editor?.scrollView.scrollWheel(with: event)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        PaneStyle.list.setFill()
+        dirtyRect.fill()
+        PaneStyle.divider.setFill()
+        NSRect(x: bounds.maxX - 1, y: bounds.minY, width: 1, height: bounds.height).fill()
+
+        guard let editor, let layout = editor.textView.layoutManager,
               let container = editor.textView.textContainer else { return }
         let view = editor.textView
-        let visible = view.visibleRect.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
+        let visibleRect = view.visibleRect
+        let viewport = convert(visibleRect, from: view)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSRect(x: bounds.minX, y: viewport.minY, width: bounds.width, height: viewport.height).clip()
+        let visible = visibleRect.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
         let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
         let chars = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let first = editor.model.line(at: chars.location), last = editor.model.line(at: NSMaxRange(chars))
@@ -325,7 +376,7 @@ private final class EditorLineNumbers: NSRulerView {
                 : layout.extraLineFragmentRect
             let point = convert(NSPoint(x: 0, y: fragment.minY + view.textContainerOrigin.y), from: view)
             let number = "\(row + 1)" as NSString
-            number.draw(at: NSPoint(x: ruleThickness - number.size(withAttributes: attrs).width - 4, y: point.y + 1),
+            number.draw(at: NSPoint(x: bounds.maxX - number.size(withAttributes: attrs).width - 4, y: point.y + 1),
                         withAttributes: attrs)
         }
     }
