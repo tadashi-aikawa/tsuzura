@@ -261,6 +261,9 @@ public struct PaneState {
             let entry = entries[index]
             guard entry.isDirectory else { return .open(entry.url) }
             return .read(navigate(to: entry.url, preferredPath: nil))
+        case .openExternally:
+            guard let index = cursorIndex, !entries[index].isDirectory else { return .none }
+            return .open(entries[index].url)
         case .down: placeCursor(at: (cursorIndex ?? -1) + 1)
         case .up: placeCursor(at: (cursorIndex ?? 1) - 1)
         case .first: placeCursor(at: 0)

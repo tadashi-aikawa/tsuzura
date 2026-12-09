@@ -21,6 +21,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var cursorDidChange: (() -> Void)?
     var directoryDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
+    var openExternally: (URL) -> Void = { if !NSWorkspace.shared.open($0) { NSSound.beep() } }
     var layoutCommand: ((LayoutCommand) -> Void)?
     private var prefixKeys = PanePrefixKeys()
     var awaitingPrefixKey: Bool { prefixKeys.isPending && state.inputMode == .navigation }
@@ -470,7 +471,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .rename(let entry): beginEditing(.rename(entry))
             case .create: beginEditing(.create)
             case .open(let file):
-                if !NSWorkspace.shared.open(file) { NSSound.beep() }
+                openExternally(file)
             case .read(let request):
                 updateStatus()
                 load(request)

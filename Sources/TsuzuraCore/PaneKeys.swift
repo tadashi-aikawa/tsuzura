@@ -3,7 +3,7 @@ public enum PaneCommand: Equatable, Sendable {
     case copy, cut, paste, trash, rename, create, undo, redo
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
     case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, findDescendants
-    case closeOrHide
+    case closeOrHide, openExternally
 }
 
 public enum InputMode {
@@ -45,6 +45,7 @@ public enum PaneKeys {
         [KeyStroke("g"), KeyStroke("g")]: .first, [KeyStroke("g", modifiers: .shift)]: .last,
         [KeyStroke("h")]: .parent, [KeyStroke("-")]: .parent,
         [KeyStroke("l")]: .open, [KeyStroke("\r")]: .open,
+        [KeyStroke("g"), KeyStroke("x")]: .openExternally,
         [KeyStroke("o", modifiers: .command)]: .back, [KeyStroke("o", modifiers: .control)]: .back,
         [KeyStroke("i", modifiers: .command)]: .forward, [KeyStroke("i", modifiers: .control)]: .forward,
         [KeyStroke("l", modifiers: .command)]: .enterPath,
