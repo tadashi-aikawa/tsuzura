@@ -13,7 +13,7 @@ package final class VimEditor {
         case characters(NSRange)
         case lines(ClosedRange<Int>)
     }
-    private struct Snapshot { let buffer: EditorBuffer; let cursor: Int }
+    private struct Snapshot { let buffer: EditorBuffer; var cursor: Int }
     private struct InsertEdit { let offset: Int; let removed: Int; let text: String }
     private struct Change {
         var keys: String
@@ -336,7 +336,7 @@ package final class VimEditor {
             cursor = old
             return nil
         }
-        let previous = snapshot
+        var previous = snapshot
         let length = visualRange.map { mode == .visualLine ? abs(buffer.line(anchor) - row) + 1 : buffer.slice($0).count }
         let change = Change(keys: keys, visualLength: length, linewise: mode == .visualLine)
         var modified = true
@@ -345,7 +345,8 @@ package final class VimEditor {
             operate(op, range: lineRange(row, last), lastLine: last)
         } else if (op != nil || visual), "ia".contains(motion), let argument {
             if argument == "p" {
-                selectParagraph(around: motion == "a", count: count, op: op, change: change)
+                selectParagraph(around: motion == "a", count: count, op: op, change: change, before: &previous)
+                if op == nil { return nil }
             } else if let range = buffer.object(argument, around: motion == "a", at: cursor, count: count) {
                 if let op {
                     let first = buffer.line(range.lowerBound), end = buffer.line(range.upperBound)
@@ -361,11 +362,12 @@ package final class VimEditor {
         } else if let op, let movement = movement(motion, argument, count, counted: firstCount != nil || secondCount != nil, op: op) {
             if motion == "{" || motion == "}" {
                 if op == "d", movement.end == cursor, !movement.inclusive { lastChange = change }
-                operateParagraphMotion(op, end: movement.end, inclusive: movement.inclusive)
+                operateParagraphMotion(op, end: movement.end, inclusive: movement.inclusive, before: &previous)
             } else {
                 let lo = min(cursor, movement.end), hi = max(cursor, movement.end)
                 let range = movement.lines ? lineRange(buffer.line(lo), buffer.line(hi))
                     : lo..<(movement.inclusive ? buffer.next(hi) : hi)
+                if op == "d" && movement.lines { previous.cursor = lo }
                 operate(op, range: range, lastLine: movement.lines ? buffer.line(hi) : nil)
             }
         } else if op == nil {
@@ -391,6 +393,9 @@ package final class VimEditor {
             case "x", "D", "C", "d", "c", "y":
                 if let range = visualRange {
                     if motion == "d", range.isEmpty { lastChange = change }
+                    if mode == .visualLine && (motion == "d" || motion == "x") {
+                        previous.cursor = row < buffer.line(anchor) ? cursor : range.lowerBound
+                    }
                     operate(motion == "x" ? "d" : motion, range: range,
                             lastLine: mode == .visualLine ? max(row, buffer.line(anchor)) : nil, yankEmpty: true)
                 } else if motion == "x" {
@@ -561,30 +566,34 @@ package final class VimEditor {
         mode = op == "c" ? .insert : .normal
     }
 
-    private func selectParagraph(around: Bool, count: Int, op: Character?, change: Change) {
+    private func selectParagraph(around: Bool, count: Int, op: Character?, change: Change, before: inout Snapshot) {
         let anchorRow = buffer.line(anchor)
         if visual && row != anchorRow {
             let target = buffer.extendParagraphSelection(from: row, toward: row < anchorRow ? -1 : 1,
                                                          around: around, count: count)
             cursor = buffer.starts[target]
+            desiredColumn = 0
         } else if let lines = buffer.paragraphObject(from: row, around: around, count: count) {
             let first = lines.lowerBound, last = lines.upperBound
             if let op {
                 if op == "d", buffer.end == 0 { lastChange = change }
+                if op == "d" { before.cursor = buffer.starts[first] }
                 operate(op, range: lineRange(first, last), lastLine: last)
                 if op == "y" { cursor = buffer.starts[first] }
             } else if mode == .visualLine && first == row {
                 let target = buffer.extendParagraphSelection(from: row, toward: 1, around: around, count: count)
                 cursor = buffer.starts[target]
+                desiredColumn = 0
             } else {
                 if anchorRow != first { anchor = buffer.starts[first] }
                 cursor = buffer.starts[last]
                 mode = .visualLine
+                desiredColumn = 0
             }
         }
     }
 
-    private func operateParagraphMotion(_ op: Character, end: Int, inclusive: Bool) {
+    private func operateParagraphMotion(_ op: Character, end: Int, inclusive: Bool, before: inout Snapshot) {
         let first = min(cursor, end), last = max(cursor, end)
         let firstRow = buffer.line(first), lastRow = buffer.line(last)
         let selectionEnd = inclusive ? buffer.next(last) : last
@@ -596,6 +605,7 @@ package final class VimEditor {
         let deletesWholeLines = op == "d" && adjustedEnd > firstRow && buffer.hasOnlyIndent(in: upper..<buffer.lineEnd(adjustedEnd))
         if buffer.isInIndent(first), endsAtLineStart || deletesWholeLines {
             let original = cursor
+            if op == "d" { before.cursor = first }
             operate(op, range: lineRange(firstRow, adjustedEnd), lastLine: adjustedEnd)
             if op == "y" { cursor = original == first ? original : buffer.starts[firstRow] }
             if op == "d" && endsAtLineStart { cursor = buffer.firstNonblank(row) }

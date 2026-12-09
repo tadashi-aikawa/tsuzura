@@ -44,7 +44,8 @@ struct EditorBuffer {
 
     func firstNonblank(_ row: Int) -> Int {
         var p = starts[row]
-        while p < lineEnd(row), character(p).first?.isWhitespace == true { p = next(p) }
+        let limit = lineEnd(row)
+        while p < limit, isIndent(at: p) { p += 1 }
         return p
     }
 
@@ -151,10 +152,12 @@ struct EditorBuffer {
     }
 
     func hasOnlyIndent(in range: Range<Int>) -> Bool {
-        range.allSatisfy { offset in
-            let code = string.character(at: offset)
-            return code == 32 || code == 9
-        }
+        range.allSatisfy { isIndent(at: $0) }
+    }
+
+    private func isIndent(at offset: Int) -> Bool {
+        let code = string.character(at: offset)
+        return code == 32 || code == 9
     }
 
     func isInIndent(_ position: Int) -> Bool {

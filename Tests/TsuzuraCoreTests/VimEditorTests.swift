@@ -10,6 +10,46 @@ private extension VimEditor {
     }
 }
 
+@Test(arguments: ["　", "\u{0c}"])
+func editorIndentIncludesOnlyASCIISpacesAndTabs(_ nonIndent: String) {
+    let text = " \t\(nonIndent)本文\n\nnext"
+    let motion = VimEditor(text)
+    motion.type("^")
+    #expect(motion.column == 2)
+    for keys in ["cc", "cip"] {
+        let editor = VimEditor(text)
+        editor.type(keys + "X\u{1b}")
+        #expect(editor.text == " \tX\n\nnext")
+    }
+    let backward = VimEditor("prefix\n\n \t\(nonIndent)本文\nafter")
+    backward.type("Gc{X\u{1b}")
+    #expect(backward.text == "prefix\nX\nafter")
+}
+
+private let deleteUndoPositions: [(String, Int, Int)] = [
+    ("j5lddu", 1, 5), ("2j2ldku", 1, 2), ("j5lVjdu", 1, 0), ("5j3ldapu", 4, 0),
+]
+
+@Test(arguments: deleteUndoPositions)
+func editorRestoresNeovimCursorPositionWhenUndoingLineDeletes(_ keys: String, _ row: Int, _ column: Int) {
+    let body = "  abc\n    def\nghi\n\n  jkl\n  mno\n\npqr"
+    let editor = VimEditor(body)
+    editor.type(keys)
+    #expect(editor.text == body)
+    #expect(editor.row == row)
+    #expect(editor.column == column)
+}
+
+@Test func editorUsesColumnZeroAfterDeletingAVisualParagraphSelectedOnATab() {
+    let editor = VimEditor("\t\n\nx y\n")
+    editor.type("1j0Vkipd")
+    #expect(editor.text == "x y\n")
+    #expect(editor.row == 0 && editor.column == 0)
+    editor.type("u")
+    #expect(editor.text == "\t\n\nx y\n")
+    #expect(editor.row == 0 && editor.column == 0)
+}
+
 // Neovim 0.12.7で閉じたかどうかと、BufWritePostが実行されたかを確認した結果。
 private let closeCommands: [(String, VimEditor.Action?, String, VimEditor.Mode)] = [
     ("ZZ", .close(force: false), "text", .normal), ("2ZZ", .close(force: false), "text", .normal),
