@@ -275,6 +275,7 @@ func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool, onCurso
         let frame = try #require(window.contentView?.superview)
         for narrow in [false, true] {
             if narrow { window.setFrame(NSRect(x: 0, y: 0, width: 700, height: 700), display: false) }
+            try send("s", code: 1, to: window)
             let before = try captureWindow(frame)
             let longRow = try #require((0..<left.table.numberOfRows).first {
                 (left.table.view(atColumn: 1, row: $0, makeIfNecessary: true) as? NSTextField)?.stringValue == longName
@@ -282,11 +283,15 @@ func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool, onCurso
             let longRect = left.table.convert(left.table.frameOfCell(atColumn: 1, row: longRow), to: frame)
             let dimRect = left.table.convert(left.table.frameOfCell(atColumn: 1, row: 0), to: frame)
             let enterRect = right.table.convert(right.table.frameOfCell(atColumn: 1, row: enterRow), to: frame)
-            try send("s", code: 1, to: window)
             try send("p", code: 35, to: window)
             try send("a", code: 0, to: window)
             try #require(try status(right) == "spa")
             let after = try captureWindow(frame)
+            func isEnterFill(_ color: NSColor) -> Bool {
+                if dark { return color.greenComponent > 0.9 && color.blueComponent - color.redComponent > 0.14 }
+                return (0.25...0.55).contains(color.redComponent) && color.redComponent - color.greenComponent > 0.07
+                    && color.greenComponent - color.blueComponent > 0.11
+            }
             // 「Pa」の直後の文字を同じ領域で比較する。ベースラインと「Pa」の幅のどちらがずれても検出する。
             let suffix = NSRect(x: longRect.minX + 23, y: longRect.minY, width: 30, height: longRect.height)
             func glyphs(_ colors: [NSColor]) -> [Bool] {
@@ -297,7 +302,14 @@ func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool, onCurso
             #expect(original.filter { $0 }.count > 10)
             #expect(original.elementsEqual(highlighted))
             let prefix = NSRect(x: longRect.minX, y: longRect.minY, width: 18, height: longRect.height)
-            #expect(pixels(in: prefix, frame: frame, bitmap: after).contains { $0.blueComponent - $0.redComponent > 0.2 })
+            let otherPrefix = pixels(in: prefix, frame: frame, bitmap: after)
+            #expect(otherPrefix.contains { $0.blueComponent - $0.redComponent > 0.2 })
+            #expect(!otherPrefix.contains(where: isEnterFill))
+            let enterPrefix = NSRect(x: enterRect.minX, y: enterRect.minY, width: 18, height: enterRect.height)
+            #expect(!pixels(in: enterPrefix, frame: frame, bitmap: before).contains(where: isEnterFill))
+            #expect(pixels(in: enterPrefix, frame: frame, bitmap: after).filter(isEnterFill).count > 90)
+            let enterSuffix = NSRect(x: enterRect.minX + 23, y: enterRect.minY, width: 30, height: enterRect.height)
+            #expect(!pixels(in: enterSuffix, frame: frame, bitmap: after).contains(where: isEnterFill))
             let otherFill = pixels(in: longRect, frame: frame, bitmap: after).filter {
                 $0.redComponent > 0.88 && $0.greenComponent > 0.65 && $0.blueComponent < 0.5
             }
@@ -306,11 +318,7 @@ func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool, onCurso
             let labelArea = NSRect(x: enterRect.minX + 24, y: enterRect.minY,
                                    width: enterRect.width - 24, height: enterRect.height)
             let enterColors = pixels(in: labelArea, frame: frame, bitmap: after)
-            let enterFill = enterColors.filter {
-                if dark { return $0.greenComponent > 0.9 && $0.blueComponent - $0.redComponent > 0.14 }
-                return (0.25...0.55).contains($0.redComponent) && $0.redComponent - $0.greenComponent > 0.07
-                    && $0.greenComponent - $0.blueComponent > 0.11
-            }
+            let enterFill = enterColors.filter(isEnterFill)
             #expect(enterFill.count > 90)
             if dark {
                 func luminance(_ color: NSColor) -> CGFloat {

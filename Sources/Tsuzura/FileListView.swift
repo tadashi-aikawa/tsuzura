@@ -79,9 +79,15 @@ final class FileNameField: NSTextField {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let match = jumpMatch, let nameCell = cell?.copy() as? NSTextFieldCell else { super.draw(dirtyRect); return }
+        let labelBackground = match.isEnterTarget ? PaneStyle.jumpEnterBackground : PaneStyle.jumpLabel
+        let labelForeground = match.isEnterTarget ? PaneStyle.jumpEnterForeground : NSColor.black
         let name = NSMutableAttributedString(attributedString: attributedStringValue)
-        name.addAttributes([.foregroundColor: textColor == .white ? PaneStyle.jumpCursorMatch : PaneStyle.jumpMatch,
-                            .underlineStyle: NSUnderlineStyle.single.rawValue], range: match.range)
+        if match.isEnterTarget {
+            name.addAttributes([.foregroundColor: labelForeground, .backgroundColor: labelBackground], range: match.range)
+        } else {
+            name.addAttributes([.foregroundColor: textColor == .white ? PaneStyle.jumpCursorMatch : PaneStyle.jumpMatch,
+                                .underlineStyle: NSUnderlineStyle.single.rawValue], range: match.range)
+        }
         nameCell.attributedStringValue = name
         let labelWidth: CGFloat = 18
         let gap: CGFloat = 4
@@ -91,12 +97,10 @@ final class FileNameField: NSTextField {
         guard let label = match.label else { return }
         let x = nameRect.minX + min(ceil(nameCell.cellSize.width), nameRect.width) + gap
         let rect = NSRect(x: x, y: floor(bounds.midY - 9), width: labelWidth, height: 18)
-        let background = match.isEnterTarget ? PaneStyle.jumpEnterLabel : PaneStyle.jumpLabel
-        let foreground = match.isEnterTarget ? PaneStyle.jumpEnterLabelText : NSColor.black
-        background.setFill()
+        labelBackground.setFill()
         NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
         let key = NSAttributedString(string: String(label), attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold), .foregroundColor: foreground,
+            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold), .foregroundColor: labelForeground,
         ])
         key.draw(at: NSPoint(x: floor(rect.midX - key.size().width / 2), y: floor(rect.midY - key.size().height / 2)))
     }
