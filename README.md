@@ -8,7 +8,7 @@
 
 ## インストール
 
-Apple silicon 搭載の Mac で macOS 26 以降に対応します。Homebrew と GitHub Releases での配布は初回リリース `0.1.0` の公開後に利用できます。
+Apple silicon 搭載の Mac で macOS 26 以降に対応します。
 
 ```sh
 brew install --cask tadashi-aikawa/tap/tsuzura
