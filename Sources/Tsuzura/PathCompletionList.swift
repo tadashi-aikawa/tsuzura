@@ -49,10 +49,6 @@ final class PathField: NSTextField {
 
 }
 
-final class PathHeader: NSView {
-    override var mouseDownCanMoveWindow: Bool { false }
-}
-
 final class PathInputRing: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {

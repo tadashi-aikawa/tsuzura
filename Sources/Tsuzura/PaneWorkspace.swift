@@ -37,11 +37,10 @@ final class PaneWorkspace: NSView {
     private var controllers: [UUID: PaneController]
     private var dividers: [UUID: PaneDividerView] = [:]
     var updatePreview: ((_ immediately: Bool) -> Void)?
+    var activeDirectoryDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
     var didChangeLayout: (() -> Void)?
     var hideApplication: (() -> Void)?
-    var reservesWindowButtonSpace = true { didSet { needsLayout = true } }
-    var reservesSparrowSpace = true { didSet { needsLayout = true } }
     var panes: [PaneController] { arrangement.panes.compactMap { controllers[$0] } }
     var activePane: PaneController { controllers[arrangement.active]! }
     override var isFlipped: Bool { true }
@@ -60,6 +59,10 @@ final class PaneWorkspace: NSView {
         pane.cursorDidChange = { [weak self, weak pane] in
             guard let self, activePane === pane else { return }
             updatePreview?(false)
+        }
+        pane.directoryDidChange = { [weak self, weak pane] in
+            guard let self, activePane === pane else { return }
+            activeDirectoryDidChange?()
         }
         pane.togglePreview = { [weak self] in self?.togglePreview?() }
         pane.layoutCommand = { [weak self] command in self?.handle(command) }
@@ -131,6 +134,7 @@ final class PaneWorkspace: NSView {
         activePane.isActivePane = true
         addSubview(activePane.view, positioned: .above, relativeTo: nil)
         window?.makeFirstResponder(activePane.table)
+        activeDirectoryDidChange?()
         updatePreview?(true)
     }
 
@@ -139,10 +143,6 @@ final class PaneWorkspace: NSView {
         let frames = arrangement.frames(in: bounds)
         for (id, frame) in frames.panes {
             controllers[id]?.view.frame = frame
-            let besideButtons = frame.minX == 0 && frame.minY == 0 && reservesWindowButtonSpace
-            controllers[id]?.pathLeadingInset = besideButtons ? 84 : 18
-            let besideSparrow = reservesSparrowSpace && frame.maxX == bounds.maxX && frame.minY == bounds.minY
-            controllers[id]?.pathTrailingInset = besideSparrow ? 44 : 18
         }
         for (id, view) in dividers where frames.dividers[id] == nil {
             view.removeFromSuperview()

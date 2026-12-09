@@ -12,7 +12,7 @@ enum TsuzuraApp {
         withExtendedLifetime(delegate) { app.run() }
     }
 
-    static func makeMainMenu() -> NSMenu {
+    static func makeMainMenu(windowMenu: NSMenu = NSMenu(title: "ウィンドウ")) -> NSMenu {
         let mainMenu = NSMenu()
         let appMenu = NSMenu(title: "TSUZURA")
         appMenu.addItem(withTitle: "TSUZURAを終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -36,6 +36,10 @@ enum TsuzuraApp {
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
         editItem.submenu = editMenu
+
+        let windowItem = NSMenuItem()
+        mainMenu.addItem(windowItem)
+        windowItem.submenu = windowMenu
         return mainMenu
     }
 }
@@ -55,7 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.mainMenu = TsuzuraApp.makeMainMenu()
+        let windowMenu = NSMenu(title: "ウィンドウ")
+        NSApp.mainMenu = TsuzuraApp.makeMainMenu(windowMenu: windowMenu)
+        NSApp.windowsMenu = windowMenu
 
         Task {
             let defaults = UserDefaults.standard

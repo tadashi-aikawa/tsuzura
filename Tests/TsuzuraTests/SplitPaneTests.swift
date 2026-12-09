@@ -373,6 +373,23 @@ private func status(_ pane: PaneController) throws -> String {
     }
 }
 
+@Test @MainActor func splittingIntoRowsKeepsBothPanesAtTheirMinimumHeight() async throws {
+    try await withBrowser { browser, window in
+        try command("s", code: 1, in: window)
+        try #require(browser.panes.count == 2)
+        let startingHeight = window.frame.height
+
+        window.setContentSize(window.contentMinSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        #expect(window.frame.height < startingHeight)
+        #expect(window.contentView?.bounds.height == window.contentMinSize.height)
+        for pane in browser.panes {
+            #expect(pane.view.frame.height >= PaneLayout.minimumPaneSize.height)
+        }
+    }
+}
+
 @Test @MainActor func copyPastesIntoAnotherSplitAndCutRefreshesBothLists() async throws {
     try await withBrowser { browser, window in
         let source = browser.activePane
@@ -834,7 +851,9 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
         for index in 0..<6 {
             try FileManager.default.createDirectory(at: root.appending(component: "folder\(index)"), withIntermediateDirectories: false)
         }
-        window.setContentSize(NSSize(width: 780, height: 285))
+        let titleBarHeight = window.frame.height - window.contentLayoutRect.height
+        let paneHeight = PaneLayout.minimumPaneSize.height * 2 + PaneLayout.dividerWidth
+        window.setContentSize(NSSize(width: 780, height: paneHeight + titleBarHeight))
         try command("s", code: 1, in: window)
         let lower = browser.activePane
         try #require(lower !== upper)

@@ -142,10 +142,7 @@ private final class FullScreenHotKeyWindow: HotKeyWindow {
     defaults.set(saved, forKey: BrowserWindowController.windowSizeKey)
     try await withHotKeyBrowser(window: window, defaults: defaults) { browser, _ in
         let pane = browser.activePane
-        window.contentView?.layoutSubtreeIfNeeded()
-        #expect(pane.pathLeadingInset == 84)
         window.simulatedFullScreen = true
-        browser.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: window))
         window.collectionBehavior = .fullScreenPrimary
         resizeWindowAsUser(browser, window: window, to: NSRect(x: 0, y: 0, width: 1360, height: 800))
         let frame = window.frame
@@ -165,15 +162,9 @@ private final class FullScreenHotKeyWindow: HotKeyWindow {
         #expect(defaults.data(forKey: BrowserWindowController.windowSizeKey) == saved)
         withExtendedLifetime(controller) { press() }
         #expect(fixture.actions == ["show", "activate TSUZURA", "yield", "hide", "activate previous", "show", "activate TSUZURA"])
-        window.contentView?.layoutSubtreeIfNeeded()
-        #expect(pane.pathLeadingInset == 18)
         #expect(window.frame == frame && window.level == level)
         #expect(window.collectionBehavior == .fullScreenPrimary)
         #expect(window.isVisible)
-        window.simulatedFullScreen = false
-        browser.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
-        window.contentView?.layoutSubtreeIfNeeded()
-        #expect(pane.pathLeadingInset == 84)
     }
 }
 

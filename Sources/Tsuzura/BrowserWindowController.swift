@@ -15,6 +15,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     static let windowSizeKey = "windowSize"
     private let hiddenKey = "previewHidden"
     private let split = NSSplitView()
+    fileprivate let titleBar = WindowTitleBar()
     private var previewFraction: CGFloat = 0.4
     private var userWindowSize: NSSize?
     private var liveResizeStartSize: NSSize?
@@ -28,7 +29,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         workspace = PaneWorkspace(pane: pane)
         super.init(window: window)
         window.delegate = self
-        window.title = "TSUZURA"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = PaneStyle.list
@@ -37,20 +37,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         split.dividerStyle = .thin
         split.delegate = self
         let content = window.contentView!
-        split.frame = content.bounds
+        let titleBarHeight = content.bounds.maxY - window.contentLayoutRect.maxY
+        split.frame = NSRect(x: 0, y: 0, width: content.bounds.width, height: content.bounds.height - titleBarHeight)
         split.autoresizingMask = [.width, .height]
         content.addSubview(split)
-        let sparrow = WindowSparrow()
-        sparrow.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(sparrow)
-        NSLayoutConstraint.activate([
-            sparrow.widthAnchor.constraint(equalToConstant: 18),
-            sparrow.heightAnchor.constraint(equalTo: sparrow.widthAnchor),
-            sparrow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            sparrow.centerYAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-        ])
+        titleBar.frame = NSRect(x: 0, y: split.frame.maxY, width: content.bounds.width, height: titleBarHeight)
+        titleBar.autoresizingMask = [.width, .minYMargin]
+        content.addSubview(titleBar)
         workspace.frame = split.bounds
         split.addArrangedSubview(workspace)
+        workspace.activeDirectoryDidChange = { [weak self] in self?.updateTitle() }
         workspace.updatePreview = { [weak self] immediately in self?.updatePreview(immediately: immediately) }
         workspace.togglePreview = { [weak self] in self?.togglePreview() }
         workspace.didChangeLayout = { [weak self] in self?.updateMinimumSize() }
@@ -66,7 +62,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         positionWindow(in: startupVisibleFrame ?? (NSScreen.main ?? window.screen)?.visibleFrame)
         window.initialFirstResponder = pane.table
         _ = window.makeFirstResponder(pane.table)
+        updateTitle()
         updatePreview()
+    }
+
+    private func updateTitle() {
+        let title = activePane.directoryTitle
+        window?.title = title
+        titleBar.label.stringValue = title
     }
 
     private func updatePreview(immediately: Bool = false) {
@@ -106,7 +109,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private func showPreview() {
         preview.view.frame = split.bounds
         split.addArrangedSubview(preview.view)
-        workspace.reservesSparrowSpace = false
         updateMinimumSize()
         split.setPosition(max(workspace.arrangement.minimum.width, split.bounds.width * (1 - previewFraction)), ofDividerAt: 0)
     }
@@ -116,7 +118,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         if hide {
             previewFraction = preview.view.frame.width / max(1, split.bounds.width)
             preview.view.removeFromSuperview()
-            workspace.reservesSparrowSpace = true
             split.adjustSubviews()
             updateMinimumSize()
         } else {
@@ -130,10 +131,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         guard let window else { return }
         let panes = workspace.arrangement.minimum
         let previewWidth: CGFloat = split.arrangedSubviews.count == 2 ? 140 + split.dividerThickness : 0
-        let minimum = NSSize(width: max(420, panes.width + previewWidth), height: max(200, panes.height))
+        let minimum = NSSize(width: max(420, panes.width + previewWidth), height: max(200, panes.height + titleBar.frame.height))
         window.contentMinSize = minimum
-        if split.bounds.width < minimum.width || split.bounds.height < minimum.height {
-            window.setContentSize(NSSize(width: max(minimum.width, split.bounds.width), height: max(minimum.height, split.bounds.height)))
+        if let size = window.contentView?.bounds.size, size.width < minimum.width || size.height < minimum.height {
+            window.setContentSize(NSSize(width: max(minimum.width, size.width), height: max(minimum.height, size.height)))
         }
     }
 
@@ -156,7 +157,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
                                     width: max(0, available - width), height: splitView.bounds.height)
     }
 
-    func windowDidResignKey(_ notification: Notification) { activePane.cancelPendingKeys() }
+    func windowDidBecomeKey(_ notification: Notification) { titleBar.isWindowKey = true }
+
+    func windowDidResignKey(_ notification: Notification) {
+        titleBar.isWindowKey = false
+        activePane.cancelPendingKeys()
+    }
 
     func windowWillStartLiveResize(_ notification: Notification) {
         liveResizeStartSize = window?.frame.size
@@ -169,9 +175,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         userWindowSize = window.frame.size
     }
 
-    func windowDidEnterFullScreen(_ notification: Notification) { workspace.reservesWindowButtonSpace = false }
-    func windowDidExitFullScreen(_ notification: Notification) { workspace.reservesWindowButtonSpace = true }
-
     func windowWillClose(_ notification: Notification) {
         for pane in panes { pane.prepareForClose() }
         preview.update(nil)
@@ -182,6 +185,54 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         hideApplication?()
         return false
+    }
+}
+
+final class WindowTitleBar: NSView {
+    let label = NSTextField(labelWithString: "")
+    var isWindowKey = false { didSet { updateTitleOpacity() } }
+
+    init() {
+        super.init(frame: .zero)
+        label.alignment = .center
+        label.font = .titleBarFont(ofSize: 0)
+        label.textColor = .windowFrameTextColor
+        label.lineBreakMode = .byTruncatingTail
+        label.setAccessibilityElement(false) // ウィンドウ自身に同じタイトルがある。
+        let sparrow = WindowSparrow()
+        for subview in [label, sparrow] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 82),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -82),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            sparrow.widthAnchor.constraint(equalToConstant: 18),
+            sparrow.heightAnchor.constraint(equalTo: sparrow.widthAnchor),
+            sparrow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            sparrow.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        updateTitleOpacity()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateTitleOpacity()
+    }
+
+    private func updateTitleOpacity() {
+        // macOSの非アクティブな標準タイトルを描画し、文字の濃さを合わせた。
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let inactiveOpacity = isDark ? 0.445 : 0.49
+        label.alphaValue = isWindowKey ? 1 : inactiveOpacity
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        dirtyRect.intersection(bounds).fill()
     }
 }
 
@@ -215,8 +266,11 @@ final class WindowSparrow: NSImageView {
 
 class BrowserWindow: NSWindow {
     static let defaultFrameSize = NSSize(width: 1120, height: 700)
-    private var headerPress: (event: NSEvent, path: PathField?, movesWindow: Bool)?
-    private weak var clickedPath: PathField?
+    private enum MousePress {
+        case titleBar(NSEvent)
+        case path(PathField)
+    }
+    private var mousePress: MousePress?
 
     convenience init() {
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -225,18 +279,13 @@ class BrowserWindow: NSWindow {
                   styleMask: style, backing: .buffered, defer: false)
     }
 
-    private func cancelPathClick() {
-        headerPress = nil
-        clickedPath = nil
-    }
-
     override func resignKey() {
-        cancelPathClick()
+        mousePress = nil
         super.resignKey()
     }
 
     override func close() {
-        cancelPathClick()
+        mousePress = nil
         super.close()
     }
 
@@ -246,7 +295,7 @@ class BrowserWindow: NSWindow {
             return
         }
         // performClose の既定動作では、デリゲートが閉じる操作を止めると警告音が鳴る。
-        cancelPathClick()
+        mousePress = nil
         browser.hideApplication?()
     }
 
@@ -258,7 +307,7 @@ class BrowserWindow: NSWindow {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if isRepeatingQuitKey(event) { return true }
-        if event.type == .keyDown { cancelPathClick() }
+        if event.type == .keyDown { mousePress = nil }
         if event.type == .keyDown, let browser = windowController as? BrowserWindowController,
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
@@ -275,48 +324,37 @@ class BrowserWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if isRepeatingQuitKey(event) { return }
-        if event.type == .leftMouseDragged, let press = headerPress {
-            headerPress = nil
-            if press.movesWindow { performDrag(with: press.event) }
+        if event.type == .leftMouseDragged, let mousePress {
+            self.mousePress = nil
+            if case .titleBar(let down) = mousePress { performDrag(with: down) }
             return
         }
-        if event.type == .leftMouseUp, let press = headerPress {
-            headerPress = nil
-            if let path = press.path, path.bounds.contains(path.convert(event.locationInWindow, from: nil)) {
+        if event.type == .leftMouseUp, let mousePress {
+            self.mousePress = nil
+            if case .path(let path) = mousePress, path.bounds.contains(path.convert(event.locationInWindow, from: nil)) {
                 path.beginEditing?()
-                if press.movesWindow && path.isEditable { clickedPath = path }
             }
             return
         }
-        if event.type == .keyDown { cancelPathClick() }
+        if event.type == .keyDown { mousePress = nil }
         if event.type == .leftMouseDown, let browser = windowController as? BrowserWindowController {
-            let firstClick = clickedPath
-            cancelPathClick()
+            mousePress = nil
+            if browser.titleBar.bounds.contains(browser.titleBar.convert(event.locationInWindow, from: nil)),
+               !styleMask.contains(.fullScreen), !hitsWindowButton(at: event.locationInWindow) {
+                if event.clickCount == 2 { titleBarDoubleClick(using: browser.defaults) }
+                else if isMovable { mousePress = .titleBar(event) }
+                return
+            }
             // ペインの外に出た候補は、hitTestで入力中のペインを維持しても通常のクリック配送では行が選択されない。
             if browser.activePane.chooseOverlappingCandidate(at: event.locationInWindow) { return }
             browser.workspace.focusPane(at: event.locationInWindow)
-            let pane = browser.activePane
-            let atTop = pane.view.frame.minY == browser.workspace.bounds.minY
-            // 文字の1打目で開いた入力欄だけ、2打目をタイトルバーに返す。
-            if atTop, event.clickCount == 2, let path = firstClick, path.isDescendant(of: pane.view),
-               path.isEditable, path.currentEditor() === firstResponder,
-               path.ring.bounds.contains(path.ring.convert(event.locationInWindow, from: nil)) {
-                pane.cancelInput()
-                _ = makeFirstResponder(pane.table)
-                titleBarDoubleClick(using: browser.defaults)
-                return
-            }
-            // タイトルバーに重なるとAppKitがmouseDownを先に扱う。信号ボタンと入力中のフィールドエディタは通常の配送へ戻す。
-            let hit = contentView?.superview?.hitTest(event.locationInWindow)
-            let path = hit as? PathField
-            if hit is PathHeader || path?.isEditable == false {
-                if atTop && event.clickCount == 2 { titleBarDoubleClick(using: browser.defaults) }
-                else { headerPress = (event, path, atTop) }
+            if let path = contentView?.superview?.hitTest(event.locationInWindow) as? PathField, !path.isEditable {
+                mousePress = .path(path)
                 return
             }
         }
         guard event.type == .keyDown, let browser = windowController as? BrowserWindowController else {
-            super.sendEvent(event)
+            sendAppKitEvent(event)
             return
         }
         let pane = browser.activePane
@@ -324,7 +362,17 @@ class BrowserWindow: NSWindow {
             // ⌘L 以外はフィールドエディタの入力コンテキストへ元のイベントを渡す。
             if !handlePathKey(event, in: pane) { editor.keyDown(with: event) }
         } else if !pane.handle(key: KeyStroke(event: event)) {
-            super.sendEvent(event)
+            sendAppKitEvent(event)
+        }
+    }
+
+    func sendAppKitEvent(_ event: NSEvent) { super.sendEvent(event) }
+
+    private func hitsWindowButton(at point: NSPoint) -> Bool {
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        return types.contains { type in
+            guard let button = standardWindowButton(type), !button.isHiddenOrHasHiddenAncestor else { return false }
+            return button.bounds.contains(button.convert(point, from: nil))
         }
     }
 

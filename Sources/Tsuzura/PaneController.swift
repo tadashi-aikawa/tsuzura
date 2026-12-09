@@ -5,6 +5,11 @@ import TsuzuraCore
 final class PaneController: NSViewController, @MainActor NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private var state: PaneState
     var directoryPath: String { state.directory.path }
+    var directoryTitle: String {
+        if directoryPath == "/" { return "/" }
+        if directoryPath.utf8.elementsEqual(home.path.utf8) { return "~" }
+        return state.directory.lastPathComponent
+    }
     var inputMode: InputMode { state.inputMode }
     var isLoading: Bool { state.isLoading }
     var previewEntry: FileEntry? { state.previewEntry }
@@ -14,6 +19,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     private var previewRevision: UInt64 = 0
     var cursorDidChange: (() -> Void)?
+    var directoryDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
     var layoutCommand: ((LayoutCommand) -> Void)?
     private var prefixKeys = PanePrefixKeys()
@@ -29,16 +35,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     let table = FileTableView()
     private let pathField = PathField(labelWithString: "")
     private var displayedDirectory: String?
-    private lazy var pathLeading = pathField.ring.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 84)
-    var pathLeadingInset: CGFloat {
-        get { pathLeading.constant }
-        set { if pathLeading.constant != newValue { pathLeading.constant = newValue } }
-    }
-    private lazy var pathTrailing = pathField.ring.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18)
-    var pathTrailingInset: CGFloat {
-        get { -pathTrailing.constant }
-        set { if pathTrailing.constant != -newValue { pathTrailing.constant = -newValue } }
-    }
     private let fileIcons: FileIconCache
     private lazy var pathCompletionList = PathCompletionList(icons: fileIcons)
     private let home: URL
@@ -145,6 +141,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         isClosed = true
         operations.unregister(self)
         cursorDidChange = nil
+        directoryDidChange = nil
         layoutCommand = nil
         togglePreview = nil
         readTask?.cancel()
@@ -225,23 +222,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         positionLabel.setAccessibilityLabel("カーソル位置")
         let separator = NSBox()
         separator.boxType = .separator
-        let header = PathHeader()
         footer.orientation = .vertical
         footer.alignment = .leading
         footer.spacing = 2
         footer.edgeInsets = NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         footer.addArrangedSubview(statusLabel)
-        for subview in [header, pathField.ring, pathField, scroll, errorLabel, footer, positionLabel, separator, pathCompletionList] {
+        for subview in [pathField.ring, pathField, scroll, errorLabel, footer, positionLabel, separator, pathCompletionList] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            header.topAnchor.constraint(equalTo: view.topAnchor),
-            header.heightAnchor.constraint(equalToConstant: 40),
-            pathLeading,
-            pathTrailing,
+            pathField.ring.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
+            pathField.ring.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
             pathField.ring.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
             pathField.ring.heightAnchor.constraint(equalToConstant: 28),
             pathField.leadingInset,
@@ -1147,9 +1139,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func updatePath() {
         guard locationEntry == nil else { return }
+        let directoryChanged = displayedDirectory != directoryPath
         displayedDirectory = directoryPath
         pathField.show(path: displayPath(directoryPath, home: home.path), active: isActivePane)
         pathField.toolTip = directoryPath
+        if directoryChanged { directoryDidChange?() }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {

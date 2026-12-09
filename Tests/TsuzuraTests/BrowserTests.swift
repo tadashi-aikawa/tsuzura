@@ -101,6 +101,39 @@ func resizeWindowAsUser(_ browser: BrowserWindowController, window: NSWindow, to
     }
 }
 
+@Test @MainActor func restoredWindowDrawsTheFileListAndPreviewBelowTheTitleBar() async throws {
+    let restoredSize = NSSize(width: 1140, height: 700)
+    let defaults = MemoryDefaults()
+    defaults.set(try JSONEncoder().encode(restoredSize), forKey: BrowserWindowController.windowSizeKey)
+    try await withBrowser(preview: PreviewController { nil }, defaults: defaults,
+                          startupVisibleFrame: roomyVisibleFrame) { browser, window in
+        window.appearance = NSAppearance(named: .aqua)
+        try #require(window.frame.size == restoredSize && window.title == "~")
+        let frameView = try #require(window.contentView?.superview)
+        frameView.layoutSubtreeIfNeeded()
+        let table = browser.activePane.table
+        try #require(table.selectedRow >= 0)
+        let cursorRow = table.rect(ofRow: table.selectedRow)
+        let cursorPoint = table.convert(NSPoint(x: cursorRow.midX, y: cursorRow.midY), to: frameView)
+        let preview = browser.preview.view
+        let previewPoint = preview.convert(NSPoint(x: preview.bounds.midX, y: preview.bounds.maxY - 20), to: frameView)
+
+        let bounds = frameView.bounds
+        let bitmap = try #require(frameView.bitmapImageRepForCachingDisplay(in: bounds))
+        // ウィンドウ全体を描画し、タイトルバーとその下のビューが重なる不具合を検出する。
+        frameView.cacheDisplay(in: bounds, to: bitmap)
+        func pixel(at point: NSPoint) throws -> NSColor {
+            let x = Int((point.x - bounds.minX) / bounds.width * CGFloat(bitmap.pixelsWide))
+            let y = Int((bounds.maxY - point.y) / bounds.height * CGFloat(bitmap.pixelsHigh))
+            return try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+        }
+        let cursor = try pixel(at: cursorPoint)
+        #expect(cursor.greenComponent > cursor.redComponent + 0.15)
+        let previewBackground = try pixel(at: previewPoint)
+        #expect(abs(previewBackground.redComponent - 245.0 / 255) < 0.015)
+    }
+}
+
 private enum StartupWindowSize: CaseIterable {
     case defaultOnSmallDisplay, visibleFrameBelowMinimum, malformed, narrowerThanMinimum, shorterThanMinimum, oversized
 }
@@ -444,91 +477,109 @@ private final class KeyConsumingPreviewView: QLPreviewView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool { true }
 }
 
-@Test @MainActor func windowSparrowStaysAboveSplitPanesAndLeavesTheirHeadersUsable() async throws {
-    try await withBrowser { browser, window in
+@Test(arguments: [SplitAxis.rows, .columns]) @MainActor
+func panePathRowsKeepTheirInsetsWhenSplitInFullScreenOrWithoutPreview(axis: SplitAxis) async throws {
+    let fullScreenWindow = RecordingBrowserWindow()
+    try await withBrowser(window: fullScreenWindow) { browser, window in
         let content = try #require(window.contentView)
         let chrome = try #require(content.superview)
-        let sparrow = try #require(content.subviews.compactMap { $0 as? WindowSparrow }.first)
-        @MainActor func sparrows(in view: NSView) -> [WindowSparrow] {
-            view.subviews.compactMap { $0 as? WindowSparrow } + view.subviews.flatMap { sparrows(in: $0) }
-        }
+        let titleBar = try #require(content.subviews.compactMap { $0 as? WindowTitleBar }.first)
+        let sparrow = try #require(titleBar.subviews.compactMap { $0 as? WindowSparrow }.first)
+        let standardHeight = window.frame.height - window.contentLayoutRect.height
         @MainActor func check(previewHidden: Bool) throws {
             chrome.layoutSubtreeIfNeeded()
-            #expect(sparrows(in: content) == [sparrow])
-            #expect(!sparrow.isHiddenOrHasHiddenAncestor && sparrow.alphaValue == 1)
+            #expect(!titleBar.isHiddenOrHasHiddenAncestor)
+            #expect(titleBar.frame.height == standardHeight)
+            #expect(titleBar.frame.width == content.bounds.width && titleBar.frame.maxY == content.bounds.maxY)
+            #expect(titleBar.label.alignment == .center && titleBar.label.frame.midX == titleBar.bounds.midX)
+            #expect(titleBar.label.stringValue == window.title)
+            #expect(!sparrow.isHiddenOrHasHiddenAncestor)
             #expect(sparrow.frame.size == NSSize(width: 18, height: 18))
-            #expect(sparrow.frame.maxX == content.bounds.maxX - 16)
-            #expect(sparrow.frame.midY == content.bounds.maxY - 20)
+            #expect(sparrow.frame.maxX == titleBar.bounds.maxX - 16)
+            #expect(sparrow.frame.midY == titleBar.bounds.midY)
             #expect(sparrow.layer?.cornerRadius == 5 && sparrow.image?.isValid == true)
             #expect(!sparrow.acceptsFirstResponder)
-            let center = NSPoint(x: sparrow.frame.midX, y: sparrow.frame.midY)
-            let hit = try #require(chrome.hitTest(content.convert(center, to: chrome)))
-            #expect(hit !== sparrow)
-            if previewHidden { #expect(hit is PathHeader) }
+            if !previewHidden {
+                let frame = browser.preview.view.convert(browser.preview.view.bounds, to: content)
+                #expect(frame.maxY == titleBar.frame.minY)
+            }
             for pane in browser.panes {
                 let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
-                let frame = pane.view.convert(pane.view.bounds, to: content)
-                let besideSparrow = previewHidden && frame.contains(center)
-                #expect(pane.view.bounds.maxX - path.ring.frame.maxX == (besideSparrow ? 44 : 18))
-                #expect(!path.ring.convert(path.ring.bounds, to: content).intersects(sparrow.frame))
+                let scroll = try #require(pane.table.enclosingScrollView)
+                #expect(path.frame.minX == 18)
+                #expect(path.ring.frame.minX == 18)
+                #expect(pane.view.bounds.maxX - path.ring.frame.maxX == 18)
+                #expect(pane.view.bounds.maxY - path.ring.frame.maxY == 6 && path.ring.frame.height == 28)
+                #expect(pane.view.bounds.maxY - scroll.frame.maxY == 40)
+                let frame = path.convert(path.bounds, to: content)
+                #expect(frame.maxY <= titleBar.frame.minY)
             }
         }
         try check(previewHidden: false)
-        browser.activePane.layoutCommand?(.split(.columns))
+        browser.activePane.layoutCommand?(.split(axis))
         try #require(browser.panes.count == 2)
-        window.appearance = NSAppearance(named: .darkAqua)
         try check(previewHidden: false)
         _ = browser.activePane.handle(key: KeyStroke("p", modifiers: .shift))
         try check(previewHidden: true)
-        browser.activePane.layoutCommand?(.split(.rows))
-        try #require(browser.panes.count == 3)
+        fullScreenWindow.simulatedFullScreen = true
         try check(previewHidden: true)
-        browser.activePane.layoutCommand?(.move(.up))
-        browser.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: window))
-        _ = browser.activePane.handle(key: KeyStroke("l", modifiers: .command))
-        try check(previewHidden: true)
-        browser.activePane.cancelInput()
         _ = browser.activePane.handle(key: KeyStroke("p", modifiers: .shift))
+        try check(previewHidden: false)
+        fullScreenWindow.simulatedFullScreen = false
         try check(previewHidden: false)
     }
 }
 
-@Test @MainActor func pathTextReceivesClicksAndHeaderWhitespaceReceivesDrags() async throws {
+@Test @MainActor func windowTitleFollowsTheActivePaneAndItsDirectory() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let content = try #require(window.contentView)
+        let titleBar = try #require(content.subviews.compactMap { $0 as? WindowTitleBar }.first)
+        let home = URL(filePath: browser.activePane.directoryPath, directoryHint: .isDirectory)
+        let child = home.appending(component: "原稿", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        #expect(window.title == "~" && titleBar.label.stringValue == "~")
+        browser.activePane.layoutCommand?(.split(.columns))
+        try #require(browser.panes.count == 2)
+        let right = browser.activePane
+        right.open(path: child.path)
+        try await waitFor { right.directoryPath == child.path && !right.isLoading }
+        #expect(window.title == "原稿" && titleBar.label.stringValue == "原稿")
+        right.layoutCommand?(.move(.left))
+        #expect(window.title == "~" && titleBar.label.stringValue == "~")
+        try #require(!right.isLoading)
+        right.open(path: "/")
+        try await waitFor { right.directoryPath == "/" && !right.isLoading }
+        #expect(window.title == "~" && titleBar.label.stringValue == "~")
+        browser.activePane.layoutCommand?(.move(.right))
+        #expect(window.title == "/" && titleBar.label.stringValue == "/")
+    }
+}
+
+@Test @MainActor func editingThePathFitsInsideItsRing() async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane
-        let chrome = try #require(window.contentView?.superview)
-        _ = pane.handle(key: KeyStroke("p", modifiers: .shift))
-        @MainActor func checkHeader(_ pane: PaneController, inset: CGFloat) throws {
-            chrome.layoutSubtreeIfNeeded()
-            let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
-            #expect(path.ring.frame.minX == inset)
-            let textPoint = path.convert(NSPoint(x: path.bounds.midX, y: path.bounds.midY), to: nil)
-            #expect(try #require(chrome.hitTest(textPoint)).isDescendant(of: path))
-            let space = pane.view.convert(NSPoint(x: pane.view.bounds.maxX - 25, y: path.frame.midY), to: nil)
-            #expect(chrome.hitTest(space) is PathHeader)
-        }
-        try checkHeader(pane, inset: 84)
-        pane.layoutCommand?(.split(.rows))
-        try await waitFor { !browser.activePane.isLoading }
-        try checkHeader(pane, inset: 84)
-        try checkHeader(browser.activePane, inset: 18)
-        browser.windowDidEnterFullScreen(Notification(name: NSWindow.didEnterFullScreenNotification, object: window))
-        try checkHeader(pane, inset: 18)
-        try checkHeader(browser.activePane, inset: 18)
-        browser.windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
-        try checkHeader(pane, inset: 84)
-        _ = browser.activePane.handle(key: KeyStroke("l", modifiers: .command))
-        chrome.layoutSubtreeIfNeeded()
-        let editing = try #require(browser.activePane.view.subviews.compactMap { $0 as? PathField }.first)
+        _ = pane.handle(key: KeyStroke("l", modifiers: .command))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let editing = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
         #expect(editing.frame.width == editing.ring.frame.width - 14)
     }
 }
 
 @MainActor private final class RecordingBrowserWindow: BrowserWindow {
     var actions: [String] = []
+    var recordAppKitEvent: ((NSEvent) -> Void)?
+    var simulatedFullScreen = false
+    override var styleMask: NSWindow.StyleMask {
+        get { simulatedFullScreen ? super.styleMask.union(.fullScreen) : super.styleMask }
+        set { super.styleMask = newValue.subtracting(.fullScreen) }
+    }
     override func performZoom(_ sender: Any?) { actions.append("Maximize") }
     override func performMiniaturize(_ sender: Any?) { actions.append("Minimize") }
     override func performDrag(with event: NSEvent) { actions.append("Drag") }
+    override func sendAppKitEvent(_ event: NSEvent) {
+        if let recordAppKitEvent { recordAppKitEvent(event) }
+        else { super.sendAppKitEvent(event) }
+    }
 
     func sendMouse(_ type: NSEvent.EventType, count: Int = 1, at point: NSPoint) throws {
         let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
@@ -538,26 +589,69 @@ private final class KeyConsumingPreviewView: QLPreviewView {
     }
 }
 
+@Test(arguments: [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]) @MainActor
+func titleBarPassesClicksToWindowButtons(type: NSWindow.ButtonType) async throws {
+    let window = RecordingBrowserWindow()
+    try await withBrowser(window: window) { _, _ in
+        let button = try #require(window.standardWindowButton(type))
+        let chrome = try #require(window.contentView?.superview)
+        chrome.layoutSubtreeIfNeeded()
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        var forwarded: [NSEvent] = []
+        // 非表示では標準ボタンのアクションを起動できないため、AppKitへ渡すイベントとヒット先を確かめる。
+        window.recordAppKitEvent = { forwarded.append($0) }
+        try window.sendMouse(.leftMouseDown, at: point)
+        try window.sendMouse(.leftMouseUp, at: point)
+        #expect(forwarded.map(\.type) == [.leftMouseDown, .leftMouseUp])
+        for event in forwarded {
+            let hit = try #require(chrome.hitTest(event.locationInWindow))
+            #expect(hit.isDescendant(of: button))
+        }
+        #expect(window.actions.isEmpty)
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func clickingTheTitleBarKeepsListFocusAndKeysWorking(fullScreen: Bool) async throws {
+    let window = RecordingBrowserWindow()
+    try await withBrowser(window: window) { browser, _ in
+        window.simulatedFullScreen = fullScreen
+        let content = try #require(window.contentView)
+        let titleBar = try #require(content.subviews.compactMap { $0 as? WindowTitleBar }.first)
+        let center = titleBar.convert(NSPoint(x: titleBar.bounds.midX, y: titleBar.bounds.midY), to: nil)
+        let table = browser.activePane.table
+        try #require(window.firstResponder === table)
+        let row = table.selectedRow
+
+        try window.sendMouse(.leftMouseDown, at: center)
+        try window.sendMouse(.leftMouseUp, at: center)
+        #expect(window.firstResponder === table)
+        try sendEditorKey("j", code: 38, in: window)
+        #expect(table.selectedRow == row + 1)
+
+        if fullScreen {
+            try window.sendMouse(.leftMouseDown, at: center)
+            try window.sendMouse(.leftMouseDragged, at: NSPoint(x: center.x + 20, y: center.y))
+            try window.sendMouse(.leftMouseUp, at: center)
+            #expect(window.actions.isEmpty)
+        }
+    }
+}
+
 @Test(arguments: [nil, "Maximize", "Minimize", "None"] as [String?]) @MainActor
 func titleBarDoubleClickUsesSystemSetting(action: String?) async throws {
     let window = RecordingBrowserWindow()
     let defaults = MemoryDefaults()
     defaults.doubleClickAction = action
-    try await withBrowser(window: window, defaults: defaults) { browser, _ in
-        // 左右分割の右側もウィンドウの上端に接している。
-        browser.activePane.layoutCommand?(.split(.columns))
-        try #require(browser.panes.count == 2)
-        let pane = browser.activePane
-        let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
-        window.contentView?.layoutSubtreeIfNeeded()
-        let text = path.convert(NSPoint(x: path.bounds.midX, y: path.bounds.midY), to: nil)
-        let space = path.convert(NSPoint(x: path.bounds.maxX + 20, y: path.bounds.midY), to: nil)
+    try await withBrowser(window: window, defaults: defaults) { _, _ in
+        let content = try #require(window.contentView)
+        let titleBar = try #require(content.subviews.compactMap { $0 as? WindowTitleBar }.first)
+        let text = titleBar.convert(NSPoint(x: titleBar.bounds.midX, y: titleBar.bounds.midY), to: nil)
+        let space = titleBar.convert(NSPoint(x: 90, y: titleBar.bounds.midY), to: nil)
         let expected = action == "None" ? [] : [action ?? "Maximize"]
         try window.sendMouse(.leftMouseDown, at: text)
         try window.sendMouse(.leftMouseUp, at: text)
-        try #require(path.isEditable && path.currentEditor() === window.firstResponder)
         try window.sendMouse(.leftMouseDown, count: 2, at: text)
-        #expect(!path.isEditable && window.firstResponder === pane.table)
         #expect(window.actions == expected)
         try window.sendMouse(.leftMouseDown, at: space)
         try window.sendMouse(.leftMouseUp, at: space)
@@ -581,17 +675,15 @@ func pathClickImmediatelySendsTypingToEditor(lowerPane: Bool) async throws {
         let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
         window.contentView?.layoutSubtreeIfNeeded()
         let text = path.convert(NSPoint(x: path.bounds.midX, y: path.bounds.midY), to: nil)
-        if lowerPane {
-            let space = path.convert(NSPoint(x: path.bounds.maxX + 20, y: path.bounds.midY), to: nil)
-            for point in [space, text] {
-                try window.sendMouse(.leftMouseDown, at: point)
-                try window.sendMouse(.leftMouseDragged, at: point)
-                try window.sendMouse(.leftMouseUp, at: point)
-            }
-            try window.sendMouse(.leftMouseDown, count: 2, at: space)
-            try window.sendMouse(.leftMouseUp, count: 2, at: space)
-            #expect(window.actions.isEmpty && !path.isEditable)
+        let space = path.convert(NSPoint(x: path.bounds.maxX + 20, y: path.bounds.midY), to: nil)
+        for point in [space, text] {
+            try window.sendMouse(.leftMouseDown, at: point)
+            try window.sendMouse(.leftMouseDragged, at: point)
+            try window.sendMouse(.leftMouseUp, at: point)
         }
+        try window.sendMouse(.leftMouseDown, count: 2, at: space)
+        try window.sendMouse(.leftMouseUp, count: 2, at: space)
+        #expect(window.actions.isEmpty && !path.isEditable)
         let initialRow = pane.table.selectedRow
         for (input, codes) in [("docs", [2, 31, 8, 1]), ("dd", [2, 2])] {
             window.contentView?.layoutSubtreeIfNeeded()
