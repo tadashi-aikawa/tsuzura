@@ -179,6 +179,33 @@ func fileEditorDrawsYanksAndClearsThemOnInputOrTimeout(_ appearance: NSAppearanc
         #expect(editor.textView.visibleRect.minX > 0)
         #expect(editor.textView.visibleRect.minY < editor.textView.lineHeight)
         #expect(editor.hasVerticalRuler && editor.rulersVisible)
+
+        editor.scrollerStyle = .legacy
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(editor.horizontalScroller?.isHidden == false)
+        try sendEditorKeys("0D", in: window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(editor.horizontalScroller?.isHidden == true)
+    }
+}
+
+@Test @MainActor func fileEditorDoesNotScrollHorizontallyWhenItsLinesFit() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let body = String(repeating: "短い行\n", count: 110)
+        try Data(body.utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        editor.scrollerStyle = .legacy
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("G", in: window)
+        #expect(editor.contentView.bounds.minY > 0)
+        let ruler = try #require(editor.verticalRulerView)
+        let visibleWidth = editor.contentView.bounds.width - ruler.ruleThickness
+        #expect(editor.textView.frame.width <= visibleWidth)
+        #expect(editor.horizontalScroller?.isHidden == true)
     }
 }
 

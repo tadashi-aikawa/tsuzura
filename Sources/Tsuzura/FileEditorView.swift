@@ -82,10 +82,12 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
 
     override func tile() {
         super.tile()
-        textView.minSize = contentSize
-        if textView.frame.width < contentSize.width || textView.frame.height < contentSize.height {
-            textView.setFrameSize(NSSize(width: max(textView.frame.width, contentSize.width),
-                                         height: max(textView.frame.height, contentSize.height)))
+        var minimum = contentSize
+        if rulersVisible { minimum.width = max(0, minimum.width - (verticalRulerView?.ruleThickness ?? 0)) }
+        textView.minSize = minimum
+        if textView.frame.width < minimum.width || textView.frame.height < minimum.height {
+            textView.setFrameSize(NSSize(width: max(textView.frame.width, minimum.width),
+                                         height: max(textView.frame.height, minimum.height)))
         }
     }
 
