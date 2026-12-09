@@ -591,7 +591,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             fileEditor = editor
             editor.statusChanged = { [weak self] in self?.updateStatus() }
             editor.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(editor)
+            view.addSubview(editor, positioned: .above, relativeTo: scroll)
             NSLayoutConstraint.activate([
                 editor.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
                 editor.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),

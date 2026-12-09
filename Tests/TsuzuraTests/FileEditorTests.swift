@@ -48,6 +48,42 @@ import TsuzuraCore
     }
 }
 
+@Test @MainActor func fileEditorClipsScrolledTextAboveTheStatusLineAfterWindowResize() async throws {
+    let visibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
+    let defaults = MemoryDefaults()
+    defaults.set(true, forKey: "previewHidden")
+    try await withBrowser(preview: PreviewController { nil }, defaults: defaults, startupVisibleFrame: visibleFrame) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let body = (1...92).map { row in
+            "\(row) " + String(repeating: "折り返さずに表示する日本語の長い行。", count: 8)
+        }.joined(separator: "\n")
+        try Data(body.utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        editor.scrollerStyle = .legacy
+        let content = try #require(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let originalSize = editor.frame.size
+        resizeWindowAsUser(browser, window: window,
+                           to: NSRect(origin: window.frame.origin, size: NSSize(width: 910, height: 555)))
+        content.layoutSubtreeIfNeeded()
+        try sendEditorKeys("42G$", in: window)
+
+        let clip = editor.contentView
+        let text = editor.textView
+        let status = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let visibleText = text.convert(text.visibleRect, to: editor)
+        #expect(editor.frame.width < originalSize.width && editor.frame.height < originalSize.height)
+        #expect(clip.bounds.minX > 0 && clip.bounds.minY > 0)
+        #expect(editor.clipsToBounds)
+        #expect(editor.bounds.contains(clip.frame))
+        #expect(!visibleText.isEmpty && editor.bounds.contains(visibleText))
+        #expect(!editor.convert(visibleText, to: pane.view).intersects(status.frame))
+    }
+}
+
 @Test @MainActor func fileEditorKeepsPanePathLayoutAndFolderTitleAcrossExternalOpen() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane

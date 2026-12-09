@@ -28,6 +28,8 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
         self.board = board
         model = VimEditor(file: file)
         super.init(frame: .zero)
+        // 行番号と本文の描画を、共用のステータス行の手前で切り取る。
+        clipsToBounds = true
         let size = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         hasHorizontalScroller = true
         hasVerticalScroller = true
