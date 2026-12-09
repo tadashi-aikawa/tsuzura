@@ -10,6 +10,37 @@ private extension VimEditor {
     }
 }
 
+// Neovim 0.12.7で閉じたかどうかと、BufWritePostが実行されたかを確認した結果。
+private let closeCommands: [(String, VimEditor.Action?, String, VimEditor.Mode)] = [
+    ("ZZ", .close(force: false), "text", .normal), ("2ZZ", .close(force: false), "text", .normal),
+    ("xZZ", .save(force: false, close: true), "ext", .normal),
+    ("ZQ", .close(force: true), "text", .normal), ("xZQ", .close(force: true), "ext", .normal),
+    (":x\r", .close(force: false), "text", .normal), ("x:x\r", .save(force: false, close: true), "ext", .normal),
+    (":wq\r", .save(force: false, close: true), "text", .normal), ("x:wq\r", .save(force: false, close: true), "ext", .normal),
+    ("Zx", nil, "text", .normal), ("Z\u{1b}x", nil, "ext", .normal),
+    ("vZZ", nil, "text", .visual), ("dZZ", nil, "text", .normal),
+]
+
+@Test(arguments: closeCommands)
+func editorCloseActionsMatchNeovim(_ keys: String, _ action: VimEditor.Action?, _ text: String, _ mode: VimEditor.Mode) {
+    let editor = VimEditor("text")
+    #expect(editor.type(keys) == action)
+    #expect(editor.text == text)
+    #expect(editor.pending.isEmpty)
+    #expect(editor.mode == mode)
+}
+
+@Test func editorWaitsForTheSecondZCommandKey() {
+    let editor = VimEditor("text")
+    #expect(editor.key("Z") == nil)
+    #expect(editor.pending == "Z")
+    #expect(editor.key("x") == nil)
+    #expect(editor.pending.isEmpty)
+    #expect(editor.text == "text")
+    #expect(editor.key("x") == nil)
+    #expect(editor.text == "ext")
+}
+
 private let yankRanges: [(String, VimEditor.YankedRange?)] = [
     ("yy", .lines(0...0)), ("2yy", .lines(0...1)), ("yw", .characters(NSRange(location: 0, length: 4))),
     ("yip", .lines(0...0)), ("vly", .characters(NSRange(location: 0, length: 2))),

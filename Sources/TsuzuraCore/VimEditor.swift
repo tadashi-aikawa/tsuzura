@@ -318,7 +318,7 @@ package final class VimEditor {
         let op = "dcy".contains(first) && !visual ? first : nil
         let secondCount = op != nil ? Self.count(&input) : nil
         guard let motion = op != nil ? input.popFirst() : first else { return nil }
-        let needsArgument = "ftFTrg".contains(motion) || ((op != nil || visual) && "ia".contains(motion))
+        let needsArgument = "ftFTrgZ".contains(motion) || ((op != nil || visual) && "ia".contains(motion))
         let argument = input.popFirst()
         if needsArgument && argument == nil { return nil }
         let count = Self.product(firstCount ?? 1, secondCount ?? 1)
@@ -329,7 +329,7 @@ package final class VimEditor {
         let keys = pending
         pending = ""
         // 選択中に使える編集は選択範囲に適用する。通常モード専用の変更で起点を無効にしない。
-        if visual && "IArJpPu.\u{12}DC".contains(motion) { return nil }
+        if visual && "IArJpPu.\u{12}DCZ".contains(motion) { return nil }
         if visual && (motion == "o" || motion == "O") {
             let old = anchor
             anchor = cursor
@@ -370,6 +370,9 @@ package final class VimEditor {
             }
         } else if op == nil {
             switch motion {
+            case "Z":
+                if argument == "Z" { return closeSavingChanges }
+                if argument == "Q" { return .close(force: true) }
             case "i", "a", "I", "A", "o", "O":
                 switch motion {
                 case "a": cursor = min(buffer.next(cursor), buffer.lineEnd(row))
@@ -629,6 +632,8 @@ package final class VimEditor {
         }
     }
 
+    private var closeSavingChanges: Action { dirty ? .save(force: false, close: true) : .close(force: false) }
+
     private func command(_ prompt: Prompt) -> Action? {
         let value = prompt.argument
         if prompt.prefix != ":" {
@@ -653,7 +658,7 @@ package final class VimEditor {
         }
         switch value {
         case "w", "w!", "wq": return .save(force: value == "w!", close: value == "wq")
-        case "x": return dirty ? .save(force: false, close: true) : .close(force: false)
+        case "x": return closeSavingChanges
         case "q", "q!": return .close(force: value == "q!")
         default:
             if let number = Int(value), number >= 0 {

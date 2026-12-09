@@ -408,6 +408,45 @@ func fileEditorDrawsYanksAndClearsThemOnInputOrTimeout(_ appearance: NSAppearanc
     }
 }
 
+@Test @MainActor func fileEditorZZWritesAndZQDiscardsChanges() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        try sendEditorKeys("xZZ", in: window)
+        try await waitFor { pane.fileEditor == nil && !pane.isLoading }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "ext")
+
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        try sendEditorKeys("xZQ", in: window)
+        #expect(pane.fileEditor == nil)
+        #expect(window.firstResponder === pane.table)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "ext")
+    }
+}
+
+@Test @MainActor func fileEditorZZKeepsTheEditorOpenWhenTheFileChangedExternally() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        try Data("外部で書き換えた本文".utf8).write(to: file, options: .atomic)
+        try sendEditorKeys("xZZ", in: window)
+        try await waitFor { !pane.savingEditor }
+        #expect(pane.editorDirty)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "外部で書き換えた本文")
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.last)
+        #expect(status.stringValue.contains("外部"))
+        try sendEditorKeys("uZZ", in: window)
+        #expect(pane.fileEditor == nil)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "外部で書き換えた本文")
+    }
+}
+
 @Test @MainActor func fileEditorRepeatsOnlyTheCommittedIMEText() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
