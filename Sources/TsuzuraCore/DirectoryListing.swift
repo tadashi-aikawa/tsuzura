@@ -95,10 +95,22 @@ public protocol DirectoryReading: Sendable {
     func contents(of directory: URL, showsHiddenFiles: Bool) throws -> [FileEntry]
 }
 
+public struct DescendantKind: Sendable {
+    public let isDirectory: Bool
+    public let canDescend: Bool
+
+    public init(isDirectory: Bool, canDescend: Bool) {
+        self.isDirectory = isDirectory
+        self.canDescend = canDescend
+    }
+}
+
 public protocol FileSystem: DirectoryReading {
     func folderModificationDate(at directory: URL) -> Date?
     func previewContents(of directory: URL, showsHiddenFiles: Bool, isCancelled: @Sendable () -> Bool) throws -> FolderPreviewListing
     func destination(forPath url: URL) -> PathDestination?
+    func descendantKind(at url: URL) throws -> DescendantKind
+    func enumerateDescendants(of directory: URL, while shouldContinue: () -> Bool, visit: (String, Bool) -> Void)
     func reference(at url: URL) throws -> FileReference
     func copyItem(_ source: FileReference, into directory: URL) throws -> FileReference
     func relocate(_ source: FileReference, into directory: URL, named name: String) throws -> Relocation
@@ -189,6 +201,35 @@ public struct LocalFileSystem: FileSystem {
             rows.append(FileEntry(url: path, isDirectory: isDirectory, values: values))
         }
         return rows
+    }
+
+    public func descendantKind(at url: URL) throws -> DescendantKind {
+        let values = try url.resourceValues(forKeys: Self.kindKeys)
+        let isDirectory = Self.isBrowsableFolder(url, values: values)
+        return DescendantKind(isDirectory: isDirectory, canDescend: isDirectory && values.isSymbolicLink != true)
+    }
+
+    public func enumerateDescendants(of directory: URL, while shouldContinue: () -> Bool, visit: (String, Bool) -> Void) {
+        guard shouldContinue(),
+              let items = FileManager.default.enumerator(atPath: directory.resolvingSymlinksInPath().path) else { return }
+        while shouldContinue() {
+            let hasNext = autoreleasepool {
+                guard let path = items.nextObject() as? String else { return false }
+                let url = directory.appending(path: path, directoryHint: .notDirectory)
+                let values = try? url.resourceValues(forKeys: Self.kindKeys)
+                let isDirectory = Self.isBrowsableFolder(url, values: values)
+                let isPhysicalDirectory = values?.isDirectory ??
+                    ((items.fileAttributes?[.type] as? FileAttributeType) == .typeDirectory)
+                // skipDescendants は最後に得たサブディレクトリに作用する。
+                if isPhysicalDirectory, values?.isSymbolicLink != true,
+                   !isDirectory || url.lastPathComponent.utf8.first == 0x2E {
+                    items.skipDescendants()
+                }
+                visit(path, isDirectory)
+                return true
+            }
+            if !hasNext { break }
+        }
     }
 
     public func previewContents(of directory: URL, showsHiddenFiles: Bool,

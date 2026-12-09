@@ -2,7 +2,7 @@ import AppKit
 import Quartz
 import Testing
 @testable import Tsuzura
-import TsuzuraCore
+@testable import TsuzuraCore
 import UniformTypeIdentifiers
 
 final class MemoryDefaults: UserDefaults, @unchecked Sendable {
@@ -57,6 +57,7 @@ func withBrowser(preview: PreviewController = PreviewController(),
                          visitedFolders: VisitedFolderStore = VisitedFolderStore(),
                          keyWindowCheck: ((NSWindow) -> Bool)? = nil,
                          recentFileSearch: any RecentFileSearching = RecentFileSearchFixture(),
+                         descendantSearch: DescendantSearch = DescendantSearch(),
                          iconLoader: FileIconLoader = .shared,
                          fileSystem: LocalFileSystem = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                                                                       recycle: { _ in throw CocoaError(.featureUnsupported) }),
@@ -71,7 +72,7 @@ func withBrowser(preview: PreviewController = PreviewController(),
     defer { board.releaseGlobally() }
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fileSystem), pasteboard: board,
                               operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
-                              recentFileSearch: recentFileSearch, iconLoader: iconLoader)
+                              recentFileSearch: recentFileSearch, descendantSearch: descendantSearch, iconLoader: iconLoader)
     let browser = BrowserWindowController(pane: pane, defaults: defaults ?? MemoryDefaults(), preview: preview,
                                           keyWindowCheck: keyWindowCheck, window: testWindow ?? BrowserWindow(),
                                           startupVisibleFrame: startupVisibleFrame)
@@ -939,7 +940,7 @@ func renameFieldSelectsTheNameUpToTheLastExtension(name: String, isDirectory: Bo
     }
 }
 
-@Test(arguments: ["path", "z", "e", "/"]) @MainActor
+@Test(arguments: ["path", "z", "e", "f", "/"]) @MainActor
 func locationAndSearchInputUseTheSameTextMovement(command: String) async throws {
     try await withBrowser { browser, window in
         switch command {
@@ -1004,6 +1005,118 @@ private func beginRecentFileInput(in window: NSWindow) throws -> NSTextView {
 private func statusField(of pane: PaneController) throws -> NSTextField {
     let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
     return try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+}
+
+@Test(arguments: [
+    ("Project sources", "Project sources", "deep"),
+    ("prjsrcs ガイド", "Project sources/deep", "ガイド.txt"),
+    ("prjsrcs 手引", "Project sources/deep", "手引.rtfd"),
+]) @MainActor
+func descendantInputUsesRelativePathsAndWaitsForMatchingOnEnter(query: String, destinationPath: String, focusedName: String) async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(path: "Project sources/deep", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(component: "ガイド.txt", directoryHint: .notDirectory)
+        try Data().write(to: file)
+        let package = folder.appending(component: "手引.rtfd", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: false)
+        try sendEditorKey("f", code: 3, in: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let field = try #require(editor.delegate as? NSTextField)
+        #expect(field.placeholderString == "このフォルダの配下を絞り込む")
+        #expect(editor.string.isEmpty)
+
+        let status = try statusField(of: pane)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        try await waitFor {
+            status.stringValue.hasSuffix(" 件") && Int(status.stringValue.dropLast(2)) == list.numberOfCandidates
+        }
+        try #require(list.numberOfCandidates == 39)
+        let table = try #require(list.documentView as? NSTableView)
+        let first = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        #expect(first.stringValue == "0.txt")
+
+        editor.insertText("見つからない", replacementRange: editor.selectedRange())
+        editor.selectAll(nil)
+        editor.insertText(query, replacementRange: editor.selectedRange())
+        #expect(list.selectedPath == root.appending(component: "0.txt").path)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        let destination = root.appending(path: destinationPath, directoryHint: .isDirectory)
+        try await waitFor {
+            pane.directoryPath == destination.path && !pane.isLoading && window.firstResponder === pane.table
+        }
+        #expect(pane.previewEntry?.name == focusedName)
+        try sendEditorKey("o", code: 31, modifiers: .command, in: window)
+        try await waitFor { pane.directoryPath == root.path && !pane.isLoading }
+    }
+}
+
+@Test(arguments: [true, false]) @MainActor
+func descendantEnterWithNoMatchExpiresBeforeLaterCandidatesArrive(whileMatching: Bool) async throws {
+    let resumeListing = DispatchSemaphore(value: 0)
+    let search = DescendantSearch(git: GitDescendantListing { _, _, isCancelled, visit in
+        guard visit(Data("0.txt\0".utf8)),
+              resumeListing.wait(timeout: .now() + 10) == .success, !isCancelled() else { return .stopped }
+        _ = visit(Data("Project/late-file.txt\0".utf8))
+        return .finished
+    })
+    defer { resumeListing.signal() }
+    try await withBrowser(descendantSearch: search) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "Project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let file = folder.appending(component: "late-file.txt")
+        try Data().write(to: file)
+        try sendEditorKey("f", code: 3, in: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        let status = try statusField(of: pane)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        try await waitFor { status.stringValue == "列挙中…　1 件" && list.numberOfCandidates == 1 }
+
+        editor.insertText("late-file", replacementRange: editor.selectedRange())
+        if !whileMatching { try await waitFor { list.numberOfCandidates == 0 } }
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { status.stringValue == "Enter 時点の一致 0 件　列挙中…　1 件" }
+        #expect(window.firstResponder === editor)
+        #expect(pane.directoryPath == root.path)
+
+        resumeListing.signal()
+        try await waitFor { status.stringValue == "3 件" && list.selectedPath == file.path }
+        #expect(window.firstResponder === editor)
+        #expect(pane.directoryPath == root.path)
+
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == folder.path && pane.previewEntry?.path == file.path }
+    }
+}
+
+@Test @MainActor func descendantInputRescansAfterEscapeAndClosesWhenFocusLeaves() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let status = try statusField(of: pane)
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        try sendEditorKey("f", code: 3, in: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("0.txt", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        #expect(window.firstResponder === pane.table)
+
+        try Data().write(to: root.appending(component: "new.txt"))
+        try sendEditorKey("f", code: 3, in: window)
+        try await waitFor { status.stringValue == "36 件" }
+        let reopened = try #require(window.firstResponder as? NSTextView)
+        reopened.insertText("見つからない", replacementRange: reopened.selectedRange())
+        reopened.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { status.stringValue == "一致する項目がありません　36 件" }
+        #expect(window.firstResponder === reopened)
+        #expect(window.makeFirstResponder(pane.table))
+        try await waitFor { pane.inputMode == .navigation && status.stringValue.isEmpty }
+        #expect(pane.directoryPath == root.path)
+    }
 }
 
 @Test @MainActor func recentFileInputFiltersByPathAndNavigatesToTheFileWithBackHistory() async throws {

@@ -196,7 +196,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         if tableColumn === iconColumn {
             let icon = reused as? FileIconView ?? FileIconView(icons: icons)
             icon.identifier = id
-            icon.show(path: candidate.path, isDirectory: areDirectories)
+            icon.show(path: candidate.path, isDirectory: candidate.isDirectory ?? areDirectories)
             return icon
         }
         let label = reused as? NSTextField ?? NSTextField(labelWithString: "")

@@ -44,7 +44,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let home: URL
     private let visitedFolders: VisitedFolderStore
     private let recentFileSearch: any RecentFileSearching
-    private enum LocationEntryKind { case path, visited, recent }
+    private let descendantSearch: DescendantSearch
+    private enum LocationEntryKind { case path, visited, recent, descendants }
     private enum PathCompletionCommand { case tab, next, previous }
     private enum PathListing {
         case loading
@@ -58,6 +59,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var listings: [Data: PathListing] = [:]
         var queuedCommands: [PathCompletionCommand] = []
         var recentFiles: [RecentFile]?
+        var descendantEnumeration: DescendantSearch.Enumeration?
+        var descendants: DescendantSearch.Snapshot?
+        var filteredDescendantCount: Int?
+        var descendantSubmitMessage: String?
     }
     private var locationEntry: LocationEntry?
     private var pathCompletions: PathCompletions?
@@ -65,6 +70,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var isClosed = false
     private var locationSubmitTask: Task<Void, Never>?
     private var recentFileSearchTask: Task<Void, Never>?
+    private var descendantSearchTask: Task<Void, Never>?
+    private var descendantFilterTask: Task<Void, Never>?
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let scroll = FileListScrollView()
     private var isRendering = false
@@ -95,12 +102,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     init(state: PaneState, pasteboard: NSPasteboard = .general, operations: PaneOperations = .shared,
          home: URL = FileManager.default.homeDirectoryForCurrentUser, visitedFolders: VisitedFolderStore = VisitedFolderStore(),
-         recentFileSearch: any RecentFileSearching = SpotlightRecentFiles(), iconLoader: FileIconLoader = .shared) {
+         recentFileSearch: any RecentFileSearching = SpotlightRecentFiles(), descendantSearch: DescendantSearch = DescendantSearch(),
+         iconLoader: FileIconLoader = .shared) {
         self.state = state
         self.operations = operations
         self.home = home
         self.visitedFolders = visitedFolders
         self.recentFileSearch = recentFileSearch
+        self.descendantSearch = descendantSearch
         fileIcons = FileIconCache(loader: iconLoader)
         actions = FileActions(fileSystem: state.fileSystem)
         clipboard = FilePasteboard(board: pasteboard)
@@ -113,7 +122,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func splitCopy() -> PaneController {
         PaneController(state: state.splitCopy(), pasteboard: clipboard.board, operations: operations,
                        home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch,
-                       iconLoader: fileIcons.loader)
+                       descendantSearch: descendantSearch, iconLoader: fileIcons.loader)
     }
 
     func cancelPendingKeys() {
@@ -143,7 +152,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         for task in pathReadsInFlight.values { task.cancel() }
         pathReadsInFlight.removeAll()
         cancelLocationSubmit()
-        cancelRecentFileSearch()
+        cancelLocationSearch()
     }
 
     func completionHit(at windowPoint: NSPoint) -> NSView? {
@@ -332,7 +341,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard let kind = locationEntry?.kind, PaneKeys.interpret(key, after: [], mode: .navigation) == .command(.enterPath),
                   let editor = pathField.currentEditor() as? NSTextView, !editor.hasMarkedText() else { return false }
             if kind != .path {
-                cancelRecentFileSearch()
+                cancelLocationSearch()
                 locationEntry = LocationEntry(kind: .path, directory: state.directory)
                 // 空欄でプレースホルダーを変えると、AppKit がフィールドエディタの編集を一度終了する。
                 replacePathText(pathWithTrailingSlash, in: editor)
@@ -362,6 +371,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .enterPath(let start): beginLocationEntry(.path, pathStart: start)
             case .visitFolder: beginLocationEntry(.visited)
             case .recentFiles: beginLocationEntry(.recent)
+            case .findDescendants: beginLocationEntry(.descendants)
             case .search(let direction): beginSearch(direction: direction)
             case .undo, .redo:
                 guard !operations.isOperating else { return true }
@@ -493,6 +503,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .recent:
             pathField.stringValue = ""
             pathField.placeholderString = "最近のファイルを絞り込む"
+        case .descendants:
+            pathField.stringValue = ""
+            pathField.placeholderString = "このフォルダの配下を絞り込む"
         case .path:
             pathField.stringValue = pathStart == .empty ? "" : pathWithTrailingSlash
         }
@@ -510,11 +523,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         updateLocationCandidates(editor.string)
         if kind == .recent { startRecentFileSearch() }
+        if kind == .descendants { startDescendantSearch() }
     }
 
     private func updateLocationCandidates(_ text: String) {
         guard let kind = locationEntry?.kind else { return }
         cancelLocationSubmit()
+        if kind == .descendants {
+            descendantFilterTask?.cancel()
+            descendantFilterTask = nil
+            locationEntry?.filteredDescendantCount = nil
+            locationEntry?.descendantSubmitMessage = nil
+            showDescendantCandidates(matching: text)
+            return
+        }
         setStatus("")
         if kind == .path {
             locationEntry?.queuedCommands.removeAll()
@@ -578,15 +600,73 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
-    private func cancelRecentFileSearch() {
+    private func cancelLocationSearch() {
         recentFileSearchTask?.cancel()
         recentFileSearchTask = nil
+        descendantSearchTask?.cancel()
+        descendantSearchTask = nil
+        descendantFilterTask?.cancel()
+        descendantFilterTask = nil
+    }
+
+    private func startDescendantSearch() {
+        guard let entry = locationEntry else { return }
+        let enumeration = descendantSearch.start(in: entry.directory, fileSystem: state.fileSystem)
+        locationEntry?.descendantEnumeration = enumeration
+        descendantSearchTask = Task { [weak self, id = entry.id] in
+            for await snapshot in enumeration.updates {
+                guard let self, !Task.isCancelled, locationEntry?.id == id else { return }
+                if let previous = locationEntry?.descendants, previous.generation != snapshot.generation {
+                    // Gitが失敗して列挙し直すときは、前の候補を選べないようにする。
+                    descendantFilterTask?.cancel()
+                    descendantFilterTask = nil
+                    locationEntry?.filteredDescendantCount = nil
+                }
+                locationEntry?.descendants = snapshot
+                showDescendantCandidates(matching: pathField.currentEditor()?.string ?? pathField.stringValue)
+            }
+        }
+    }
+
+    private func showDescendantCandidates(matching query: String) {
+        updateDescendantStatus()
+        guard descendantFilterTask == nil, let entry = locationEntry, let snapshot = entry.descendants else { return }
+        descendantFilterTask = Task { [weak self, id = entry.id] in
+            let candidates = await snapshot.candidates(matching: query)
+            guard let self, !Task.isCancelled, locationEntry?.id == id else { return }
+            descendantFilterTask = nil
+            let selected = locationEntry?.filteredDescendantCount != nil ? pathCompletionList.selectedPath : nil
+            pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead)
+            if !candidates.isEmpty {
+                let row = selected.flatMap { path in candidates.firstIndex { $0.path.utf8.elementsEqual(path.utf8) } }
+                pathCompletionList.select(row ?? 0)
+                if locationEntry?.descendantSubmitMessage != nil {
+                    locationEntry?.descendantSubmitMessage = nil
+                    updateDescendantStatus()
+                }
+            }
+            locationEntry?.filteredDescendantCount = snapshot.count
+            // 同じ入力なら処理中の結果も表示し、列挙が進んでいれば最新の候補を続けて照合する。
+            if locationEntry?.descendants?.id != snapshot.id { showDescendantCandidates(matching: query) }
+        }
+    }
+
+    private func updateDescendantStatus() {
+        let snapshot = locationEntry?.descendants
+        let progress = "\(snapshot?.count ?? 0) 件"
+        let status = switch snapshot?.status ?? .enumerating {
+        case .enumerating: "列挙中…　" + progress
+        case .finished: progress
+        case .capacityLimit: "上限で打ち切り　" + progress
+        case .timeLimit: "時間上限で打ち切り　" + progress
+        }
+        setStatus(locationEntry?.descendantSubmitMessage.map { $0 + "　" + status } ?? status)
     }
 
     private func showListedCandidates(matching query: String) {
         guard let entry = locationEntry else { return }
         switch entry.kind {
-        case .path: return
+        case .path, .descendants: return
         case .visited:
             let candidates = visitedFolders.candidates(matching: query, excluding: directoryPath, home: home.path)
             pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead)
@@ -652,7 +732,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func selectLocationCandidate(_ row: Int, in editor: NSTextView) {
         cancelLocationSubmit()
-        setStatus("")
+        if locationEntry?.kind == .descendants {
+            locationEntry?.descendantSubmitMessage = nil
+            updateDescendantStatus()
+        }
+        else { setStatus("") }
         if let pathCompletions { replacePathText(pathCompletions.text(for: row), in: editor) }
         pathCompletionList.select(row)
     }
@@ -667,15 +751,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         editor.scrollRangeToVisible(editor.selectedRange)
     }
 
-    private func submitPath(_ text: String, selectedFile: String? = nil) {
+    private func submitPath(_ text: String, selectedPath: String? = nil, requiresFile: Bool = false) {
         guard let directory = locationEntry?.directory, locationSubmitTask == nil else { return }
         locationEntry?.queuedCommands.removeAll()
-        let input = PathInput(selectedFile ?? text, directory: directory, home: home)
+        let input = PathInput(selectedPath ?? text, directory: directory, home: home)
         locationSubmitTask = Task { [weak self, fileSystem = state.fileSystem] in
             guard !Task.isCancelled else { return }
             let destination = await input.destination(in: fileSystem)
             guard let self, canApplyLocationSubmit(text) else { return }
-            if selectedFile != nil {
+            if requiresFile {
                 guard case .file = destination else {
                     setStatus("ファイルが見つかりません")
                     return
@@ -694,13 +778,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func submitListedLocation(matching text: String) {
         guard locationSubmitTask == nil, let entry = locationEntry else { return }
+        if entry.kind == .descendants {
+            submitDescendantLocation(matching: text, in: entry)
+            return
+        }
         if entry.kind == .recent, entry.recentFiles == nil { return }
         guard let path = pathCompletionList.selectedPath else {
             setStatus(entry.kind == .recent ? "一致するファイルがありません" : "一致するフォルダがありません")
             return
         }
         if entry.kind == .recent {
-            submitPath(text, selectedFile: path)
+            submitPath(text, selectedPath: path, requiresFile: true)
             return
         }
         let request = state.readVisitedFolder(at: path)
@@ -725,6 +813,40 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
+    private func submitDescendantLocation(matching text: String, in entry: LocationEntry) {
+        guard let captured = entry.descendantEnumeration?.snapshot() else { return }
+        if entry.descendants?.generation == captured.generation, let count = entry.filteredDescendantCount {
+            if let path = pathCompletionList.selectedPath {
+                submitPath(text, selectedPath: path)
+                return
+            }
+            if count == captured.count {
+                reportNoDescendantMatch(status: captured.status)
+                return
+            }
+        }
+        guard captured.count > 0 else {
+            reportNoDescendantMatch(status: captured.status)
+            return
+        }
+        // 同じ項目が表示用にすでに並んでいれば、その並び順を使う。
+        let snapshot = entry.descendants.flatMap {
+            $0.generation == captured.generation && $0.count == captured.count ? $0 : nil
+        } ?? captured
+        let status = captured.status
+        locationSubmitTask = Task { [weak self] in
+            let candidate = await snapshot.candidates(matching: text).first
+            guard let self, canApplyLocationSubmit(text) else { return }
+            if let candidate { submitPath(text, selectedPath: candidate.path) }
+            else { reportNoDescendantMatch(status: status) }
+        }
+    }
+
+    private func reportNoDescendantMatch(status: DescendantSearch.Status) {
+        locationEntry?.descendantSubmitMessage = status == .enumerating ? "Enter 時点の一致 0 件" : "一致する項目がありません"
+        updateDescendantStatus()
+    }
+
     private func canApplyLocationSubmit(_ text: String) -> Bool {
         guard !Task.isCancelled else { return false }
         locationSubmitTask = nil
@@ -740,7 +862,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func closeLocationEntry(restoringFocus: Bool = true) {
         locationEntry = nil
         cancelLocationSubmit()
-        cancelRecentFileSearch()
+        cancelLocationSearch()
         state.inputMode = .navigation
         pathField.abortEditing()
         pathField.setEditing(false)
