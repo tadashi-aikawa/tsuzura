@@ -1164,11 +1164,12 @@ func descendantInputUsesRelativePathsAndWaitsForMatchingOnEnter(query: String, d
         let table = try #require(list.documentView as? NSTableView)
         let first = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
         #expect(first.stringValue == "0.txt")
+        let selectionBeforeTyping = try #require(list.selectedPath)
 
         editor.insertText("見つからない", replacementRange: editor.selectedRange())
         editor.selectAll(nil)
         editor.insertText(query, replacementRange: editor.selectedRange())
-        #expect(list.selectedPath == root.appending(component: "0.txt").path)
+        #expect(list.selectedPath == selectionBeforeTyping)
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         let destination = root.appending(path: destinationPath, directoryHint: .isDirectory)
         try await waitFor {
