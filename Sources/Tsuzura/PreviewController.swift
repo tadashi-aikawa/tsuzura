@@ -36,6 +36,7 @@ final class PreviewController: NSViewController {
     private var folderRead: Task<Void, Never>?
     private var textRead: Task<Void, Never>?
     private var queuedTextRead: (entry: FileEntry, fileSystem: any FileSystem)?
+    var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil }
     private var textScroll: NSScrollView?
     private var folderList: FolderPreviewList?
     private var listedFolderModificationDate: Date?
@@ -45,6 +46,7 @@ final class PreviewController: NSViewController {
     private let makeQuickLook: () -> QLPreviewView?
     private let readFolder: ReadFolder
     private let readText: ReadText
+    private let resolveContentType: (FileEntry) -> UTType?
     private let heading = NSTextField(labelWithString: "")
     private let kindValue = NSTextField(labelWithString: "")
     private let sizeValue = NSTextField(labelWithString: "")
@@ -61,10 +63,12 @@ final class PreviewController: NSViewController {
 
     init(readFolder: @escaping ReadFolder, readText: @escaping ReadText = { fs, url in
         await FileIO.run { try? fs.readTextPreview(url) }
-    }, makeQuickLook: @escaping () -> QLPreviewView?) {
+    }, resolveContentType: @escaping (FileEntry) -> UTType? = { $0.contentType },
+         makeQuickLook: @escaping () -> QLPreviewView?) {
         self.makeQuickLook = makeQuickLook
         self.readFolder = readFolder
         self.readText = readText
+        self.resolveContentType = resolveContentType
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -166,8 +170,8 @@ final class PreviewController: NSViewController {
             }
             return
         }
-        let type = entry.contentType ?? (entry.isDirectory ? UTType.folder : .data)
-        let checkText = !entry.isDirectory && folderSource != nil && (isLink || Self.needsTextCheck(type))
+        let type = resolveContentType(entry) ?? (entry.isDirectory ? UTType.folder : .data)
+        let checkText = !entry.isDirectory && folderSource != nil && (isLink || Self.needsTextCheck(type, at: entry.url))
         if !retainsLink {
             if entry.isDirectory || checkText {
                 textScroll?.isHidden = true
@@ -219,8 +223,9 @@ final class PreviewController: NSViewController {
         "public.mpeg-2-transport-stream", "public.avchd-mpeg-2-transport-stream",
     ]
 
-    private nonisolated static func needsTextCheck(_ type: UTType) -> Bool {
-        type.isDynamic || type == .data || misidentifiedTypes.contains(type.identifier)
+    private static func needsTextCheck(_ type: UTType?, at url: URL) -> Bool {
+        if let type, type.isDynamic || type == .data || misidentifiedTypes.contains(type.identifier) { return true }
+        return textKind(for: url) != nil
     }
 
     private func startTextRead() {
@@ -238,7 +243,8 @@ final class PreviewController: NSViewController {
             guard !Task.isCancelled, displayedLink?.matches(target?.entry) != true else { return }
             let url: URL? = if !isLink {
                 request.entry.url
-            } else if let target, target.isRegularFile, let type = target.entry.contentType, Self.needsTextCheck(type) {
+            } else if let self, let target, target.isRegularFile,
+                      Self.needsTextCheck(resolveContentType(target.entry), at: target.entry.url) {
                 target.entry.url
             } else { nil }
             if displayedLink != nil {
@@ -327,7 +333,7 @@ final class PreviewController: NSViewController {
 
     private func showQuickLook(_ entry: FileEntry, refresh: Bool = false) {
         textScroll?.isHidden = true
-        kindValue.stringValue = (entry.contentType ?? .data).localizedDescription ?? "ファイル"
+        kindValue.stringValue = (resolveContentType(entry) ?? .data).localizedDescription ?? "ファイル"
         if quickLook == nil, let preview = makeQuickLook() {
             preview.autostarts = false
             preview.wantsLayer = true

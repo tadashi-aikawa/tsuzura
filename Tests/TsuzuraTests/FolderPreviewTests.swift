@@ -212,6 +212,72 @@ private final class DelayedTextRead {
     preview.view.subviews.compactMap { $0 as? NSScrollView }.first { !$0.isHidden }?.documentView as? NSTextView
 }
 
+private enum PreviewFixtureTypes: CaseIterable {
+    case dynamic
+    case declared
+    case misidentified
+
+    private static let unknown = UTType(filenameExtension: "tsuzura-preview-fixture-70e28973")!
+    private static let transportStream = UTType("public.mpeg-2-transport-stream")!
+
+    func resolve(_ entry: FileEntry) -> UTType? {
+        resolve(entry.url, systemType: entry.contentType)
+    }
+
+    private func resolve(_ url: URL, systemType: UTType?) -> UTType? {
+        guard systemType != .symbolicLink else { return .symbolicLink }
+        switch url.lastPathComponent {
+        case "video.ts": return Self.transportStream
+        case "Dockerfile", ".gitignore", ".env.local", "settings.unknown-extension", "settings": return Self.unknown
+        default: break
+        }
+        switch url.pathExtension {
+        case "ts", "vue", "toml":
+            switch self {
+            case .dynamic: return Self.unknown
+            case .declared: return url.pathExtension == "toml" ? .plainText : .sourceCode
+            case .misidentified: return url.pathExtension == "ts" ? Self.transportStream : .zip
+            }
+        case "md": return .text
+        case "plist": return .propertyList
+        case "pem": return .x509Certificate
+        case "png": return .png
+        case "pdf": return .pdf
+        case "rtf": return .rtf
+        case "html": return .html
+        case "txt": return .plainText
+        case "json": return .json
+        case "yaml": return .yaml
+        case "swift": return .swiftSource
+        default: return systemType
+        }
+    }
+
+    func diagnostic(_ entry: FileEntry?, target: URL? = nil) -> Comment {
+        let systemType = entry?.contentType?.identifier ?? "nil"
+        let fixtureType = entry.flatMap(resolve)?.identifier ?? "nil"
+        var message = "\(entry?.name ?? "nil"): contentType=\(systemType), fixture=\(fixtureType)"
+        if let target {
+            let systemTargetType = try? target.resourceValues(forKeys: [.contentTypeKey]).contentType
+            let fixtureTargetType = resolve(target, systemType: systemTargetType)
+            message += ", target=\(target.lastPathComponent), targetContentType=\(systemTargetType?.identifier ?? "nil")"
+                + ", targetFixture=\(fixtureTargetType?.identifier ?? "nil")"
+        }
+        return Comment(rawValue: message)
+    }
+}
+
+@Test func logsPreviewFilenameExtensionTypes() {
+    for suffix in ["toml", "ts", "vue", "lock", "conf", "entitlements", "xcstrings", "mdx", "srt"] {
+        let type = UTType(filenameExtension: suffix)
+        let text = type?.conforms(to: .text) ?? false
+        let data = type?.conforms(to: .data) ?? false
+        let sourceCode = type?.conforms(to: .sourceCode) ?? false
+        print("Preview UTType .\(suffix): \(type?.identifier ?? "nil") "
+            + "public.text=\(text) public.data=\(data) public.source-code=\(sourceCode)")
+    }
+}
+
 @Test @MainActor func symbolicLinkPreviewKeepsQuickLookUntilItsTargetChanges() async throws {
     let preview = PreviewController { FolderTestQuickLook(frame: .zero, style: .compact) }
     try await withBrowser(preview: preview) { browser, _ in
@@ -265,7 +331,9 @@ private final class DelayedTextRead {
 
 @Test @MainActor func symbolicLinkPreviewKeepsTextOnReloadAndReadsTheNewTargetAfterRetargeting() async throws {
     let reader = DelayedTextRead()
-    let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read, makeQuickLook: { nil })
+    let types = PreviewFixtureTypes.dynamic
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read,
+                                    resolveContentType: types.resolve, makeQuickLook: { nil })
     try await withBrowser(preview: preview) { browser, _ in
         let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
         let manager = FileManager.default
@@ -276,19 +344,25 @@ private final class DelayedTextRead {
         try Data("const b = 2".utf8).write(to: other)
         try manager.createSymbolicLink(at: link, withDestinationURL: target)
         pane.open(path: link.path)
-        try await waitFor { visibleText(in: preview)?.string == "const a = 1" }
+        try await waitFor(comment: types.diagnostic(pane.previewEntry, target: target)) {
+            visibleText(in: preview)?.string == "const a = 1"
+        }
         let body = try #require(visibleText(in: preview))
 
         pane.reload()
         try await waitFor { !pane.isLoading }
         #expect(visibleText(in: preview) === body)
-        try await Task.sleep(for: .milliseconds(200))
+        // 照合中にリンクを付け替えると、次の一覧の更新で新しいリンク先の読み込みがやり直される。
+        try await waitFor { !preview.isUpdating }
+        #expect(visibleText(in: preview) === body)
         #expect(reader.starts == ["source.ts"])
 
         try manager.removeItem(at: link)
         try manager.createSymbolicLink(at: link, withDestinationURL: other)
         pane.reload()
-        try await waitFor { visibleText(in: preview)?.string == "const b = 2" }
+        try await waitFor(comment: types.diagnostic(pane.previewEntry, target: other)) {
+            visibleText(in: preview)?.string == "const b = 2"
+        }
         #expect(reader.starts == ["source.ts", "other.ts"])
     }
 }
@@ -300,7 +374,8 @@ private final class DelayedTextRead {
 }
 
 @Test @MainActor func markdownPreviewKeepsPreviousQuickLookUntilTheNextItemIsAssigned() async throws {
-    let preview = PreviewController { FolderTestQuickLook(frame: .zero, style: .compact) }
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, resolveContentType: PreviewFixtureTypes.declared.resolve,
+                                    makeQuickLook: { FolderTestQuickLook(frame: .zero, style: .compact) })
     try await withBrowser(preview: preview) { browser, _ in
         let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
         let first = root.appending(component: "a.md"), second = root.appending(component: "b.md")
@@ -338,10 +413,12 @@ private final class DelayedTextRead {
     }
 }
 
-@Test @MainActor func symbolicLinkPreviewUsesTheTargetTypeAndRetainsTheLinkName() async throws {
+@Test(arguments: PreviewFixtureTypes.allCases) @MainActor
+private func symbolicLinkPreviewUsesTheTargetTypeAndRetainsTheLinkName(types: PreviewFixtureTypes) async throws {
     let reader = DelayedTextRead()
     let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read,
-                                   makeQuickLook: { FolderTestQuickLook(frame: .zero, style: .compact) })
+                                    resolveContentType: types.resolve,
+                                    makeQuickLook: { FolderTestQuickLook(frame: .zero, style: .compact) })
     try await withBrowser(preview: preview) { browser, _ in
         let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
         let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
@@ -359,13 +436,17 @@ private final class DelayedTextRead {
             try await waitFor { pane.previewEntry?.url == link }
             try #require(pane.previewEntry?.contentType == .symbolicLink)
             if let expectedKind {
-                try await waitFor { visibleText(in: preview)?.string == targetName }
-                #expect(kind.stringValue == expectedKind)
+                try await waitFor(comment: types.diagnostic(pane.previewEntry, target: target)) {
+                    visibleText(in: preview)?.string == targetName
+                }
+                #expect(kind.stringValue == expectedKind, types.diagnostic(pane.previewEntry, target: target))
                 try Data("更新後の本文".utf8).write(to: target)
                 pane.reload()
-                try await waitFor { visibleText(in: preview)?.string == "更新後の本文" }
+                try await waitFor(comment: types.diagnostic(pane.previewEntry, target: target)) {
+                    visibleText(in: preview)?.string == "更新後の本文"
+                }
             } else {
-                try await waitFor {
+                try await waitFor(comment: types.diagnostic(pane.previewEntry, target: target)) {
                     preview.view.subviews.compactMap { $0 as? FolderTestQuickLook }.first?.previewItem?.previewItemURL == link
                 }
                 #expect(visibleText(in: preview) == nil)
@@ -377,7 +458,8 @@ private final class DelayedTextRead {
 }
 
 @Test @MainActor func textPreviewUpdatesFileMetadataBeforeTheDebouncedRead() async throws {
-    let preview = PreviewController { nil }
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, resolveContentType: PreviewFixtureTypes.dynamic.resolve,
+                                    makeQuickLook: { nil })
     try await withBrowser(preview: preview) { browser, _ in
         let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
         let source = pane.previewFolderSource
@@ -399,11 +481,13 @@ private final class DelayedTextRead {
     }
 }
 
-@Test @MainActor func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection() async throws {
+@Test(arguments: PreviewFixtureTypes.allCases) @MainActor
+private func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection(types: PreviewFixtureTypes) async throws {
     let reader = DelayedTextRead()
     defer { reader.release?.resume() }
     let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read,
-                                   makeQuickLook: { FolderTestQuickLook(frame: .zero, style: .compact) })
+                                    resolveContentType: types.resolve,
+                                    makeQuickLook: { FolderTestQuickLook(frame: .zero, style: .compact) })
     try await withBrowser(preview: preview) { browser, window in
         let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
         @MainActor func select(_ name: String, _ data: Data) async throws {
@@ -424,25 +508,40 @@ private final class DelayedTextRead {
                              ("Dockerfile", "Dockerfile"), (".gitignore", "Gitの無視設定"), (".env.local", "環境変数の設定"),
                              ("settings.unknown-extension", "テキスト"), ("settings", "テキスト")] {
             try await select(name, Data(("\u{feff}" + name + "\r\n本文").utf8))
-            try await waitFor { text()?.string == name + "\n本文" }
-            #expect(metadata().first == kind)
+            try await waitFor(comment: types.diagnostic(pane.previewEntry)) {
+                text()?.string == name + "\n本文"
+            }
+            #expect(metadata().first == kind, types.diagnostic(pane.previewEntry))
             let body = try #require(text())
             #expect(!body.isEditable && !body.isSelectable && !window.makeFirstResponder(body))
         }
-        let knownFiles = [("video.ts", Data([0x47, 0x40, 0, 0x10])), ("notes.md", Data("# Markdown".utf8)),
+        let knownFiles = [("video.ts", Data([0x47, 0x40, 0, 0x10])),
+                          ("binary.toml", Data([0, 1, 2])),
+                          ("notes.md", Data("# Markdown".utf8)),
+                          ("sample.png", Data([0x89, 0x50, 0x4e, 0x47])),
+                          ("sample.pdf", Data("%PDF-1.7".utf8)),
+                          ("sample.rtf", Data("{\\rtf1 text}".utf8)),
+                          ("sample.html", Data("<p>Text</p>".utf8)),
+                          ("sample.txt", Data("plain text".utf8)),
+                          ("sample.json", Data("{}".utf8)),
+                          ("sample.yaml", Data("value: true".utf8)),
+                          ("sample.swift", Data("let value = true".utf8)),
                           ("sample.plist", Data("<plist><dict/></plist>".utf8)),
                           ("sample.pem", Data("-----BEGIN CERTIFICATE-----".utf8))]
         let quick = { @MainActor in preview.view.subviews.compactMap { $0 as? FolderTestQuickLook }.first }
         for (name, data) in knownFiles {
             try await select(name, data)
-            try await waitFor { quick()?.previewItem?.previewItemURL?.lastPathComponent == name }
+            try await waitFor(comment: types.diagnostic(pane.previewEntry)) {
+                quick()?.previewItem?.previewItemURL?.lastPathComponent == name
+            }
             #expect(text() == nil)
-            #expect(metadata().first == pane.previewEntry?.contentType?.localizedDescription)
-            #expect(reader.starts.contains(name) == (name == "video.ts"))
+            let type = try #require(pane.previewEntry.flatMap(types.resolve))
+            #expect(metadata().first == (type.localizedDescription ?? "ファイル"))
+            #expect(reader.starts.contains(name) == ["video.ts", "binary.toml"].contains(name))
         }
         let before = reader.starts.count
         try await select("slow.ts", Data("古い対象".utf8))
-        try await waitFor { reader.release != nil }
+        try await waitFor(comment: types.diagnostic(pane.previewEntry)) { reader.release != nil }
         #expect(metadata().first == "" && text() == nil && quick()?.previewItem == nil)
         let heading = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first?.arrangedSubviews.first as? NSTextField)
         try await select("middle.toml", Data("間の対象".utf8))
@@ -454,14 +553,18 @@ private final class DelayedTextRead {
         #expect(metadata().first == "" && text() == nil)
         reader.release?.resume()
         reader.release = nil
-        try await waitFor { metadata().first == "TypeScript" && text()?.string.utf8.count == FileTextPreview.byteLimit }
+        try await waitFor(comment: types.diagnostic(pane.previewEntry)) {
+            metadata().first == "TypeScript" && text()?.string.utf8.count == FileTextPreview.byteLimit
+        }
         #expect(metadata().contains { $0.contains("先頭16 KiB") })
         #expect(Array(reader.starts.dropFirst(before)) == ["slow.ts", "large.ts"])
     }
 }
 
 @Test @MainActor func textPreviewReloadsExternalEditsAndReturnsClicksToTheList() async throws {
-    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, resolveContentType: PreviewFixtureTypes.dynamic.resolve,
+                                    makeQuickLook: { nil })
+    try await withBrowser(preview: preview) { browser, window in
         let pane = browser.activePane, preview = browser.preview
         let file = URL(filePath: pane.directoryPath).appending(component: "0-source.ts")
         try Data("初版".utf8).write(to: file)
