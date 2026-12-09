@@ -1,0 +1,702 @@
+import Foundation
+
+package final class VimEditor {
+    package static let tabWidth = 8
+    package enum Mode: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", visualLine = "VISUAL LINE" }
+    package enum Action: Equatable { case save(force: Bool, close: Bool), close(force: Bool) }
+    package struct Register: Equatable {
+        package let text: String
+        package let linewise: Bool
+        package init(_ text: String, linewise: Bool) { self.text = text; self.linewise = linewise }
+    }
+    private struct Snapshot { let buffer: EditorBuffer; let cursor: Int }
+    private struct InsertEdit { let offset: Int; let removed: Int; let text: String }
+    private struct Change {
+        var keys: String
+        let visualLength: Int?
+        let linewise: Bool
+        var edits: [InsertEdit] = []
+    }
+
+    private(set) var buffer: EditorBuffer
+    package private(set) var cursor = 0
+    package private(set) var mode = Mode.normal
+    package private(set) var pending = ""
+    package private(set) var message = ""
+    package var register = Register("", linewise: false)
+    package var didWriteRegister: ((Register) -> Void)?
+    package var readRegister: (() -> Register)?
+    package var halfPage = 12
+    package var text: String { buffer.string as String }
+    package var row: Int { buffer.line(cursor) }
+    package var column: Int { buffer.slice(buffer.starts[row]..<cursor).count }
+    package var lineCount: Int { buffer.starts.count }
+    package func line(at offset: Int) -> Int { buffer.line(offset) }
+    package func start(of line: Int) -> Int { buffer.starts[line] }
+    package var selection: NSRange { NSRange(visualRange ?? cursor..<cursor) }
+    private var saved: NSString
+    private var savedEndings: [EditorLineEnding]?
+    package private(set) var dirty = false
+    private var past: [Snapshot] = []
+    private var future: [Snapshot] = []
+    private var beforeInsert: Snapshot?
+    private var currentChange: Change?
+    private var lastChange: Change?
+    private var replayingChange = false
+    private var insertCount = 1
+    // 数付き挿入の最初の1回が置き換えた範囲。IME の途中経過は回数分再生しない。
+    private struct CountedInsert {
+        let base: EditorBuffer
+        let anchor: Int
+        var range: Range<Int>
+
+        mutating func record(_ old: NSRange, inserted: Int) {
+            let lower = min(range.lowerBound, old.location)
+            let upper = max(range.upperBound, NSMaxRange(old)) + inserted - old.length
+            range = lower..<upper
+        }
+    }
+    private var countedInsert: CountedInsert?
+    private static let repeatSizeMessage = "繰り返すと本文が1 MiBを超えます"
+    private static let arrowMotions: [Character: Character] = [
+        "\u{f700}": "k", "\u{f701}": "j", "\u{f702}": "h", "\u{f703}": "l"
+    ]
+    private var automaticIndent: Range<Int>?
+    private var openIndent = ""
+    private var anchor = 0
+    private var desiredColumn: Int?
+    private var search = ""
+    private var searchForward = true
+    private var lastFind: (Character, Character)?
+    private struct Prompt {
+        let keys: String
+        let prefix: Character
+        let op: Character?
+        let count: Int
+        var argument = ""
+    }
+    private var prompt: Prompt?
+    package var enteringCommand: Bool { prompt?.prefix == ":" }
+    package var searchInput: SearchDirection? {
+        guard let prompt, prompt.prefix != ":" else { return nil }
+        return prompt.prefix == "/" ? .forward : .backward
+    }
+
+    package func setSearchInput(_ text: String) {
+        guard searchInput != nil, let keys = prompt?.keys else { return }
+        prompt?.argument = text
+        pending = keys + text
+    }
+
+    package init(_ text: String) {
+        buffer = EditorBuffer(text)
+        saved = buffer.string
+    }
+
+    package init(file: EditorFile) {
+        buffer = EditorBuffer(file.text, starts: file.starts, mixedEndings: file.mixedEndings, defaultEnding: file.defaultEnding)
+        saved = buffer.string
+        savedEndings = file.mixedEndings
+    }
+
+    package func markSaved(_ file: EditorFile) {
+        saved = file.text as NSString
+        savedEndings = file.mixedEndings
+        updateDirty()
+    }
+    private func updateDirty() { dirty = !buffer.string.isEqual(to: saved as String) || buffer.mixedEndings != savedEndings }
+    private var snapshot: Snapshot { Snapshot(buffer: buffer, cursor: cursor) }
+    private var visual: Bool { mode == .visual || mode == .visualLine }
+    private var visualRange: Range<Int>? {
+        guard visual else { return nil }
+        let first = min(anchor, cursor), last = max(anchor, cursor)
+        if mode == .visualLine { return lineRange(buffer.line(first), buffer.line(last)) }
+        return first..<buffer.next(last)
+    }
+    private func lineRange(_ first: Int, _ last: Int) -> Range<Int> {
+        buffer.starts[first]..<min(buffer.end, buffer.lineEnd(last) + 1)
+    }
+
+    package func placeCursor(_ offset: Int, moving: Bool = true) {
+        let position = mode == .insert ? min(max(0, offset), buffer.end) : buffer.normal(offset)
+        // 挿入中にカーソルを移した場合、Neovim は残りの回数を取り消す。
+        if moving, position != cursor { cancelCountedInsert() }
+        cursor = position
+        desiredColumn = nil
+    }
+
+    private func cancelCountedInsert() {
+        guard countedInsert != nil, var keys = currentChange?.keys[...] else { return }
+        countedInsert = nil
+        _ = Self.count(&keys)
+        currentChange?.keys = String(keys)
+    }
+
+    // IME が書き換えた範囲も同じ挿入セッションに含める。確定前の文字には Vim のキー解釈を掛けない。
+    package func insert(_ text: String, replacing range: NSRange) {
+        guard mode == .insert, range.location >= 0, NSMaxRange(range) <= buffer.end else { return }
+        // 入力メソッドが離れた位置を指定した場合も、間にある未編集の本文を再生対象にしない。
+        if let span = countedInsert?.range, range.location > span.upperBound || NSMaxRange(range) < span.lowerBound {
+            cancelCountedInsert()
+        }
+        automaticIndent = nil
+        // ドットで別の行へ再生するときにも、元の文字と幅が違う絵文字や結合文字を丸ごと扱う。
+        let distance = buffer.slice(min(range.location, cursor)..<max(range.location, cursor)).count
+        let edit = InsertEdit(offset: range.location < cursor ? -distance : distance,
+                              removed: buffer.slice(range.location..<NSMaxRange(range)).count, text: text)
+        // IME が直前の挿入の末尾を変換したら、確定後の文字だけで同じ変更を再生できる。
+        if edit.removed > 0, edit.offset == -edit.removed, let last = currentChange?.edits.last,
+           last.offset == 0, last.removed == 0, edit.removed <= last.text.count {
+            currentChange?.edits.removeLast()
+            currentChange?.edits.append(InsertEdit(offset: 0, removed: 0,
+                                                   text: String(last.text.dropLast(edit.removed)) + text))
+        } else {
+            currentChange?.edits.append(edit)
+        }
+        countedInsert?.record(range, inserted: text.utf16.count)
+        buffer.replace(range.location..<NSMaxRange(range), with: text)
+        cursor = range.location + text.utf16.count
+        updateDirty()
+    }
+
+    private func remember(_ previous: Snapshot, change: Change?) {
+        guard !previous.buffer.string.isEqual(to: text) || previous.buffer.mixedEndings != buffer.mixedEndings else { return }
+        past.append(previous)
+        // 長いファイルを反復編集しても、履歴だけで際限なくメモリを使わない。
+        var units = 0
+        let kept = past.reversed().prefix { item in
+            units += item.buffer.end + item.buffer.starts.count * 4
+            return units <= 8 * 1024 * 1024
+        }.count
+        past.removeFirst(max(past.count - max(1, min(128, kept)), 0))
+        future.removeAll()
+        if let change { lastChange = change }
+        updateDirty()
+    }
+
+    private func restore(_ item: Snapshot) {
+        buffer = item.buffer
+        cursor = buffer.normal(item.cursor)
+        updateDirty()
+    }
+
+    private func replayInsert(_ edits: [InsertEdit]) {
+        for edit in edits {
+            var start = cursor
+            if edit.offset < 0 {
+                for _ in 0..<(-edit.offset) { start = buffer.previous(start) }
+            } else { start = advanced(start, by: edit.offset, limit: buffer.end) }
+            let end = advanced(start, by: edit.removed, limit: buffer.end)
+            insert(edit.text, replacing: NSRange(start..<end))
+        }
+    }
+
+    package func cancelPending() { pending = ""; prompt = nil; desiredColumn = nil }
+
+    private func finishInsert() {
+        if let indent = automaticIndent {
+            buffer.replace(indent, with: "")
+            cursor = indent.lowerBound
+            automaticIndent = nil
+            openIndent = ""
+            if currentChange?.edits.isEmpty == true, countedInsert != nil {
+                countedInsert = CountedInsert(base: buffer, anchor: cursor, range: cursor..<cursor)
+            } else {
+                countedInsert?.record(NSRange(indent), inserted: 0)
+            }
+        }
+        if let countedInsert { repeatInsertion(countedInsert, times: insertCount - 1) }
+        mode = .normal
+        if cursor > buffer.starts[row] { cursor = buffer.previous(cursor) }
+        cursor = buffer.normal(cursor)
+        if let beforeInsert {
+            if replayingChange && (message == Self.repeatSizeMessage || (text.utf8.count > EditorFile.limit
+                && text.utf8.count > (beforeInsert.buffer.string as String).utf8.count)) {
+                restore(beforeInsert)
+                message = Self.repeatSizeMessage
+            } else { remember(beforeInsert, change: currentChange) }
+        }
+        countedInsert = nil
+        beforeInsert = nil
+        currentChange = nil
+        openIndent = ""
+    }
+
+    // カーソルの両側で、前回の挿入のうち次回の削除を免れる部分だけを回数分つなぐ。
+    // Backspace や範囲置換も、元の本文の削除範囲と最終文字列を求めて1回で適用する。
+    private func repeatInsertion(_ change: CountedInsert, times: Int) {
+        let lower = min(change.range.lowerBound, cursor), upper = max(change.range.upperBound, cursor)
+        let originalEnd = change.base.end - (buffer.end - upper)
+        let leftDelete = change.base.slice(lower..<change.anchor).count
+        let rightDelete = change.base.slice(change.anchor..<originalEnd).count
+        let newLine = currentChange?.keys.last == "o" || currentChange?.keys.last == "O"
+        let prefix = newLine ? "\n" + openIndent : ""
+        let left = String(prefix.dropLast(min(leftDelete, prefix.count))) + buffer.slice(lower..<cursor)
+        let right = buffer.slice(cursor..<upper)
+        let eraseLeft = max(0, leftDelete - prefix.count)
+        let leftKept = String(left.dropLast(min(eraseLeft, left.count)))
+        let rightKept = String(right.dropFirst(min(rightDelete, right.count)))
+        // 最初の削除を越えた分だけ、続く各回がさらに元の本文を削る。
+        func totalErase(_ first: Int, inserted: Int) -> Int {
+            let extra = Self.product(times - 1, max(0, first - inserted))
+            return first + min(Int.max - first, extra)
+        }
+        var start = cursor
+        for _ in 0..<totalErase(eraseLeft, inserted: left.count) {
+            if start == 0 { break }
+            start = buffer.previous(start)
+        }
+        let end = advanced(cursor, by: totalErase(rightDelete, inserted: right.count), limit: buffer.end)
+        let bytes = text.utf8.count
+        let fixed = bytes - buffer.slice(start..<end).utf8.count + left.utf8.count + right.utf8.count
+        let unit = leftKept.utf8.count + rightKept.utf8.count
+        let limit = max(EditorFile.limit, bytes)
+        guard fixed <= limit, unit == 0 || times - 1 <= (limit - fixed) / unit else {
+            message = Self.repeatSizeMessage
+            return
+        }
+        let before = (leftKept.isEmpty ? "" : String(repeating: leftKept, count: times - 1)) + left
+        let after = right + (rightKept.isEmpty ? "" : String(repeating: rightKept, count: times - 1))
+        buffer.replace(start..<end, with: before + after)
+        cursor = start + before.utf16.count
+    }
+
+    package func newline(at offset: Int) -> String {
+        let row = buffer.line(offset)
+        return "\n" + buffer.slice(buffer.starts[row]..<min(offset, buffer.firstNonblank(row)))
+    }
+
+    package func didAutoindent(_ replacement: String) {
+        let length = replacement.utf16.count - 1
+        if length > 0, cursor >= length { automaticIndent = (cursor - length)..<cursor }
+    }
+
+    @discardableResult package func key(_ key: Character) -> Action? {
+        message = ""
+        if mode == .insert {
+            if key == "\u{1b}" {
+                finishInsert()
+            } else {
+                let start = key == "\u{7f}" ? buffer.previous(cursor) : cursor
+                let newline = key == "\r" || key == "\n"
+                let value = key == "\u{7f}" ? "" : newline ? self.newline(at: cursor) : String(key)
+                insert(value, replacing: NSRange(start..<cursor))
+                if newline { didAutoindent(value) }
+            }
+            return nil
+        }
+        if key == "\u{1b}" {
+            mode = .normal
+            cursor = buffer.normal(cursor)
+            cancelPending()
+            return nil
+        }
+        if var prompt {
+            if prompt.prefix == ":", Self.arrowMotions[key] != nil { return nil }
+            if key == "\r" || key == "\n" {
+                self.pending = ""
+                self.prompt = nil
+                return command(prompt)
+            }
+            if key == "\u{7f}" {
+                guard !prompt.argument.isEmpty else { cancelPending(); return nil }
+                prompt.argument.removeLast()
+            } else { prompt.argument.append(key) }
+            self.prompt = prompt
+            pending = prompt.keys + prompt.argument
+            return nil
+        }
+        pending.append(key == "\u{7f}" || key == "\u{08}" ? "h" : Self.arrowMotions[key] ?? key)
+        var input = pending[...]
+        let firstCount = Self.count(&input)
+        guard let first = input.popFirst() else { return nil }
+        let op = "dcy".contains(first) && !visual ? first : nil
+        let secondCount = op != nil ? Self.count(&input) : nil
+        guard let motion = op != nil ? input.popFirst() : first else { return nil }
+        let needsArgument = "ftFTrg".contains(motion) || ((op != nil || visual) && "ia".contains(motion))
+        let argument = input.popFirst()
+        if needsArgument && argument == nil { return nil }
+        let count = Self.product(firstCount ?? 1, secondCount ?? 1)
+        if "/?".contains(motion) || (op == nil && motion == ":") {
+            prompt = Prompt(keys: pending, prefix: motion, op: op, count: count)
+            return nil
+        }
+        let keys = pending
+        pending = ""
+        // 選択中に使える編集は選択範囲に適用する。通常モード専用の変更で起点を無効にしない。
+        if visual && "IArJpPu.\u{12}DC".contains(motion) { return nil }
+        if visual && (motion == "o" || motion == "O") {
+            let old = anchor
+            anchor = cursor
+            cursor = old
+            return nil
+        }
+        let previous = snapshot
+        let length = visualRange.map { mode == .visualLine ? abs(buffer.line(anchor) - row) + 1 : buffer.slice($0).count }
+        let change = Change(keys: keys, visualLength: length, linewise: mode == .visualLine)
+        var modified = true
+        if let op, op == motion {
+            let last = row + min(lineCount - 1 - row, count - 1)
+            operate(op, range: lineRange(row, last), lastLine: last)
+        } else if (op != nil || visual), "ia".contains(motion), let argument {
+            if let range = buffer.object(argument, around: motion == "a", at: cursor, count: count) {
+                if let op {
+                    let first = buffer.line(range.lowerBound), end = buffer.line(range.upperBound)
+                    let wholeLines = motion == "i" && "([{".contains(argument) && first < end
+                        && range.lowerBound == buffer.starts[first] && range.upperBound == buffer.starts[end]
+                    operate(op, range: range, lastLine: wholeLines ? end - 1 : nil)
+                    if wholeLines && op != "c" {
+                        cursor = op == "d" ? buffer.firstNonblank(first) : buffer.starts[first]
+                    }
+                }
+                else { anchor = range.lowerBound; cursor = max(anchor, buffer.previous(range.upperBound)); mode = .visual }
+            }
+        } else if let op, let movement = movement(motion, argument, count, counted: firstCount != nil || secondCount != nil, op: op) {
+            let lo = min(cursor, movement.end), hi = max(cursor, movement.end)
+            let range = movement.lines ? lineRange(buffer.line(lo), buffer.line(hi))
+                : lo..<(movement.inclusive ? buffer.next(hi) : hi)
+            operate(op, range: range, lastLine: movement.lines ? buffer.line(hi) : nil)
+        } else if op == nil {
+            switch motion {
+            case "i", "a", "I", "A", "o", "O":
+                switch motion {
+                case "a": cursor = min(buffer.next(cursor), buffer.lineEnd(row))
+                case "I": cursor = buffer.firstNonblank(row)
+                case "A": cursor = buffer.lineEnd(row)
+                case "o", "O":
+                    openIndent = buffer.slice(buffer.starts[row]..<buffer.firstNonblank(row))
+                    cursor = motion == "O" ? buffer.starts[row] : buffer.lineEnd(row)
+                    buffer.replace(cursor..<cursor, with: motion == "O" ? openIndent + "\n" : "\n" + openIndent)
+                    if motion == "o" { cursor += 1 }
+                    cursor += openIndent.utf16.count
+                    didAutoindent("\n" + openIndent)
+                default: break
+                }
+                mode = .insert
+            case "x", "D", "C", "d", "c", "y":
+                if let range = visualRange {
+                    operate(motion == "x" ? "d" : motion, range: range,
+                            lastLine: mode == .visualLine ? max(row, buffer.line(anchor)) : nil)
+                } else if motion == "x" {
+                    let end = advanced(cursor, by: count, limit: buffer.lineEnd(row))
+                    operate("d", range: cursor..<end)
+                } else if motion == "D" || motion == "C" {
+                    let end = buffer.lineEnd(row + min(lineCount - 1 - row, count - 1))
+                    operate(motion == "C" ? "c" : "d", range: cursor..<end)
+                }
+            case "p", "P": paste(after: motion == "p", count: count)
+            case "r":
+                if let argument {
+                    let end = advanced(cursor, by: count, limit: buffer.lineEnd(row))
+                    if buffer.slice(cursor..<end).count == count {
+                        if count > 1 || replayingChange, argument != "\r" {
+                            let original = buffer.slice(cursor..<end).utf8.count, bytes = text.utf8.count
+                            let available = max(bytes, EditorFile.limit) - bytes + original
+                            guard String(argument).utf8.count <= available / count else {
+                                message = Self.repeatSizeMessage
+                                return nil
+                            }
+                        }
+                        let replacement = argument == "\r" ? "\n" : String(repeating: String(argument), count: count)
+                        buffer.replace(cursor..<end, with: replacement)
+                        cursor = argument == "\r" ? cursor + 1 : buffer.previous(cursor + replacement.utf16.count)
+                    }
+                }
+            case "J":
+                joinLines(count)
+            case "v", "V":
+                let newMode: Mode = motion == "v" ? .visual : .visualLine
+                if !visual { anchor = cursor }
+                mode = mode == newMode ? .normal : newMode
+                if count > 1, mode == .visualLine { cursor = buffer.starts[row + min(count - 1, lineCount - 1 - row)] }
+                if count > 1, mode == .visual { cursor = buffer.normal(advanced(cursor, by: count - 1, limit: buffer.end)) }
+            case "u", "\u{12}":
+                for _ in 0..<count {
+                    if motion == "u", let item = past.popLast() { future.append(snapshot); restore(item) }
+                    else if motion == "\u{12}", let item = future.popLast() { past.append(snapshot); restore(item) }
+                    else { break }
+                }
+                modified = false
+            case ".":
+                if let lastChange {
+                    replayingChange = true
+                    defer { replayingChange = false }
+                    var keys = lastChange.keys[...]
+                    if let firstCount {
+                        _ = Self.count(&keys)
+                        var prefix = String(firstCount)
+                        if lastChange.visualLength == nil, let op = keys.first, "dcy".contains(op) {
+                            prefix.append(keys.removeFirst())
+                            _ = Self.count(&keys)
+                        }
+                        keys = Substring(prefix + keys)
+                    }
+                    if let length = lastChange.visualLength {
+                        anchor = cursor
+                        mode = lastChange.linewise ? .visualLine : .visual
+                        cursor = lastChange.linewise ? buffer.starts[min(lineCount - 1, row + length - 1)]
+                            : advanced(cursor, by: max(0, length - 1), limit: buffer.end)
+                    }
+                    for k in keys { self.key(k) }
+                    if mode == .insert { replayInsert(lastChange.edits); finishInsert() }
+                }
+                modified = false
+            default:
+                if let move = movement(motion, argument, count, counted: firstCount != nil, op: nil) {
+                    cursor = mode == .visual && motion == "$" ? move.end : buffer.normal(move.end)
+                }
+                modified = false
+            }
+        }
+        if op != nil || !"jk$gG\u{04}\u{15}".contains(motion) { desiredColumn = nil }
+        if mode == .insert {
+            beforeInsert = previous; currentChange = change
+            insertCount = op == nil && "iaIAoO".contains(motion) ? count : 1
+            if insertCount > 1 { countedInsert = CountedInsert(base: buffer, anchor: cursor, range: cursor..<cursor) }
+            updateDirty()
+        } else {
+            if mode != .visual { cursor = buffer.normal(cursor) }
+            if modified { remember(previous, change: change) }
+        }
+        return nil
+    }
+
+    private static func count(_ input: inout Substring) -> Int? {
+        guard let first = input.first, first.isASCII, let digit = first.wholeNumberValue, digit > 0 else { return nil }
+        var n = 0
+        while let c = input.first, c.isASCII, let digit = c.wholeNumberValue {
+            n = n <= (Int.max - digit) / 10 ? n * 10 + digit : Int.max
+            input.removeFirst()
+        }
+        return n
+    }
+
+    private static func product(_ a: Int, _ b: Int) -> Int {
+        let (value, overflow) = a.multipliedReportingOverflow(by: b)
+        return overflow ? Int.max : value
+    }
+
+    private func joinLines(_ count: Int) {
+        let first = row, last = first + min(lineCount - 1 - first, max(2, count) - 1)
+        guard last > first else { return }
+        let start = buffer.lineEnd(first)
+        var endsInWord = start > buffer.starts[first] && buffer.wordKind(buffer.previous(start)) != .space
+        var joined = "", offset = start
+        for line in (first + 1)...last {
+            let begin = buffer.firstNonblank(line), end = buffer.lineEnd(line)
+            cursor = offset
+            guard begin < end else { continue }
+            if endsInWord && buffer.character(begin) != ")" { joined.append(" "); offset += 1 }
+            joined += buffer.slice(begin..<end)
+            offset += end - begin
+            endsInWord = buffer.wordKind(buffer.previous(end)) != .space
+        }
+        buffer.replace(start..<buffer.lineEnd(last), with: joined)
+    }
+
+    func advanced(_ start: Int, by count: Int, limit: Int) -> Int {
+        var p = start
+        for _ in 0..<count {
+            if p >= limit { break }
+            p = buffer.next(p)
+        }
+        return min(p, limit)
+    }
+
+    private func operate(_ op: Character, range: Range<Int>, lastLine: Int? = nil) {
+        let linewise = lastLine != nil
+        let endsAtLastLine = lastLine == lineCount - 1
+        if !range.isEmpty || linewise {
+            var value = buffer.slice(range)
+            if endsAtLastLine { value += "\n" }
+            register = Register(value, linewise: linewise)
+            didWriteRegister?(register)
+        }
+        let original = cursor
+        let column = linewise && op != "c" ? verticalColumn : 0
+        cursor = range.lowerBound
+        if op != "y" {
+            var deletion = range
+            if linewise, op == "d", endsAtLastLine, deletion.lowerBound > 0 {
+                deletion = buffer.previous(deletion.lowerBound)..<deletion.upperBound
+            }
+            let indent = linewise && op == "c" ? buffer.slice(deletion.lowerBound..<buffer.firstNonblank(row)) : ""
+            let placeholder = indent + (linewise && op == "c" && !endsAtLastLine ? "\n" : "")
+            buffer.replace(deletion, with: placeholder)
+            cursor = min(deletion.lowerBound + indent.utf16.count, buffer.end)
+            if !indent.isEmpty { didAutoindent("\n" + indent) }
+            if linewise && op == "d" {
+                let target = min(buffer.line(range.lowerBound), lineCount - 1)
+                cursor = buffer.position(in: target, column: column)
+            }
+        } else if !visual {
+            cursor = linewise ? buffer.position(in: row, column: column) : min(original, cursor)
+        }
+        mode = op == "c" ? .insert : .normal
+    }
+
+    private func paste(after: Bool, count: Int) {
+        if let readRegister { register = readRegister() }
+        guard !register.text.isEmpty else { return }
+        let payload = EditorFile.normalizedNewlines(register.text)
+        let appendingLine = register.linewise && after && row == lineCount - 1
+        let extraNewline = appendingLine && !payload.hasSuffix("\n") ? 1 : 0
+        let available = EditorFile.limit - text.utf8.count - extraNewline
+        guard available >= 0, payload.utf8.count <= available / count else {
+            message = Self.repeatSizeMessage
+            return
+        }
+        var value = String(repeating: payload, count: count)
+        if register.linewise {
+            let offset = after ? min(buffer.end, buffer.lineEnd(row) + 1) : buffer.starts[row]
+            var start = offset
+            if after && row == lineCount - 1 {
+                if value.hasSuffix("\n") { value.removeLast() }
+                value = "\n" + value; start += 1
+            }
+            buffer.replace(offset..<offset, with: value)
+            cursor = buffer.firstNonblank(buffer.line(start))
+        } else {
+            let offset = after ? min(buffer.lineEnd(row), buffer.next(cursor)) : cursor
+            buffer.replace(offset..<offset, with: value)
+            cursor = value.contains("\n") ? offset : buffer.previous(offset + value.utf16.count)
+        }
+    }
+
+    private func command(_ prompt: Prompt) -> Action? {
+        let value = prompt.argument
+        if prompt.prefix != ":" {
+            desiredColumn = nil
+            if !value.isEmpty { search = value }
+            searchForward = prompt.prefix == "/"
+            guard let p = match(from: cursor, forward: searchForward, count: prompt.count) else {
+                message = "一致する文字列がありません"; return nil
+            }
+            if let op = prompt.op {
+                let previous = snapshot
+                let change = Change(keys: prompt.keys + value + "\r", visualLength: nil, linewise: false)
+                operate(op, range: min(p, cursor)..<max(p, cursor))
+                if mode == .insert {
+                    beforeInsert = previous; currentChange = change; insertCount = 1; updateDirty()
+                } else {
+                    cursor = buffer.normal(cursor)
+                    remember(previous, change: change)
+                }
+            } else { cursor = buffer.normal(p) }
+            return nil
+        }
+        switch value {
+        case "w", "w!", "wq": return .save(force: value == "w!", close: value == "wq")
+        case "x": return dirty ? .save(force: false, close: true) : .close(force: false)
+        case "q", "q!": return .close(force: value == "q!")
+        default:
+            if let number = Int(value), number >= 0 {
+                desiredColumn = verticalColumn
+                cursor = buffer.position(in: min(max(1, number), lineCount) - 1, column: verticalColumn)
+            } else { message = "使えないコマンドです" }
+            return nil
+        }
+    }
+
+    private func match(from p: Int, forward: Bool) -> Int? {
+        guard !search.isEmpty else { return nil }
+        let options: NSString.CompareOptions = forward ? [.caseInsensitive] : [.caseInsensitive, .backwards]
+        let first = forward ? buffer.next(p)..<buffer.end : 0..<p
+        for range in [first, 0..<buffer.end] {
+            let found = buffer.string.range(of: search, options: options, range: NSRange(range))
+            if found.location != NSNotFound { return found.location }
+        }
+        return nil
+    }
+
+    private func match(from p: Int, forward: Bool, count: Int) -> Int? {
+        guard let first = match(from: p, forward: forward) else { return nil }
+        var position = first, remaining = count - 1
+        var previousWrap: Int?
+        while remaining > 0 {
+            guard let next = match(from: position, forward: forward) else { return nil }
+            remaining -= 1
+            if forward ? next <= position : next >= position {
+                if let previousWrap { remaining %= previousWrap - remaining }
+                previousWrap = remaining
+            }
+            position = next
+        }
+        return position
+    }
+
+    private var verticalColumn: Int { desiredColumn ?? buffer.displayColumn(at: cursor) }
+
+    private func movement(_ key: Character, _ arg: Character?, _ count: Int, counted: Bool,
+                          op: Character?) -> (end: Int, inclusive: Bool, lines: Bool)? {
+        var p = cursor
+        var inclusive = false, lines = false
+        switch key {
+        case "h":
+            for _ in 0..<count { if p == buffer.starts[row] { break }; p = buffer.previous(p) }
+        case "l": p = advanced(p, by: count, limit: buffer.lineEnd(row))
+        case "0": p = buffer.starts[row]
+        case "^": p = buffer.firstNonblank(row)
+        case "\r", "\n":
+            p = buffer.firstNonblank(row + min(lineCount - 1 - row, count)); lines = true
+        case "$":
+            let end = buffer.lineEnd(row + min(lineCount - 1 - row, count - 1))
+            p = mode == .visual ? end : buffer.normal(end)
+            inclusive = p < end
+            desiredColumn = Int.max
+        case "g", "G":
+            guard key == "G" || arg == "g" else { return nil }
+            let target = counted ? min(lineCount, count) - 1 : key == "g" ? 0 : lineCount - 1
+            desiredColumn = verticalColumn
+            p = buffer.position(in: target, column: verticalColumn); lines = true
+        case "j", "k", "\u{04}", "\u{15}":
+            let step = key == "j" || key == "k" ? count : counted ? count : halfPage
+            let target = key == "j" || key == "\u{04}" ? row + min(lineCount - 1 - row, step) : max(0, row - step)
+            guard row != target else { return nil }
+            desiredColumn = verticalColumn
+            p = buffer.position(in: target, column: verticalColumn); lines = true
+        case "w", "b", "e":
+            let changeWord = key == "w" && op == "c" && buffer.wordKind(cursor) != .space
+            for step in 0..<count {
+                if changeWord && step + 1 == count {
+                    let kind = buffer.wordKind(p)
+                    while buffer.next(p) < buffer.end, buffer.wordKind(buffer.next(p)) == kind { p = buffer.next(p) }
+                } else {
+                    let next = buffer.word(key, from: p)
+                    if next == p { break }
+                    if op != nil && key == "w" && step + 1 == count && buffer.line(next) > buffer.line(p)
+                        && p < buffer.lineEnd(buffer.line(p)) { p = buffer.lineEnd(buffer.line(p)) }
+                    else { p = next }
+                }
+            }
+            inclusive = key == "e" || changeWord
+        case "f", "t", "F", "T", ";", ",":
+            var direction = key
+            var target = arg
+            let repeated = key == ";" || key == ","
+            if repeated {
+                guard let lastFind else { return nil }
+                direction = lastFind.0; target = lastFind.1
+                if key == "," { direction = Character(direction.isUppercase ? direction.lowercased() : direction.uppercased()) }
+            }
+            guard let target else { return nil }
+            if !repeated { lastFind = (direction, target) }
+            let forward = direction.isLowercase
+            for occurrence in 0..<count {
+                repeat {
+                    if forward ? p >= buffer.lineEnd(row) : p <= buffer.starts[row] { return nil }
+                    p = forward ? buffer.next(p) : buffer.previous(p)
+                } while buffer.character(p) != String(target) || (repeated && occurrence == 0 &&
+                    ((direction == "t" && buffer.previous(p) == cursor) || (direction == "T" && buffer.next(p) == cursor)))
+            }
+            if direction == "t" { p = buffer.previous(p) }
+            if direction == "T" { p = buffer.next(p) }
+            inclusive = forward
+        case "n", "N":
+            guard let next = match(from: p, forward: key == "n" ? searchForward : !searchForward, count: count) else { return nil }
+            p = next
+        default: return nil
+        }
+        return (p, inclusive, lines)
+    }
+}

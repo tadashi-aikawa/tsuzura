@@ -200,6 +200,11 @@ final class PreviewController: NSViewController {
         displayedFile = nil
     }
 
+    func refreshSavedLink(_ url: URL) {
+        // リンク先を置換しても、一覧が取得するリンク自体のサイズ・日時・ID は変わらない。
+        if displayedFile?.url == url { quickLook?.refreshPreviewItem() }
+    }
+
     private func startFolderRead() {
         // 同期I/Oから戻るまでは次を始めず、最後に要求されたフォルダだけを待たせる。
         guard folderRead == nil, let request = queuedFolderRead else { return }

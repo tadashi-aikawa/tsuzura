@@ -22,6 +22,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var directoryDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
     var openExternally: (URL) -> Void = { if !NSWorkspace.shared.open($0) { NSSound.beep() } }
+    private(set) var fileEditor: FileEditorView?
+    private var fileRead: Task<Void, Never>?
+    private(set) var savingEditor = false
+    var editorDirty: Bool { fileEditor?.model.dirty == true }
+    var focusOpenEditor: ((URL, EditorFile?) -> Bool)?
+    var preferredResponder: NSView { fileEditor?.textView ?? table as NSView }
     var layoutCommand: ((LayoutCommand) -> Void)?
     private var prefixKeys = PanePrefixKeys()
     var awaitingPrefixKey: Bool { prefixKeys.isPending && state.inputMode == .navigation }
@@ -29,6 +35,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         didSet {
             updatePath()
             updateRowColors()
+            fileEditor?.active = isActivePane
+            if !isActivePane && fileEditor == nil { fileRead?.cancel() }
         }
     }
     private var readTask: Task<Void, Never>?
@@ -119,16 +127,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func splitCopy() -> PaneController {
-        PaneController(state: state.splitCopy(), pasteboard: clipboard.board, operations: operations,
+        let copy = PaneController(state: state.splitCopy(), pasteboard: clipboard.board, operations: operations,
                        home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch,
                        descendantSearch: descendantSearch, iconLoader: fileIcons.loader)
+        copy.openExternally = openExternally
+        return copy
     }
 
     func cancelPendingKeys() {
+        if fileEditor != nil, searchField != nil { finishSearch(committing: nil) }
+        fileEditor?.model.cancelPending()
         let wasEnteringCommand = prefixKeys.commandLine != nil
         prefixKeys = PanePrefixKeys()
         state.cancelPendingKeys()
-        if wasEnteringCommand { updateStatus() }
+        if wasEnteringCommand || fileEditor != nil { updateStatus() }
     }
 
     func cancelInput() {
@@ -139,6 +151,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func prepareForClose() {
+        fileRead?.cancel()
         isClosed = true
         operations.unregister(self)
         cursorDidChange = nil
@@ -167,6 +180,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard !isClosed else { return }
         cancelInput()
         cancelExternalOpen()
+        if fileEditor == nil { fileRead?.cancel() }
         guard !isOperating, !operations.isReplayingHistory else {
             setStatus("ファイル操作中は移動できません")
             return
@@ -181,6 +195,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard let destination else {
                 setStatus("パスが見つかりません")
                 return
+            }
+            if fileEditor != nil {
+                guard !editorDirty, !savingEditor else {
+                    setStatus("編集中のファイルを先に保存してください")
+                    return
+                }
+                leaveEditor(force: false)
             }
             setStatus("")
             let request = state.navigate(to: destination)
@@ -282,6 +303,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func applicationDidBecomeActive() {
+        if let editor = fileEditor, !editorDirty, !savingEditor {
+            fileRead?.cancel()
+            let previous = editor.file
+            fileRead = Task { [weak self, fs = state.fileSystem] in
+                let file = await FileIO.run { try? fs.readEditorFile(previous.url) }
+                guard let self, !Task.isCancelled, fileEditor === editor, !editorDirty, !savingEditor,
+                      previous.sameVersion(editor.file) else { return }
+                guard let file else { setStatus("ファイルを読み直せません"); return }
+                if !file.sameVersion(previous) { editor.reload(file) }
+            }
+        }
         if let locationEntry, locationEntry.kind == .path {
             fileIcons.invalidate()
             self.locationEntry?.listings = locationEntry.listings.filter { _, listing in
@@ -350,9 +382,45 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
+    private func handle(_ key: KeyStroke?, in editor: FileEditorView) -> Bool {
+        if awaitingPrefixKey || key == KeyStroke("w", modifiers: .control) {
+            if searchField != nil { finishSearch(committing: nil) }
+            if case .command(let command) = prefixKeys.interpret(key, mode: .navigation) { layoutCommand?(command) }
+            editor.model.cancelPending()
+            updateStatus()
+            return true
+        }
+        if key == KeyStroke("w", modifiers: .command), editor.model.enteringCommand {
+            editor.model.cancelPending()
+            updateStatus()
+            return true
+        }
+        if key?.modifiers.contains(.command) == true { return false }
+        if savingEditor { return true }
+        guard let key else { return editor.model.mode != .insert }
+        if editor.model.mode == .insert && (key.editorCharacter != "\u{1b}" || editor.textView.hasMarkedText()) { return false }
+        guard let character = key.editorCharacter else { return true }
+        setStatus("")
+        switch editor.key(character) {
+        case .save(let force, let close):
+            savingEditor = true
+            Task {
+                let success = await writeEditor(editor, force: force)
+                savingEditor = false
+                if success && close { leaveEditor(force: false) }
+            }
+        case .close(let force): leaveEditor(force: force)
+        case nil:
+            if let direction = editor.model.searchInput, searchField == nil { beginSearch(direction: direction) }
+        }
+        return true
+    }
+
     func handle(key: KeyStroke?) -> Bool {
         // 渡されたパスを確かめている間にキーを打ったら、利用者の操作を優先して渡されたパスへは移らない。
         cancelExternalOpen()
+        if let editor = fileEditor { return handle(key, in: editor) }
+        fileRead?.cancel()
         let previousCommandLine = prefixKeys.commandLine
         let prefixResult = prefixKeys.interpret(key, mode: state.inputMode)
         if prefixKeys.commandLine != previousCommandLine { updateStatus() }
@@ -471,7 +539,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .rename(let entry): beginEditing(.rename(entry))
             case .create: beginEditing(.create)
             case .open(let file):
-                openExternally(file)
+                if command == .open && !state.isSelecting { openEditor(file) } else { openExternally(file) }
             case .read(let request):
                 updateStatus()
                 load(request)
@@ -495,7 +563,83 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         updateStatus()
     }
 
+    private func openEditor(_ url: URL) {
+        fileRead?.cancel()
+        if focusOpenEditor?(url, nil) == true { return }
+        fileRead = Task { [weak self, fs = state.fileSystem] in
+            let file = await FileIO.run { try? fs.readEditorFile(url) }
+            guard let self, !Task.isCancelled, !isClosed, isActivePane, fileEditor == nil,
+                  state.cursorPath == url.path, state.inputMode == .navigation, !state.isSelecting else { return }
+            guard let file else { openExternally(url); return }
+            if focusOpenEditor?(url, file) == true { return }
+            let editor = FileEditorView(file: file, board: clipboard.board)
+            fileEditor = editor
+            editor.statusChanged = { [weak self] in self?.updateStatus() }
+            editor.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(editor)
+            NSLayoutConstraint.activate([
+                editor.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+                editor.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+                editor.topAnchor.constraint(equalTo: scroll.topAnchor),
+                editor.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            ])
+            render()
+            view.window?.makeFirstResponder(editor.textView)
+        }
+    }
+
+    private func leaveEditor(force: Bool) {
+        guard let editor = fileEditor else { return }
+        guard force || !editorDirty else { setStatus("未保存の変更があります。:q! で破棄できます"); return }
+        fileRead?.cancel()
+        fileEditor = nil
+        editor.removeFromSuperview()
+        if let index = state.entries.firstIndex(where: { $0.path == editor.file.url.path }) { state.placeCursor(at: index) }
+        setStatus("")
+        render()
+        if isActivePane { view.window?.makeFirstResponder(table) }
+    }
+
+    func saveBeforeQuit() async -> Bool {
+        guard let editor = fileEditor, editorDirty else { return true }
+        guard !savingEditor else { return false }
+        savingEditor = true
+        defer { savingEditor = false }
+        return await writeEditor(editor, force: false)
+    }
+
+    private func writeEditor(_ editor: FileEditorView, force: Bool) async -> Bool {
+        let body = editor.model.text, previous = editor.file.applyingFormat(of: editor.model)
+        let result = await FileIO.run { [fs = state.fileSystem] in
+            Result { try fs.saveEditorFile(previous, text: body, force: force) }
+        }
+        switch result {
+        case .success(let file):
+            editor.file = file
+            editor.model.markSaved(file)
+            setStatus("保存しました")
+            if file.url != file.target {
+                (view.window?.windowController as? BrowserWindowController)?.preview.refreshSavedLink(file.url)
+            }
+            reloadAfterOperation(focus: file.url, removed: [])
+            operations.reloadPeers(of: self, in: [state.directory, file.target.deletingLastPathComponent()])
+            return true
+        case .failure(let error):
+            setStatus(error.localizedDescription)
+            return false
+        }
+    }
+
     private func updateStatus() {
+        if let editor = fileEditor {
+            let model = editor.model
+            statusLabel.stringValue = [model.mode.rawValue, model.dirty ? "[+]" : "",
+                                       awaitingPrefixKey ? "Ctrl+W" : model.pending, model.message, statusMessage]
+                .filter { !$0.isEmpty }.joined(separator: "　")
+            statusLabel.toolTip = statusLabel.stringValue
+            positionLabel.stringValue = "\(model.row + 1), \(model.column + 1)"
+            return
+        }
         let mode = state.isSelecting ? "選択モード　\(state.selectedPaths.count)件" : ""
         let hidden = state.showsHiddenFiles ? "" : "隠しファイルを非表示"
         let commandLine = prefixKeys.commandLine
@@ -518,7 +662,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func beginLocationEntry(_ kind: LocationEntryKind, pathStart: PathEntryStart = .selectCurrentPath) {
         cancelExternalOpen()
-        guard state.inputMode == .navigation, !isOperating, !operations.isReplayingHistory,
+        guard fileEditor == nil, state.inputMode == .navigation, !isOperating, !operations.isReplayingHistory,
               let window = view.window else { return }
         cancelPendingKeys()
         state.beginLocationEntry()
@@ -908,8 +1052,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func beginSearch(direction: SearchDirection) {
         let field = NSTextField()
-        field.placeholderString = direction == .backward ? "? 名前を検索" : "名前を検索"
-        field.setAccessibilityLabel(direction == .backward ? "名前を逆方向に検索" : "名前を検索")
+        let target = fileEditor == nil ? "名前" : "本文"
+        field.placeholderString = (direction == .backward ? "? " : "") + target + "を検索"
+        field.setAccessibilityLabel(target + (direction == .backward ? "を逆方向に検索" : "を検索"))
         field.usesSingleLineMode = true
         field.delegate = self
         searchField = field
@@ -925,6 +1070,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             return
         }
         guard let field = searchField, notification.object as? NSTextField === field else { return }
+        if let editor = fileEditor {
+            editor.model.setSearchInput(field.currentEditor()?.string ?? field.stringValue)
+            updateStatus()
+            return
+        }
         let matched = state.updateSearch(field.currentEditor()?.string ?? field.stringValue)
         setStatus(matched ? "" : "一致する項目がありません")
         showCursor()
@@ -933,6 +1083,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func finishSearch(committing query: String?) {
         guard let field = searchField else { return }
         searchField = nil
+        if let editor = fileEditor {
+            field.abortEditing()
+            field.removeFromSuperview()
+            if let query {
+                editor.model.setSearchInput(query)
+                _ = editor.key("\r")
+            } else { editor.model.cancelPending() }
+            if isActivePane { view.window?.makeFirstResponder(editor.textView) }
+            updateStatus()
+            return
+        }
         let matched = query.map { state.updateSearch($0) } ?? true
         state.finishSearch(committing: query)
         field.abortEditing()
@@ -1113,8 +1274,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         updatePath()
         let wasShowingError = scroll.isHidden
         errorLabel.stringValue = state.readError?.message ?? ""
-        errorLabel.isHidden = state.readError == nil
-        scroll.isHidden = state.readError != nil
+        errorLabel.isHidden = state.readError == nil || fileEditor != nil
+        scroll.isHidden = state.readError != nil || fileEditor != nil
         table.reloadData()
         showCursor()
         if locationEntry == nil, wasShowingError, !scroll.isHidden, let window = table.window,
@@ -1142,8 +1303,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard locationEntry == nil else { return }
         let directoryChanged = displayedDirectory != directoryPath
         displayedDirectory = directoryPath
-        pathField.show(path: displayPath(directoryPath, home: home.path), active: isActivePane)
-        pathField.toolTip = directoryPath
+        let path = fileEditor?.file.url.path ?? directoryPath
+        pathField.setAccessibilityLabel(fileEditor == nil ? "現在のフォルダ" : "編集中のファイル")
+        pathField.show(path: displayPath(path, home: home.path), active: isActivePane)
+        pathField.toolTip = path
         if directoryChanged { directoryDidChange?() }
     }
 

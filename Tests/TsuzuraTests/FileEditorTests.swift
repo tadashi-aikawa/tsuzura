@@ -1,0 +1,361 @@
+import AppKit
+import Testing
+import TsuzuraCore
+@testable import Tsuzura
+
+@MainActor private func sendEditorKeys(_ keys: String, in window: NSWindow) throws {
+    for key in keys {
+        // テキスト入力で配列が切り替わった場合も、ウィンドウと同じ時点の配列でイベントを作る。
+        let layout = try #require(ASCIIKeyboardLayout())
+        let plain = layout.keyCode(for: String(key))
+        let code = try #require(plain ?? (0..<128).first { layout.key(for: $0, shifted: true) == String(key) })
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: plain == nil ? .shift : [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: String(key), charactersIgnoringModifiers: String(key), isARepeat: false, keyCode: code))
+        window.sendEvent(event)
+    }
+}
+
+@Test @MainActor func fileEditorOpensInPlaceAndWritesCommittedJapaneseInput() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        #expect(window.firstResponder === editor.textView)
+        try sendEditorKeys("i", in: window)
+        editor.textView.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0),
+                                      replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.textView.insertText("日本", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try sendEditorKeys("\u{1b}:q\r", in: window)
+        #expect(pane.fileEditor === editor)
+        #expect(editor.model.text == "日本text")
+        #expect(try String(contentsOf: file, encoding: .utf8) == "text")
+        try sendEditorKeys(":w\r", in: window)
+        try await waitFor { !pane.savingEditor && !pane.isLoading }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "日本text")
+        #expect(!pane.editorDirty)
+        try sendEditorKeys("u", in: window)
+        #expect(editor.model.text == "text")
+        #expect(pane.editorDirty)
+        _ = pane.handle(key: KeyStroke("r", modifiers: .control))
+        #expect(!pane.editorDirty)
+        try sendEditorKeys(":q\r", in: window)
+        #expect(pane.fileEditor == nil)
+        #expect(window.firstResponder === pane.table)
+        #expect(pane.previewEntry?.url == file)
+    }
+}
+
+@Test @MainActor func fileEditorKeepsPanePathLayoutAndFolderTitleAcrossExternalOpen() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let child = file.deletingLastPathComponent().appending(component: "原稿", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        let content = try #require(window.contentView)
+        let bar = try #require(content.subviews.compactMap { $0 as? WindowTitleBar }.first)
+        let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+        content.layoutSubtreeIfNeeded()
+        let originalFrame = path.ring.frame
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        content.layoutSubtreeIfNeeded()
+        #expect(path.ring.frame == originalFrame && path.ring.frame.minX == 18 && path.ring.frame.height == 28)
+        #expect(path.toolTip == file.path)
+        #expect(bar.label.stringValue == "~" && window.title == "~")
+
+        try sendEditorKeys("x", in: window)
+        pane.open(path: child.path)
+        await pane.externalOpenTask?.value
+        #expect(pane.editorDirty && pane.directoryPath == file.deletingLastPathComponent().path)
+        try sendEditorKeys("u", in: window)
+        pane.open(path: child.path)
+        try await waitFor { pane.fileEditor == nil && pane.directoryPath == child.path && !pane.isLoading }
+        #expect(bar.label.stringValue == "原稿" && window.title == "原稿")
+    }
+}
+
+@Test @MainActor func fileEditorUsesLinewisePasteOnlyWhileItOwnsTheClipboard() async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(preview: PreviewController { nil }, pasteboard: board) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("yyp", in: window)
+        #expect(editor.model.text == "text\ntext")
+        #expect(board.string(forType: .string) == "text\n")
+        try sendEditorKeys("u", in: window)
+        board.clearContents()
+        board.setString("text\n", forType: .string)
+        try sendEditorKeys("p", in: window)
+        #expect(editor.model.text == "ttext\next")
+    }
+}
+
+@Test @MainActor func fileEditorScrollsLongLinesHorizontally() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data(String(repeating: "あ", count: 500).utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("$", in: window)
+        #expect(editor.textView.visibleRect.minX > 0)
+        #expect(editor.textView.visibleRect.minY < editor.textView.lineHeight)
+        #expect(editor.hasVerticalRuler && editor.rulersVisible)
+    }
+}
+
+@Test @MainActor func fileEditorCanGrowAndSaveAFileOpenedAtTheLimit() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let line = String(repeating: "a", count: 127) + "\n"
+        let original = String(repeating: line, count: EditorFile.limit / 128)
+        try Data(original.utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        try sendEditorKeys("GAq\u{1b}:wq\r", in: window)
+        try await waitFor { pane.fileEditor == nil && !pane.isLoading }
+        #expect(try Data(contentsOf: file) == Data((original.dropLast() + "q\n").utf8))
+    }
+}
+
+@Test @MainActor func fileEditorOpensBinaryExternallyAndLeavesSelectionOpenBehaviorIntact() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        var opened: [URL] = []
+        pane.openExternally = { opened.append($0) }
+        let file = try #require(pane.previewEntry?.url)
+        try sendEditorKeys("v\r", in: window)
+        #expect(opened == [file])
+        try sendEditorKeys("\u{1b}", in: window)
+        try Data([0xff, 0]).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { opened.count == 2 }
+        #expect(opened.last == file)
+        #expect(pane.fileEditor == nil)
+    }
+}
+
+@Test @MainActor func fileEditorSplitFindsExistingBufferAndProtectsDirtyPane() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        try sendEditorKeys("x", in: window)
+        _ = pane.handle(key: KeyStroke("w", modifiers: .control))
+        _ = pane.handle(key: KeyStroke("v"))
+        let second = browser.activePane
+        try #require(second !== pane)
+        try await waitFor { !second.isLoading }
+        #expect(second.previewEntry?.url == pane.fileEditor?.file.url)
+        _ = second.handle(key: KeyStroke("w", modifiers: .control))
+        _ = second.handle(key: KeyStroke("o"))
+        #expect(browser.panes.count == 2)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { browser.activePane === pane }
+        _ = pane.handle(key: KeyStroke("w", modifiers: .control))
+        _ = pane.handle(key: KeyStroke("c"))
+        #expect(browser.panes.count == 2)
+        try sendEditorKeys(":q!\r", in: window)
+        #expect(pane.fileEditor == nil)
+    }
+}
+
+@Test @MainActor func fileEditorReloadsCleanFileAndRejectsConflictingSave() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let file = editor.file.url
+        try Data("外部".utf8).write(to: file, options: .atomic)
+        pane.applicationDidBecomeActive()
+        try await waitFor { editor.model.text == "外部" }
+        try sendEditorKeys("x", in: window)
+        try Data("別".utf8).write(to: file, options: .atomic)
+        pane.applicationDidBecomeActive()
+        try sendEditorKeys(":wq\r", in: window)
+        try await waitFor { !pane.savingEditor }
+        #expect(pane.editorDirty)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "別")
+        try sendEditorKeys(":w!\r", in: window)
+        try await waitFor { !pane.savingEditor }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "部")
+    }
+}
+
+@Test @MainActor func fileEditorReceivesTypingAndSearchThroughWindowResponders() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("Aq", in: window)
+        #expect(editor.model.text == "textq")
+        editor.textView.insertText("日本", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try sendEditorKeys("\u{1b}0/", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        try #require(field.isFieldEditor)
+        field.insertText("日本", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try sendEditorKeys("\r", in: window)
+        #expect(window.firstResponder === editor.textView)
+        #expect(editor.model.column == 5)
+    }
+}
+
+@Test @MainActor func fileEditorCancelsPrefixesWithCommandW() async throws {
+    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let layout = try #require(ASCIIKeyboardLayout())
+        let code = try #require(layout.keyCode(for: "w"))
+        let commandW = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "w",
+            charactersIgnoringModifiers: "w", isARepeat: false, keyCode: code))
+        _ = pane.handle(key: KeyStroke("w", modifiers: .control))
+        try #require(pane.awaitingPrefixKey)
+        #expect(window.performKeyEquivalent(with: commandW))
+        #expect(!pane.awaitingPrefixKey)
+        try sendEditorKeys(":w", in: window)
+        #expect(window.performKeyEquivalent(with: commandW))
+        #expect(editor.model.pending.isEmpty)
+        #expect(pane.fileEditor === editor)
+        #expect(browser.panes.count == 1)
+    }
+}
+
+@Test @MainActor func fileEditorRoutesSpecialKeysInNormalAndInsertModes() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("abc\n  日本".utf8).write(to: file)
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        @MainActor func send(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+        try send(124, "\u{f703}", .function)
+        #expect(editor.model.cursor == 1)
+        try send(125, "\u{f701}", .function)
+        #expect(editor.model.cursor == 5)
+        try send(126, "\u{f700}", .function)
+        try send(123, "\u{f702}", .function)
+        #expect(editor.model.cursor == 0)
+        try sendEditorKeys("\r", in: window)
+        #expect(editor.model.cursor == 6)
+        try send(51, "\u{7f}")
+        #expect(editor.model.cursor == 5)
+        try sendEditorKeys("i", in: window)
+        try send(124, "\u{f703}", .function)
+        #expect(editor.textView.selectedRange().location == 6)
+        let layout = try #require(ASCIIKeyboardLayout())
+        let bracket = try #require(layout.keyCode(for: "["))
+        try send(bracket, "[", .control)
+        #expect(editor.model.mode == .normal)
+        try sendEditorKeys("/", in: window)
+        try send(bracket, "[", .control)
+        #expect(editor.model.searchInput == nil)
+        #expect(window.firstResponder === editor.textView)
+        #expect(editor.model.text == "abc\n  日本")
+        try sendEditorKeys(":2", in: window)
+        try send(123, "\u{f702}", .function)
+        try send(125, "\u{f701}", .function)
+        #expect(editor.model.pending == ":2")
+        try sendEditorKeys("\r", in: window)
+        #expect(editor.model.row == 1)
+    }
+}
+
+@Test @MainActor func fileEditorRendersTabsAtTheSameColumnsAsVerticalMotions() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("12345678X\n\tX".utf8).write(to: file)
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let view = editor.textView
+        let layout = try #require(view.layoutManager)
+        layout.ensureLayout(for: try #require(view.textContainer))
+        let first = layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: 8)).x
+        let second = layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: 11)).x
+        #expect(abs(first - second) < 1)
+        try sendEditorKeys("8lj", in: window)
+        #expect(editor.model.cursor == 11)
+    }
+}
+
+@Test @MainActor func fileEditorQuitDialogSavesDiscardsOrCancels() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("x", in: window)
+        let delegate = AppDelegate(browser: browser)
+        var button = NSApplication.ModalResponse.alertThirdButtonReturn
+        var prompts = 0
+        delegate.runQuitAlert = { alert in
+            prompts += 1
+            #expect(alert.buttons.map(\.title) == ["保存", "破棄", "キャンセル"])
+            #expect(alert.informativeText == editor.file.url.path)
+            return button
+        }
+        #expect(delegate.applicationShouldTerminate(.shared) == .terminateCancel)
+        #expect(editor.model.dirty)
+        button = .alertSecondButtonReturn
+        #expect(delegate.applicationShouldTerminate(.shared) == .terminateNow)
+        #expect(try Data(contentsOf: editor.file.url) == Data("text".utf8))
+        button = .alertFirstButtonReturn
+        var reply: Bool?
+        #expect(delegate.terminationReply { reply = $0 } == .terminateLater)
+        try await waitFor { reply != nil }
+        #expect(reply == true)
+        #expect(!editor.model.dirty)
+        #expect(try Data(contentsOf: editor.file.url) == Data("ext".utf8))
+        try sendEditorKeys("x", in: window)
+        try Data("外部変更".utf8).write(to: editor.file.url)
+        reply = nil
+        #expect(delegate.terminationReply { reply = $0 } == .terminateLater)
+        try await waitFor { reply != nil }
+        #expect(reply == false)
+        #expect(editor.model.dirty)
+        #expect(prompts == 4)
+    }
+}
+
+@Test @MainActor func fileEditorRepeatsOnlyTheCommittedIMEText() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let body = String(repeating: String(repeating: "a", count: 127) + "\n", count: 8188)
+        try Data(body.utf8).write(to: file)
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("64i", in: window)
+        let selection = NSRange(location: NSNotFound, length: 0)
+        for marked in ["に", "にほん"] {
+            editor.textView.setMarkedText(marked, selectedRange: NSRange(location: marked.utf16.count, length: 0),
+                                          replacementRange: selection)
+        }
+        editor.textView.insertText("日本", replacementRange: selection)
+        try sendEditorKeys("\u{1b}", in: window)
+        #expect(editor.model.text.prefix(128) == String(repeating: "日本", count: 64))
+        #expect(editor.model.text.dropFirst(128) == body.dropLast())
+        #expect(editor.textView.string == editor.model.text)
+    }
+}

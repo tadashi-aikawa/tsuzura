@@ -56,6 +56,16 @@ final class PaneWorkspace: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     private func install(_ pane: PaneController) {
+        pane.focusOpenEditor = { [weak self] url, file in
+            guard let self, let (id, _) = controllers.first(where: { _, pane in
+                guard let existing = pane.fileEditor?.file else { return false }
+                return existing.url.path.utf8.elementsEqual(url.path.utf8) || file.map(existing.sameItem) == true
+            }) else { return false }
+            let previous = activePane
+            arrangement.focus(id)
+            updateFocus(from: previous)
+            return true
+        }
         pane.cursorDidChange = { [weak self, weak pane] in
             guard let self, activePane === pane else { return }
             updatePreview?(false)
@@ -94,8 +104,12 @@ final class PaneWorkspace: NSView {
                 return
             }
             guard !original.isOperating else { original.setStatus("ファイル操作中のペインは閉じられません"); return }
+            guard !original.editorDirty && !original.savingEditor else { original.setStatus("編集中のファイルを先に保存してください"); return }
             guard arrangement.close() else { original.setStatus("最後のペインは閉じられません"); return }
         case .only:
+            guard !panes.contains(where: { $0 !== original && ($0.editorDirty || $0.savingEditor) }) else {
+                original.setStatus("ほかのペインに編集中のファイルがあります"); return
+            }
             guard !panes.contains(where: \.isOperating) else { original.setStatus("ファイル操作中のペインがあります"); return }
             arrangement.closeOthers()
         case .equalize: arrangement.equalize(in: bounds)
@@ -133,7 +147,7 @@ final class PaneWorkspace: NSView {
         original.isActivePane = false
         activePane.isActivePane = true
         addSubview(activePane.view, positioned: .above, relativeTo: nil)
-        window?.makeFirstResponder(activePane.table)
+        window?.makeFirstResponder(activePane.preferredResponder)
         activeDirectoryDidChange?()
         updatePreview?(true)
     }

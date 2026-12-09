@@ -1,0 +1,259 @@
+import AppKit
+import TsuzuraCore
+
+@MainActor
+final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
+    var file: EditorFile
+    private(set) var model: VimEditor
+    let textView = EditorTextView(frame: .zero)
+    var statusChanged: (() -> Void)?
+    private let board: NSPasteboard
+    private static var linewiseWrites: [NSPasteboard.Name: Int] = [:]
+    private var rendering = false
+    var active = true {
+        didSet { updateSelectionColor(); textView.needsDisplay = true }
+    }
+
+    init(file: EditorFile, board: NSPasteboard) {
+        self.file = file
+        self.board = board
+        model = VimEditor(file: file)
+        super.init(frame: .zero)
+        let size = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        hasHorizontalScroller = true
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        borderType = .noBorder
+        backgroundColor = PaneStyle.list
+        textView.isRichText = false
+        textView.allowsUndo = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        textView.font = font
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = []
+        paragraph.defaultTabInterval = (" " as NSString).size(withAttributes: [.font: font]).width * CGFloat(VimEditor.tabWidth)
+        textView.defaultParagraphStyle = paragraph
+        textView.typingAttributes[.paragraphStyle] = paragraph
+        textView.textColor = .labelColor
+        textView.backgroundColor = PaneStyle.list
+        updateSelectionColor()
+        textView.textContainerInset = NSSize(width: 2, height: 4)
+        textView.isHorizontallyResizable = true
+        textView.isVerticallyResizable = true
+        textView.maxSize = size
+        textView.textContainer?.widthTracksTextView = false
+        textView.textContainer?.containerSize = size
+        textView.layoutManager?.allowsNonContiguousLayout = true
+        textView.owner = self
+        documentView = textView
+        textView.textStorage?.delegate = self
+        verticalRulerView = EditorLineNumbers(scrollView: self, orientation: .verticalRuler)
+        hasVerticalRuler = true
+        rulersVisible = true
+        setupRegister()
+        render()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    private func updateSelectionColor() {
+        textView.selectedTextAttributes = [.backgroundColor: active ? PaneStyle.selection : PaneStyle.inactiveCursor,
+                                           .foregroundColor: NSColor.labelColor]
+    }
+
+    override func tile() {
+        super.tile()
+        textView.minSize = contentSize
+        if textView.frame.width < contentSize.width || textView.frame.height < contentSize.height {
+            textView.setFrameSize(NSSize(width: max(textView.frame.width, contentSize.width),
+                                         height: max(textView.frame.height, contentSize.height)))
+        }
+    }
+
+    private func setupRegister() {
+        model.readRegister = { [board] in
+            .init(board.string(forType: .string) ?? "", linewise: Self.linewiseWrites[board.name] == board.changeCount)
+        }
+        model.didWriteRegister = { [weak self] register in
+            guard let self else { return }
+            board.clearContents()
+            board.setString(register.text, forType: .string)
+            Self.linewiseWrites[board.name] = register.linewise ? board.changeCount : nil
+        }
+    }
+
+    func reload(_ file: EditorFile) {
+        let offset = model.cursor
+        let inserting = model.mode == .insert
+        self.file = file
+        model = VimEditor(file: file)
+        model.placeCursor(offset)
+        if inserting { model.key("i") }
+        setupRegister()
+        render()
+    }
+
+    func key(_ character: Character) -> VimEditor.Action? {
+        if model.mode == .insert { model.placeCursor(textView.selectedRange().location, moving: false) }
+        model.halfPage = max(1, Int(contentSize.height / max(1, textView.lineHeight) / 2))
+        let oldRow = model.row
+        let origin = contentView.bounds.origin
+        let action = model.key(character)
+        render()
+        if character == "\u{04}" || character == "\u{15}" {
+            contentView.scroll(to: NSPoint(x: origin.x, y: origin.y + CGFloat(model.row - oldRow) * textView.lineHeight))
+            reflectScrolledClipView(contentView)
+        }
+        return action
+    }
+
+    func render() {
+        rendering = true
+        defer { rendering = false }
+        if !(textView.string as NSString).isEqual(to: model.text) { textView.string = model.text }
+        textView.isEditable = model.mode == .insert
+        textView.isSelectable = true
+        textView.insertionPointColor = model.mode == .insert ? .labelColor : .clear
+        textView.setSelectedRange(model.selection)
+        textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
+        textView.needsDisplay = true
+        updateLineNumbers()
+        statusChanged?()
+    }
+
+    private func updateLineNumbers() {
+        let width = CGFloat(max(2, String(model.lineCount).count) * 8 + 10)
+        if verticalRulerView?.ruleThickness != width { verticalRulerView?.ruleThickness = width }
+        verticalRulerView?.needsDisplay = true
+    }
+
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                     range editedRange: NSRange, changeInLength delta: Int) {
+        guard !rendering, model.mode == .insert, editedMask.contains(.editedCharacters) else { return }
+        let reported = NSRange(location: editedRange.location, length: editedRange.length - delta)
+        let original = textView.replacedCharacters(in: reported, delta: delta)
+        let inserted = NSRange(location: original.location, length: original.length + delta)
+        model.insert((textStorage.string as NSString).substring(with: inserted), replacing: original)
+        updateLineNumbers()
+        statusChanged?()
+    }
+}
+
+final class EditorTextView: NSTextView {
+    weak var owner: FileEditorView?
+    var lineHeight: CGFloat { font.flatMap { layoutManager?.defaultLineHeight(for: $0) } ?? 16 }
+    private var inputRange: NSRange?
+
+    // IME が文字と属性を同時に変更すると NSTextStorage の通知範囲は段落まで広がる。
+    // 確定前に置換対象を取り、ドットと数の繰り返しには文字の変更だけを記録する。
+    private func withInputRange(_ replacement: NSRange, _ edit: () -> Void) {
+        guard inputRange == nil else { edit(); return }
+        inputRange = replacement.location != NSNotFound ? replacement : hasMarkedText() ? markedRange() : selectedRange()
+        defer { inputRange = nil }
+        edit()
+    }
+
+    func replacedCharacters(in reported: NSRange, delta: Int) -> NSRange {
+        guard let range = inputRange, range.location >= reported.location,
+              NSMaxRange(range) <= NSMaxRange(reported), range.length + delta >= 0 else { return reported }
+        inputRange = NSRange(location: range.location, length: range.length + delta)
+        return range
+    }
+
+    override func setMarkedText(_ text: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        withInputRange(replacementRange) {
+            super.setMarkedText(text, selectedRange: selectedRange, replacementRange: replacementRange)
+        }
+    }
+
+    override func insertText(_ text: Any, replacementRange: NSRange) {
+        withInputRange(replacementRange) { super.insertText(text, replacementRange: replacementRange) }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let composing = hasMarkedText()
+        super.keyDown(with: event)
+        if let owner, owner.model.mode == .insert {
+            owner.model.placeCursor(selectedRange().location, moving: !composing && !hasMarkedText())
+            owner.statusChanged?()
+        }
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        guard let model = owner?.model, model.mode == .insert, !hasMarkedText() else {
+            super.insertNewline(sender)
+            return
+        }
+        let replacement = model.newline(at: selectedRange().location)
+        insertText(replacement, replacementRange: selectedRange())
+        model.didAutoindent(replacement)
+    }
+
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if isEditable, type == .string, let text = pasteboard.string(forType: type) {
+            insertText(EditorFile.normalizedNewlines(text), replacementRange: selectedRange())
+            return true
+        }
+        return super.readSelection(from: pasteboard, type: type)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        guard let owner else { return }
+        owner.model.placeCursor(selectedRange().location)
+        if owner.model.mode != .insert { owner.render() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let owner, owner.model.mode == .normal, let layoutManager, let textContainer else { return }
+        let index = owner.model.cursor
+        let storage = string as NSString
+        var rect: NSRect
+        var glyph = ""
+        if index < storage.length {
+            let chars = storage.rangeOfComposedCharacterSequence(at: index)
+            let range = layoutManager.glyphRange(forCharacterRange: chars, actualCharacterRange: nil)
+            rect = layoutManager.boundingRect(forGlyphRange: range, in: textContainer)
+            glyph = storage.substring(with: chars)
+        } else { rect = layoutManager.extraLineFragmentRect }
+        rect.origin.x += textContainerOrigin.x
+        rect.origin.y += textContainerOrigin.y
+        if glyph.isEmpty || glyph == "\n" { rect.size = NSSize(width: 8, height: lineHeight) }
+        guard rect.intersects(dirtyRect) else { return }
+        (owner.active ? PaneStyle.cursor : PaneStyle.inactiveCursor).setFill()
+        rect.fill()
+        if !glyph.isEmpty && glyph != "\n", let font {
+            (glyph as NSString).draw(at: rect.origin, withAttributes: [.font: font, .foregroundColor: owner.active ? NSColor.white : .labelColor])
+        }
+    }
+}
+
+private final class EditorLineNumbers: NSRulerView {
+    override func drawHashMarksAndLabels(in rect: NSRect) {
+        guard let editor = scrollView as? FileEditorView, let layout = editor.textView.layoutManager,
+              let container = editor.textView.textContainer else { return }
+        let view = editor.textView
+        let visible = view.visibleRect.offsetBy(dx: -view.textContainerOrigin.x, dy: -view.textContainerOrigin.y)
+        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
+        let chars = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let first = editor.model.line(at: chars.location), last = editor.model.line(at: NSMaxRange(chars))
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
+                                                     .foregroundColor: NSColor.secondaryLabelColor]
+        for row in first...last {
+            let start = editor.model.start(of: row)
+            let fragment = start < (view.string as NSString).length
+                ? layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: start), effectiveRange: nil)
+                : layout.extraLineFragmentRect
+            let point = convert(NSPoint(x: 0, y: fragment.minY + view.textContainerOrigin.y), from: view)
+            let number = "\(row + 1)" as NSString
+            number.draw(at: NSPoint(x: ruleThickness - number.size(withAttributes: attrs).width - 4, y: point.y + 1),
+                        withAttributes: attrs)
+        }
+    }
+}

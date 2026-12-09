@@ -2,9 +2,35 @@ import AppKit
 import Carbon.HIToolbox
 import TsuzuraCore
 
+extension NSEvent {
+    @MainActor var editorEscapeEquivalent: NSEvent {
+        guard modifierFlags.contains(.control), KeyStroke(event: self) == KeyStroke("[", modifiers: .control) else { return self }
+        // 検索欄と IME の未確定文字にも、本物の Esc と同じ入力経路を通す。
+        return NSEvent.keyEvent(with: .keyDown, location: locationInWindow, modifierFlags: [], timestamp: timestamp,
+            windowNumber: windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: isARepeat, keyCode: UInt16(kVK_Escape)) ?? self
+    }
+}
+
 extension KeyStroke {
+    var editorCharacter: Character? {
+        if modifiers == .control { return ["d": "\u{04}", "u": "\u{15}", "r": "\u{12}", "[": "\u{1b}"][key] }
+        if modifiers == .shift { return key.uppercased().first }
+        return modifiers.isEmpty ? key.first : nil
+    }
+
     @MainActor
-    init?(event: NSEvent) {
+    init?(event: NSEvent, editor: Bool = false) {
+        if editor, event.modifierFlags.intersection([.control, .command, .option, .shift]).isEmpty {
+            switch Int(event.keyCode) {
+            case kVK_UpArrow: self.init("\u{f700}"); return
+            case kVK_DownArrow: self.init("\u{f701}"); return
+            case kVK_LeftArrow: self.init("\u{f702}"); return
+            case kVK_RightArrow: self.init("\u{f703}"); return
+            case kVK_Delete: self.init("\u{7f}"); return
+            default: break
+            }
+        }
         guard let layout = ASCIIKeyboardLayout(), let key = layout.key(for: event.keyCode) else { return nil }
         // .functionは矢印キーにも立つ。文字と組み合わせる修飾キーだけをCoreへ渡す。
         var modifiers: Modifiers = []
@@ -14,7 +40,7 @@ extension KeyStroke {
         if flags.contains(.option) { modifiers.insert(.option) }
         if flags.contains(.command) { modifiers.insert(.command) }
         if modifiers.contains(.shift), let shifted = layout.key(for: event.keyCode, shifted: true),
-           shifted == "=" || shifted == ":" || shifted == "?" {
+           editor || shifted == "=" || shifted == ":" || shifted == "?" {
             self.init(shifted, modifiers: modifiers.subtracting(.shift))
         } else {
             self.init(key == "\u{3}" ? "\r" : key, modifiers: modifiers)

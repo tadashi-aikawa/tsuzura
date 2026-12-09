@@ -1,0 +1,336 @@
+import Foundation
+import Darwin
+
+enum EditorLineEnding: UInt8, Sendable {
+    case lf, crlf, cr
+    var string: String {
+        switch self { case .lf: "\n"; case .crlf: "\r\n"; case .cr: "\r" }
+    }
+}
+
+public struct EditorFile: Sendable {
+    // 読み込み時の上限。挿入中に上限を越えた本文も保存できる。
+    package static let limit = 1024 * 1024
+    package let url: URL
+    package fileprivate(set) var target: URL
+    package fileprivate(set) var text: String
+    fileprivate(set) var starts: [Int]
+    let defaultEnding: EditorLineEnding
+    private(set) var mixedEndings: [EditorLineEnding]?
+    private let finalEnding: EditorLineEnding?
+    fileprivate let hasBOM: Bool
+    fileprivate var permissions: mode_t
+    fileprivate var stamp: Stamp
+
+    fileprivate struct Stamp: Sendable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let seconds: Int
+        let nanoseconds: Int
+
+        init(_ info: stat) {
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            seconds = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+        }
+
+        func matches(_ other: Self) -> Bool {
+            // プレビューと同じく、片側で識別できなければ更新日時とサイズで照合する。
+            let sameIdentity = inode == 0 || other.inode == 0 || (device == other.device && inode == other.inode)
+            return sameIdentity && size == other.size && seconds == other.seconds && nanoseconds == other.nanoseconds
+        }
+    }
+
+    package func sameItem(_ other: Self) -> Bool {
+        target == other.target || (stamp.inode != 0 && stamp.device == other.stamp.device && stamp.inode == other.stamp.inode)
+    }
+
+    package func sameVersion(_ other: Self) -> Bool { stamp.matches(other.stamp) }
+
+    package static func normalizedNewlines(_ raw: String) -> String {
+        guard raw.utf8.contains(13) else { return raw }
+        return raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    fileprivate init(url: URL, target: URL, raw: String, hasBOM: Bool, info: stat) {
+        self.url = url
+        self.hasBOM = hasBOM
+        self.target = target
+        stamp = Stamp(info)
+        permissions = info.st_mode & 0o7777
+        var endings = raw.compactMap { character -> EditorLineEnding? in
+            switch character { case "\n": .lf; case "\r\n": .crlf; case "\r": .cr; default: nil }
+        }
+        defaultEnding = endings.first ?? .lf
+        let normalized = Self.normalizedNewlines(raw)
+        if normalized.hasSuffix("\n") {
+            text = String(normalized.dropLast())
+            finalEnding = endings.popLast()
+        } else {
+            text = normalized
+            finalEnding = nil
+        }
+        let style = defaultEnding
+        mixedEndings = endings.contains(where: { $0 != style }) ? endings : nil
+        // 開く前に I/O キューで行頭を求め、ペインの切り替え時に全文を走査しない。
+        starts = [0] + EditorBuffer.newlines(text)
+    }
+
+    package func applyingFormat(of editor: VimEditor) -> Self {
+        var file = self
+        file.mixedEndings = editor.buffer.mixedEndings
+        return file
+    }
+
+    fileprivate func encoded(_ body: String) -> String {
+        guard let mixedEndings else {
+            let converted = defaultEnding == .lf ? body : body.replacingOccurrences(of: "\n", with: defaultEnding.string)
+            return converted + (finalEnding?.string ?? "")
+        }
+        let lines = body.components(separatedBy: "\n")
+        var raw = ""
+        for (index, line) in lines.enumerated() {
+            raw += line
+            if index + 1 < lines.count {
+                raw += (index < mixedEndings.count ? mixedEndings[index] : defaultEnding).string
+            }
+        }
+        return raw + (finalEnding?.string ?? "")
+    }
+}
+
+public extension FileSystem {
+    func readEditorFile(_ url: URL) throws -> EditorFile { throw CocoaError(.featureUnsupported) }
+    func saveEditorFile(_ file: EditorFile, text: String, force: Bool) throws -> EditorFile {
+        throw CocoaError(.featureUnsupported)
+    }
+}
+
+public enum EditorFileError: LocalizedError {
+    case changed
+    case recoveryFailed(URL)
+    public var errorDescription: String? {
+        switch self {
+        case .changed: "ファイルが外部で変更されました。:w! で上書きできます"
+        case .recoveryFailed(let url): "元の内容を復元できませんでした。バックアップ: \(url.path)"
+        }
+    }
+}
+
+// ハードリンクを保ったまま書く場合、復元も同じディスクリプターを通す。
+enum EditorFileBackup {
+    private static func copy(_ source: FileHandle, to destination: FileHandle) throws {
+        try source.seek(toOffset: 0)
+        try destination.seek(toOffset: 0)
+        while let block = try source.read(upToCount: 256 * 1024), !block.isEmpty {
+            try destination.write(contentsOf: block)
+        }
+        try destination.truncate(atOffset: destination.offset())
+        try destination.synchronize()
+    }
+
+    private static func create(in directory: URL, from source: FileHandle) throws -> (URL, FileHandle) {
+        let url = directory.appending(component: ".tsuzura-backup-" + UUID().uuidString)
+        let fd = open(url.path, O_CREAT | O_EXCL | O_RDWR, 0o600)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try copy(source, to: handle)
+            return (url, handle)
+        } catch {
+            unlink(url.path)
+            throw error
+        }
+    }
+
+    static func protect<T>(_ handle: FileHandle, at target: URL, validate: () throws -> Void,
+                           writing: () throws -> T) throws -> T {
+        var original = stat()
+        guard fstat(handle.fileDescriptor, &original) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let backup: (URL, FileHandle)
+        do { backup = try create(in: target.deletingLastPathComponent(), from: handle) }
+        catch { backup = try create(in: FileManager.default.temporaryDirectory, from: handle) }
+        var keep = false
+        defer {
+            try? backup.1.close()
+            if !keep { unlink(backup.0.path) }
+        }
+        try validate()
+        try handle.seek(toOffset: 0)
+        do { return try writing() }
+        catch let writeError {
+            do {
+                try copy(backup.1, to: handle)
+                // 復元後の :w でも、元の更新日時による外部変更の照合を使えるようにする。
+                _ = futimens(handle.fileDescriptor, [original.st_atimespec, original.st_mtimespec])
+            }
+            catch {
+                keep = true
+                throw EditorFileError.recoveryFailed(backup.0)
+            }
+            throw writeError
+        }
+    }
+}
+
+extension LocalFileSystem {
+    public func readEditorFile(_ url: URL) throws -> EditorFile {
+        let target = url.resolvingSymlinksInPath()
+        var before = stat()
+        guard lstat(target.path, &before) == 0, before.st_mode & S_IFMT == S_IFREG else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        // FIFO やデバイスに入れ替わっても一覧の読み込みキューを待たせない。
+        let fd = open(target.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG,
+              before.st_size <= EditorFile.limit else { throw CocoaError(.fileReadUnsupportedScheme) }
+        var data = Data()
+        while data.count <= EditorFile.limit,
+              let chunk = try handle.read(upToCount: EditorFile.limit + 1 - data.count), !chunk.isEmpty {
+            data.append(chunk)
+        }
+        var after = stat()
+        guard fstat(fd, &after) == 0, EditorFile.Stamp(before).matches(EditorFile.Stamp(after)),
+              data.count == after.st_size else { throw EditorFileError.changed }
+        let hasBOM = data.starts(with: [0xef, 0xbb, 0xbf])
+        let body = data.dropFirst(hasBOM ? 3 : 0)
+        guard !data.contains(0), let raw = String(validating: body, as: UTF8.self) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
+        return EditorFile(url: url, target: target, raw: raw, hasBOM: hasBOM, info: after)
+    }
+
+    public func saveEditorFile(_ file: EditorFile, text: String, force: Bool) throws -> EditorFile {
+        let target = file.url.resolvingSymlinksInPath()
+        var data = file.hasBOM ? Data([0xef, 0xbb, 0xbf]) : Data()
+        data.append(contentsOf: file.encoded(text).utf8)
+        let info = try EditorFileWriter(data: data, file: file, target: target, force: force).write()
+        // 末尾に空行を追加した場合も、「開いた時点で末尾改行なし」の設定を次の保存へ引き継ぐ。
+        var saved = file
+        saved.text = text
+        saved.starts = [0] + EditorBuffer.newlines(text)
+        saved.target = target
+        saved.stamp = EditorFile.Stamp(info)
+        saved.permissions = info.st_mode & 0o7777
+        return saved
+    }
+}
+
+private struct EditorFileWriter {
+    let data: Data
+    let file: EditorFile
+    let target: URL
+    let force: Bool
+
+    private func failure() -> POSIXError { POSIXError(.init(rawValue: errno) ?? .EIO) }
+
+    private func currentStatus() throws -> stat? {
+        var info = stat()
+        guard file.url.resolvingSymlinksInPath() == target else { throw EditorFileError.changed }
+        if lstat(target.path, &info) != 0 {
+            guard errno == ENOENT else { throw failure() }
+            guard force else { throw EditorFileError.changed }
+            return nil
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileWriteUnknown) }
+        guard force || (target == file.target && file.stamp.matches(EditorFile.Stamp(info))) else {
+            throw EditorFileError.changed
+        }
+        return info
+    }
+
+    private func writeInPlace() throws -> stat {
+        let fd = open(target.path, O_RDWR | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw failure() }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw failure() }
+        let original = EditorFile.Stamp(info)
+        func validate() throws {
+            guard let live = try currentStatus(), original.matches(EditorFile.Stamp(live)) else { throw EditorFileError.changed }
+        }
+        try validate()
+        return try EditorFileBackup.protect(handle, at: target, validate: validate) {
+            try handle.write(contentsOf: data)
+            try handle.truncate(atOffset: UInt64(data.count))
+            try handle.synchronize()
+            guard fstat(fd, &info) == 0 else { throw failure() }
+            return info
+        }
+    }
+
+    private func copyMetadata(from original: stat, to fd: Int32) throws {
+        var info = stat()
+        let source = open(target.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard source >= 0 else { throw failure() }
+        defer { close(source) }
+        guard fstat(source, &info) == 0 else { throw failure() }
+        guard EditorFile.Stamp(original).matches(EditorFile.Stamp(info)) else { throw EditorFileError.changed }
+        // 書き込みで更新した日時は保ち、作成日だけを元のファイルから写す。
+        var attributes = attrlist()
+        attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attributes.commonattr = attrgroup_t(ATTR_CMN_CRTIME)
+        var created = original.st_birthtimespec
+        _ = fsetattrlist(fd, &attributes, &created, MemoryLayout.size(ofValue: created), 0)
+        guard fchmod(fd, original.st_mode & 0o7777) == 0 else { throw failure() }
+        if fcopyfile(source, fd, nil, copyfile_flags_t(COPYFILE_ACL)) != 0, errno != ENOTSUP { throw failure() }
+        _ = fcopyfile(source, fd, nil, copyfile_flags_t(COPYFILE_XATTR))
+        // copyfile は quarantine を再エンコードし、元のアプリ名などを落とす場合がある。
+        let quarantine = "com.apple.quarantine"
+        let size = fgetxattr(source, quarantine, nil, 0, 0, 0)
+        if size >= 0 {
+            var value = Data(count: size)
+            let read = value.withUnsafeMutableBytes { fgetxattr(source, quarantine, $0.baseAddress, $0.count, 0, 0) }
+            if read == size {
+                _ = value.withUnsafeBytes { fsetxattr(fd, quarantine, $0.baseAddress, $0.count, 0, 0) }
+            }
+        }
+        _ = fchflags(fd, original.st_flags)
+    }
+
+    func write() throws -> stat {
+        let original = try currentStatus()
+        if let original, original.st_nlink > 1 { return try writeInPlace() }
+        let temporary = target.deletingLastPathComponent().appending(component: ".tsuzura-" + UUID().uuidString)
+        let fd = open(temporary.path, O_RDWR | O_CREAT | O_EXCL, 0o600)
+        if fd < 0 {
+            if original != nil && (errno == EACCES || errno == EPERM) { return try writeInPlace() }
+            throw failure()
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var published = false
+        defer {
+            if !published {
+                _ = fchflags(fd, 0)
+                unlink(temporary.path)
+            }
+            try? handle.close()
+        }
+        try handle.write(contentsOf: data)
+        var info = stat()
+        if let original {
+            guard fstat(fd, &info) == 0 else { throw failure() }
+            if original.st_uid != info.st_uid || original.st_gid != info.st_gid {
+                if fchown(fd, original.st_uid, original.st_gid) != 0 { return try writeInPlace() }
+            }
+            try copyMetadata(from: original, to: fd)
+        } else if fchmod(fd, file.permissions) != 0 { throw failure() }
+        guard fsync(fd) == 0, fstat(fd, &info) == 0 else { throw failure() }
+        let live = try currentStatus()
+        if let live, live.st_nlink > 1 { return try writeInPlace() }
+        guard live?.st_ino == original?.st_ino, live?.st_dev == original?.st_dev else { throw EditorFileError.changed }
+        if Darwin.rename(temporary.path, target.path) != 0 {
+            if live != nil && (errno == EACCES || errno == EPERM) { return try writeInPlace() }
+            throw failure()
+        }
+        published = true
+        return info
+    }
+}

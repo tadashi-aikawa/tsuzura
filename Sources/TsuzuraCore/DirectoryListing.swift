@@ -106,6 +106,8 @@ public struct DescendantKind: Sendable {
 }
 
 public protocol FileSystem: DirectoryReading {
+    func readEditorFile(_ url: URL) throws -> EditorFile
+    func saveEditorFile(_ file: EditorFile, text: String, force: Bool) throws -> EditorFile
     func folderModificationDate(at directory: URL) -> Date?
     func previewContents(of directory: URL, showsHiddenFiles: Bool, isCancelled: @Sendable () -> Bool) throws -> FolderPreviewListing
     func destination(forPath url: URL) -> PathDestination?

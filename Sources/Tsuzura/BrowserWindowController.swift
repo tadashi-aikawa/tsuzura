@@ -78,7 +78,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     }
 
     func focusActivePaneTable() {
-        window?.makeFirstResponder(activePane.table)
+        window?.makeFirstResponder(activePane.preferredResponder)
     }
 
     func saveWindowState() {
@@ -311,7 +311,11 @@ class BrowserWindow: NSWindow {
         if event.type == .keyDown, let browser = windowController as? BrowserWindowController,
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
-            let key = KeyStroke(event: event)
+            let key = KeyStroke(event: event, editor: pane.fileEditor != nil)
+            if pane.fileEditor != nil && event.modifierFlags.contains(.command) {
+                if key == KeyStroke("w", modifiers: .command), pane.handle(key: key) { return true }
+                return super.performKeyEquivalent(with: event)
+            }
             if pane.awaitingPrefixKey { return pane.handle(key: key) }
             switch PaneKeys.interpret(key, after: [], mode: .navigation) {
             case .command(.enterPath), .command(.redo):
@@ -358,10 +362,16 @@ class BrowserWindow: NSWindow {
             return
         }
         let pane = browser.activePane
+        let event = pane.fileEditor == nil ? event : event.editorEscapeEquivalent
         if let editor = firstResponder as? NSTextView, editor.isFieldEditor {
+            let key = KeyStroke(event: event)
+            if pane.fileEditor != nil, key == KeyStroke("w", modifiers: .control) {
+                _ = pane.handle(key: key)
+                return
+            }
             // ⌘L 以外はフィールドエディタの入力コンテキストへ元のイベントを渡す。
             if !handlePathKey(event, in: pane) { editor.keyDown(with: event) }
-        } else if !pane.handle(key: KeyStroke(event: event)) {
+        } else if !pane.handle(key: KeyStroke(event: event, editor: pane.fileEditor != nil)) {
             sendAppKitEvent(event)
         }
     }
@@ -379,7 +389,7 @@ class BrowserWindow: NSWindow {
     private func isRepeatingQuitKey(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown, event.isARepeat,
               let browser = windowController as? BrowserWindowController,
-              (firstResponder as? NSTextView)?.isFieldEditor != true else { return false }
+              browser.activePane.fileEditor == nil, (firstResponder as? NSTextView)?.isFieldEditor != true else { return false }
         return PaneKeys.interpret(KeyStroke(event: event), after: [], mode: browser.activePane.inputMode)
             == .command(.closeOrHide)
     }

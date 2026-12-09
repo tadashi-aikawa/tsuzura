@@ -73,6 +73,7 @@ func withBrowser(preview: PreviewController = PreviewController(),
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fileSystem), pasteboard: board,
                               operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
                               recentFileSearch: recentFileSearch, descendantSearch: descendantSearch, iconLoader: iconLoader)
+    pane.openExternally = { _ in Issue.record("テスト中に既定のアプリで開く操作が呼ばれました") }
     let browser = BrowserWindowController(pane: pane, defaults: defaults ?? MemoryDefaults(), preview: preview,
                                           keyWindowCheck: keyWindowCheck, window: testWindow ?? BrowserWindow(),
                                           startupVisibleFrame: startupVisibleFrame)

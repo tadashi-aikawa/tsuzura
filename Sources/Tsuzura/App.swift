@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var visitedFolders: VisitedFolderStore?
     /// ウィンドウを作る前に届いたパス。作ったあとに操作中のペインで開く。
     private var pendingOpenPath: String?
+    var runQuitAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
 
     init(browser: BrowserWindowController? = nil, globalHotKey: GlobalHotKeyController? = nil) {
         self.browser = browser
@@ -127,12 +128,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        terminationReply { sender.reply(toApplicationShouldTerminate: $0) }
+    }
+
+    func terminationReply(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
         let operations = browser?.activePane.operations ?? .shared
         guard !operations.isOperating else { return .terminateCancel }
+        if let browser {
+            guard !browser.panes.contains(where: \.savingEditor) else { return .terminateCancel }
+            let dirty = browser.panes.filter(\.editorDirty)
+            if !dirty.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "変更を保存して終了しますか？"
+                alert.informativeText = dirty.compactMap { $0.fileEditor?.file.url.path }.joined(separator: "\n")
+                alert.addButton(withTitle: "保存")
+                alert.addButton(withTitle: "破棄")
+                alert.addButton(withTitle: "キャンセル").keyEquivalent = "\u{1b}"
+                switch runQuitAlert(alert) {
+                case .alertFirstButtonReturn:
+                    Task {
+                        for pane in dirty {
+                            if !(await pane.saveBeforeQuit()) { reply(false); return }
+                        }
+                        await visitedFolders?.flush()
+                        reply(!operations.isOperating && !browser.panes.contains(where: \.editorDirty))
+                    }
+                    return .terminateLater
+                case .alertSecondButtonReturn: break
+                default: return .terminateCancel
+                }
+            }
+        }
         guard let visitedFolders else { return .terminateNow }
         Task {
             await visitedFolders.flush()
-            sender.reply(toApplicationShouldTerminate: true)
+            reply(true)
         }
         return .terminateLater
     }
