@@ -63,7 +63,7 @@ func visitScoreChangesAtTheSpecifiedBoundaries(age: Int, coefficient: Double) {
     ])
 }
 
-@Test func pathMatchesHighlightTheSameOccurrencesAfterAbbreviatingHome() throws {
+@Test func pathMatchesUseTheDisplayedPathAfterAbbreviatingHome() throws {
     let home = "/Users/テスト"
     let path = home + "/src/app/src"
     func ranges(_ query: String) throws -> [NSRange] {
@@ -74,10 +74,11 @@ func visitScoreChangesAtTheSpecifiedBoundaries(age: Int, coefficient: Double) {
     }
     #expect(try ranges("src") == [NSRange(location: 10, length: 3)])
     #expect(try ranges("SRC src") == [NSRange(location: 2, length: 3), NSRange(location: 10, length: 3)])
-    #expect(try ranges("テスト/src src") == [NSRange(location: 0, length: 5), NSRange(location: 10, length: 3)])
-    #expect(try ranges("テスト src app") == [
+    #expect(try ranges("~/src src") == [NSRange(location: 0, length: 5), NSRange(location: 10, length: 3)])
+    #expect(try ranges("~ src app") == [
         NSRange(location: 0, length: 1), NSRange(location: 2, length: 3), NSRange(location: 6, length: 3),
     ])
+    #expect(PathListFilter("テスト").candidates(in: [(path, nil)], home: home).isEmpty)
     let decomposed = "ガイド".decomposedStringWithCanonicalMapping
     let guide = try #require(PathListFilter("ガイ")
         .candidates(in: [(home + "/" + decomposed, nil)], home: home).first)

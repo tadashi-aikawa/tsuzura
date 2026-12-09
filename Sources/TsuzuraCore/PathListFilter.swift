@@ -8,61 +8,64 @@ package struct PathCandidate: Sendable {
 }
 
 struct PathListFilter {
-    private enum MatchPriority: CaseIterable {
+    private enum MatchPriority {
         case name
         case ancestor
+        case fuzzy
     }
 
-    private let words: [Substring]
+    private let words: [PathQueryWord]
 
     init(_ query: String) {
-        words = query.split(whereSeparator: \.isWhitespace)
+        words = query.split(whereSeparator: \.isWhitespace).map(PathQueryWord.init)
     }
 
-    func candidates(in rankedEntries: some Sequence<(path: String, modificationDate: Date?)>, home: String) -> [PathCandidate] {
+    func candidates(in rankedEntries: some Sequence<(path: String, modificationDate: Date?)>,
+                    home: String? = nil) -> [PathCandidate] {
         let limit = 50
-        var candidatesByPriority: [MatchPriority: [PathCandidate]] = [:]
+        var names: [PathCandidate] = []
+        var ancestors: [PathCandidate] = []
+        var fuzzy: [PathCandidate] = []
         for entry in rankedEntries {
-            guard let (priority, ranges) = match(in: entry.path),
-                  candidatesByPriority[priority, default: []].count < limit else { continue }
-            candidatesByPriority[priority, default: []].append(
-                candidate(entry.path, home: home, ranges: ranges, modificationDate: entry.modificationDate)
-            )
-            // 最優先の一致だけで表示枠が埋まれば、残りの候補を調べる必要はない。
-            if candidatesByPriority[.name]?.count == limit { break }
+            let display = home.map { displayPath(entry.path, home: $0) } ?? entry.path
+            let fuzzyLimit = limit - names.count - ancestors.count
+            guard let (priority, ranges) = match(in: display, includingFuzzy: fuzzyLimit > 0) else { continue }
+            func candidate() -> PathCandidate {
+                PathCandidate(path: entry.path, displayPath: display, matches: ranges.map { NSRange($0, in: display) },
+                              modificationDate: entry.modificationDate)
+            }
+            switch priority {
+            case .name:
+                names.append(candidate())
+            case .ancestor:
+                if ancestors.count < limit { ancestors.append(candidate()) }
+            case .fuzzy:
+                let index = fuzzy.firstIndex { $0.matches.count > ranges.count } ?? fuzzy.count
+                guard index < fuzzyLimit else { continue }
+                fuzzy.insert(candidate(), at: index)
+                if fuzzy.count > fuzzyLimit { fuzzy.removeLast(fuzzy.count - fuzzyLimit) }
+            }
+            // 末尾の名前に一致する候補だけで枠が埋まれば、残りを調べる必要はない。
+            if names.count == limit { break }
         }
-        return Array(MatchPriority.allCases.lazy.flatMap { candidatesByPriority[$0, default: []] }.prefix(limit))
+        return Array((names + ancestors + fuzzy).prefix(limit))
     }
 
-    private func candidate(_ path: String, home: String, ranges: [Range<String.Index>],
-                           modificationDate: Date?) -> PathCandidate {
-        let display = displayPath(path, home: home)
-        // ホームに掛かった部分は ~ に、残りは表示パスのUTF-16位置へ写す。
-        let matches = ranges.map { match in
-            let range = NSRange(match, in: path)
-            guard display.hasPrefix("~") else { return range }
-            let shift = path.utf16.count - display.utf16.count
-            let start = max(0, range.location - shift)
-            let end = max(1, NSMaxRange(range) - shift)
-            return NSRange(location: start, length: end - start)
-        }
-        return PathCandidate(path: path, displayPath: display, matches: matches, modificationDate: modificationDate)
-    }
-
-    private func match(in path: String) -> (MatchPriority, [Range<String.Index>])? {
-        guard let last = words.last else { return (.name, []) }
+    private func match(in path: String, includingFuzzy: Bool) -> (MatchPriority, [Range<String.Index>])? {
         var start = path.startIndex
         var ranges: [Range<String.Index>] = []
-        for word in words.dropLast() {
-            guard let match = path.range(of: word, options: .caseInsensitive, range: start..<path.endIndex) else { return nil }
+        for index in words.indices {
+            let options: String.CompareOptions = index == words.count - 1 ? [.caseInsensitive, .backwards] : .caseInsensitive
+            guard let match = path.range(of: words[index].text, options: options, range: start..<path.endIndex) else {
+                guard includingFuzzy,
+                      let fuzzy = PathFuzzyMatch.ranges(in: path, startingAt: start, for: words[index...], after: ranges)
+                else { return nil }
+                return (.fuzzy, fuzzy)
+            }
             ranges.append(match)
             start = match.upperBound
         }
-        guard let match = path.range(of: last, options: [.caseInsensitive, .backwards], range: start..<path.endIndex) else {
-            return nil
-        }
-        ranges.append(match)
-        if let slash = path.utf8.lastIndex(of: 0x2F), match.upperBound <= path.utf8.index(after: slash) {
+        if !ranges.isEmpty, let slash = path.utf8.lastIndex(of: 0x2F), start <= path.utf8.index(after: slash) {
             return (.ancestor, ranges)
         }
         return (.name, ranges)

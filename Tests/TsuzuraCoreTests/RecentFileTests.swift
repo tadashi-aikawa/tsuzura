@@ -62,6 +62,12 @@ import Testing
     #expect(candidates.map(\.path) == [guide, parentGuide])
     #expect(candidates.last?.displayPath == "~/Work/ガイド/Other.txt")
     #expect(candidates.last?.matches == [NSRange(location: 7, length: 3)])
+    let fuzzy = RecentFile.candidates(matching: "work pro ガド", in: files, home: "/home")
+    #expect(fuzzy.map(\.path) == [guide])
+    #expect(fuzzy.first?.matches == [
+        NSRange(location: 2, length: 4), NSRange(location: 7, length: 3),
+        NSRange(location: 16, length: 2), NSRange(location: 19, length: 2),
+    ])
 }
 
 @Test(arguments: [48, 52])
