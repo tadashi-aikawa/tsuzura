@@ -57,6 +57,7 @@ func withBrowser(preview: PreviewController = PreviewController(),
                          visitedFolders: VisitedFolderStore = VisitedFolderStore(),
                          keyWindowCheck: ((NSWindow) -> Bool)? = nil,
                          recentFileSearch: any RecentFileSearching = RecentFileSearchFixture(),
+                         iconLoader: FileIconLoader = .shared,
                          fileSystem: LocalFileSystem = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                                                                       recycle: { _ in throw CocoaError(.featureUnsupported) }),
                          hide: @escaping @MainActor () -> Void = recordUnexpectedHide,
@@ -70,7 +71,7 @@ func withBrowser(preview: PreviewController = PreviewController(),
     defer { board.releaseGlobally() }
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fileSystem), pasteboard: board,
                               operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
-                              recentFileSearch: recentFileSearch)
+                              recentFileSearch: recentFileSearch, iconLoader: iconLoader)
     let browser = BrowserWindowController(pane: pane, defaults: defaults ?? MemoryDefaults(), preview: preview,
                                           keyWindowCheck: keyWindowCheck, window: testWindow ?? BrowserWindow(),
                                           startupVisibleFrame: startupVisibleFrame)
@@ -252,11 +253,11 @@ func clipboardChangeRestoresCutRowOpacity(onReload: Bool) async throws {
 }
 
 @MainActor
-func waitFor(_ ready: () -> Bool) async throws {
+func waitFor(sourceLocation: SourceLocation = #_sourceLocation, _ ready: () -> Bool) async throws {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: .seconds(15))
     while !ready(), clock.now < deadline { try await Task.sleep(for: .milliseconds(15)) }
-    try #require(ready())
+    try #require(ready(), sourceLocation: sourceLocation)
 }
 
 @MainActor
@@ -1013,7 +1014,9 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
 
 @Test @MainActor func recentFileInputFiltersByPathAndNavigatesToTheFileWithBackHistory() async throws {
     let search = RecentFileSearchFixture()
-    try await withBrowser(recentFileSearch: search) { browser, window in
+    let guideIcon = NSImage(size: NSSize(width: 16, height: 16))
+    let loader = FileIconLoader(read: { $0.hasSuffix("/Work/guide.rtfd") ? guideIcon : nil })
+    try await withBrowser(recentFileSearch: search, iconLoader: loader) { browser, window in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
         let folder = root.appending(component: "Work", directoryHint: .isDirectory)
@@ -1048,8 +1051,7 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
         let icon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
         let first = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
         let modified = try #require(table.view(atColumn: 2, row: 0, makeIfNecessary: true) as? NSTextField)
-        let expectedIcon = try #require(NSWorkspace.shared.icon(forFile: guide.path).tiffRepresentation)
-        try await waitFor { icon.image?.tiffRepresentation == expectedIcon }
+        try await waitFor { icon.image === guideIcon }
         #expect(first.stringValue == "~/Work/guide.rtfd")
         #expect(first.lineBreakMode == .byTruncatingHead)
         #expect(modified.stringValue == FileListDate.string(now))
@@ -1320,41 +1322,31 @@ private func visitFixtureFolder(_ folder: URL, from pane: PaneController) async 
     }
 }
 
-@MainActor
-private func setCustomIcon(_ color: NSColor, at url: URL) throws {
-    let icon = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { bounds in
-        color.setFill()
-        bounds.fill()
-        return true
-    }
-    try #require(NSWorkspace.shared.setIcon(icon, forFile: url.path))
-}
-
 @Test(arguments: [false, true]) @MainActor
 func folderCandidatesUseThePaneIconInBothAppearances(dark: Bool) async throws {
     let visits = VisitedFolderStore()
-    try await withBrowser(visitedFolders: visits) { browser, window in
+    // macOSのファイル固有アイコンの取得時間を、候補の表示とキャッシュの検証から外す。
+    let folderIcon = NSImage(size: NSSize(width: 16, height: 16))
+    let loader = FileIconLoader(read: { $0.hasSuffix("/Custom") ? folderIcon : nil })
+    try await withBrowser(visitedFolders: visits, iconLoader: loader) { browser, window in
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         if dark { window.setContentSize(NSSize(width: 470, height: 420)) }
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
         let folder = root.appending(component: "Custom", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        try setCustomIcon(.magenta, at: folder)
         visits.record(folder.path)
         pane.reload()
         try await waitFor { pane.table.numberOfRows == 36 }
-        let expectedImage = try #require(NSWorkspace.shared.icon(forFile: folder.path).tiffRepresentation)
-        #expect(expectedImage != NSWorkspace.shared.icon(for: .folder).tiffRepresentation)
         let paneIcon = try #require(pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
-        try await waitFor { paneIcon.image?.tiffRepresentation == expectedImage }
+        try await waitFor { paneIcon.image === folderIcon }
 
         let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
         let table = try #require(list.documentView as? NSTableView)
         let editor = try beginVisitedInput(in: window)
         window.contentView?.layoutSubtreeIfNeeded()
         let visitedIcon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
-        try await waitFor { visitedIcon.image?.tiffRepresentation == expectedImage }
+        #expect(visitedIcon.image === folderIcon)
         #expect(visitedIcon.frame.height == paneIcon.frame.height)
         if !dark { #expect(visitedIcon.frame.width == paneIcon.frame.width) }
         #expect(table.rowView(atRow: 0, makeIfNecessary: true)?.isSelected == true)
@@ -1364,63 +1356,57 @@ func folderCandidatesUseThePaneIconInBothAppearances(dark: Bool) async throws {
         try await waitFor { table.numberOfRows == 1 }
         window.contentView?.layoutSubtreeIfNeeded()
         let completionIcon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
-        try await waitFor { completionIcon.image?.tiffRepresentation == expectedImage }
+        #expect(completionIcon.image === folderIcon)
         #expect(completionIcon.frame.size == visitedIcon.frame.size)
         editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
     }
 }
 
 @Test @MainActor func iconViewKeepsTheCurrentImageAndRestoresItSynchronouslyOnReuse() async throws {
-    try await withBrowser { browser, _ in
-        let root = URL(filePath: browser.activePane.directoryPath, directoryHint: .isDirectory)
-        let folder = root.appending(component: "Custom", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        try setCustomIcon(.magenta, at: folder)
-        // 再利用を検証するビューの取得枠を、並行するウィンドウの一覧読み込みから独立させる。
-        let view = FileIconView(icons: FileIconCache(loader: FileIconLoader()))
-        let expected = try #require(NSWorkspace.shared.icon(forFile: folder.path).tiffRepresentation)
-        view.show(path: folder.path, isDirectory: true)
-        view.show(path: folder.path, isDirectory: true)
-        try await waitFor { view.image?.tiffRepresentation == expected }
-        let loaded = try #require(view.image)
+    let folderPath = "/Custom"
+    let icon = NSImage(size: NSSize(width: 16, height: 16))
+    let loader = FileIconLoader(read: { $0 == folderPath ? icon : nil })
+    let view = FileIconView(icons: FileIconCache(loader: loader))
+    view.show(path: folderPath, isDirectory: true)
+    view.show(path: folderPath, isDirectory: true)
+    try await waitFor { view.image === icon }
 
-        view.show(path: folder.path, isDirectory: true)
-        #expect(view.image === loaded)
-        view.show(path: root.appending(component: "missing.txt").path, isDirectory: false)
-        #expect(view.image !== loaded)
-        view.show(path: folder.path, isDirectory: true)
-        #expect(view.image === loaded)
-    }
+    view.show(path: folderPath, isDirectory: true)
+    #expect(view.image === icon)
+    view.show(path: "/missing.txt", isDirectory: false)
+    #expect(view.image !== icon)
+    view.show(path: folderPath, isDirectory: true)
+    #expect(view.image === icon)
 }
 
 @Test @MainActor func paneReloadKeepsTheOldIconUntilItHasReadTheNewCustomIcon() async throws {
-    try await withBrowser { browser, _ in
+    let fixture = IconReadFixture()
+    defer { fixture.completePendingReads() }
+    let loader = FileIconLoader(read: { path in
+        guard path.hasSuffix("/Custom") else { return nil }
+        return await fixture.read(path)
+    })
+    let oldImage = NSImage(size: NSSize(width: 16, height: 16))
+    let replacement = NSImage(size: NSSize(width: 16, height: 16))
+    try await withBrowser(iconLoader: loader) { browser, _ in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
         let folder = root.appending(component: "Custom", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        try setCustomIcon(.magenta, at: folder)
         pane.reload()
         try await waitFor { pane.table.numberOfRows == 36 }
-        let expected = try #require(NSWorkspace.shared.icon(forFile: folder.path).tiffRepresentation)
         let cell = try #require(pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
-        try await waitFor { cell.image?.tiffRepresentation == expected }
-        let oldImage = try #require(cell.image)
+        try await waitFor { fixture.reads == [folder.path] }
+        fixture.complete(folder.path, with: oldImage)
+        try await waitFor { cell.image === oldImage }
 
-        try setCustomIcon(.green, at: folder)
-        let replacement = try #require(NSWorkspace.shared.icon(forFile: folder.path).tiffRepresentation)
-        try #require(replacement != expected)
-        var renderedWith: NSImage?
-        let previous = pane.cursorDidChange
-        defer { pane.cursorDidChange = previous }
-        pane.cursorDidChange = {
-            renderedWith = (pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)?.image
-        }
         pane.applicationDidBecomeActive()
-        try await waitFor { renderedWith != nil }
-        #expect(renderedWith === oldImage)
+        try await waitFor { !pane.isLoading }
         let refreshed = try #require(pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
-        try await waitFor { refreshed.image?.tiffRepresentation == replacement }
+        try await waitFor { fixture.reads == [folder.path, folder.path] }
+        #expect(refreshed.image === oldImage)
+        fixture.complete(folder.path, with: replacement)
+        try await waitFor { refreshed.image === replacement }
     }
 }
 

@@ -39,7 +39,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         get { -pathTrailing.constant }
         set { if pathTrailing.constant != -newValue { pathTrailing.constant = -newValue } }
     }
-    private let fileIcons = FileIconCache()
+    private let fileIcons: FileIconCache
     private lazy var pathCompletionList = PathCompletionList(icons: fileIcons)
     private let home: URL
     private let visitedFolders: VisitedFolderStore
@@ -95,12 +95,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     init(state: PaneState, pasteboard: NSPasteboard = .general, operations: PaneOperations = .shared,
          home: URL = FileManager.default.homeDirectoryForCurrentUser, visitedFolders: VisitedFolderStore = VisitedFolderStore(),
-         recentFileSearch: any RecentFileSearching = SpotlightRecentFiles()) {
+         recentFileSearch: any RecentFileSearching = SpotlightRecentFiles(), iconLoader: FileIconLoader = .shared) {
         self.state = state
         self.operations = operations
         self.home = home
         self.visitedFolders = visitedFolders
         self.recentFileSearch = recentFileSearch
+        fileIcons = FileIconCache(loader: iconLoader)
         actions = FileActions(fileSystem: state.fileSystem)
         clipboard = FilePasteboard(board: pasteboard)
         super.init(nibName: nil, bundle: nil)
@@ -111,7 +112,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func splitCopy() -> PaneController {
         PaneController(state: state.splitCopy(), pasteboard: clipboard.board, operations: operations,
-                       home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch)
+                       home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch,
+                       iconLoader: fileIcons.loader)
     }
 
     func cancelPendingKeys() {
