@@ -13,7 +13,11 @@ package final class VimEditor {
         case characters(NSRange)
         case lines(ClosedRange<Int>)
     }
-    private struct Snapshot { let buffer: EditorBuffer; var cursor: Int }
+    private struct Snapshot {
+        let buffer: EditorBuffer
+        var cursor: Int
+        var lineEdits: [EditorJumpList.LineEdit] = []
+    }
     private struct InsertEdit { let offset: Int; let removed: Int; let text: String }
     private struct Change {
         var keys: String
@@ -44,6 +48,8 @@ package final class VimEditor {
     package private(set) var dirty = false
     private var past: [Snapshot] = []
     private var future: [Snapshot] = []
+    private var jumps = EditorJumpList()
+    private var lineEdits: [EditorJumpList.LineEdit] = []
     private var beforeInsert: Snapshot?
     private var currentChange: Change?
     private var lastChange: Change?
@@ -63,6 +69,7 @@ package final class VimEditor {
     }
     private var countedInsert: CountedInsert?
     private static let repeatSizeMessage = "繰り返すと本文が1 MiBを超えます"
+    private static let jumpMotions = "gGnN{}"
     private static let arrowMotions: [Character: Character] = [
         "\u{f700}": "k", "\u{f701}": "j", "\u{f702}": "h", "\u{f703}": "l"
     ]
@@ -102,6 +109,11 @@ package final class VimEditor {
         buffer = EditorBuffer(file.text, starts: file.starts, mixedEndings: file.mixedEndings, defaultEnding: file.defaultEnding)
         saved = buffer.string
         savedEndings = file.mixedEndings
+    }
+
+    package func copyJumpList(from previous: VimEditor) {
+        jumps = previous.jumps
+        jumps.keepRows(through: lineCount - 1)
     }
 
     package func markSaved(_ file: EditorFile) {
@@ -159,18 +171,21 @@ package final class VimEditor {
             currentChange?.edits.append(edit)
         }
         countedInsert?.record(range, inserted: text.utf16.count)
-        buffer.replace(range.location..<NSMaxRange(range), with: text)
+        replace(range.location..<NSMaxRange(range), with: text)
         cursor = range.location + text.utf16.count
         updateDirty()
     }
 
     private func remember(_ previous: Snapshot, change: Change?) {
+        defer { lineEdits.removeAll(keepingCapacity: true) }
         guard !previous.buffer.string.isEqual(to: text) || previous.buffer.mixedEndings != buffer.mixedEndings else { return }
-        past.append(previous)
+        var entry = previous
+        entry.lineEdits = lineEdits
+        past.append(entry)
         // 長いファイルを反復編集しても、履歴だけで際限なくメモリを使わない。
         var units = 0
         let kept = past.reversed().prefix { item in
-            units += item.buffer.end + item.buffer.starts.count * 4
+            units += item.buffer.end + item.buffer.starts.count * 4 + item.lineEdits.count * 12
             return units <= 8 * 1024 * 1024
         }.count
         past.removeFirst(max(past.count - max(1, min(128, kept)), 0))
@@ -183,6 +198,48 @@ package final class VimEditor {
         buffer = item.buffer
         cursor = buffer.normal(item.cursor)
         updateDirty()
+    }
+
+    private var jumpPosition: EditorJumpList.Position { .init(row: row, column: cursor - buffer.starts[row]) }
+
+    private func travelJumpList(count: Int, forward: Bool) {
+        guard let position = jumps.travel(from: jumpPosition, by: count, forward: forward),
+              position.row < lineCount else { return }
+        desiredColumn = nil
+        let target = position.row
+        let start = buffer.starts[target]
+        cursor = buffer.normal(start + min(position.column, buffer.lineEnd(target) - start))
+    }
+
+    private func replace(_ range: Range<Int>, with text: String, startsOnNewLine: Bool = false,
+                         linewiseStart: Int? = nil, removingAllLines: Bool = false) {
+        let oldCount = lineCount
+        let first = buffer.line(range.lowerBound)
+        let last = buffer.line(range.upperBound)
+        buffer.replace(range, with: text, removingAllLines: removingAllLines)
+        let delta = lineCount - oldCount
+        guard delta != 0 else { return }
+        let edit: EditorJumpList.LineEdit
+        if removingAllLines {
+            // 空のバッファの1行も置換に含め、取り消しでその位置が末尾へずれないようにする。
+            edit = .init(start: 0, removed: oldCount, inserted: lineCount)
+        } else {
+            let start = linewiseStart ?? (startsOnNewLine ? first : first + 1)
+            let removed = linewiseStart == nil ? last - first : max(0, -delta)
+            edit = .init(start: start, removed: removed, inserted: removed + delta)
+        }
+        jumps.adjust(edit)
+        lineEdits.append(edit)
+    }
+
+    private func restoreHistory(_ item: Snapshot, undo: Bool) {
+        jumps.record(jumpPosition)
+        if undo {
+            for edit in item.lineEdits.reversed() { jumps.adjust(edit.inverse) }
+        } else {
+            for edit in item.lineEdits { jumps.adjust(edit) }
+        }
+        restore(item)
     }
 
     private func replayInsert(_ edits: [InsertEdit]) {
@@ -200,7 +257,7 @@ package final class VimEditor {
 
     private func finishInsert() {
         if let indent = automaticIndent {
-            buffer.replace(indent, with: "")
+            replace(indent, with: "")
             cursor = indent.lowerBound
             automaticIndent = nil
             openIndent = ""
@@ -217,6 +274,8 @@ package final class VimEditor {
         if let beforeInsert {
             if replayingChange && (message == Self.repeatSizeMessage || (text.utf8.count > EditorFile.limit
                 && text.utf8.count > (beforeInsert.buffer.string as String).utf8.count)) {
+                for edit in lineEdits.reversed() { jumps.adjust(edit.inverse) }
+                lineEdits.removeAll(keepingCapacity: true)
                 restore(beforeInsert)
                 message = Self.repeatSizeMessage
             } else { remember(beforeInsert, change: currentChange) }
@@ -262,7 +321,7 @@ package final class VimEditor {
         }
         let before = (leftKept.isEmpty ? "" : String(repeating: leftKept, count: times - 1)) + left
         let after = right + (rightKept.isEmpty ? "" : String(repeating: rightKept, count: times - 1))
-        buffer.replace(start..<end, with: before + after)
+        replace(start..<end, with: before + after)
         cursor = start + before.utf16.count
     }
 
@@ -296,6 +355,7 @@ package final class VimEditor {
             cancelPending()
             return nil
         }
+        if (key == "\u{0f}" || key == "\t") && (visual || prompt != nil) { return nil }
         if var prompt {
             if prompt.prefix == ":", Self.arrowMotions[key] != nil { return nil }
             if key == "\r" || key == "\n" {
@@ -360,6 +420,7 @@ package final class VimEditor {
                 else { anchor = range.lowerBound; cursor = max(anchor, buffer.previous(range.upperBound)); mode = .visual }
             }
         } else if let op, let movement = movement(motion, argument, count, counted: firstCount != nil || secondCount != nil, op: op) {
+            if Self.jumpMotions.contains(motion) { jumps.record(jumpPosition) }
             if motion == "{" || motion == "}" {
                 if op == "d", movement.end == cursor, !movement.inclusive { lastChange = change }
                 operateParagraphMotion(op, end: movement.end, inclusive: movement.inclusive, before: &previous)
@@ -383,7 +444,8 @@ package final class VimEditor {
                 case "o", "O":
                     openIndent = buffer.slice(buffer.starts[row]..<buffer.firstNonblank(row))
                     cursor = motion == "O" ? buffer.starts[row] : buffer.lineEnd(row)
-                    buffer.replace(cursor..<cursor, with: motion == "O" ? openIndent + "\n" : "\n" + openIndent)
+                    replace(cursor..<cursor, with: motion == "O" ? openIndent + "\n" : "\n" + openIndent,
+                            startsOnNewLine: motion == "O")
                     if motion == "o" { cursor += 1 }
                     cursor += openIndent.utf16.count
                     didAutoindent("\n" + openIndent)
@@ -419,7 +481,7 @@ package final class VimEditor {
                             }
                         }
                         let replacement = argument == "\r" ? "\n" : String(repeating: String(argument), count: count)
-                        buffer.replace(cursor..<end, with: replacement)
+                        replace(cursor..<end, with: replacement)
                         cursor = argument == "\r" ? cursor + 1 : buffer.previous(cursor + replacement.utf16.count)
                     }
                 }
@@ -433,10 +495,16 @@ package final class VimEditor {
                 if count > 1, mode == .visual { cursor = buffer.normal(advanced(cursor, by: count - 1, limit: buffer.end)) }
             case "u", "\u{12}":
                 for _ in 0..<count {
-                    if motion == "u", let item = past.popLast() { future.append(snapshot); restore(item) }
-                    else if motion == "\u{12}", let item = future.popLast() { past.append(snapshot); restore(item) }
-                    else { break }
+                    let undo = motion == "u"
+                    guard let item = undo ? past.popLast() : future.popLast() else { break }
+                    var current = snapshot
+                    current.lineEdits = item.lineEdits
+                    if undo { future.append(current) } else { past.append(current) }
+                    restoreHistory(item, undo: undo)
                 }
+                modified = false
+            case "\u{0f}", "\t":
+                travelJumpList(count: count, forward: motion == "\t")
                 modified = false
             case ".":
                 if let lastChange {
@@ -464,12 +532,13 @@ package final class VimEditor {
                 modified = false
             default:
                 if let move = movement(motion, argument, count, counted: firstCount != nil, op: nil) {
+                    if Self.jumpMotions.contains(motion) { jumps.record(jumpPosition) }
                     cursor = mode == .visual && motion == "$" ? move.end : buffer.normal(move.end)
                 }
                 modified = false
             }
         }
-        if op != nil || !"jk$gG\u{04}\u{15}".contains(motion) { desiredColumn = nil }
+        if op != nil || !"jk$gG\u{04}\u{15}\u{0f}\t".contains(motion) { desiredColumn = nil }
         if mode == .insert {
             beforeInsert = previous; currentChange = change
             insertCount = op == nil && "iaIAoO".contains(motion) ? count : 1
@@ -506,13 +575,17 @@ package final class VimEditor {
         for line in (first + 1)...last {
             let begin = buffer.firstNonblank(line), end = buffer.lineEnd(line)
             cursor = offset
-            guard begin < end else { continue }
+            guard begin < end else {
+                jumps.join(row: line, into: first, columnOffset: offset - buffer.starts[first])
+                continue
+            }
             if endsInWord && buffer.character(begin) != ")" { joined.append(" "); offset += 1 }
+            jumps.join(row: line, into: first, columnOffset: offset - buffer.starts[first] - (begin - buffer.starts[line]))
             joined += buffer.slice(begin..<end)
             offset += end - begin
             endsInWord = buffer.wordKind(buffer.previous(end)) != .space
         }
-        buffer.replace(start..<buffer.lineEnd(last), with: joined)
+        replace(start..<buffer.lineEnd(last), with: joined)
     }
 
     func advanced(_ start: Int, by count: Int, limit: Int) -> Int {
@@ -552,8 +625,8 @@ package final class VimEditor {
             }
             let indent = linewise && op == "c" ? buffer.slice(deletion.lowerBound..<buffer.firstNonblank(row)) : ""
             let placeholder = indent + (linewise && op == "c" && !endsAtLastLine ? "\n" : "")
-            buffer.replace(deletion, with: placeholder,
-                           removingAllLines: op == "d" && endsAtLastLine && range.lowerBound == 0)
+            replace(deletion, with: placeholder, linewiseStart: linewise ? row : nil,
+                    removingAllLines: op == "d" && endsAtLastLine && range.lowerBound == 0)
             cursor = min(deletion.lowerBound + indent.utf16.count, buffer.end)
             if !indent.isEmpty { didAutoindent("\n" + indent) }
             if linewise && op == "d" {
@@ -633,11 +706,11 @@ package final class VimEditor {
                 if value.hasSuffix("\n") { value.removeLast() }
                 value = "\n" + value; start += 1
             }
-            buffer.replace(offset..<offset, with: value)
+            replace(offset..<offset, with: value, startsOnNewLine: !appendingLine)
             cursor = buffer.firstNonblank(buffer.line(start))
         } else {
             let offset = after ? min(buffer.lineEnd(row), buffer.next(cursor)) : cursor
-            buffer.replace(offset..<offset, with: value)
+            replace(offset..<offset, with: value)
             cursor = value.contains("\n") ? offset : buffer.previous(offset + value.utf16.count)
         }
     }
@@ -653,6 +726,7 @@ package final class VimEditor {
             guard let p = match(from: cursor, forward: searchForward, count: prompt.count) else {
                 message = "一致する文字列がありません"; return nil
             }
+            jumps.record(jumpPosition)
             if let op = prompt.op {
                 let previous = snapshot
                 let change = Change(keys: prompt.keys + value + "\r", visualLength: nil, linewise: false)

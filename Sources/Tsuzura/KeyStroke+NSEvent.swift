@@ -24,10 +24,20 @@ extension KeyStroke {
         }
     }
 
+    var editorJumpCharacter: Character? {
+        guard modifiers == .command || modifiers == .control else { return nil }
+        switch key {
+        case "o": return "\u{0f}"
+        case "i": return "\t"
+        default: return nil
+        }
+    }
+
     var editorCharacter: Character? {
         if modifiers == .control { return ["d": "\u{04}", "u": "\u{15}", "r": "\u{12}", "[": "\u{1b}"][key] }
         if modifiers == .shift { return key.uppercased().first }
-        return modifiers.isEmpty ? key.first : nil
+        // CoreのCtrl+Iには、Tabキーを押したときの文字を渡さない。
+        return modifiers.isEmpty && key != "\t" ? key.first : nil
     }
 
     @MainActor

@@ -125,7 +125,9 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
         let offset = model.cursor
         let inserting = model.mode == .insert
         self.file = file
-        model = VimEditor(file: file)
+        let reloaded = VimEditor(file: file)
+        reloaded.copyJumpList(from: model)
+        model = reloaded
         model.placeCursor(offset)
         if inserting { model.key("i") }
         setupRegister()

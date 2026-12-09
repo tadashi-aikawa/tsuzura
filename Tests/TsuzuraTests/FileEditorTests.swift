@@ -454,6 +454,48 @@ func fileEditorDrawsYanksAndClearsThemOnInputOrTimeout(_ appearance: NSAppearanc
     }
 }
 
+@Test @MainActor func fileEditorJumpShortcutsReachTheEditorAndDistinguishControlIFromTab() async throws {
+    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in
+        let file = try #require(browser.activePane.previewEntry?.url)
+        try Data("first\nsecond\nthird\nfourth\nfifth".utf8).write(to: file)
+        _ = browser.activePane.handle(key: KeyStroke("w", modifiers: .control))
+        try sendEditorKeys("v", in: window)
+        let pane = browser.activePane
+        try #require(browser.panes.count == 2)
+        try await waitFor { !pane.isLoading && pane.previewEntry?.url == file }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("3G5G", in: window)
+
+        @MainActor func event(_ key: String, _ modifiers: NSEvent.ModifierFlags, _ characters: String) throws -> NSEvent {
+            let layout = try #require(ASCIIKeyboardLayout())
+            let code = try #require(layout.keyCode(for: key))
+            return try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+        }
+        let commandO = try event("o", .command, "o")
+        #expect(window.performKeyEquivalent(with: commandO))
+        #expect(editor.model.row == 2)
+        window.sendEvent(try event("\t", [], "\t"))
+        #expect(editor.model.row == 2)
+        window.sendEvent(try event("i", .control, "\t"))
+        #expect(editor.model.row == 4)
+
+        window.sendEvent(try event("w", .control, "\u{17}"))
+        window.sendEvent(try event("o", .control, "\u{0f}"))
+        #expect(editor.model.row == 4 && !pane.awaitingPrefixKey)
+        #expect(browser.panes.count == 1)
+        #expect(browser.activePane === pane && pane.fileEditor === editor)
+        window.sendEvent(try event("o", .control, "\u{0f}"))
+        #expect(editor.model.row == 2)
+        let commandI = try event("i", .command, "i")
+        #expect(window.performKeyEquivalent(with: commandI))
+        #expect(editor.model.row == 4)
+    }
+}
+
 @Test @MainActor func fileEditorZZKeepsTheEditorOpenWhenTheFileChangedExternally() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane

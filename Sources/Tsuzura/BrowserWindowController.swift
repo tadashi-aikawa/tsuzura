@@ -315,7 +315,9 @@ class BrowserWindow: NSWindow {
             if browser.workspace.isJumping { return handlePaneKey(event, in: browser) }
             let key = KeyStroke(event: event, editor: pane.fileEditor != nil)
             if pane.fileEditor != nil && event.modifierFlags.contains(.command) {
-                if key == KeyStroke("w", modifiers: .command), pane.handle(key: key) { return true }
+                if key == KeyStroke("w", modifiers: .command) || key?.editorJumpCharacter != nil {
+                    if pane.handle(key: key) { return true }
+                }
                 return super.performKeyEquivalent(with: event)
             }
             if pane.awaitingPrefixKey { return pane.handle(key: key) }

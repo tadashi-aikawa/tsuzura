@@ -406,11 +406,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             updateStatus()
             return true
         }
-        if key?.modifiers.contains(.command) == true { return false }
+        let model = editor.model
+        let jumpKey = model.mode == .normal && !model.enteringCommand && model.searchInput == nil ? key?.editorJumpCharacter : nil
+        if key?.modifiers.contains(.command) == true && jumpKey == nil { return false }
         if savingEditor { return true }
         guard let key else { return editor.model.mode != .insert }
         if editor.model.mode == .insert && (key.editorCharacter != "\u{1b}" || editor.textView.hasMarkedText()) { return false }
-        guard let character = key.editorCharacter else { return true }
+        guard let character = jumpKey ?? key.editorCharacter else { return true }
         setStatus("")
         switch editor.key(character) {
         case .save(let force, let close):
