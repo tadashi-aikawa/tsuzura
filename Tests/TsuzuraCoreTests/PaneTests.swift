@@ -65,6 +65,8 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
     #expect(PaneKeys.interpret(g, after: [], mode: .navigation) == .pending([g]))
     #expect(PaneKeys.interpret(g, after: [g], mode: .navigation) == .command(.first))
     #expect(PaneKeys.interpret(KeyStroke("j"), after: [g], mode: .navigation) == .command(.down))
+    #expect(PaneKeys.interpret(KeyStroke("r"), after: [g], mode: .navigation) == .unhandled)
+    #expect(PaneKeys.interpret(KeyStroke("r"), after: [], mode: .navigation) == .command(.rename))
     #expect(PaneKeys.interpret(KeyStroke("q"), after: [], mode: .navigation) == .command(.closeOrHide))
     #expect(PaneKeys.interpret(nil, after: [g], mode: .navigation) == .unhandled)
     #expect(PaneKeys.interpret(g, after: [g], mode: .textEntry) == .unhandled)
@@ -83,7 +85,6 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
         let quit = KeyStroke("q")
         let g = KeyStroke("g")
         #expect(pane.interpret(g) == .pending([g]))
-        #expect(pane.interpret(quit) == .unhandled)
         #expect(pane.pendingKeys.isEmpty)
         try #require(pane.interpret(quit) == .command(.closeOrHide))
         guard case .closeOrHide = pane.handle(.closeOrHide) else {

@@ -863,7 +863,7 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
     }
 }
 
-@Test(arguments: ["path", "z", "gr", "/", "r", "o"]) @MainActor
+@Test(arguments: ["path", "z", "e", "/", "r", "o"]) @MainActor
 func textInputKeepsColonQuitKeyAndControlWAndClickingPeerCancels(mode: String) async throws {
     try await withBrowser { browser, window in
         let original = browser.activePane
@@ -881,6 +881,8 @@ func textInputKeepsColonQuitKeyAndControlWAndClickingPeerCancels(mode: String) a
         #expect(editor.string == ":q" && !bottom.awaitingPrefixKey && browser.activePane === bottom)
         try send("q", code: 12, isARepeat: true, to: window)
         #expect(editor.string == ":qq" && window.firstResponder === editor)
+        try send("e", code: 14, to: window)
+        #expect(editor.string == ":qqe" && window.firstResponder === editor)
         #expect(!bottom.handle(key: KeyStroke("q")))
         #expect(!bottom.handle(key: KeyStroke("w", modifiers: .control)))
         #expect(!bottom.handle(key: KeyStroke("s")))

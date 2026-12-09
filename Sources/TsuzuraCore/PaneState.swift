@@ -42,7 +42,6 @@ public struct PaneState {
     private var searchInput: (origin: String?, direction: SearchDirection)?
     public private(set) var readError: DirectoryReadError?
     public private(set) var pendingKeys: [KeyStroke] = []
-    private var pendingKeysStartedDuringRead = false
     public var showsHiddenFiles = true
     public var inputMode: InputMode = .navigation {
         didSet { pendingKeys = [] }
@@ -134,17 +133,11 @@ public struct PaneState {
 
     public mutating func interpret(_ key: KeyStroke?) -> KeyResult {
         let usesSelectionKeys = isSelecting || lostSelection?.wasSelecting == true
-        var result = PaneKeys.interpret(key, after: pendingKeys, mode: inputMode, isSelecting: usesSelectionKeys)
-        // 読み込み中の g は gr に使い、読み込み後の gg には持ち越さない。
-        if pendingKeysStartedDuringRead, result == .command(.first) {
-            result = PaneKeys.interpret(key, after: [], mode: inputMode, isSelecting: usesSelectionKeys)
-        }
-        if case .pending(let prefix) = result, !isLoading || PaneKeys.isRecentFilesPrefix(prefix) {
+        let result = PaneKeys.interpret(key, after: pendingKeys, mode: inputMode, isSelecting: usesSelectionKeys)
+        if case .pending(let prefix) = result, !isLoading {
             pendingKeys = prefix
-            pendingKeysStartedDuringRead = isLoading
         } else {
             pendingKeys = []
-            pendingKeysStartedDuringRead = false
         }
         return result
     }

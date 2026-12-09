@@ -939,13 +939,13 @@ func renameFieldSelectsTheNameUpToTheLastExtension(name: String, isDirectory: Bo
     }
 }
 
-@Test(arguments: ["path", "z", "gr", "/"]) @MainActor
+@Test(arguments: ["path", "z", "e", "/"]) @MainActor
 func locationAndSearchInputUseTheSameTextMovement(command: String) async throws {
     try await withBrowser { browser, window in
         switch command {
         case "path": window.sendEvent(try pathEntryKey(in: window))
         case "z": _ = try beginVisitedInput(in: window)
-        case "gr": _ = try beginRecentFileInput(in: window)
+        case "e": _ = try beginRecentFileInput(in: window)
         default: #expect(browser.activePane.handle(key: KeyStroke(command)))
         }
         let editor = try #require(window.firstResponder as? NSTextView)
@@ -996,13 +996,7 @@ private func beginVisitedInput(in window: NSWindow) throws -> NSTextView {
 
 @MainActor
 private func beginRecentFileInput(in window: NSWindow) throws -> NSTextView {
-    for (character, keyCode) in [("g", UInt16(5)), ("r", UInt16(15))] {
-        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                               timestamp: 0, windowNumber: window.windowNumber, context: nil,
-                                               characters: character, charactersIgnoringModifiers: character,
-                                               isARepeat: false, keyCode: keyCode))
-        window.sendEvent(key)
-    }
+    try sendEditorKey("e", code: 14, in: window)
     return try #require(window.firstResponder as? NSTextView)
 }
 
@@ -1025,6 +1019,11 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
         let guide = folder.appending(component: "guide.rtfd", directoryHint: .isDirectory)
         try Data().write(to: note)
         try FileManager.default.createDirectory(at: guide, withIntermediateDirectories: false)
+
+        try sendEditorKey("g", code: 5, in: window)
+        try sendEditorKey("r", code: 15, in: window)
+        #expect(window.firstResponder === pane.table)
+        #expect(search.requests.isEmpty)
 
         let editor = try beginRecentFileInput(in: window)
         let field = try #require(editor.delegate as? NSTextField)

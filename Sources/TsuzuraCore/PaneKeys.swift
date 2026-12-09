@@ -49,8 +49,7 @@ public enum PaneKeys {
         [KeyStroke("i", modifiers: .command)]: .forward, [KeyStroke("i", modifiers: .control)]: .forward,
         [KeyStroke("l", modifiers: .command)]: .enterPath,
         [KeyStroke("i")]: .enterEmptyPath, [KeyStroke("a")]: .appendPath,
-        [KeyStroke("z")]: .visitFolder,
-        [KeyStroke("g"), KeyStroke("r")]: .recentFiles,
+        [KeyStroke("z")]: .visitFolder, [KeyStroke("e")]: .recentFiles,
         [KeyStroke("y"), KeyStroke("y")]: .copy, [KeyStroke("x")]: .cut, [KeyStroke("p")]: .paste,
         [KeyStroke("d"), KeyStroke("d")]: .trash, [KeyStroke("r")]: .rename, [KeyStroke("o")]: .create,
         [KeyStroke("u")]: .undo,
@@ -62,16 +61,14 @@ public enum PaneKeys {
         [KeyStroke("q")]: .closeOrHide,
     ]
 
-    static func isRecentFilesPrefix(_ keys: [KeyStroke]) -> Bool {
-        bindings.contains { $0.value == .recentFiles && $0.key.starts(with: keys) }
-    }
-
     public static func interpret(_ key: KeyStroke?, after pending: [KeyStroke], mode: InputMode,
                                  isSelecting: Bool = false) -> KeyResult {
         guard mode == .navigation, let key else { return .unhandled }
         if isSelecting, let command = selectionBindings[key] { return .command(command) }
         // ペインを閉じるキーは、一覧キーの入力途中なら取り消しだけに使う。
         if !pending.isEmpty, bindings[[key]] == .closeOrHide { return .unhandled }
+        // r 単独の改名へのフォールバックを防ぐため、g のあとでは入力を取り消す。
+        if pending == [KeyStroke("g")], key == KeyStroke("r") { return .unhandled }
         // 未完成のキー列は同じ表から判定する。別のキー列に移った場合は今回の1打から再開する。
         let sequences = pending.isEmpty ? [[key]] : [pending + [key], [key]]
         for sequence in sequences {
