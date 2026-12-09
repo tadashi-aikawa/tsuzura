@@ -69,6 +69,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var pathReadsInFlight: [Data: Task<Void, Never>] = [:]
     private var isClosed = false
     private var locationSubmitTask: Task<Void, Never>?
+    /// 渡されたパスを確かめている処理。テストは完了を待つためだけに読む。
+    private(set) var externalOpenTask: Task<Void, Never>?
     private var recentFileSearchTask: Task<Void, Never>?
     private var descendantSearchTask: Task<Void, Never>?
     private var descendantFilterTask: Task<Void, Never>?
@@ -153,6 +155,40 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         pathReadsInFlight.removeAll()
         cancelLocationSubmit()
         cancelLocationSearch()
+        cancelExternalOpen()
+    }
+
+    private func cancelExternalOpen() {
+        externalOpenTask?.cancel()
+        externalOpenTask = nil
+    }
+
+    /// 外のアプリから渡されたパスへ移る。ファイルなら親フォルダへ移り、そのファイルにカーソルを合わせる。
+    /// 確かめている間に利用者がキー・行のクリック・パスの入力で操作したら、渡されたパスへは移らない。
+    func open(path: String) {
+        guard !isClosed else { return }
+        cancelInput()
+        cancelExternalOpen()
+        guard !isOperating, !operations.isReplayingHistory else {
+            setStatus("ファイル操作中は移動できません")
+            return
+        }
+        let input = PathInput(path, directory: state.directory, home: home)
+        externalOpenTask = Task { [weak self, fileSystem = state.fileSystem] in
+            let destination = await input.destination(in: fileSystem)
+            guard let self, !Task.isCancelled, !isClosed else { return }
+            externalOpenTask = nil
+            // 確かめている間に利用者が入力や操作を始めたら、そちらを優先する。
+            guard state.inputMode == .navigation, !isOperating, !operations.isReplayingHistory else { return }
+            guard let destination else {
+                setStatus("パスが見つかりません")
+                return
+            }
+            setStatus("")
+            let request = state.navigate(to: destination)
+            render()
+            load(request)
+        }
     }
 
     func completionHit(at windowPoint: NSPoint) -> NSView? {
@@ -322,6 +358,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func handle(key: KeyStroke?) -> Bool {
+        // 渡されたパスを確かめている間にキーを打ったら、利用者の操作を優先して渡されたパスへは移らない。
+        cancelExternalOpen()
         let previousCommandLine = prefixKeys.commandLine
         let prefixResult = prefixKeys.interpret(key, mode: state.inputMode)
         if prefixKeys.commandLine != previousCommandLine { updateStatus() }
@@ -486,6 +524,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var pathWithTrailingSlash: String { directoryPath.hasSuffix("/") ? directoryPath : directoryPath + "/" }
 
     private func beginLocationEntry(_ kind: LocationEntryKind, pathStart: PathEntryStart = .selectCurrentPath) {
+        cancelExternalOpen()
         guard state.inputMode == .navigation, !isOperating, !operations.isReplayingHistory,
               let window = view.window else { return }
         cancelPendingKeys()
@@ -1121,6 +1160,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     @objc private func chooseClickedRow() {
+        cancelExternalOpen()
         // 同じ行の再クリックではselectionDidChangeが来ないが、対象を選び直したことは伝える。
         guard state.inputMode == .navigation, !isOperating else { return }
         state.placeCursor(at: table.clickedRow)

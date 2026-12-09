@@ -45,6 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var browser: BrowserWindowController?
     private var globalHotKey: GlobalHotKeyController?
     private var visitedFolders: VisitedFolderStore?
+    /// ウィンドウを作る前に届いたパス。作ったあとに操作中のペインで開く。
+    private var pendingOpenPath: String?
 
     init(browser: BrowserWindowController? = nil, globalHotKey: GlobalHotKeyController? = nil) {
         self.browser = browser
@@ -75,6 +77,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.globalHotKey = globalHotKey
             browser.showWindow(nil)
             NSApp.activate()
+            if let path = pendingOpenPath {
+                pendingOpenPath = nil
+                browser.activePane.open(path: path)
+            }
 
             let config = await FileIO.run {
                 Result { () throws(TsuzuraConfig.LoadError) in
@@ -83,6 +89,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             globalHotKey.configure(config.map(\.globalHotKey))
         }
+    }
+
+    /// `open -a TSUZURA <パス>` などで渡されたパスを、操作中のペインで開く。複数なら先頭の1件だけを使う。
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: \.isFileURL) else { return }
+        let path = url.path(percentEncoded: false)
+        guard let browser else {
+            pendingOpenPath = path
+            return
+        }
+        browser.activePane.open(path: path)
+        globalHotKey?.showWindowIfNeeded()
+        NSApp.activate()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

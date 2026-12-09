@@ -253,6 +253,41 @@ func clipboardChangeRestoresCutRowOpacity(onReload: Bool) async throws {
     }
 }
 
+@Test @MainActor func openedPathMovesTheActivePaneAndFocusesAFile() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "fixture", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        for name in ["a.txt", "b.txt", "c.txt"] { try Data([1]).write(to: folder.appending(component: name)) }
+        let file = folder.appending(component: "b.txt")
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+
+        pane.open(path: file.path)
+        try await waitFor { pane.directoryPath == folder.path && pane.previewEntry?.path == file.path }
+        #expect(pane.table.numberOfRows == 3)
+
+        pane.open(path: root.appending(component: "missing").path)
+        try await waitFor { status.stringValue == "パスが見つかりません" }
+        #expect(pane.directoryPath == folder.path)
+
+        _ = pane.handle(key: KeyStroke("o", modifiers: .command))
+        try await waitFor { pane.directoryPath == root.path }
+        pane.open(path: folder.path)
+        try await waitFor { pane.directoryPath == folder.path && pane.table.numberOfRows == 3 }
+
+        // 確かめている間に打ったキーが勝ち、確かめ終わっても渡されたパスへは移り直さない。
+        pane.open(path: file.path)
+        let check = try #require(pane.externalOpenTask)
+        _ = pane.handle(key: KeyStroke("h"))
+        #expect(pane.externalOpenTask == nil)
+        await check.value
+        try await waitFor { pane.directoryPath == root.path && !pane.isLoading }
+        #expect(pane.directoryPath == root.path)
+    }
+}
+
 @MainActor
 func waitFor(sourceLocation: SourceLocation = #_sourceLocation, _ ready: () -> Bool) async throws {
     let clock = ContinuousClock()
