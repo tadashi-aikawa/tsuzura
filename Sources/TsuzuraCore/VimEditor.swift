@@ -339,7 +339,9 @@ package final class VimEditor {
             let last = row + min(lineCount - 1 - row, count - 1)
             operate(op, range: lineRange(row, last), lastLine: last)
         } else if (op != nil || visual), "ia".contains(motion), let argument {
-            if let range = buffer.object(argument, around: motion == "a", at: cursor, count: count) {
+            if argument == "p" {
+                selectParagraph(around: motion == "a", count: count, op: op, change: change)
+            } else if let range = buffer.object(argument, around: motion == "a", at: cursor, count: count) {
                 if let op {
                     let first = buffer.line(range.lowerBound), end = buffer.line(range.upperBound)
                     let wholeLines = motion == "i" && "([{".contains(argument) && first < end
@@ -352,10 +354,15 @@ package final class VimEditor {
                 else { anchor = range.lowerBound; cursor = max(anchor, buffer.previous(range.upperBound)); mode = .visual }
             }
         } else if let op, let movement = movement(motion, argument, count, counted: firstCount != nil || secondCount != nil, op: op) {
-            let lo = min(cursor, movement.end), hi = max(cursor, movement.end)
-            let range = movement.lines ? lineRange(buffer.line(lo), buffer.line(hi))
-                : lo..<(movement.inclusive ? buffer.next(hi) : hi)
-            operate(op, range: range, lastLine: movement.lines ? buffer.line(hi) : nil)
+            if motion == "{" || motion == "}" {
+                if op == "d", movement.end == cursor, !movement.inclusive { lastChange = change }
+                operateParagraphMotion(op, end: movement.end, inclusive: movement.inclusive)
+            } else {
+                let lo = min(cursor, movement.end), hi = max(cursor, movement.end)
+                let range = movement.lines ? lineRange(buffer.line(lo), buffer.line(hi))
+                    : lo..<(movement.inclusive ? buffer.next(hi) : hi)
+                operate(op, range: range, lastLine: movement.lines ? buffer.line(hi) : nil)
+            }
         } else if op == nil {
             switch motion {
             case "i", "a", "I", "A", "o", "O":
@@ -375,8 +382,9 @@ package final class VimEditor {
                 mode = .insert
             case "x", "D", "C", "d", "c", "y":
                 if let range = visualRange {
+                    if motion == "d", range.isEmpty { lastChange = change }
                     operate(motion == "x" ? "d" : motion, range: range,
-                            lastLine: mode == .visualLine ? max(row, buffer.line(anchor)) : nil)
+                            lastLine: mode == .visualLine ? max(row, buffer.line(anchor)) : nil, yankEmpty: true)
                 } else if motion == "x" {
                     let end = advanced(cursor, by: count, limit: buffer.lineEnd(row))
                     operate("d", range: cursor..<end)
@@ -503,10 +511,15 @@ package final class VimEditor {
         return min(p, limit)
     }
 
-    private func operate(_ op: Character, range: Range<Int>, lastLine: Int? = nil) {
+    private func operate(_ op: Character, range: Range<Int>, lastLine: Int? = nil, yankEmpty: Bool = false) {
         let linewise = lastLine != nil
         let endsAtLastLine = lastLine == lineCount - 1
-        if !range.isEmpty || linewise {
+        // 最終行を削除した直後にドットを打っても、レジスターに空行を書き込まない。
+        if op == "d" && linewise && replayingChange && buffer.removedAllLines {
+            mode = .normal
+            return
+        }
+        if !range.isEmpty || linewise || yankEmpty && op == "y" {
             var value = buffer.slice(range)
             if endsAtLastLine { value += "\n" }
             register = Register(value, linewise: linewise)
@@ -522,7 +535,8 @@ package final class VimEditor {
             }
             let indent = linewise && op == "c" ? buffer.slice(deletion.lowerBound..<buffer.firstNonblank(row)) : ""
             let placeholder = indent + (linewise && op == "c" && !endsAtLastLine ? "\n" : "")
-            buffer.replace(deletion, with: placeholder)
+            buffer.replace(deletion, with: placeholder,
+                           removingAllLines: op == "d" && endsAtLastLine && range.lowerBound == 0)
             cursor = min(deletion.lowerBound + indent.utf16.count, buffer.end)
             if !indent.isEmpty { didAutoindent("\n" + indent) }
             if linewise && op == "d" {
@@ -533,6 +547,49 @@ package final class VimEditor {
             cursor = linewise ? buffer.position(in: row, column: column) : min(original, cursor)
         }
         mode = op == "c" ? .insert : .normal
+    }
+
+    private func selectParagraph(around: Bool, count: Int, op: Character?, change: Change) {
+        let anchorRow = buffer.line(anchor)
+        if visual && row != anchorRow {
+            let target = buffer.extendParagraphSelection(from: row, toward: row < anchorRow ? -1 : 1,
+                                                         around: around, count: count)
+            cursor = buffer.starts[target]
+        } else if let lines = buffer.paragraphObject(from: row, around: around, count: count) {
+            let first = lines.lowerBound, last = lines.upperBound
+            if let op {
+                if op == "d", buffer.end == 0 { lastChange = change }
+                operate(op, range: lineRange(first, last), lastLine: last)
+                if op == "y" { cursor = buffer.starts[first] }
+            } else if mode == .visualLine && first == row {
+                let target = buffer.extendParagraphSelection(from: row, toward: 1, around: around, count: count)
+                cursor = buffer.starts[target]
+            } else {
+                if anchorRow != first { anchor = buffer.starts[first] }
+                cursor = buffer.starts[last]
+                mode = .visualLine
+            }
+        }
+    }
+
+    private func operateParagraphMotion(_ op: Character, end: Int, inclusive: Bool) {
+        let first = min(cursor, end), last = max(cursor, end)
+        let firstRow = buffer.line(first), lastRow = buffer.line(last)
+        let selectionEnd = inclusive ? buffer.next(last) : last
+        let endsAtLineStart = !inclusive && last == buffer.starts[lastRow] && firstRow < lastRow
+        // 段落の境界に着いたときはその行を含めない。インデント内からなら行単位にする。
+        let adjustedEnd = endsAtLineStart ? lastRow - 1 : lastRow
+        let upper = endsAtLineStart ? buffer.lineEnd(adjustedEnd) : selectionEnd
+        // 複数行の削除で空白しか残らない場合も、Neovimは行ごと削除する。
+        let deletesWholeLines = op == "d" && adjustedEnd > firstRow && buffer.hasOnlyIndent(in: upper..<buffer.lineEnd(adjustedEnd))
+        if buffer.isInIndent(first), endsAtLineStart || deletesWholeLines {
+            let original = cursor
+            operate(op, range: lineRange(firstRow, adjustedEnd), lastLine: adjustedEnd)
+            if op == "y" { cursor = original == first ? original : buffer.starts[firstRow] }
+            if op == "d" && endsAtLineStart { cursor = buffer.firstNonblank(row) }
+        } else {
+            operate(op, range: first..<upper, yankEmpty: true)
+        }
     }
 
     private func paste(after: Bool, count: Int) {
@@ -695,6 +752,10 @@ package final class VimEditor {
         case "n", "N":
             guard let next = match(from: p, forward: key == "n" ? searchForward : !searchForward, count: count) else { return nil }
             p = next
+        case "{", "}":
+            guard let motion = buffer.paragraphMotion(from: row, forward: key == "}", count: count) else { return nil }
+            p = motion.end
+            inclusive = motion.inclusive
         default: return nil
         }
         return (p, inclusive, lines)

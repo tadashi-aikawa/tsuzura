@@ -5,6 +5,7 @@ struct EditorBuffer {
     private(set) var string: NSString
     private(set) var starts: [Int]
     private(set) var mixedEndings: [EditorLineEnding]?
+    private(set) var removedAllLines = false
     private let defaultEnding: EditorLineEnding
     var end: Int { string.length }
 
@@ -47,7 +48,8 @@ struct EditorBuffer {
         return p
     }
 
-    mutating func replace(_ range: Range<Int>, with text: String) {
+    mutating func replace(_ range: Range<Int>, with text: String, removingAllLines: Bool = false) {
+        if removingAllLines || !range.isEmpty || !text.isEmpty { removedAllLines = removingAllLines }
         let row = line(range.lowerBound)
         let last = line(range.upperBound)
         let delta = text.utf16.count - range.count
@@ -140,6 +142,105 @@ struct EditorBuffer {
             while next(p) < end, wordKind(next(p)) == kind { p = next(p) }
         }
         return p
+    }
+
+    private func isEmptyLine(_ row: Int) -> Bool { starts[row] == lineEnd(row) }
+
+    private func isBlankLine(_ row: Int) -> Bool {
+        hasOnlyIndent(in: starts[row]..<lineEnd(row))
+    }
+
+    func hasOnlyIndent(in range: Range<Int>) -> Bool {
+        range.allSatisfy { offset in
+            let code = string.character(at: offset)
+            return code == 32 || code == 9
+        }
+    }
+
+    func isInIndent(_ position: Int) -> Bool {
+        hasOnlyIndent(in: starts[line(position)]..<position)
+    }
+
+    // Neovimの既定の 'paragraphs' と 'sections' に含まれるnroffマクロ。
+    private static let paragraphMacros: Set<String> = [
+        "IP", "LP", "PP", "QP", "P", "TP", "HP", "LI", "Pp", "Lp", "It", "pp", "lp", "ip", "bp",
+        "SH", "NH", "H", "HU", "nh", "sh",
+    ]
+
+    private func isParagraphBoundary(_ row: Int) -> Bool {
+        if isEmptyLine(row) { return true }
+        let start = starts[row], limit = lineEnd(row)
+        let first = string.character(at: start)
+        if first == 12 { return true }
+        guard first == 46, start + 1 < limit else { return false }
+        let range = (start + 1)..<min(start + 3, limit)
+        guard range.allSatisfy({ string.character(at: $0) < 128 }) else { return false }
+        let name = slice(range)
+        return Self.paragraphMacros.contains(name.hasSuffix(" ") ? String(name.dropLast()) : name)
+    }
+
+    func paragraphMotion(from row: Int, forward: Bool, count: Int) -> (end: Int, inclusive: Bool)? {
+        let direction = forward ? 1 : -1
+        var target = row
+        for step in 1...count {
+            var passedText = !isEmptyLine(target)
+            var foundBoundary = false
+            while starts.indices.contains(target + direction) {
+                target += direction
+                passedText = passedText || !isEmptyLine(target)
+                foundBoundary = passedText && isParagraphBoundary(target)
+                if foundBoundary { break }
+            }
+            // 回数の最後でバッファの端に着いた場合だけ、端へ移動する。
+            if !foundBoundary && step != count { return nil }
+        }
+        let lastCharacter = forward && target == starts.count - 1 && !isEmptyLine(target)
+        return (lastCharacter ? previous(end) : starts[target], lastCharacter)
+    }
+
+    private func endOfParagraphGroup(from row: Int, direction: Int) -> Int {
+        let blank = isBlankLine(row)
+        var target = row
+        while starts.indices.contains(target + direction) {
+            let next = target + direction
+            guard isBlankLine(next) == blank,
+                  blank || !isParagraphBoundary(max(target, next)) else { break }
+            target = next
+        }
+        return target
+    }
+
+    func paragraphObject(from row: Int, around: Bool, count: Int) -> ClosedRange<Int>? {
+        let blank = isBlankLine(row)
+        var first = endOfParagraphGroup(from: row, direction: -1)
+        var last = blank ? endOfParagraphGroup(from: row, direction: 1) : first - 1
+        let groups = count - (blank && !around ? 1 : 0)
+        // ipは本文と区切りをそれぞれ1回と数える。apは本文と後ろの区切りを組にする。
+        for step in 0..<groups {
+            guard last + 1 < starts.count else { return nil }
+            last = endOfParagraphGroup(from: last + 1, direction: 1)
+            if around, !(blank && step == groups - 1), last + 1 < starts.count, isBlankLine(last + 1) {
+                last = endOfParagraphGroup(from: last + 1, direction: 1)
+            }
+        }
+        if around, !blank, !isBlankLine(last), first > 0, isBlankLine(first - 1) {
+            first = endOfParagraphGroup(from: first - 1, direction: -1)
+        }
+        return first...last
+    }
+
+    func extendParagraphSelection(from row: Int, toward direction: Int, around: Bool, count: Int) -> Int {
+        var target = row
+        for _ in 0..<count {
+            let next = target + direction
+            guard starts.indices.contains(next) else { break }
+            target = endOfParagraphGroup(from: next, direction: direction)
+            let following = target + direction
+            if around, starts.indices.contains(following), isBlankLine(following) != isBlankLine(next) {
+                target = endOfParagraphGroup(from: following, direction: direction)
+            }
+        }
+        return target
     }
 
     func object(_ key: Character, around: Bool, at cursor: Int, count: Int) -> Range<Int>? {

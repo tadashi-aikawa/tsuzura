@@ -10,6 +10,116 @@ private extension VimEditor {
     }
 }
 
+// Neovim 0.12.7 の --headless -u NONE -i NONE で確認したカーソルと選択。
+private let paragraphMovements: [ParagraphMovement] = [
+    .init("}", 2), .init("2}", 7), .init("3}", 9, 3), .init("4}", 0),
+    .init("3j0{", 0), .init("4j0{", 3), .init("G0{", 7), .init("2j0}", 7),
+    .init("v}", 2, anchor: 0, mode: .visual), .init("vip", 1, anchor: 0, mode: .visualLine),
+    .init("vap", 3, anchor: 0, mode: .visualLine), .init("vipip", 3, anchor: 0, mode: .visualLine),
+    .init("v2ap", 5, anchor: 0, mode: .visualLine), .init("4j0vjip", 6, anchor: 4, mode: .visual),
+    .init("4j0vkap", 0, anchor: 4, mode: .visual), .init("G0vap", 9, anchor: 7, mode: .visualLine),
+    .init("G0v2ip", 9, anchor: 9, mode: .visual),
+]
+
+@Test(arguments: paragraphMovements)
+private func editorParagraphMovements(_ test: ParagraphMovement) {
+    let editor = VimEditor(paragraphSample)
+    editor.type(test.keys)
+    #expect(editor.row == test.row)
+    #expect(editor.column == test.column)
+    #expect(editor.mode == test.mode)
+    if let anchor = test.anchor {
+        let start = min(anchor, test.row), end = max(anchor, test.row)
+        #expect(editor.selection.location == editor.start(of: start))
+        if editor.mode == .visualLine {
+            let upper = end + 1 == editor.lineCount ? editor.text.utf16.count : editor.start(of: end + 1)
+            #expect(NSMaxRange(editor.selection) == upper)
+        }
+    }
+}
+
+private let paragraphSample = "  Axyz\nBxyz\n\n\nCxyz\n \t\nDxyz\n\n  Exyz\nFxyz"
+
+private struct ParagraphMovement: Sendable {
+    let keys: String
+    let row: Int
+    let column: Int
+    let anchor: Int?
+    let mode: VimEditor.Mode
+
+    init(_ keys: String, _ row: Int, _ column: Int = 0, anchor: Int? = nil, mode: VimEditor.Mode = .normal) {
+        self.keys = keys
+        self.row = row
+        self.column = column
+        self.anchor = anchor
+        self.mode = mode
+    }
+}
+
+@Test(arguments: [
+    ["^y}", "  Axyz\nBxyz\n", "V"], ["3ly}", "xyz\nBxyz", "v"],
+    ["4j0y{", "\n", "V"], ["4j02ly{", "\nCx", "v"],
+    ["G0y}", "Fxyz", "v"], ["8j0^y}", "Exyz\nFxyz", "v"],
+    ["yip", "  Axyz\nBxyz\n", "V"], ["yap", "  Axyz\nBxyz\n\n\n", "V"],
+    ["2yip", "  Axyz\nBxyz\n\n\n", "V"], ["2y2ip", "  Axyz\nBxyz\n\n\nCxyz\n \t\n", "V"],
+    ["5j0yip", " \t\n", "V"], ["2j0yap", "\n\nCxyz\n", "V"],
+    ["5j02yap", " \t\nDxyz\n\n  Exyz\nFxyz\n", "V"],
+    ["Gyap", "\n  Exyz\nFxyz\n", "V"], ["Gy2ip", "", "v"], ["y9ap", "", "v"],
+    ["vipipy", "  Axyz\nBxyz\n\n\n", "V"], ["v}y", "  Axyz\nBxyz\n\n", "v"],
+    ["V}y", "  Axyz\nBxyz\n\n", "V"],
+]) func editorParagraphYanks(_ test: [String]) {
+    let editor = VimEditor(paragraphSample)
+    editor.type(test[0])
+    #expect(editor.register == VimEditor.Register(test[1], linewise: test[2] == "V"))
+    #expect(!editor.dirty)
+}
+
+@Test(arguments: [
+    [paragraphSample, "d}", "\n\nCxyz\n \t\nDxyz\n\n  Exyz\nFxyz"],
+    [paragraphSample, "3ld}", "  A\n\n\nCxyz\n \t\nDxyz\n\n  Exyz\nFxyz"],
+    [paragraphSample, "^c}X\u{1b}", "  X\n\n\nCxyz\n \t\nDxyz\n\n  Exyz\nFxyz"],
+    [paragraphSample, "8j0^d}", "  Axyz\nBxyz\n\n\nCxyz\n \t\nDxyz\n"],
+    [paragraphSample, "dap.", "Dxyz\n\n  Exyz\nFxyz"],
+    [paragraphSample, "d}.", "\n  Exyz\nFxyz"],
+    [paragraphSample, "vipd.", "Cxyz\n \t\nDxyz\n\n  Exyz\nFxyz"],
+    ["  A\n\n  B\n\n    C\n\nD\n\n    E", "cipX\u{1b}}j.", "  X\n\n  X\n\n    C\n\nD\n\n    E"],
+    ["A\nB\n\n", "Gdip", "A\nB"], ["A\nB\n\n", "Gdap", "A\nB\n\n"],
+    ["", "cipX\u{1b}", "X"],
+]) func editorParagraphEdits(_ test: [String]) {
+    let editor = VimEditor(test[0])
+    editor.type(test[1])
+    #expect(editor.text == test[2])
+}
+
+@Test func editorParagraphDeletesKeepNeovimsColumnAndLinewiseRegister() {
+    let backward = VimEditor("Axyz\n\n  Bxyz  \nCxyz  ")
+    backward.type("2j0$d{")
+    #expect(backward.text == "Axyz\nCxyz  ")
+    #expect(backward.register == VimEditor.Register("\n  Bxyz  \n", linewise: true))
+    #expect(backward.row == 1 && backward.column == 5)
+
+    let around = VimEditor("Abcd\n\nBcde\n\n  Cxyz")
+    around.type("2ldap")
+    #expect(around.text == "Bcde\n\n  Cxyz")
+    #expect(around.row == 0 && around.column == 2)
+}
+
+@Test func editorParagraphRepeatsADeletionAtTheBufferBoundary() {
+    let beginning = VimEditor("one\n\ntwo")
+    beginning.type("iX\u{1b}ud{.")
+    #expect(beginning.text == "one\n\ntwo")
+
+    let end = VimEditor("one")
+    end.type("dip.")
+    #expect(end.text.isEmpty)
+    #expect(end.register == VimEditor.Register("one\n", linewise: true))
+
+    let remainingBlankLine = VimEditor("\none\n\n")
+    remainingBlankLine.type("jvapd.")
+    #expect(remainingBlankLine.text.isEmpty)
+    #expect(remainingBlankLine.register == VimEditor.Register("\n", linewise: true))
+}
+
 @Test(arguments: [
     ["  abc xyz\nlast", "w", "2"], ["  abc xyz\nlast", "2w", "6"],
     ["  abc xyz\nlast", "we", "4"], ["  abc xyz\nlast", "$b", "6"],
