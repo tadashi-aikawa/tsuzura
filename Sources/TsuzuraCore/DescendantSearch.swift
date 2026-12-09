@@ -108,25 +108,105 @@ package struct DescendantSearch: Sendable {
             }
         }
 
-        let gitDeadline = min(deadline, clock.now.advanced(by: .seconds(3)))
+        var remainingGitBytes = GitDescendantListing.outputLimit
+        func readGit(in folder: URL, onlyWorktreeRoot: Bool = false, visit: (Data) -> Bool) -> GitDescendantListing.End {
+            let request = GitDescendantListing.Request(directory: folder, deadline: min(deadline, clock.now.advanced(by: .seconds(3))),
+                                                       onlyWorktreeRoot: onlyWorktreeRoot)
+            return git.read(request, { isCancelled() || clock.now >= deadline }, &remainingGitBytes, visit)
+        }
         var canDescend: [Data: Bool] = [:]
-        let gitEnd = git.read(directory, gitDeadline, { isCancelled() || clock.now >= deadline }) { paths in
+        let gitEnd = readGit(in: directory) { paths in
             collectGitPaths(paths, in: directory, fileSystem: fileSystem, canDescend: &canDescend,
                             while: shouldContinue, visit: add)
             return shouldContinue()
         }
-        if gitEnd == .unavailable || (gitEnd == .finished && publisher.count == 0), shouldContinue() {
+        if gitEnd == .unavailable || gitEnd == .timedOut || (gitEnd == .finished && publisher.count == 0), shouldContinue() {
             publisher.restart()
             nextUpdate = clock.now
-            fileSystem.enumerateDescendants(of: directory, while: shouldContinue, visit: add)
+            func readWorktree(_ folder: URL) -> (GitDescendantListing.End, Data) {
+                var output = Data()
+                let end = readGit(in: folder, onlyWorktreeRoot: true) {
+                    output.append($0)
+                    return shouldContinue()
+                }
+                return (end, output)
+            }
+            enumerateDescendants(in: directory, fileSystem: fileSystem, remaining: { limit - publisher.count },
+                                 readWorktree: readWorktree, while: shouldContinue, visit: add)
         }
 
         guard !isCancelled() else { return }
         let status: Status
-        if publisher.count == limit || gitEnd == .outputLimit { status = .capacityLimit }
+        if publisher.count == limit || remainingGitBytes == 0 || gitEnd == .outputLimit { status = .capacityLimit }
         else if clock.now >= deadline { status = .timeLimit }
         else { status = .finished }
         publisher.finish(status: status)
+    }
+
+    private struct PendingFolder {
+        let prefix: String
+        var git: (paths: GitDescendantPaths, folder: GitDescendantPaths.Folder)?
+    }
+
+    private func enumerateDescendants(in directory: URL, fileSystem: any FileSystem, remaining: () -> Int,
+                                      readWorktree: (URL) -> (GitDescendantListing.End, Data),
+                                      while shouldContinue: () -> Bool, visit: (String, Bool) -> Void) {
+        // 末尾に "/" を含め、"a!/" と "a/" の子を相対パスの順で列挙する。
+        var folders = [PendingFolder(prefix: "")]
+        var canReadWorktrees = true
+        while !folders.isEmpty, shouldContinue() {
+            var next: [PendingFolder] = []
+            for pending in folders {
+                guard shouldContinue() else { return }
+                let prefix = pending.prefix
+                let folderPath = String(decoding: prefix.utf8.dropLast(), as: UTF8.self)
+                let folder = prefix.isEmpty ? directory : directory.appending(path: folderPath, directoryHint: .notDirectory)
+                func addChild(_ name: String, _ kind: DescendantKind,
+                              git: (GitDescendantPaths, GitDescendantPaths.Folder)? = nil) {
+                    let path = prefix + name
+                    visit(path, kind.isDirectory)
+                    if kind.canDescend { next.append(PendingFolder(prefix: path + "/", git: git)) }
+                }
+                func addGitChildren(_ paths: GitDescendantPaths, _ folderPaths: GitDescendantPaths.Folder) -> Bool {
+                    var found = false
+                    paths.enumerateChildren(of: folderPaths, while: shouldContinue) { name, inferredDirectory, children in
+                        let url = folder.appending(component: name, directoryHint: .notDirectory)
+                        guard let kind = gitKind(at: url, inferredDirectory: inferredDirectory, fileSystem: fileSystem) else { return }
+                        found = true
+                        addChild(name, DescendantKind(isDirectory: kind.isDirectory, canDescend: kind.canDescend && children != nil),
+                                 git: children.map { (paths, $0) })
+                    }
+                    return found
+                }
+                if let git = pending.git {
+                    guard gitKind(at: folder, inferredDirectory: true, fileSystem: fileSystem)?.canDescend == true else { continue }
+                    _ = addGitChildren(git.paths, git.folder)
+                    continue
+                }
+                if !prefix.isEmpty {
+                    // 待機中に別の項目へ置き換わっていたら、その配下には降りない。
+                    guard (try? fileSystem.descendantKind(at: folder).canDescend) == true else { continue }
+                    if canReadWorktrees, GitDescendantListing.hasWorktreeMarker(folder) {
+                        let (end, output) = readWorktree(folder)
+                        if end == .outputLimit || end == .timedOut { canReadWorktrees = false }
+                        if end == .finished || end == .outputLimit {
+                            let paths = GitDescendantPaths(output, while: shouldContinue)
+                            let found = addGitChildren(paths, paths.root)
+                            // 上限で途切れた出力からは、確認できたパスだけを使う。
+                            if found || end == .outputLimit { continue }
+                        }
+                    }
+                }
+                let children = fileSystem.descendantChildren(of: folder, limit: remaining(), while: shouldContinue)
+                for child in children {
+                    guard shouldContinue() else { return }
+                    addChild(child.name, child.kind)
+                }
+            }
+            // 追加するのは候補に入れたフォルダだけ。待機数も候補件数の上限内に収まる。
+            guard shouldContinue() else { return }
+            folders = next.sorted { $0.prefix.utf8.lexicographicallyPrecedes($1.prefix.utf8) }
+        }
     }
 
     private func collectGitPaths(_ paths: Data, in directory: URL, fileSystem: any FileSystem,
@@ -136,9 +216,7 @@ package struct DescendantSearch: Sendable {
         while shouldContinue(), let end = paths[start...].firstIndex(of: 0) {
             let bytes = paths[start..<end]
             start = paths.index(after: end)
-            guard bytes.first != 0x2F, let path = String(bytes: bytes, encoding: .utf8) else { continue }
-            let components = pathComponents(of: path)
-            guard !components.contains(where: { $0 == "." || $0 == ".." || $0.lowercased() == ".git" }) else { continue }
+            guard let components = GitDescendantPaths.components(of: bytes) else { continue }
             var prefix = ""
             for (index, component) in components.enumerated() {
                 guard shouldContinue() else { return }
@@ -149,22 +227,25 @@ package struct DescendantSearch: Sendable {
                     continue
                 }
                 let url = directory.appending(path: prefix, directoryHint: .notDirectory)
-                let kind: DescendantKind
-                do {
-                    kind = try fileSystem.descendantKind(at: url)
-                } catch {
-                    // Gitのインデックスから種類を補うのは、権限のために実体を確認できない場合だけ。
-                    guard isPermissionDenied(error) else {
-                        canDescend[key] = false
-                        break
-                    }
-                    let inferredDirectory = index < components.count - 1 || bytes.last == 0x2F
-                    kind = DescendantKind(isDirectory: inferredDirectory, canDescend: inferredDirectory)
+                let inferredDirectory = index < components.count - 1 || bytes.last == 0x2F
+                guard let kind = gitKind(at: url, inferredDirectory: inferredDirectory, fileSystem: fileSystem) else {
+                    canDescend[key] = false
+                    break
                 }
                 canDescend[key] = kind.canDescend
                 visit(prefix, kind.isDirectory)
                 if !kind.canDescend { break }
             }
+        }
+    }
+
+    private func gitKind(at url: URL, inferredDirectory: Bool, fileSystem: any FileSystem) -> DescendantKind? {
+        do {
+            return try fileSystem.descendantKind(at: url)
+        } catch {
+            // Gitのインデックスから種類を補うのは、権限のために実体を確認できない場合だけ。
+            guard isPermissionDenied(error) else { return nil }
+            return DescendantKind(isDirectory: inferredDirectory, canDescend: inferredDirectory)
         }
     }
 

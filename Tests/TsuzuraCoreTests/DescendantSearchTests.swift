@@ -4,7 +4,8 @@ import Testing
 
 @Test func failedGitFallsBackToLocalTraversalWithoutFollowingHiddenFoldersPackagesOrSymlinks() async throws {
     try await withWorkspace { root, fileSystem, outside in
-        let folder = try makeDescendantFolder("Sources/Nested", in: root)
+        let relativeFolder = "Sources/Nested\u{0600}"
+        let folder = try makeDescendantFolder(relativeFolder, in: root)
         let hidden = try makeDescendantFolder(".cache", in: root)
         let package = try makeDescendantFolder("Notes.rtfd", in: root)
         try Data().write(to: folder.appending(component: "File.swift"))
@@ -22,12 +23,27 @@ import Testing
         let candidates = await snapshot.candidates(matching: "")
         #expect(snapshot.status == .finished)
         #expect(candidates.map(\.displayPath) == [".cache", "Alias", "Loop", "Notes.rtfd", "Sources",
-                                                   "Sources/Nested", "Sources/Nested/File.swift"])
+                                                   relativeFolder, relativeFolder + "/File.swift"])
         #expect(candidates.map(\.isDirectory) == [true, true, true, false, true, true, false])
         let matches = await snapshot.candidates(matching: "srcs file")
-        #expect(matches.map(\.displayPath) == ["Sources/Nested/File.swift"])
+        #expect(matches.map(\.displayPath) == [relativeFolder + "/File.swift"])
         #expect(matches.first?.path == folder.appending(component: "File.swift").path)
         #expect(matches.first?.matches.isEmpty == false)
+    }
+}
+
+@Test func localTraversalKeepsShallowEntriesAtTheCountLimit() async throws {
+    try await withWorkspace { root, fileSystem, _ in
+        let deep = try makeDescendantFolder("a/deep/inner", in: root)
+        for index in 0..<10 { try Data().write(to: deep.appending(component: "\(index).txt")) }
+        _ = try makeDescendantFolder("a!/child", in: root)
+        _ = try makeDescendantFolder("z-last", in: root)
+        try Data().write(to: root.appending(component: "Z.txt"))
+
+        let search = DescendantSearch(git: GitDescendantListing { _, _, _, _ in .unavailable }, limit: 5)
+        let snapshot = try await finishedSearch(search, in: root, fileSystem: fileSystem)
+        #expect(snapshot.status == .capacityLimit)
+        #expect(await snapshot.candidates(matching: "").map(\.displayPath) == ["Z.txt", "a", "a!", "z-last", "a!/child"])
     }
 }
 
@@ -90,6 +106,122 @@ func realGitListsExistingTrackedAndUnignoredPathsOnlyUnderTheCurrentFolder() asy
         let ignoredSnapshot = try await finishedSearch(search, in: ignored, fileSystem: fileSystem)
         let ignoredCandidates = await ignoredSnapshot.candidates(matching: "")
         #expect(ignoredCandidates.map(\.displayPath) == ["file.txt"])
+    }
+}
+
+@Test(.enabled(if: GitDescendantListing.executable() != nil))
+func localTraversalUsesGitInEachWorktreeAndFallsBackOnlyWhereGitFails() async throws {
+    try await withWorkspace { root, fileSystem, configurationHome in
+        let git = try #require(GitDescendantListing.executable())
+        let repository = try makeDescendantFolder("a-repo", in: root)
+        try runFixtureGit(git, in: repository, arguments: ["init", "-q"])
+        try Data("*.tmp\n".utf8).write(to: repository.appending(component: ".gitignore"))
+        let deep = try makeDescendantFolder("tracked/deep", in: repository)
+        try Data().write(to: deep.appending(component: "tracked.tmp"))
+        try runFixtureGit(git, in: repository, arguments: ["add", "-f", "--", ".gitignore", "tracked"])
+        try runFixtureGit(git, in: repository, arguments: [
+            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture",
+        ])
+        let worktree = root.appending(component: "b-worktree")
+        try runFixtureGit(git, in: repository, arguments: ["worktree", "add", "-q", "--detach", worktree.path])
+        #expect(try worktree.appending(component: ".git").resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true)
+        for folder in [repository, worktree] {
+            try Data().write(to: folder.appending(component: "untracked.txt"))
+            try Data().write(to: folder.appending(component: "ignored.tmp"))
+        }
+        let broken = try makeDescendantFolder("c-broken", in: root)
+        try Data("invalid marker\n".utf8).write(to: broken.appending(component: ".git"))
+        try Data().write(to: broken.appending(component: "local.txt"))
+
+        let gitListing = GitDescendantListing(configurationHome: configurationHome)
+        let snapshot = try await finishedSearch(DescendantSearch(git: gitListing), in: root, fileSystem: fileSystem)
+        #expect(snapshot.status == .finished)
+        #expect(await snapshot.candidates(matching: "").map(\.displayPath) == [
+            "a-repo", "b-worktree", "c-broken",
+            "a-repo/.gitignore", "a-repo/tracked", "a-repo/untracked.txt",
+            "b-worktree/.gitignore", "b-worktree/tracked", "b-worktree/untracked.txt",
+            "c-broken/.git", "c-broken/local.txt",
+            "a-repo/tracked/deep", "b-worktree/tracked/deep",
+            "a-repo/tracked/deep/tracked.tmp", "b-worktree/tracked/deep/tracked.tmp",
+        ])
+        let limited = try await finishedSearch(DescendantSearch(git: gitListing, limit: 11), in: root, fileSystem: fileSystem)
+        #expect(limited.status == .capacityLimit)
+        #expect(await limited.candidates(matching: "local").map(\.displayPath) == ["c-broken/local.txt"])
+        #expect(await limited.candidates(matching: "deep").isEmpty)
+    }
+}
+
+@Test func nestedWorktreesShareTheGitOutputLimit() async throws {
+    try await withWorkspace { root, fileSystem, _ in
+        for name in ["a", "b", "d"] {
+            let folder = try makeDescendantFolder(name, in: root)
+            try Data().write(to: folder.appending(component: ".git"))
+        }
+        let deep = try makeDescendantFolder("b/x/y", in: root)
+        let plain = try makeDescendantFolder("c", in: root)
+        try Data().write(to: root.appending(path: "a/listed.txt"))
+        try Data().write(to: deep.appending(component: "z.txt"))
+        try Data().write(to: plain.appending(component: "child.txt"))
+        try Data().write(to: root.appending(path: "d/local.txt"))
+
+        let cappedPaths = Data("x/y/z.txt\0".utf8)
+        let listing = GitDescendantListing { request, _, remainingBytes, visit in
+            guard request.onlyWorktreeRoot else { return .unavailable }
+            switch request.directory.lastPathComponent {
+            case "a":
+                #expect(remainingBytes == GitDescendantListing.outputLimit)
+                remainingBytes = cappedPaths.count
+                _ = visit(Data("listed.txt\0".utf8))
+                return .finished
+            case "b":
+                #expect(remainingBytes == cappedPaths.count)
+                remainingBytes = 0
+                _ = visit(cappedPaths)
+                return .outputLimit
+            default:
+                Issue.record("出力上限のあとに別の作業ツリーを列挙した")
+                return .unavailable
+            }
+        }
+        let snapshot = try await finishedSearch(DescendantSearch(git: listing), in: root, fileSystem: fileSystem)
+        #expect(snapshot.status == .capacityLimit)
+        #expect(await snapshot.candidates(matching: "").map(\.displayPath) == [
+            "a", "b", "c", "d", "a/listed.txt", "b/x", "c/child.txt", "d/.git", "d/local.txt", "b/x/y", "b/x/y/z.txt",
+        ])
+    }
+}
+
+@Test func oneNestedWorktreeTimeoutSwitchesTheRemainingWorktreesToLocalTraversal() async throws {
+    try await withWorkspace { root, fileSystem, _ in
+        for name in ["a", "b", "d"] {
+            let folder = try makeDescendantFolder(name, in: root)
+            try Data().write(to: folder.appending(component: ".git"))
+            try Data().write(to: folder.appending(component: "local.txt"))
+        }
+        let deep = try makeDescendantFolder("a/nested", in: root)
+        let plain = try makeDescendantFolder("c", in: root)
+        try Data().write(to: deep.appending(component: "listed.txt"))
+        try Data().write(to: plain.appending(component: "child.txt"))
+
+        let listing = GitDescendantListing { request, _, _, visit in
+            // 起点を調べるGitのタイムアウトでは、配下のGitまで止めない。
+            guard request.onlyWorktreeRoot else { return .timedOut }
+            switch request.directory.lastPathComponent {
+            case "a":
+                _ = visit(Data("nested/listed.txt\0".utf8))
+                return .finished
+            case "b":
+                return .timedOut
+            default:
+                Issue.record("配下の作業ツリーがタイムアウトしたあとにGitを呼んだ")
+                return .unavailable
+            }
+        }
+        let snapshot = try await finishedSearch(DescendantSearch(git: listing), in: root, fileSystem: fileSystem)
+        #expect(snapshot.status == .finished)
+        #expect(await snapshot.candidates(matching: "").map(\.displayPath) == [
+            "a", "b", "c", "d", "a/nested", "b/.git", "b/local.txt", "c/child.txt", "d/.git", "d/local.txt", "a/nested/listed.txt",
+        ])
     }
 }
 
@@ -173,9 +305,9 @@ func realGitListsExistingTrackedAndUnignoredPathsOnlyUnderTheCurrentFolder() asy
     try await withWorkspace { root, fileSystem, _ in
         let (started, start) = AsyncStream<Void>.makeStream()
         let (stopped, stop) = AsyncStream<Bool>.makeStream()
-        let search = DescendantSearch(git: GitDescendantListing { _, deadline, isCancelled, _ in
+        let search = DescendantSearch(git: GitDescendantListing { request, isCancelled, _, _ in
             start.yield(())
-            while !isCancelled(), ContinuousClock().now < deadline {
+            while !isCancelled(), ContinuousClock().now < request.deadline {
                 Thread.sleep(forTimeInterval: 0.005)
             }
             stop.yield(isCancelled())

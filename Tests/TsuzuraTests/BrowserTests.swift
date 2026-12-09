@@ -1185,7 +1185,7 @@ func descendantInputUsesRelativePathsAndWaitsForMatchingOnEnter(query: String, d
 @Test(arguments: [true, false]) @MainActor
 func descendantEnterWithNoMatchExpiresBeforeLaterCandidatesArrive(whileMatching: Bool) async throws {
     let resumeListing = DispatchSemaphore(value: 0)
-    let search = DescendantSearch(git: GitDescendantListing { _, _, isCancelled, visit in
+    let search = DescendantSearch(git: GitDescendantListing { _, isCancelled, _, visit in
         guard visit(Data("0.txt\0".utf8)),
               resumeListing.wait(timeout: .now() + 10) == .success, !isCancelled() else { return .stopped }
         _ = visit(Data("Project/late-file.txt\0".utf8))

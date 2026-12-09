@@ -114,7 +114,7 @@ public protocol FileSystem: DirectoryReading {
     func previewContents(of directory: URL, showsHiddenFiles: Bool, isCancelled: @Sendable () -> Bool) throws -> FolderPreviewListing
     func destination(forPath url: URL) -> PathDestination?
     func descendantKind(at url: URL) throws -> DescendantKind
-    func enumerateDescendants(of directory: URL, while shouldContinue: () -> Bool, visit: (String, Bool) -> Void)
+    func descendantChildren(of directory: URL, limit: Int, while shouldContinue: () -> Bool) -> [(name: String, kind: DescendantKind)]
     func reference(at url: URL) throws -> FileReference
     func copyItem(_ source: FileReference, into directory: URL) throws -> FileReference
     func relocate(_ source: FileReference, into directory: URL, named name: String) throws -> Relocation
@@ -228,27 +228,26 @@ public struct LocalFileSystem: FileSystem {
         return DescendantKind(isDirectory: isDirectory, canDescend: isDirectory && values.isSymbolicLink != true)
     }
 
-    public func enumerateDescendants(of directory: URL, while shouldContinue: () -> Bool, visit: (String, Bool) -> Void) {
-        guard shouldContinue(),
-              let items = FileManager.default.enumerator(atPath: directory.resolvingSymlinksInPath().path) else { return }
-        while shouldContinue() {
-            let hasNext = autoreleasepool {
-                guard let path = items.nextObject() as? String else { return false }
-                let url = directory.appending(path: path, directoryHint: .notDirectory)
-                let values = try? url.resourceValues(forKeys: Self.kindKeys)
-                let isDirectory = Self.isBrowsableFolder(url, values: values)
-                let isPhysicalDirectory = values?.isDirectory ??
-                    ((items.fileAttributes?[.type] as? FileAttributeType) == .typeDirectory)
-                // skipDescendants は最後に得たサブディレクトリに作用する。
-                if isPhysicalDirectory, values?.isSymbolicLink != true,
-                   !isDirectory || url.lastPathComponent.utf8.first == 0x2E {
-                    items.skipDescendants()
-                }
-                visit(path, isDirectory)
-                return true
-            }
-            if !hasNext { break }
+    public func descendantChildren(of directory: URL, limit: Int,
+                                   while shouldContinue: () -> Bool) -> [(name: String, kind: DescendantKind)] {
+        guard limit > 0 else { return [] }
+        var children: [(name: String, kind: DescendantKind)] = []
+        func keepFirstChildren() {
+            children.sort { $0.name.utf8.lexicographicallyPrecedes($1.name.utf8) }
+            if children.count > limit { children.removeLast(children.count - limit) }
         }
+        try? enumerateContents(of: directory, showsHiddenFiles: true, keys: Self.kindKeys,
+                               isCancelled: { !shouldContinue() }) { url, name in
+            let values = try? url.resourceValues(forKeys: Self.kindKeys)
+            let isDirectory = Self.isBrowsableFolder(url, values: values)
+            let canDescend = isDirectory && values?.isSymbolicLink == false && name.utf8.first != 0x2E
+            children.append((name, DescendantKind(isDirectory: isDirectory, canDescend: canDescend)))
+            // 大きなフォルダでも、残りの候補枠で使える名前だけを保持する。
+            if children.count / 2 == limit { keepFirstChildren() }
+        }
+        guard shouldContinue() else { return [] }
+        keepFirstChildren()
+        return children
     }
 
     public func previewContents(of directory: URL, showsHiddenFiles: Bool,
