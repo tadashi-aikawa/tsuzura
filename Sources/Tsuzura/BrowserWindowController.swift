@@ -313,6 +313,10 @@ class BrowserWindow: NSWindow {
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
             if browser.workspace.isJumping { return handlePaneKey(event, in: browser) }
+            if pane.fileEditor != nil, let redo = event.editorRedoEquivalent {
+                sendEvent(redo)
+                return true
+            }
             let key = KeyStroke(event: event, editor: pane.fileEditor != nil)
             if pane.fileEditor != nil && event.modifierFlags.contains(.command) {
                 if key == KeyStroke("w", modifiers: .command) || key?.editorJumpCharacter != nil {
@@ -367,7 +371,7 @@ class BrowserWindow: NSWindow {
             return
         }
         let pane = browser.activePane
-        let event = pane.fileEditor == nil ? event : event.editorEscapeEquivalent
+        let event = pane.fileEditor == nil ? event : (event.editorRedoEquivalent ?? event.editorEscapeEquivalent)
         if let editor = firstResponder as? NSTextView, editor.isFieldEditor {
             let key = KeyStroke(event: event)
             if pane.fileEditor != nil, key == KeyStroke("w", modifiers: .control) {

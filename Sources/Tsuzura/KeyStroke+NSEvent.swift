@@ -3,6 +3,15 @@ import Carbon.HIToolbox
 import TsuzuraCore
 
 extension NSEvent {
+    @MainActor var editorRedoEquivalent: NSEvent? {
+        guard modifierFlags.contains(.command), KeyStroke(event: self) == KeyStroke("r", modifiers: .command) else { return nil }
+        // 挿入と検索の入力中も、Ctrl+R と同じイベントを入力コンテキストへ渡す。
+        return NSEvent.keyEvent(with: .keyDown, location: locationInWindow,
+            modifierFlags: modifierFlags.subtracting(.command).union(.control), timestamp: timestamp,
+            windowNumber: windowNumber, context: nil, characters: "\u{12}", charactersIgnoringModifiers: "r",
+            isARepeat: isARepeat, keyCode: keyCode)
+    }
+
     @MainActor var editorEscapeEquivalent: NSEvent {
         guard modifierFlags.contains(.control), KeyStroke(event: self) == KeyStroke("[", modifiers: .control) else { return self }
         // 検索欄と IME の未確定文字にも、本物の Esc と同じ入力経路を通す。

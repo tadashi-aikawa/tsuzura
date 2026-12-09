@@ -16,6 +16,15 @@ import TsuzuraCore
     }
 }
 
+@MainActor private func editorKeyEvent(_ key: String, _ modifiers: NSEvent.ModifierFlags, _ characters: String,
+                                       in window: NSWindow) throws -> NSEvent {
+    let layout = try #require(ASCIIKeyboardLayout())
+    let code = try #require(layout.keyCode(for: key))
+    return try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+        timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: characters,
+        charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+}
+
 @Test @MainActor func fileEditorOpensInPlaceAndWritesCommittedJapaneseInput() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
@@ -393,6 +402,75 @@ func fileEditorOpensLongLinesAtTheLeftEdge(_ scrollerStyle: NSScroller.Style) as
     }
 }
 
+@Test(arguments: [NSEvent.ModifierFlags.command, .control]) @MainActor
+func fileEditorRedoShortcutsHonorCountsAndCancelTheLayoutPrefix(_ modifiers: NSEvent.ModifierFlags) async throws {
+    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let redo = try editorKeyEvent("r", modifiers, modifiers == .control ? "\u{12}" : "r", in: window)
+
+        try sendEditorKeys("xxx3u", in: window)
+        #expect(editor.model.text == "text")
+        #expect(window.performKeyEquivalent(with: redo))
+        #expect(editor.model.text == "ext")
+        try sendEditorKeys("u3", in: window)
+        if modifiers == .command {
+            #expect(window.performKeyEquivalent(with: redo))
+        } else {
+            window.sendEvent(redo)
+        }
+        #expect(editor.model.text == "t")
+
+        try sendEditorKeys("3u", in: window)
+        window.sendEvent(try editorKeyEvent("w", .control, "\u{17}", in: window))
+        try #require(pane.awaitingPrefixKey)
+        #expect(window.performKeyEquivalent(with: redo))
+        #expect(!pane.awaitingPrefixKey)
+        #expect(editor.model.text == "text")
+        window.sendEvent(redo)
+        #expect(editor.model.text == "ext")
+    }
+}
+
+@Test @MainActor func fileEditorCommandRMatchesControlRDuringTextInput() async throws {
+    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let commandR = try editorKeyEvent("r", .command, "r", in: window)
+        let controlR = try editorKeyEvent("r", .control, "\u{12}", in: window)
+
+        try sendEditorKeys("xu:2", in: window)
+        window.sendEvent(controlR)
+        let controlCommand = editor.model.pending
+        try sendEditorKeys("\u{1b}:2", in: window)
+        #expect(window.performKeyEquivalent(with: commandR))
+        #expect(editor.model.pending == controlCommand)
+        #expect(editor.model.text == "text")
+
+        try sendEditorKeys("\u{1b}i", in: window)
+        window.sendEvent(controlR)
+        #expect(editor.model.mode == .insert && editor.model.text == "text")
+        #expect(window.performKeyEquivalent(with: commandR))
+        #expect(editor.model.mode == .insert && editor.model.text == "text")
+        #expect(window.firstResponder === editor.textView)
+
+        try sendEditorKeys("\u{1b}/", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        try #require(field.isFieldEditor)
+        try sendEditorKeys("ex", in: window)
+        window.sendEvent(controlR)
+        #expect(field.string == "ex" && window.firstResponder === field)
+        #expect(window.performKeyEquivalent(with: commandR))
+        #expect(field.string == "ex" && window.firstResponder === field)
+        try sendEditorKeys("\r", in: window)
+        #expect(editor.model.column == 1 && editor.model.text == "text")
+    }
+}
+
 @Test @MainActor func fileEditorRoutesSpecialKeysInNormalAndInsertModes() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
@@ -530,29 +608,22 @@ func fileEditorOpensLongLinesAtTheLeftEdge(_ scrollerStyle: NSScroller.Style) as
         let editor = try #require(pane.fileEditor)
         try sendEditorKeys("3G5G", in: window)
 
-        @MainActor func event(_ key: String, _ modifiers: NSEvent.ModifierFlags, _ characters: String) throws -> NSEvent {
-            let layout = try #require(ASCIIKeyboardLayout())
-            let code = try #require(layout.keyCode(for: key))
-            return try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
-                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: characters,
-                charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
-        }
-        let commandO = try event("o", .command, "o")
+        let commandO = try editorKeyEvent("o", .command, "o", in: window)
         #expect(window.performKeyEquivalent(with: commandO))
         #expect(editor.model.row == 2)
-        window.sendEvent(try event("\t", [], "\t"))
+        window.sendEvent(try editorKeyEvent("\t", [], "\t", in: window))
         #expect(editor.model.row == 2)
-        window.sendEvent(try event("i", .control, "\t"))
+        window.sendEvent(try editorKeyEvent("i", .control, "\t", in: window))
         #expect(editor.model.row == 4)
 
-        window.sendEvent(try event("w", .control, "\u{17}"))
-        window.sendEvent(try event("o", .control, "\u{0f}"))
+        window.sendEvent(try editorKeyEvent("w", .control, "\u{17}", in: window))
+        window.sendEvent(try editorKeyEvent("o", .control, "\u{0f}", in: window))
         #expect(editor.model.row == 4 && !pane.awaitingPrefixKey)
         #expect(browser.panes.count == 1)
         #expect(browser.activePane === pane && pane.fileEditor === editor)
-        window.sendEvent(try event("o", .control, "\u{0f}"))
+        window.sendEvent(try editorKeyEvent("o", .control, "\u{0f}", in: window))
         #expect(editor.model.row == 2)
-        let commandI = try event("i", .command, "i")
+        let commandI = try editorKeyEvent("i", .command, "i", in: window)
         #expect(window.performKeyEquivalent(with: commandI))
         #expect(editor.model.row == 4)
     }
