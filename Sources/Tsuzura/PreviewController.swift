@@ -13,10 +13,20 @@ final class PreviewController: NSViewController {
     }
 
     typealias ReadFolder = @Sendable (any FileSystem, URL, Bool, Date?) async -> FolderPreviewRead?
+    typealias ReadText = @Sendable (any FileSystem, URL) async -> FileTextPreview?
 
     private struct FolderRequest {
         let directory: URL
         let source: FolderSource
+    }
+
+    private struct DisplayedLink {
+        let target: FileEntry?
+
+        func matches(_ current: FileEntry?) -> Bool {
+            guard let target, let current else { return target == nil && current == nil }
+            return target.matchesPreviewFile(as: current)
+        }
     }
 
     private var pending: Task<Void, Never>?
@@ -24,12 +34,17 @@ final class PreviewController: NSViewController {
     private var requestedFolderSource: FolderSource?
     private var queuedFolderRead: FolderRequest?
     private var folderRead: Task<Void, Never>?
+    private var textRead: Task<Void, Never>?
+    private var queuedTextRead: (entry: FileEntry, fileSystem: any FileSystem)?
+    private var textScroll: NSScrollView?
     private var folderList: FolderPreviewList?
     private var listedFolderModificationDate: Date?
     private var quickLook: QLPreviewView?
     private var displayedFile: FileEntry?
+    private var displayedLink: DisplayedLink?
     private let makeQuickLook: () -> QLPreviewView?
     private let readFolder: ReadFolder
+    private let readText: ReadText
     private let heading = NSTextField(labelWithString: "")
     private let kindValue = NSTextField(labelWithString: "")
     private let sizeValue = NSTextField(labelWithString: "")
@@ -44,9 +59,12 @@ final class PreviewController: NSViewController {
         self.init(readFolder: FolderPreviewRead.load, makeQuickLook: makeQuickLook)
     }
 
-    init(readFolder: @escaping ReadFolder, makeQuickLook: @escaping () -> QLPreviewView?) {
+    init(readFolder: @escaping ReadFolder, readText: @escaping ReadText = { fs, url in
+        await FileIO.run { try? fs.readTextPreview(url) }
+    }, makeQuickLook: @escaping () -> QLPreviewView?) {
         self.makeQuickLook = makeQuickLook
         self.readFolder = readFolder
+        self.readText = readText
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -55,6 +73,7 @@ final class PreviewController: NSViewController {
     isolated deinit {
         pending?.cancel()
         folderRead?.cancel()
+        textRead?.cancel()
     }
 
     override func loadView() {
@@ -102,28 +121,43 @@ final class PreviewController: NSViewController {
 
     func update(_ entry: FileEntry?, immediately: Bool = false, folderSource: FolderSource? = nil) {
         let source = entry?.isDirectory == true ? folderSource : nil
+        let isLink = entry?.isDirectory == false && entry?.contentType == .symbolicLink
         let retainsFolder = if let entry, entry.isDirectory, let requested, requested.isDirectory,
                                let source, let previous = requestedFolderSource {
             entry.path.utf8.elementsEqual(requested.path.utf8)
                 && entry.reference.matchesFileIdentity(of: requested.reference) != false
                 && source.pane == previous.pane && source.showsHiddenFiles == previous.showsHiddenFiles
         } else { false }
-        if let entry, let requested,
-           (source != nil ? retainsFolder && source?.revision == requestedFolderSource?.revision : entry.isSameItem(as: requested)),
-           entry.modificationDate == requested.modificationDate, entry.itemSize == requested.itemSize,
+        let sameEntry = if let entry, let requested {
+            if isLink {
+                entry.matchesPreviewFile(as: requested)
+            } else {
+                (source != nil ? retainsFolder && source?.revision == requestedFolderSource?.revision : entry.isSameItem(as: requested))
+                    && entry.modificationDate == requested.modificationDate && entry.itemSize == requested.itemSize
+            }
+        } else { false }
+        let sameLinkSource = folderSource?.pane == requestedFolderSource?.pane
+            && folderSource?.revision == requestedFolderSource?.revision
+        if sameEntry, !isLink || sameLinkSource,
            !immediately || pending == nil { return }
+        // 一覧の読み直しだけではリンク先の変更は分からない。照合が終わるまで表示を保つ。
+        let retainsLink = sameEntry && isLink && folderSource != nil && displayedLink != nil
         pending?.cancel()
         pending = nil
         queuedFolderRead = nil
         folderRead?.cancel()
+        queuedTextRead = nil
+        textRead?.cancel()
+        if !retainsLink { displayedLink = nil }
         requested = entry
-        requestedFolderSource = source
+        requestedFolderSource = folderSource
         if !retainsFolder {
             listedFolderModificationDate = nil
             folderList?.clear()
             folderList?.scroll.isHidden = true
         }
         guard let entry else {
+            textScroll?.isHidden = true
             clearQuickLook()
             if isViewLoaded {
                 metadataBottom.isActive = false
@@ -132,25 +166,32 @@ final class PreviewController: NSViewController {
             }
             return
         }
-        if entry.isDirectory { clearQuickLook() }
         let type = entry.contentType ?? (entry.isDirectory ? UTType.folder : .data)
+        let checkText = !entry.isDirectory && folderSource != nil && (isLink || Self.needsTextCheck(type))
+        if !retainsLink {
+            if entry.isDirectory || checkText {
+                textScroll?.isHidden = true
+                clearQuickLook()
+            }
+            showMetadata(entry, kind: checkText ? "" : type.localizedDescription ?? "ファイル")
+        }
         if immediately {
-            display(entry, type: type, folderSource: source)
+            display(entry, checkText: checkText, folderSource: folderSource)
             return
         }
         pending = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self else { return }
             self.pending = nil
-            self.display(entry, type: type, folderSource: source)
+            self.display(entry, checkText: checkText, folderSource: folderSource)
         }
     }
 
-    private func display(_ entry: FileEntry, type: UTType, folderSource: FolderSource?) {
+    private func showMetadata(_ entry: FileEntry, kind: String) {
         _ = view
         heading.stringValue = entry.name
         heading.toolTip = entry.name
-        kindValue.stringValue = type.localizedDescription ?? "ファイル"
+        kindValue.stringValue = kind
         sizeValue.stringValue = entry.itemSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "—"
         grid.row(at: 1).isHidden = entry.isDirectory
         modifiedValue.stringValue = entry.modificationDate.map(FileListDate.string) ?? "—"
@@ -158,6 +199,9 @@ final class PreviewController: NSViewController {
         metadata.isHidden = false
         emptyBottom.isActive = false
         metadataBottom.isActive = true
+    }
+
+    private func display(_ entry: FileEntry, checkText: Bool, folderSource: FolderSource?) {
         if entry.isDirectory {
             if let folderSource {
                 queuedFolderRead = FolderRequest(directory: entry.url, source: folderSource)
@@ -165,19 +209,131 @@ final class PreviewController: NSViewController {
             }
             return
         }
+        if let folderSource, checkText {
+            queuedTextRead = (entry, folderSource.fileSystem)
+            startTextRead()
+        } else { showQuickLook(entry) }
+    }
+
+    private nonisolated static let misidentifiedTypes: Set<String> = [
+        "public.mpeg-2-transport-stream", "public.avchd-mpeg-2-transport-stream",
+    ]
+
+    private nonisolated static func needsTextCheck(_ type: UTType) -> Bool {
+        type.isDynamic || type == .data || misidentifiedTypes.contains(type.identifier)
+    }
+
+    private func startTextRead() {
+        guard textRead == nil, let request = queuedTextRead else { return }
+        queuedTextRead = nil
+        textRead = Task { [weak self, readText, displayedLink] in
+            defer {
+                self?.textRead = nil
+                self?.startTextRead()
+            }
+            let isLink = request.entry.contentType == .symbolicLink
+            let target: (entry: FileEntry, isRegularFile: Bool)? = if isLink {
+                await FileIO.run { request.fileSystem.previewTarget(ofSymbolicLink: request.entry.url) }
+            } else { nil }
+            guard !Task.isCancelled, displayedLink?.matches(target?.entry) != true else { return }
+            let url: URL? = if !isLink {
+                request.entry.url
+            } else if let target, target.isRegularFile, let type = target.entry.contentType, Self.needsTextCheck(type) {
+                target.entry.url
+            } else { nil }
+            if displayedLink != nil {
+                self?.displayedLink = nil
+                if url != nil {
+                    self?.textScroll?.isHidden = true
+                    self?.clearQuickLook()
+                }
+                self?.showMetadata(request.entry, kind: "")
+            }
+            let preview: FileTextPreview? = if let url { await readText(request.fileSystem, url) } else { nil }
+            guard let self, !Task.isCancelled else { return }
+            self.displayedLink = isLink ? DisplayedLink(target: target?.entry) : nil
+            if let preview, let url {
+                kindValue.stringValue = Self.textKind(for: url) ?? Self.textKind(for: request.entry.url) ?? "テキスト"
+                showText(preview)
+            } else {
+                showQuickLook(request.entry, refresh: displayedLink != nil)
+            }
+        }
+    }
+
+    private static let textKinds = [
+        "ts": "TypeScript", "mts": "TypeScript", "cts": "TypeScript", "tsx": "TypeScript JSX",
+        "jsx": "JavaScript JSX", "cjs": "JavaScript", "toml": "TOML", "jsonc": "JSONC",
+        "ini": "INI", "sql": "SQL", "vue": "Vue", "svelte": "Svelte", "scss": "SCSS",
+        "rs": "Rust", "go": "Go", "lua": "Lua", "kt": "Kotlin", "graphql": "GraphQL",
+        "proto": "Protocol Buffers", "conf": "設定ファイル", "cfg": "設定ファイル",
+        "lock": "ロックファイル", "mdx": "MDX", "dart": "Dart", "tf": "Terraform",
+        "xcstrings": "文字列カタログ", "entitlements": "エンタイトルメント",
+        "properties": "プロパティファイル", "srt": "SubRip字幕",
+    ]
+
+    private static func textKind(for url: URL) -> String? {
+        let name = url.lastPathComponent.lowercased()
+        switch name {
+        case "dockerfile": return "Dockerfile"
+        case ".gitignore": return "Gitの無視設定"
+        case ".gitattributes": return "Git属性"
+        case ".editorconfig": return "EditorConfig"
+        default:
+            if name == ".env" || name.hasPrefix(".env.") { return "環境変数の設定" }
+            return textKinds[url.pathExtension.lowercased()]
+        }
+    }
+
+    private func showText(_ preview: FileTextPreview) {
+        let scroll = textScroll ?? NSScrollView()
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        if textScroll == nil {
+            let text = PreviewTextView()
+            text.isEditable = false
+            text.isSelectable = false
+            text.textColor = .labelColor
+            text.drawsBackground = false
+            text.textContainer?.lineFragmentPadding = 0
+            text.isVerticallyResizable = true
+            text.autoresizingMask = .width
+            text.textContainer?.widthTracksTextView = true
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.drawsBackground = false
+            scroll.documentView = text
+            installMedia(scroll)
+            textScroll = scroll
+        }
+        let text = scroll.documentView as? NSTextView
+        text?.textStorage?.setAttributedString(NSAttributedString(string: preview.text, attributes: [
+            .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: NSParagraphStyle.editorTabs(for: font),
+        ]))
+        scroll.contentView.scroll(to: .zero)
+        scroll.isHidden = false
+        if preview.truncated { sizeValue.stringValue += "（先頭\(FileTextPreview.byteLimit / 1024) KiBを表示）" }
+    }
+
+    private func installMedia(_ child: NSView) {
+        child.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(child)
+        NSLayoutConstraint.activate([
+            child.leadingAnchor.constraint(equalTo: media.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: media.trailingAnchor),
+            child.topAnchor.constraint(equalTo: media.topAnchor),
+            child.bottomAnchor.constraint(equalTo: media.bottomAnchor),
+        ])
+    }
+
+    private func showQuickLook(_ entry: FileEntry, refresh: Bool = false) {
+        textScroll?.isHidden = true
+        kindValue.stringValue = (entry.contentType ?? .data).localizedDescription ?? "ファイル"
         if quickLook == nil, let preview = makeQuickLook() {
             preview.autostarts = false
             preview.wantsLayer = true
             preview.layer?.cornerRadius = 6
             preview.layer?.masksToBounds = true
-            preview.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(preview)
-            NSLayoutConstraint.activate([
-                preview.leadingAnchor.constraint(equalTo: media.leadingAnchor),
-                preview.trailingAnchor.constraint(equalTo: media.trailingAnchor),
-                preview.topAnchor.constraint(equalTo: media.topAnchor),
-                preview.bottomAnchor.constraint(equalTo: media.bottomAnchor),
-            ])
+            installMedia(preview)
             quickLook = preview
         }
         guard let quickLook else { return }
@@ -185,7 +341,7 @@ final class PreviewController: NSViewController {
         // 同じURLを設定し直してもQuick Lookが古い内容を保つため、実体の変更も再読み込みする。
         if let displayedFile, displayedFile.path.utf8.elementsEqual(entry.path.utf8) {
             let replaced = displayedFile.reference.matchesFileIdentity(of: entry.reference) == false
-            if replaced || displayedFile.modificationDate != entry.modificationDate || displayedFile.itemSize != entry.itemSize {
+            if refresh || replaced || displayedFile.modificationDate != entry.modificationDate || displayedFile.itemSize != entry.itemSize {
                 quickLook.refreshPreviewItem()
             }
         } else {
@@ -202,7 +358,10 @@ final class PreviewController: NSViewController {
 
     func refreshSavedLink(_ url: URL) {
         // リンク先を置換しても、一覧が取得するリンク自体のサイズ・日時・ID は変わらない。
+        guard let entry = requested, entry.url == url else { return }
         if displayedFile?.url == url { quickLook?.refreshPreviewItem() }
+        requested = nil
+        update(entry, immediately: true, folderSource: requestedFolderSource)
     }
 
     private func startFolderRead() {
@@ -248,6 +407,22 @@ final class PreviewController: NSViewController {
         }
         list.show(result, at: directory)
         list.scroll.isHidden = false
+    }
+}
+
+private extension FileEntry {
+    func matchesPreviewFile(as other: Self) -> Bool {
+        path.utf8.elementsEqual(other.path.utf8) && reference.matchesFileIdentity(of: other.reference) != false
+            && modificationDate == other.modificationDate && itemSize == other.itemSize
+            && contentType == other.contentType && isDirectory == other.isDirectory
+    }
+}
+
+private final class PreviewTextView: NSTextView {
+    override var acceptsFirstResponder: Bool { false }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
+    override func mouseDown(with event: NSEvent) {
+        (window?.windowController as? BrowserWindowController)?.focusActivePaneTable()
     }
 }
 

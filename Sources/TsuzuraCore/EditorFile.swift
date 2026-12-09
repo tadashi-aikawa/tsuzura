@@ -102,7 +102,14 @@ public struct EditorFile: Sendable {
     }
 }
 
+public struct FileTextPreview: Sendable {
+    package static let byteLimit = 16 * 1024
+    package let text: String
+    package let truncated: Bool
+}
+
 public extension FileSystem {
+    func readTextPreview(_ url: URL) throws -> FileTextPreview { throw CocoaError(.featureUnsupported) }
     func readEditorFile(_ url: URL) throws -> EditorFile { throw CocoaError(.featureUnsupported) }
     func saveEditorFile(_ file: EditorFile, text: String, force: Bool) throws -> EditorFile {
         throw CocoaError(.featureUnsupported)
@@ -178,6 +185,17 @@ enum EditorFileBackup {
 
 extension LocalFileSystem {
     public func readEditorFile(_ url: URL) throws -> EditorFile {
+        let file = try readText(url)
+        return EditorFile(url: url, target: file.target, raw: file.raw, hasBOM: file.hasBOM, info: file.info)
+    }
+
+    public func readTextPreview(_ url: URL) throws -> FileTextPreview {
+        let file = try readText(url, previewByteLimit: FileTextPreview.byteLimit)
+        return FileTextPreview(text: EditorFile.normalizedNewlines(file.raw), truncated: file.truncated)
+    }
+
+    private func readText(_ url: URL, previewByteLimit: Int? = nil) throws
+        -> (target: URL, raw: String, hasBOM: Bool, info: stat, truncated: Bool) {
         let target = url.resolvingSymlinksInPath()
         var before = stat()
         guard lstat(target.path, &before) == 0, before.st_mode & S_IFMT == S_IFREG else {
@@ -189,21 +207,42 @@ extension LocalFileSystem {
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG,
-              before.st_size <= EditorFile.limit else { throw CocoaError(.fileReadUnsupportedScheme) }
+              previewByteLimit != nil || before.st_size <= EditorFile.limit else { throw CocoaError(.fileReadUnsupportedScheme) }
         var data = Data()
-        while data.count <= EditorFile.limit,
-              let chunk = try handle.read(upToCount: EditorFile.limit + 1 - data.count), !chunk.isEmpty {
+        let length = min(Int(before.st_size), previewByteLimit ?? EditorFile.limit)
+        let truncated = length < before.st_size
+        // 全文を読む場合はEOFも確かめる。サイズを0と報告する仮想ファイルを空として開かない。
+        let readLimit = truncated ? length : length + 1
+        while data.count < readLimit,
+              let chunk = try handle.read(upToCount: readLimit - data.count), !chunk.isEmpty {
             data.append(chunk)
         }
         var after = stat()
         guard fstat(fd, &after) == 0, EditorFile.Stamp(before).matches(EditorFile.Stamp(after)),
-              data.count == after.st_size else { throw EditorFileError.changed }
+              data.count == length else { throw EditorFileError.changed }
+        let (raw, hasBOM) = try Self.decodeText(data, truncated: truncated)
+        return (target, raw, hasBOM, after, truncated)
+    }
+
+    private static func decodeText(_ data: Data, truncated: Bool) throws -> (String, Bool) {
         let hasBOM = data.starts(with: [0xef, 0xbb, 0xbf])
-        let body = data.dropFirst(hasBOM ? 3 : 0)
-        guard !data.contains(0), let raw = String(validating: body, as: UTF8.self) else {
+        var body = data.dropFirst(hasBOM ? 3 : 0)
+        // 最大3バイトの末尾が、有効なスカラーの途中で切れた場合だけ取り除く。
+        if truncated, let start = body.suffix(3).lastIndex(where: { $0 & 0xc0 != 0x80 }) {
+            let lead = body[start]
+            let width = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc2 ? 2 : 1
+            let suffix = body[start...]
+            if suffix.count < width {
+                var completed = Array(suffix)
+                if completed.count == 1 { completed.append(lead == 0xe0 ? 0xa0 : lead == 0xf0 ? 0x90 : 0x80) }
+                completed += repeatElement(0x80, count: width - completed.count)
+                if String(validating: completed, as: UTF8.self) != nil { body = body[..<start] }
+            }
+        }
+        guard !body.contains(0), let raw = String(validating: body, as: UTF8.self) else {
             throw CocoaError(.fileReadInapplicableStringEncoding)
         }
-        return EditorFile(url: url, target: target, raw: raw, hasBOM: hasBOM, info: after)
+        return (raw, hasBOM)
     }
 
     public func saveEditorFile(_ file: EditorFile, text: String, force: Bool) throws -> EditorFile {

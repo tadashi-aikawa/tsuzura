@@ -1,6 +1,7 @@
 import AppKit
 import Quartz
 import Testing
+import UniformTypeIdentifiers
 @testable import Tsuzura
 import TsuzuraCore
 
@@ -178,9 +179,323 @@ private final class FolderReadFixture {
 
 private final class FolderTestQuickLook: QLPreviewView {
     private var item: (any QLPreviewItem)?
+    private(set) var itemAssignments: [URL?] = []
+    private(set) var refreshCount = 0
+
     override var previewItem: (any QLPreviewItem)? {
         get { item }
-        set { item = newValue }
+        set {
+            item = newValue
+            itemAssignments.append(newValue?.previewItemURL)
+        }
+    }
+
+    override func refreshPreviewItem() { refreshCount += 1 }
+}
+
+@MainActor
+private final class DelayedTextRead {
+    var release: CheckedContinuation<Void, Never>?
+    var starts: [String] = []
+
+    func read(_ fs: any FileSystem, _ url: URL) async -> FileTextPreview? {
+        starts.append(url.lastPathComponent)
+        let result = await FileIO.run { try? fs.readTextPreview(url) }
+        if url.lastPathComponent == "slow.ts" {
+            await withCheckedContinuation { release = $0 }
+        }
+        return result
+    }
+}
+
+@MainActor private func visibleText(in preview: PreviewController) -> NSTextView? {
+    preview.view.subviews.compactMap { $0 as? NSScrollView }.first { !$0.isHidden }?.documentView as? NSTextView
+}
+
+@Test @MainActor func symbolicLinkPreviewKeepsQuickLookUntilItsTargetChanges() async throws {
+    let preview = PreviewController { FolderTestQuickLook(frame: .zero, style: .compact) }
+    try await withBrowser(preview: preview) { browser, _ in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let manager = FileManager.default
+        let link = root.appending(component: "alias")
+        let target = root.appending(component: "target.md")
+        let other = root.appending(component: "other.md")
+        let stamp = Date(timeIntervalSince1970: 120)
+        for file in [target, other] {
+            try Data("# A".utf8).write(to: file)
+            try manager.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
+        }
+        try manager.createSymbolicLink(at: link, withDestinationURL: target)
+        pane.open(path: link.path)
+        let quick = try await requireQuickLook(in: preview, for: link)
+        let assignments = quick.itemAssignments
+        let original = try #require(quick.previewItem)
+
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        #expect(!quick.isHidden && quick.previewItem === original)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(quick.itemAssignments == assignments && quick.refreshCount == 0)
+
+        let newStamp = stamp.addingTimeInterval(60)
+        try Data("# B".utf8).write(to: target)
+        try manager.setAttributes([.modificationDate: newStamp], ofItemAtPath: target.path)
+        pane.reload()
+        try await waitFor { quick.refreshCount == 1 }
+
+        try Data("# C".utf8).write(to: target, options: .atomic)
+        try manager.setAttributes([.modificationDate: newStamp], ofItemAtPath: target.path)
+        pane.reload()
+        try await waitFor { quick.refreshCount == 2 }
+
+        try Data("# Longer".utf8).write(to: target)
+        try manager.setAttributes([.modificationDate: newStamp], ofItemAtPath: target.path)
+        pane.reload()
+        try await waitFor { quick.refreshCount == 3 }
+        #expect(quick.itemAssignments == assignments)
+
+        let replacement = root.appending(component: "replacement")
+        try manager.createSymbolicLink(at: replacement, withDestinationURL: other)
+        try manager.removeItem(at: link)
+        try manager.moveItem(at: replacement, to: link)
+        pane.reload()
+        try await waitFor { quick.itemAssignments.count > assignments.count && quick.previewItem?.previewItemURL == link }
+    }
+}
+
+@Test @MainActor func symbolicLinkPreviewKeepsTextOnReloadAndReadsTheNewTargetAfterRetargeting() async throws {
+    let reader = DelayedTextRead()
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read, makeQuickLook: { nil })
+    try await withBrowser(preview: preview) { browser, _ in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let manager = FileManager.default
+        let target = root.appending(component: "source.ts")
+        let other = root.appending(component: "other.ts")
+        let link = root.appending(component: "alias")
+        try Data("const a = 1".utf8).write(to: target)
+        try Data("const b = 2".utf8).write(to: other)
+        try manager.createSymbolicLink(at: link, withDestinationURL: target)
+        pane.open(path: link.path)
+        try await waitFor { visibleText(in: preview)?.string == "const a = 1" }
+        let body = try #require(visibleText(in: preview))
+
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        #expect(visibleText(in: preview) === body)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(reader.starts == ["source.ts"])
+
+        try manager.removeItem(at: link)
+        try manager.createSymbolicLink(at: link, withDestinationURL: other)
+        pane.reload()
+        try await waitFor { visibleText(in: preview)?.string == "const b = 2" }
+        #expect(reader.starts == ["source.ts", "other.ts"])
+    }
+}
+
+@MainActor private func requireQuickLook(in preview: PreviewController, for url: URL) async throws -> FolderTestQuickLook {
+    func quickLook() -> FolderTestQuickLook? { preview.view.subviews.compactMap { $0 as? FolderTestQuickLook }.first }
+    try await waitFor { quickLook()?.previewItem?.previewItemURL == url }
+    return try #require(quickLook())
+}
+
+@Test @MainActor func markdownPreviewKeepsPreviousQuickLookUntilTheNextItemIsAssigned() async throws {
+    let preview = PreviewController { FolderTestQuickLook(frame: .zero, style: .compact) }
+    try await withBrowser(preview: preview) { browser, _ in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let first = root.appending(component: "a.md"), second = root.appending(component: "b.md")
+        let candidate = root.appending(component: "c.ts")
+        try Data("# A".utf8).write(to: first)
+        let secondBody = Data("# Second".utf8)
+        let stamp = Date(timeIntervalSince1970: 120)
+        try secondBody.write(to: second)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: second.path)
+        try Data("const c = 3".utf8).write(to: candidate)
+        pane.open(path: first.path)
+        let quick = try await requireQuickLook(in: preview, for: first)
+        let assignments = quick.itemAssignments
+        let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let heading = try #require(stack.arrangedSubviews.first as? NSTextField)
+        let grid = try #require(stack.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
+
+        _ = pane.handle(key: KeyStroke("j"))
+        #expect(pane.previewEntry?.url == second && heading.stringValue == second.lastPathComponent)
+        let size = grid.cell(atColumnIndex: 1, rowIndex: 1).contentView as? NSTextField
+        let modified = grid.cell(atColumnIndex: 1, rowIndex: 2).contentView as? NSTextField
+        #expect(size?.stringValue == ByteCountFormatter.string(fromByteCount: Int64(secondBody.count), countStyle: .file))
+        #expect(modified?.stringValue == FileListDate.string(stamp))
+        #expect(!quick.isHidden && quick.previewItem?.previewItemURL == first)
+        try await waitFor { quick.previewItem?.previewItemURL == second }
+        #expect(quick.itemAssignments == assignments + [second])
+
+        _ = pane.handle(key: KeyStroke("j"))
+        #expect(pane.previewEntry?.url == candidate && quick.isHidden)
+        try await waitFor { visibleText(in: preview)?.string == "const c = 3" }
+        _ = pane.handle(key: KeyStroke("k"))
+        #expect(visibleText(in: preview)?.string == "const c = 3")
+        try await waitFor { quick.previewItem?.previewItemURL == second }
+        #expect(visibleText(in: preview) == nil)
+    }
+}
+
+@Test @MainActor func symbolicLinkPreviewUsesTheTargetTypeAndRetainsTheLinkName() async throws {
+    let reader = DelayedTextRead()
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read,
+                                   makeQuickLook: { FolderTestQuickLook(frame: .zero, style: .compact) })
+    try await withBrowser(preview: preview) { browser, _ in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let heading = try #require(stack.arrangedSubviews.first as? NSTextField)
+        let grid = try #require(stack.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
+        let kind = try #require(grid.cell(atColumnIndex: 1, rowIndex: 0).contentView as? NSTextField)
+        for (linkName, targetName, expectedKind) in [("code", "source.ts", "TypeScript"),
+                                                     ("config.toml", "original.toml", "TOML"),
+                                                     ("preferences.ts", "original.plist", nil),
+                                                     ("broken.toml", "missing.toml", nil)] {
+            let target = root.appending(component: targetName), link = root.appending(component: linkName)
+            if targetName != "missing.toml" { try Data(targetName.utf8).write(to: target) }
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            pane.open(path: link.path)
+            try await waitFor { pane.previewEntry?.url == link }
+            try #require(pane.previewEntry?.contentType == .symbolicLink)
+            if let expectedKind {
+                try await waitFor { visibleText(in: preview)?.string == targetName }
+                #expect(kind.stringValue == expectedKind)
+                try Data("更新後の本文".utf8).write(to: target)
+                pane.reload()
+                try await waitFor { visibleText(in: preview)?.string == "更新後の本文" }
+            } else {
+                try await waitFor {
+                    preview.view.subviews.compactMap { $0 as? FolderTestQuickLook }.first?.previewItem?.previewItemURL == link
+                }
+                #expect(visibleText(in: preview) == nil)
+                #expect(!reader.starts.contains(targetName))
+            }
+            #expect(heading.stringValue == linkName)
+        }
+    }
+}
+
+@Test @MainActor func textPreviewUpdatesFileMetadataBeforeTheDebouncedRead() async throws {
+    let preview = PreviewController { nil }
+    try await withBrowser(preview: preview) { browser, _ in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let source = pane.previewFolderSource
+        let url = root.appending(component: "candidate.ts")
+        try Data(repeating: 65, count: 12345).write(to: url)
+        let date = Date(timeIntervalSince1970: 120)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        let entries = try source.fileSystem.contents(of: root, showsHiddenFiles: true)
+        let entry = try #require(entries.first { $0.url == url })
+        preview.update(try #require(pane.previewEntry), immediately: true, folderSource: source)
+        let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let heading = try #require(stack.arrangedSubviews.first as? NSTextField)
+        let grid = try #require(stack.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
+        preview.update(entry, folderSource: source)
+        #expect(heading.stringValue == entry.name)
+        let values = (0..<3).compactMap { (grid.cell(atColumnIndex: 1, rowIndex: $0).contentView as? NSTextField)?.stringValue }
+        #expect(values == ["", ByteCountFormatter.string(fromByteCount: 12345, countStyle: .file), FileListDate.string(date)])
+        try await waitFor { visibleText(in: preview)?.string.utf8.count == 12345 }
+    }
+}
+
+@Test @MainActor func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection() async throws {
+    let reader = DelayedTextRead()
+    defer { reader.release?.resume() }
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read,
+                                   makeQuickLook: { FolderTestQuickLook(frame: .zero, style: .compact) })
+    try await withBrowser(preview: preview) { browser, window in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        @MainActor func select(_ name: String, _ data: Data) async throws {
+            let url = root.appending(component: name)
+            try data.write(to: url)
+            pane.open(path: url.path)
+            try await waitFor { pane.previewEntry?.name == name }
+        }
+        @MainActor func text() -> NSTextView? {
+            visibleText(in: preview)
+        }
+        @MainActor func metadata() -> [String] {
+            let stack = preview.view.subviews.compactMap { $0 as? NSStackView }.first
+            guard let grid = stack?.arrangedSubviews.compactMap({ $0 as? NSGridView }).first else { return [] }
+            return (0..<grid.numberOfRows).compactMap { (grid.cell(atColumnIndex: 1, rowIndex: $0).contentView as? NSTextField)?.stringValue }
+        }
+        for (name, kind) in [("source.ts", "TypeScript"), ("config.toml", "TOML"), ("card.vue", "Vue"),
+                             ("Dockerfile", "Dockerfile"), (".gitignore", "Gitの無視設定"), (".env.local", "環境変数の設定"),
+                             ("settings.unknown-extension", "テキスト"), ("settings", "テキスト")] {
+            try await select(name, Data(("\u{feff}" + name + "\r\n本文").utf8))
+            try await waitFor { text()?.string == name + "\n本文" }
+            #expect(metadata().first == kind)
+            let body = try #require(text())
+            #expect(!body.isEditable && !body.isSelectable && !window.makeFirstResponder(body))
+        }
+        let knownFiles = [("video.ts", Data([0x47, 0x40, 0, 0x10])), ("notes.md", Data("# Markdown".utf8)),
+                          ("sample.plist", Data("<plist><dict/></plist>".utf8)),
+                          ("sample.pem", Data("-----BEGIN CERTIFICATE-----".utf8))]
+        let quick = { @MainActor in preview.view.subviews.compactMap { $0 as? FolderTestQuickLook }.first }
+        for (name, data) in knownFiles {
+            try await select(name, data)
+            try await waitFor { quick()?.previewItem?.previewItemURL?.lastPathComponent == name }
+            #expect(text() == nil)
+            #expect(metadata().first == pane.previewEntry?.contentType?.localizedDescription)
+            #expect(reader.starts.contains(name) == (name == "video.ts"))
+        }
+        let before = reader.starts.count
+        try await select("slow.ts", Data("古い対象".utf8))
+        try await waitFor { reader.release != nil }
+        #expect(metadata().first == "" && text() == nil && quick()?.previewItem == nil)
+        let heading = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first?.arrangedSubviews.first as? NSTextField)
+        try await select("middle.toml", Data("間の対象".utf8))
+        preview.update(try #require(pane.previewEntry), immediately: true, folderSource: pane.previewFolderSource)
+        try await select("large.ts", Data(repeating: 65, count: EditorFile.limit + 1))
+        preview.update(try #require(pane.previewEntry), immediately: true, folderSource: pane.previewFolderSource)
+        #expect(heading.stringValue == "large.ts")
+        #expect(Array(reader.starts.dropFirst(before)) == ["slow.ts"])
+        #expect(metadata().first == "" && text() == nil)
+        reader.release?.resume()
+        reader.release = nil
+        try await waitFor { metadata().first == "TypeScript" && text()?.string.utf8.count == FileTextPreview.byteLimit }
+        #expect(metadata().contains { $0.contains("先頭16 KiB") })
+        #expect(Array(reader.starts.dropFirst(before)) == ["slow.ts", "large.ts"])
+    }
+}
+
+@Test @MainActor func textPreviewReloadsExternalEditsAndReturnsClicksToTheList() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane, preview = browser.preview
+        let file = URL(filePath: pane.directoryPath).appending(component: "0-source.ts")
+        try Data("初版".utf8).write(to: file)
+        pane.open(path: file.path)
+        try await waitFor { visibleText(in: preview)?.string == "初版" }
+        let changed = "12345678X\n\tX"
+        try Data(changed.utf8).write(to: file)
+        pane.applicationDidBecomeActive()
+        try await waitFor { visibleText(in: preview)?.string == changed }
+        let body = try #require(visibleText(in: preview))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let layout = try #require(body.layoutManager)
+        layout.ensureLayout(for: try #require(body.textContainer))
+        let first = layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: 8)).x
+        let second = layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: 11)).x
+        #expect(abs(first - second) < 1)
+
+        _ = pane.handle(key: KeyStroke("l", modifiers: .command))
+        try #require(window.firstResponder is NSTextView)
+        let point = body.convert(NSPoint(x: 5, y: 5), to: nil)
+        let hit = preview.view.hitTest(preview.view.superview?.convert(point, from: nil) ?? point)
+        try #require(hit === body)
+        let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                                   timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                   eventNumber: 1, clickCount: 1, pressure: 1))
+        hit?.mouseDown(with: click)
+        #expect(window.firstResponder === pane.table)
+        try await waitFor { pane.inputMode == .navigation && !pane.isLoading }
+        let oldRow = pane.table.selectedRow
+        let down = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                 windowNumber: window.windowNumber, context: nil, characters: "j",
+                                                 charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38))
+        window.sendEvent(down)
+        #expect(pane.table.selectedRow == oldRow + 1)
     }
 }
 

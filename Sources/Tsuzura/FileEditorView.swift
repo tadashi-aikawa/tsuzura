@@ -1,6 +1,15 @@
 import AppKit
 import TsuzuraCore
 
+extension NSParagraphStyle {
+    static func editorTabs(for font: NSFont) -> NSParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = []
+        paragraph.defaultTabInterval = (" " as NSString).size(withAttributes: [.font: font]).width * CGFloat(VimEditor.tabWidth)
+        return paragraph
+    }
+}
+
 @MainActor
 final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
     var file: EditorFile
@@ -34,9 +43,7 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
         textView.isContinuousSpellCheckingEnabled = false
         let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         textView.font = font
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.tabStops = []
-        paragraph.defaultTabInterval = (" " as NSString).size(withAttributes: [.font: font]).width * CGFloat(VimEditor.tabWidth)
+        let paragraph = NSParagraphStyle.editorTabs(for: font)
         textView.defaultParagraphStyle = paragraph
         textView.typingAttributes[.paragraphStyle] = paragraph
         textView.textColor = .labelColor

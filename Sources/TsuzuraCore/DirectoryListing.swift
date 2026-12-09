@@ -106,6 +106,8 @@ public struct DescendantKind: Sendable {
 }
 
 public protocol FileSystem: DirectoryReading {
+    func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)?
+    func readTextPreview(_ url: URL) throws -> FileTextPreview
     func readEditorFile(_ url: URL) throws -> EditorFile
     func saveEditorFile(_ file: EditorFile, text: String, force: Bool) throws -> EditorFile
     func folderModificationDate(at directory: URL) -> Date?
@@ -120,6 +122,10 @@ public protocol FileSystem: DirectoryReading {
     func restore(_ source: FileReference, to destination: URL) throws
     func rename(_ source: FileReference, to name: String) throws -> URL
     func createItem(named name: String, in directory: URL) throws -> FileReference
+}
+
+public extension FileSystem {
+    func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)? { nil }
 }
 
 public struct LocalFileSystem: FileSystem {
@@ -178,6 +184,17 @@ public struct LocalFileSystem: FileSystem {
     }
 
     private static let kindKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
+
+    public func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)? {
+        let target = url.resolvingSymlinksInPath()
+        let keys: Set<URLResourceKey> = [
+            .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .contentTypeKey,
+            .contentModificationDateKey, .fileSizeKey, .fileIdentifierKey, .volumeUUIDStringKey,
+        ]
+        guard let values = try? target.resourceValues(forKeys: keys), values.isSymbolicLink != true else { return nil }
+        let entry = FileEntry(url: target, isDirectory: values.isDirectory == true, values: values)
+        return (entry, values.isRegularFile == true)
+    }
 
     public func folderModificationDate(at directory: URL) -> Date? {
         var info = stat()
