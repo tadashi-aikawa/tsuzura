@@ -67,8 +67,8 @@ package struct VisitedFolders: Codable, Sendable {
 
     package func candidates(matching query: String, excluding currentPath: String, home: String, at now: Date) -> [PathCandidate] {
         let filter = PathListFilter(query)
-        return Array(ranked(entries, at: now).lazy.filter { !$0.path.utf8.elementsEqual(currentPath.utf8) }
-            .compactMap { filter.candidate($0.path, home: home) }.prefix(50))
+        let others = ranked(entries, at: now).lazy.filter { !$0.path.utf8.elementsEqual(currentPath.utf8) }
+        return filter.candidates(in: others.map { (path: $0.path, modificationDate: nil) }, home: home)
     }
 
     private func index(of path: String) -> Int? {

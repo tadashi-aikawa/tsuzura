@@ -8,14 +8,34 @@ package struct PathCandidate: Sendable {
 }
 
 struct PathListFilter {
+    private enum MatchPriority: CaseIterable {
+        case name
+        case ancestor
+    }
+
     private let words: [Substring]
 
     init(_ query: String) {
         words = query.split(whereSeparator: \.isWhitespace)
     }
 
-    func candidate(_ path: String, home: String, modificationDate: Date? = nil) -> PathCandidate? {
-        guard let ranges = matches(in: path) else { return nil }
+    func candidates(in rankedEntries: some Sequence<(path: String, modificationDate: Date?)>, home: String) -> [PathCandidate] {
+        let limit = 50
+        var candidatesByPriority: [MatchPriority: [PathCandidate]] = [:]
+        for entry in rankedEntries {
+            guard let (priority, ranges) = match(in: entry.path),
+                  candidatesByPriority[priority, default: []].count < limit else { continue }
+            candidatesByPriority[priority, default: []].append(
+                candidate(entry.path, home: home, ranges: ranges, modificationDate: entry.modificationDate)
+            )
+            // 最優先の一致だけで表示枠が埋まれば、残りの候補を調べる必要はない。
+            if candidatesByPriority[.name]?.count == limit { break }
+        }
+        return Array(MatchPriority.allCases.lazy.flatMap { candidatesByPriority[$0, default: []] }.prefix(limit))
+    }
+
+    private func candidate(_ path: String, home: String, ranges: [Range<String.Index>],
+                           modificationDate: Date?) -> PathCandidate {
         let display = displayPath(path, home: home)
         // ホームに掛かった部分は ~ に、残りは表示パスのUTF-16位置へ写す。
         let matches = ranges.map { match in
@@ -29,8 +49,8 @@ struct PathListFilter {
         return PathCandidate(path: path, displayPath: display, matches: matches, modificationDate: modificationDate)
     }
 
-    private func matches(in path: String) -> [Range<String.Index>]? {
-        guard let last = words.last else { return [] }
+    private func match(in path: String) -> (MatchPriority, [Range<String.Index>])? {
+        guard let last = words.last else { return (.name, []) }
         var start = path.startIndex
         var ranges: [Range<String.Index>] = []
         for word in words.dropLast() {
@@ -41,9 +61,11 @@ struct PathListFilter {
         guard let match = path.range(of: last, options: [.caseInsensitive, .backwards], range: start..<path.endIndex) else {
             return nil
         }
-        if let slash = path.utf8.lastIndex(of: 0x2F), match.upperBound <= path.utf8.index(after: slash) { return nil }
         ranges.append(match)
-        return ranges
+        if let slash = path.utf8.lastIndex(of: 0x2F), match.upperBound <= path.utf8.index(after: slash) {
+            return (.ancestor, ranges)
+        }
+        return (.name, ranges)
     }
 }
 

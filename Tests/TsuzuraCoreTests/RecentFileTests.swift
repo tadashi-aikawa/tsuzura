@@ -51,13 +51,33 @@ import Testing
     let now = Date(timeIntervalSince1970: 2_000_000)
     let nfd = "ガイド".decomposedStringWithCanonicalMapping
     let guide = "/home/Work/Projects/\(nfd).md"
-    let files = [guide, "/home/Projects/Work/Note.md", "/home/Work/ガイド/Other.txt"].map {
+    let parentGuide = "/home/Work/ガイド/Other.txt"
+    let files = [parentGuide, guide, "/home/Projects/Work/Note.md"].map {
         RecentFile(path: $0, modificationDate: now, kind: .file)
     }
     #expect(RecentFile.candidates(matching: " WORK  pro ガイ", in: files, home: "/home").map(\.path) == [guide])
     #expect(RecentFile.candidates(matching: "pro work note", in: files, home: "/home").map(\.path) == ["/home/Projects/Work/Note.md"])
     #expect(RecentFile.candidates(matching: "pro Work ガイ", in: files, home: "/home").isEmpty)
-    #expect(RecentFile.candidates(matching: "ガイド", in: files, home: "/home").map(\.path) == [guide])
+    let candidates = RecentFile.candidates(matching: "ガイド", in: files, home: "/home")
+    #expect(candidates.map(\.path) == [guide, parentGuide])
+    #expect(candidates.last?.displayPath == "~/Work/ガイド/Other.txt")
+    #expect(candidates.last?.matches == [NSRange(location: 7, length: 3)])
+}
+
+@Test(arguments: [48, 52])
+func recentFilesApplyTheDisplayLimitAfterPrioritizingNameMatches(nameCount: Int) {
+    let now = Date(timeIntervalSince1970: 2_000_000)
+    let home = "/home"
+    let ancestorMatches = (0..<52).map { "/home/Work/\($0).txt" }
+    let nameMatches = (0..<nameCount).map { "/home/Projects/work-\($0).txt" }
+    let files = (ancestorMatches + nameMatches).enumerated().map { index, path in
+        RecentFile(path: path, modificationDate: now.addingTimeInterval(-Double(index)), kind: .file)
+    }
+    let results = RecentFile.searchResults(Array(files.reversed()), in: home, since: RecentFile.cutoff(at: now))
+    let candidates = RecentFile.candidates(matching: "work", in: results, home: home)
+    #expect(candidates.map(\.path) == Array((nameMatches + ancestorMatches).prefix(50)))
+    let emptyQuery = RecentFile.candidates(matching: " \t", in: results, home: home)
+    #expect(emptyQuery.map(\.path) == Array(ancestorMatches.prefix(50)))
 }
 
 @Test func recentFilesCanStartDuringAReadWithoutQueueingCursorCommands() async throws {

@@ -47,6 +47,6 @@ package struct RecentFile: Sendable {
 
     package static func candidates(matching query: String, in results: [Self], home: String) -> [PathCandidate] {
         let filter = PathListFilter(query)
-        return Array(results.lazy.compactMap { filter.candidate($0.path, home: home, modificationDate: $0.modificationDate) }.prefix(50))
+        return filter.candidates(in: results.lazy.map { (path: $0.path, modificationDate: $0.modificationDate) }, home: home)
     }
 }

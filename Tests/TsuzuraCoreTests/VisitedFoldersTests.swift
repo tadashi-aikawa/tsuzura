@@ -23,7 +23,7 @@ func visitScoreChangesAtTheSpecifiedBoundaries(age: Int, coefficient: Double) {
     #expect(candidates.map(\.displayPath) == ["~/frequent", "~", "~/new", "/home-other/old"])
 }
 
-@Test func visitedCandidatesMatchOrderedWordsAndRequireLastWordInFolderName() {
+@Test func visitedCandidatesMatchOrderedWordsInTheNameAndAlongThePath() {
     let now = Date(timeIntervalSince1970: 1_000_000)
     var folders = VisitedFolders()
     let shared = "/home/work/owlery/shared"
@@ -32,28 +32,55 @@ func visitScoreChangesAtTheSpecifiedBoundaries(age: Int, coefficient: Double) {
     func matching(_ query: String) -> [String] {
         folders.candidates(matching: query, excluding: "/current", home: "/home", at: now).map(\.path)
     }
-    #expect(matching(" OWL  sh\t") == [shared])
+    #expect(matching(" OWL  sh\t") == [shared, shared + "/tasks"])
     #expect(matching("owl tasks") == [shared + "/tasks"])
-    #expect(matching("owlery/sh") == [shared])
+    #expect(matching("owlery/sh") == [shared, shared + "/tasks"])
+    #expect(matching("owlery/shared/") == [shared + "/tasks"])
     #expect(matching("sh owl") == ["/home/shared/owlery"])
     #expect(matching("owl ガイ") == [guide])
     #expect(matching("owl ガイド".decomposedStringWithCanonicalMapping) == [guide])
     #expect(matching("owl sh missing").isEmpty)
 }
 
+@Test func visitedCandidatesKeepScoreOrderWithinEachMatchPriority() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    let home = "/home"
+    let nameMatches = ["/home/Projects/workspace", "/home/work"]
+    let ancestorMatches = ["/Volumes/Work/notes", "/home/Work/notes"]
+    var folders = VisitedFolders()
+    for _ in 0..<5 { folders.record(ancestorMatches[0], at: now.addingTimeInterval(-7_000)) }
+    for _ in 0..<4 { folders.record(ancestorMatches[1], at: now.addingTimeInterval(-7_000)) }
+    for _ in 0..<3 { folders.record(nameMatches[0], at: now.addingTimeInterval(-7_000)) }
+    folders.record(nameMatches[1], at: now)
+
+    let candidates = folders.candidates(matching: "work", excluding: "/current", home: home, at: now)
+    #expect(candidates.map(\.path) == nameMatches + ancestorMatches)
+    #expect(candidates.map(\.matches) == [
+        [NSRange(location: 11, length: 4)],
+        [NSRange(location: 2, length: 4)],
+        [NSRange(location: 9, length: 4)],
+        [NSRange(location: 2, length: 4)],
+    ])
+}
+
 @Test func pathMatchesHighlightTheSameOccurrencesAfterAbbreviatingHome() throws {
     let home = "/Users/テスト"
     let path = home + "/src/app/src"
     func ranges(_ query: String) throws -> [NSRange] {
-        let candidate = try #require(PathListFilter(query).candidate(path, home: home))
+        let candidate = try #require(PathListFilter(query)
+            .candidates(in: [(path, nil)], home: home).first)
         #expect(candidate.displayPath == "~/src/app/src")
         return candidate.matches
     }
     #expect(try ranges("src") == [NSRange(location: 10, length: 3)])
     #expect(try ranges("SRC src") == [NSRange(location: 2, length: 3), NSRange(location: 10, length: 3)])
     #expect(try ranges("テスト/src src") == [NSRange(location: 0, length: 5), NSRange(location: 10, length: 3)])
+    #expect(try ranges("テスト src app") == [
+        NSRange(location: 0, length: 1), NSRange(location: 2, length: 3), NSRange(location: 6, length: 3),
+    ])
     let decomposed = "ガイド".decomposedStringWithCanonicalMapping
-    let guide = try #require(PathListFilter("ガイ").candidate(home + "/" + decomposed, home: home))
+    let guide = try #require(PathListFilter("ガイ")
+        .candidates(in: [(home + "/" + decomposed, nil)], home: home).first)
     #expect((guide.displayPath as NSString).substring(with: try #require(guide.matches.first)) == "ガイ")
 }
 
