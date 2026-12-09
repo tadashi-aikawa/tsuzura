@@ -3,7 +3,7 @@ public enum PaneCommand: Equatable, Sendable {
     case copy, cut, paste, trash, rename, create, undo, redo
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
     case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, findDescendants
-    case closeOrHide, openExternally
+    case closeOrHide, openExternally, jump
 }
 
 public enum InputMode {
@@ -51,7 +51,7 @@ public enum PaneKeys {
         [KeyStroke("l", modifiers: .command)]: .enterPath,
         [KeyStroke("i")]: .enterEmptyPath, [KeyStroke("a")]: .appendPath,
         [KeyStroke("z")]: .visitFolder, [KeyStroke("e")]: .recentFiles,
-        [KeyStroke("f")]: .findDescendants,
+        [KeyStroke("f")]: .findDescendants, [KeyStroke("s")]: .jump,
         [KeyStroke("y"), KeyStroke("y")]: .copy, [KeyStroke("x")]: .cut, [KeyStroke("p")]: .paste,
         [KeyStroke("d"), KeyStroke("d")]: .trash, [KeyStroke("r")]: .rename, [KeyStroke("o")]: .create,
         [KeyStroke("u")]: .undo,
@@ -66,6 +66,7 @@ public enum PaneKeys {
     public static func interpret(_ key: KeyStroke?, after pending: [KeyStroke], mode: InputMode,
                                  isSelecting: Bool = false) -> KeyResult {
         guard mode == .navigation, let key else { return .unhandled }
+        if isSelecting, key == KeyStroke("s") { return .unhandled }
         if isSelecting, let command = selectionBindings[key] { return .command(command) }
         // ペインを閉じるキーは、一覧キーの入力途中なら取り消しだけに使う。
         if !pending.isEmpty, bindings[[key]] == .closeOrHide { return .unhandled }

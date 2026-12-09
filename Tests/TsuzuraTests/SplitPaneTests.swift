@@ -13,13 +13,13 @@ private func keyEvent(_ key: String, code: UInt16, modifiers: NSEvent.ModifierFl
 }
 
 @MainActor
-private func send(_ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
+func send(_ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
                   isARepeat: Bool = false, to window: NSWindow) throws {
     window.sendEvent(try keyEvent(key, code: code, modifiers: modifiers, isARepeat: isARepeat, in: window))
 }
 
 @MainActor
-private func command(_ key: String, code: UInt16, in window: NSWindow, control: Bool = false) throws {
+func command(_ key: String, code: UInt16, in window: NSWindow, control: Bool = false) throws {
     try send("w", code: 13, modifiers: .control, to: window)
     try send(key, code: code, modifiers: control ? .control : [], to: window)
 }
@@ -43,7 +43,7 @@ private func sendQuitCommand(to window: NSWindow) throws {
 }
 
 @MainActor
-private func status(_ pane: PaneController) throws -> String {
+func status(_ pane: PaneController) throws -> String {
     let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
     return try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.last).stringValue
 }

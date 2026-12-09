@@ -12,6 +12,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     var inputMode: InputMode { state.inputMode }
     var isLoading: Bool { state.isLoading }
+    var cursorIndex: Int? { state.cursorIndex }
     var previewEntry: FileEntry? { state.previewEntry }
     var previewFolderSource: PreviewController.FolderSource {
         .init(fileSystem: state.fileSystem, showsHiddenFiles: state.showsHiddenFiles,
@@ -29,6 +30,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var focusOpenEditor: ((URL, EditorFile?) -> Bool)?
     var preferredResponder: NSView { fileEditor?.textView ?? table as NSView }
     var layoutCommand: ((LayoutCommand) -> Void)?
+    weak var workspace: PaneWorkspace?
+    private var jumpQuery: String?
+    private var jumpMatches: [Int: RowJump.Match] = [:]
     private var prefixKeys = PanePrefixKeys()
     var awaitingPrefixKey: Bool { prefixKeys.isPending && state.inputMode == .navigation }
     var isActivePane = true {
@@ -135,6 +139,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func cancelPendingKeys() {
+        workspace?.cancelJump()
         if fileEditor != nil, searchField != nil { finishSearch(committing: nil) }
         fileEditor?.model.cancelPending()
         let wasEnteringCommand = prefixKeys.commandLine != nil
@@ -298,6 +303,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.setDraggingSourceOperationMask([], forLocal: true)
         scroll.configureList(table: table)
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(jumpViewportChanged),
+            name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         isRendering = false
         reload()
     }
@@ -354,11 +362,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         readTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let snapshot = await request.loadInBackground()
-            guard let self, !Task.isCancelled, state.apply(snapshot) else { return }
+            guard let self, !Task.isCancelled else { return }
+            let keepJump = workspace?.isJumping == true && state.hasSameListing(as: snapshot)
+            guard state.apply(snapshot) else { return }
             recordVisit()
             previewRevision &+= 1
             fileIcons.invalidate()
-            render()
+            render(keepingJump: keepJump)
             readTask = nil
             if pendingOperationReload != nil { reload() }
         }
@@ -420,6 +430,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         // 渡されたパスを確かめている間にキーを打ったら、利用者の操作を優先して渡されたパスへは移らない。
         cancelExternalOpen()
         if let editor = fileEditor { return handle(key, in: editor) }
+        if workspace?.isJumping == true {
+            workspace?.handleJump(key)
+            return true
+        }
         fileRead?.cancel()
         let previousCommandLine = prefixKeys.commandLine
         let prefixResult = prefixKeys.interpret(key, mode: state.inputMode)
@@ -459,9 +473,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .unhandled: return false
         case .pending: break
         case .command(let command):
-            guard closesOrHides || (!isOperating && !operations.isReplayingHistory) else { return true }
+            guard closesOrHides || command == .jump || (!isOperating && !operations.isReplayingHistory) else { return true }
             let effect = state.handle(command)
             switch effect {
+            case .jump: workspace?.beginJump()
             case .closeOrHide: layoutCommand?(.closeOrHide); return true
             case .togglePreview: togglePreview?()
             case .noMatch: setStatus("一致する項目がありません")
@@ -642,7 +657,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         let mode = state.isSelecting ? "選択モード　\(state.selectedPaths.count)件" : ""
         let hidden = state.showsHiddenFiles ? "" : "隠しファイルを非表示"
-        let commandLine = prefixKeys.commandLine
+        let commandLine = jumpQuery.flatMap { isActivePane ? "s" + $0 : nil } ?? prefixKeys.commandLine
         let text = commandLine ?? [mode, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
         let message = NSMutableAttributedString(string: text.components(separatedBy: .newlines).joined(separator: " "))
         if commandLine == nil && !mode.isEmpty {
@@ -1267,7 +1282,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
-    private func render() {
+    private func render(keepingJump: Bool = false) {
+        if !keepingJump { workspace?.cancelJump() }
         // reloadDataによる一時的な選択変更が、Coreで復元したカーソルを上書きしないようにする。
         isRendering = true
         defer { isRendering = false }
@@ -1341,6 +1357,28 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         table.enumerateAvailableRowViews { rowView, row in self.color(rowView, at: row) }
     }
 
+    @objc private func jumpViewportChanged() {
+        workspace?.cancelJump()
+    }
+
+    func visibleJumpRows(in pane: UUID) -> [RowJump.Row] {
+        guard fileEditor == nil, !scroll.isHidden else { return [] }
+        let range = NSIntersectionRange(table.rows(in: table.visibleRect), NSRange(location: 0, length: state.entries.count))
+        return (range.location..<NSMaxRange(range)).map { RowJump.Row(pane: pane, row: $0, name: state.entries[$0].name) }
+    }
+
+    func displayJump(query: String?, matches: [Int: RowJump.Match]) {
+        jumpQuery = query
+        jumpMatches = matches
+        updateRowColors()
+        updateStatus()
+    }
+
+    func jump(to row: Int) {
+        state.jump(to: row)
+        showCursor()
+    }
+
     func refreshCutRows() {
         let count = clipboard.board.changeCount
         guard clipboardChangeCount != count else { return }
@@ -1372,6 +1410,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let selected = entry.map { state.selectedPaths.contains($0.path) } ?? false
         let cut = entry.flatMap { cutFilesByURL[$0.path]?.isSameItem(as: $0.reference) } ?? false
         fileRow.isCut = cut
+        let match = jumpMatches[row]
+        fileRow.setJump(matching: match != nil, dimmed: jumpQuery?.isEmpty == false && match == nil)
+        (fileRow.view(atColumn: 1) as? FileNameField)?.jumpMatch = match
         func inRange(_ index: Int) -> Bool {
             state.entries.indices.contains(index) && state.selectedPaths.contains(state.entries[index].path)
         }
@@ -1392,7 +1433,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             return table.iconCell(path: entry.path, isDirectory: entry.isDirectory, contentType: entry.contentType,
                                   cache: fileIcons, owner: self)
         }
-        if id.rawValue == "name" { return table.nameCell(entry.name, owner: self) }
+        if id.rawValue == "name" {
+            let name = table.nameCell(entry.name, owner: self)
+            name.jumpMatch = jumpMatches[row]
+            return name
+        }
         let reused = tableView.makeView(withIdentifier: id, owner: self)
         let label = reused as? NSTextField ?? NSTextField(labelWithString: "")
         label.identifier = id

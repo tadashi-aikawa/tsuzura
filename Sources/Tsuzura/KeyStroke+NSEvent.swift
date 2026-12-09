@@ -13,6 +13,17 @@ extension NSEvent {
 }
 
 extension KeyStroke {
+    @MainActor
+    init?(jumpEvent event: NSEvent) {
+        // Optionで直接打てる記号も照合する。IMEの入力コンテキストには渡さない。
+        if event.modifierFlags.contains(.option), event.modifierFlags.intersection([.command, .control]).isEmpty,
+           let characters = event.characters, !characters.isEmpty {
+            self.init(characters)
+        } else {
+            self.init(event: event, editor: true)
+        }
+    }
+
     var editorCharacter: Character? {
         if modifiers == .control { return ["d": "\u{04}", "u": "\u{15}", "r": "\u{12}", "[": "\u{1b}"][key] }
         if modifiers == .shift { return key.uppercased().first }

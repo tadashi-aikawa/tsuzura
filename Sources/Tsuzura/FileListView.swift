@@ -1,4 +1,5 @@
 import AppKit
+import TsuzuraCore
 import UniformTypeIdentifiers
 
 @MainActor
@@ -41,9 +42,9 @@ class FileTableView: NSTableView {
         addTableColumn(column)
     }
 
-    func nameCell(_ name: String, owner: AnyObject) -> NSTextField {
+    func nameCell(_ name: String, owner: AnyObject) -> FileNameField {
         let id = NSUserInterfaceItemIdentifier("name")
-        let label = makeView(withIdentifier: id, owner: owner) as? NSTextField ?? NSTextField(labelWithString: "")
+        let label = makeView(withIdentifier: id, owner: owner) as? FileNameField ?? FileNameField(labelWithString: "")
         label.identifier = id
         label.font = .systemFont(ofSize: 13)
         label.lineBreakMode = .byTruncatingTail
@@ -68,6 +69,34 @@ class FileTableView: NSTableView {
         }
         if tableColumns[column] === tableColumns.last(where: { !$0.isHidden }) { rect.size.width = max(0, rect.width - 10) }
         return rect.insetBy(dx: 0, dy: 3)
+    }
+}
+
+final class FileNameField: NSTextField {
+    var jumpMatch: RowJump.Match? {
+        didSet { if oldValue != nil || jumpMatch != nil { needsDisplay = true } }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let match = jumpMatch, let nameCell = cell?.copy() as? NSTextFieldCell else { super.draw(dirtyRect); return }
+        let name = NSMutableAttributedString(attributedString: attributedStringValue)
+        name.addAttributes([.foregroundColor: textColor == .white ? PaneStyle.jumpCursorMatch : PaneStyle.jumpMatch,
+                            .underlineStyle: NSUnderlineStyle.single.rawValue], range: match.range)
+        nameCell.attributedStringValue = name
+        let labelWidth: CGFloat = 18
+        let gap: CGFloat = 4
+        var nameRect = bounds
+        if match.label != nil { nameRect.size.width = max(0, nameRect.width - labelWidth - gap) }
+        nameCell.draw(withFrame: nameRect, in: self)
+        guard let label = match.label else { return }
+        let x = nameRect.minX + min(ceil(nameCell.cellSize.width), nameRect.width) + gap
+        let rect = NSRect(x: x, y: floor(bounds.midY - 9), width: labelWidth, height: 18)
+        PaneStyle.jumpLabel.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
+        let key = NSAttributedString(string: String(label), attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold), .foregroundColor: NSColor.black,
+        ])
+        key.draw(at: NSPoint(x: floor(rect.midX - key.size().width / 2), y: floor(rect.midY - key.size().height / 2)))
     }
 }
 
@@ -392,20 +421,31 @@ class FileRowView: NSTableRowView {
         didSet { if oldValue != isCut { updateCutAppearance() } }
     }
 
+    private var jumpMatching = false
+    private var jumpDimmed = false
+
+    func setJump(matching: Bool, dimmed: Bool) {
+        guard matching != jumpMatching || dimmed != jumpDimmed else { return }
+        jumpMatching = matching
+        jumpDimmed = dimmed
+        updateCutAppearance()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateCutAppearance()
     }
 
     private func updateCutAppearance() {
-        alphaValue = isCut && !effectiveAppearance.hasHighContrast ? PaneStyle.cutOpacity : 1
+        if jumpDimmed { alphaValue = 0.25 }
+        else { alphaValue = isCut && !jumpMatching && !effectiveAppearance.hasHighContrast ? PaneStyle.cutOpacity : 1 }
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         // 高コントラストでは文字の不透明度を保ち、アイコンの下の破線で切り取りを区別する。
-        if isCut && alphaValue == 1 {
+        if isCut && (alphaValue == 1 || jumpDimmed) {
             let line = NSBezierPath()
             line.move(to: NSPoint(x: 10, y: bounds.midY + (isFlipped ? 10 : -10)))
             line.relativeLine(to: NSPoint(x: 16, y: 0))

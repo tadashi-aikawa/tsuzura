@@ -63,7 +63,7 @@ public struct DirectoryRead: Sendable {
     let directory: URL
     let startupFallback: URL?
     let showsHiddenFiles: Bool
-    let preferredPath: String?
+    var preferredPath: String?
     let fallbackIndex: Int
     let fileSystem: any DirectoryReading
     var removedByOperation: Set<String> = []

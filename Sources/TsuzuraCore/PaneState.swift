@@ -25,7 +25,7 @@ public enum PaneEffect {
     case search(SearchDirection)
     case enterPath(PathEntryStart)
     case noMatch, togglePreview, visitFolder, recentFiles, findDescendants
-    case closeOrHide
+    case closeOrHide, jump
     case targetsChanged([String])
 }
 
@@ -110,6 +110,20 @@ public struct PaneState {
 
     public mutating func placeCursor(at index: Int) {
         guard !isLoading, entries.indices.contains(index) else { return }
+        selectRow(at: index)
+    }
+
+    package mutating func jump(to index: Int) {
+        guard entries.indices.contains(index) else { return }
+        // 表示中の行への確定を、進行中の再読み込みが元のカーソルへ戻さないようにする。
+        pendingRead?.preferredPath = entries[index].path
+        pendingRead?.focusesOperationResult = false
+        pendingHistoryRead = nil
+        queuedHistoryMoves.removeAll()
+        selectRow(at: index)
+    }
+
+    private mutating func selectRow(at index: Int) {
         cursorPath = entries[index].path
         changedCursorName = nil
         lostSelection = nil
@@ -191,8 +205,9 @@ public struct PaneState {
         guard inputMode == .navigation,
               !isLoading || [.parent, .back, .forward, .undo, .redo, .togglePreview,
                              .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants,
-                             .closeOrHide].contains(command) else { return .none }
+                             .closeOrHide, .jump].contains(command) else { return .none }
         switch command {
+        case .jump: return isSelecting ? .none : .jump
         case .closeOrHide: return .closeOrHide
         case .enterPath: return .enterPath(.selectCurrentPath)
         case .enterEmptyPath: return .enterPath(.empty)
@@ -306,7 +321,7 @@ public struct PaneState {
         guard !entries.isEmpty else { return nil }
         for offset in 0..<entries.count {
             let index = (start + step * (offset + (includeStart ? 0 : 1)) + entries.count) % entries.count
-            if entries[index].name.range(of: query, options: .caseInsensitive) != nil { return index }
+            if entries[index].name.nameMatch(query) != nil { return index }
         }
         return nil
     }
@@ -427,6 +442,11 @@ public struct PaneState {
                                     focusesPathFile: focusesPathFile)
         pendingRead = request
         return request
+    }
+
+    package func hasSameListing(as snapshot: DirectoryRead.Snapshot) -> Bool {
+        directory.path.utf8.elementsEqual(snapshot.directory.path.utf8) && readError == snapshot.error
+            && entries.elementsEqual(snapshot.rows, by: { $0.hasSameListEntry(as: $1) })
     }
 
     @discardableResult

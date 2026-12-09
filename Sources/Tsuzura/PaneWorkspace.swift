@@ -29,6 +29,9 @@ enum PaneStyle {
     static let mode = color("Mode", 0x3d7a35, 0x8cc27a)
     static let divider = NSColor.separatorColor
     static let cutOpacity: CGFloat = 0.45
+    static let jumpLabel = color("JumpLabel", 0xffcf54, 0xffcf54)
+    static let jumpMatch = color("JumpMatch", 0x144f91, 0x94c9ff)
+    static let jumpCursorMatch = color("JumpCursorMatch", 0xc5ffff, 0xc5ffff)
 }
 
 @MainActor
@@ -43,6 +46,8 @@ final class PaneWorkspace: NSView {
     var hideApplication: (() -> Void)?
     var panes: [PaneController] { arrangement.panes.compactMap { controllers[$0] } }
     var activePane: PaneController { controllers[arrangement.active]! }
+    private var jump: RowJump?
+    var isJumping: Bool { jump != nil }
     override var isFlipped: Bool { true }
 
     init(pane: PaneController) {
@@ -56,6 +61,7 @@ final class PaneWorkspace: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     private func install(_ pane: PaneController) {
+        pane.workspace = self
         pane.focusOpenEditor = { [weak self] url, file in
             guard let self, let (id, _) = controllers.first(where: { _, pane in
                 guard let existing = pane.fileEditor?.file else { return false }
@@ -80,6 +86,7 @@ final class PaneWorkspace: NSView {
     }
 
     private func handle(_ command: LayoutCommand) {
+        cancelJump()
         let original = activePane
         defer { if activePane !== original { updateFocus(from: original) } }
         switch command {
@@ -152,10 +159,47 @@ final class PaneWorkspace: NSView {
         updatePreview?(true)
     }
 
+    func beginJump() {
+        layoutSubtreeIfNeeded()
+        let rows = arrangement.panes.flatMap { id in controllers[id]?.visibleJumpRows(in: id) ?? [] }
+        jump = RowJump(rows: rows, active: arrangement.active, cursor: activePane.cursorIndex ?? 0)
+        displayJump()
+    }
+
+    func handleJump(_ key: KeyStroke?) {
+        switch jump?.input(key) {
+        case .update: displayJump()
+        case .cancel: cancelJump()
+        case .move(let target):
+            cancelJump()
+            guard let destination = controllers[target.pane] else { return }
+            let original = activePane
+            arrangement.focus(target.pane)
+            if destination !== original { updateFocus(from: original) }
+            destination.jump(to: target.row)
+        case nil: break
+        }
+    }
+
+    func cancelJump() {
+        guard isJumping else { return }
+        jump = nil
+        displayJump()
+    }
+
+    private func displayJump() {
+        let byPane = jump.map { Dictionary(grouping: $0.matches, by: { $0.key.pane }) } ?? [:]
+        for (id, pane) in controllers where pane.fileEditor == nil {
+            let matches = byPane[id] ?? []
+            pane.displayJump(query: jump?.query, matches: Dictionary(uniqueKeysWithValues: matches.map { ($0.key.row, $0.value) }))
+        }
+    }
+
     override func layout() {
         super.layout()
         let frames = arrangement.frames(in: bounds)
         for (id, frame) in frames.panes {
+            if controllers[id]?.view.frame != frame { cancelJump() }
             controllers[id]?.view.frame = frame
         }
         for (id, view) in dividers where frames.dividers[id] == nil {

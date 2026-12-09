@@ -271,6 +271,7 @@ class BrowserWindow: NSWindow {
         case path(PathField)
     }
     private var mousePress: MousePress?
+    private var heldJumpKeys: Set<UInt16> = []
 
     convenience init() {
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -306,11 +307,12 @@ class BrowserWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if isRepeatingQuitKey(event) { return true }
+        if consumesKeyRepeat(event) { return true }
         if event.type == .keyDown { mousePress = nil }
         if event.type == .keyDown, let browser = windowController as? BrowserWindowController,
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
+            if browser.workspace.isJumping { return handlePaneKey(event, in: browser) }
             let key = KeyStroke(event: event, editor: pane.fileEditor != nil)
             if pane.fileEditor != nil && event.modifierFlags.contains(.command) {
                 if key == KeyStroke("w", modifiers: .command), pane.handle(key: key) { return true }
@@ -327,7 +329,7 @@ class BrowserWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if isRepeatingQuitKey(event) { return }
+        if consumesKeyRepeat(event) { return }
         if event.type == .leftMouseDragged, let mousePress {
             self.mousePress = nil
             if case .titleBar(let down) = mousePress { performDrag(with: down) }
@@ -342,6 +344,7 @@ class BrowserWindow: NSWindow {
         }
         if event.type == .keyDown { mousePress = nil }
         if event.type == .leftMouseDown, let browser = windowController as? BrowserWindowController {
+            browser.workspace.cancelJump()
             mousePress = nil
             if browser.titleBar.bounds.contains(browser.titleBar.convert(event.locationInWindow, from: nil)),
                !styleMask.contains(.fullScreen), !hitsWindowButton(at: event.locationInWindow) {
@@ -371,7 +374,7 @@ class BrowserWindow: NSWindow {
             }
             // ⌘L 以外はフィールドエディタの入力コンテキストへ元のイベントを渡す。
             if !handlePathKey(event, in: pane) { editor.keyDown(with: event) }
-        } else if !pane.handle(key: KeyStroke(event: event, editor: pane.fileEditor != nil)) {
+        } else if !handlePaneKey(event, in: browser) {
             sendAppKitEvent(event)
         }
     }
@@ -386,10 +389,27 @@ class BrowserWindow: NSWindow {
         }
     }
 
-    private func isRepeatingQuitKey(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown, event.isARepeat,
-              let browser = windowController as? BrowserWindowController,
-              browser.activePane.fileEditor == nil, (firstResponder as? NSTextView)?.isFieldEditor != true else { return false }
+    private func handlePaneKey(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {
+        if browser.workspace.isJumping {
+            heldJumpKeys.insert(event.keyCode)
+            return browser.activePane.handle(key: KeyStroke(jumpEvent: event))
+        }
+        let pane = browser.activePane
+        let handled = pane.handle(key: KeyStroke(event: event, editor: pane.fileEditor != nil))
+        if browser.workspace.isJumping { heldJumpKeys.insert(event.keyCode) }
+        return handled
+    }
+
+    private func consumesKeyRepeat(_ event: NSEvent) -> Bool {
+        // 非アクティブ中に keyUp が届かなかった場合も、同じキーの新しい打鍵で解除する。
+        if event.type == .keyUp || (event.type == .keyDown && !event.isARepeat) {
+            heldJumpKeys.remove(event.keyCode)
+            return false
+        }
+        guard event.type == .keyDown, let browser = windowController as? BrowserWindowController else { return false }
+        if browser.workspace.isJumping || heldJumpKeys.contains(event.keyCode) { return true }
+        guard browser.activePane.fileEditor == nil,
+              (firstResponder as? NSTextView)?.isFieldEditor != true else { return false }
         return PaneKeys.interpret(KeyStroke(event: event), after: [], mode: browser.activePane.inputMode)
             == .command(.closeOrHide)
     }

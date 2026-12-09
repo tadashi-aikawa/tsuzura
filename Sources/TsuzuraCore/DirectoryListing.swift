@@ -65,6 +65,12 @@ public struct FileEntry: Sendable {
         reference.isSameItem(as: other.reference)
     }
 
+    package func hasSameListEntry(as other: Self) -> Bool {
+        path.utf8.elementsEqual(other.path.utf8) && reference.matchesFileIdentity(of: other.reference) != false
+            && modificationDate == other.modificationDate && itemSize == other.itemSize
+            && isDirectory == other.isDirectory && contentType == other.contentType
+    }
+
     static func listedBefore(_ lhs: Self, _ rhs: Self) -> Bool {
         directoryItemListedBefore(lhs.name, lhs.isDirectory, rhs.name, rhs.isDirectory)
     }
