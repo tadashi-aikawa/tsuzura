@@ -113,6 +113,41 @@ import TsuzuraCore
     }
 }
 
+@Test(arguments: [NSAppearance.Name.aqua, .darkAqua]) @MainActor
+func fileEditorDrawsYanksAndClearsThemOnInputOrTimeout(_ appearance: NSAppearance.Name) async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        window.appearance = NSAppearance(named: appearance)
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("one two\n\nlast".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let content = try #require(window.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        try sendEditorKeys("2yy", in: window)
+        #expect(editor.textView.yankHighlight == .lines(0...1))
+        let text = editor.textView
+        let point = text.convert(NSPoint(x: 100, y: text.textContainerOrigin.y + text.lineHeight * 1.5), to: content)
+        let bitmap = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: bitmap)
+        let pixel = try #require(bitmap.colorAt(x: Int(point.x * CGFloat(bitmap.pixelsWide) / content.bounds.width),
+            y: Int((content.bounds.maxY - point.y) * CGFloat(bitmap.pixelsHigh) / content.bounds.height))?.usingColorSpace(.sRGB))
+        #expect(pixel.blueComponent > pixel.greenComponent + 0.06)
+
+        try sendEditorKeys("l", in: window)
+        #expect(editor.textView.yankHighlight == nil)
+        #expect(editor.model.cursor == 1)
+        try sendEditorKeys("yw", in: window)
+        #expect(editor.textView.yankHighlight == .characters(NSRange(location: 1, length: 3)))
+        try await waitFor { editor.textView.yankHighlight == nil }
+        #expect(editor.model.text == "one two\n\nlast" && !editor.model.dirty)
+        try sendEditorKeys("x", in: window)
+        #expect(editor.textView.yankHighlight == nil)
+    }
+}
+
 @Test @MainActor func fileEditorUsesLinewisePasteOnlyWhileItOwnsTheClipboard() async throws {
     let board = NSPasteboard.withUniqueName()
     try await withBrowser(preview: PreviewController { nil }, pasteboard: board) { browser, window in

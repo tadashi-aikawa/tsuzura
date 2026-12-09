@@ -9,6 +9,10 @@ package final class VimEditor {
         package let linewise: Bool
         package init(_ text: String, linewise: Bool) { self.text = text; self.linewise = linewise }
     }
+    package enum YankedRange: Equatable {
+        case characters(NSRange)
+        case lines(ClosedRange<Int>)
+    }
     private struct Snapshot { let buffer: EditorBuffer; let cursor: Int }
     private struct InsertEdit { let offset: Int; let removed: Int; let text: String }
     private struct Change {
@@ -25,6 +29,7 @@ package final class VimEditor {
     package private(set) var message = ""
     package var register = Register("", linewise: false)
     package var didWriteRegister: ((Register) -> Void)?
+    package var didYank: ((YankedRange) -> Void)?
     package var readRegister: (() -> Register)?
     package var halfPage = 12
     package var text: String { buffer.string as String }
@@ -524,6 +529,10 @@ package final class VimEditor {
             if endsAtLastLine { value += "\n" }
             register = Register(value, linewise: linewise)
             didWriteRegister?(register)
+            if op == "y" {
+                if let lastLine { didYank?(.lines(buffer.line(range.lowerBound)...lastLine)) }
+                else if !range.isEmpty { didYank?(.characters(NSRange(range))) }
+            }
         }
         let original = cursor
         let column = linewise && op != "c" ? verticalColumn : 0

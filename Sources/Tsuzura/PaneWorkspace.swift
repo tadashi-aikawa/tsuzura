@@ -25,6 +25,7 @@ enum PaneStyle {
     static let cursor = color("Cursor", 0x3d7a35, 0x3f7b37)
     static let inactiveCursor = color("InactiveCursor", 0xe5e5e3, 0x3a3a3a)
     static let selection = color("Range", 0xe2ecdc, 0x29382a)
+    static let yank = color("Yank", 0xded5f6, 0x514277)
     static let inputRing = color("InputRing", 0x3d7a35, 0x78b464, alpha: (0.5, 0.55))
     static let mode = color("Mode", 0x3d7a35, 0x8cc27a)
     static let divider = NSColor.separatorColor

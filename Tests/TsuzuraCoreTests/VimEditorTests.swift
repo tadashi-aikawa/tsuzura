@@ -10,6 +10,31 @@ private extension VimEditor {
     }
 }
 
+private let yankRanges: [(String, VimEditor.YankedRange?)] = [
+    ("yy", .lines(0...0)), ("2yy", .lines(0...1)), ("yw", .characters(NSRange(location: 0, length: 4))),
+    ("yip", .lines(0...0)), ("vly", .characters(NSRange(location: 0, length: 2))),
+    ("Vjy", .lines(0...1)), ("Gyip", .lines(2...3)), ("jyip", .lines(1...1)),
+    ("y/two\r", .characters(NSRange(location: 0, length: 4))),
+    ("d}", nil), ("dip", nil), ("cw", nil), ("x", nil), ("y{", nil),
+]
+
+@Test(arguments: yankRanges)
+func editorReportsOnlyYankedRanges(_ keys: String, _ expected: VimEditor.YankedRange?) {
+    let editor = VimEditor("one two\n\n木😀\nlast")
+    var reported: [VimEditor.YankedRange] = []
+    editor.didYank = { reported.append($0) }
+    editor.type(keys)
+    #expect(reported == (expected.map { [$0] } ?? []))
+}
+
+@Test func editorYankingPreservesTheUndoAndRedoHistory() {
+    let editor = VimEditor("one two")
+    editor.type("xuyy")
+    #expect(editor.text == "one two" && !editor.dirty)
+    editor.type("\u{12}")
+    #expect(editor.text == "ne two" && editor.dirty)
+}
+
 // Neovim 0.12.7 の --headless -u NONE -i NONE で確認したカーソルと選択。
 private let paragraphMovements: [ParagraphMovement] = [
     .init("}", 2), .init("2}", 7), .init("3}", 9, 3), .init("4}", 0),

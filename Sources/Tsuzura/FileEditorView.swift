@@ -19,8 +19,13 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
     private let board: NSPasteboard
     private static var linewiseWrites: [NSPasteboard.Name: Int] = [:]
     private var rendering = false
+    private var yankTimer: Task<Void, Never>?
     var active = true {
-        didSet { updateSelectionColor(); textView.needsDisplay = true }
+        didSet {
+            if !active { clearYankHighlight() }
+            updateSelectionColor()
+            textView.needsDisplay = true
+        }
     }
 
     init(file: EditorFile, board: NSPasteboard) {
@@ -94,9 +99,27 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
             board.setString(register.text, forType: .string)
             Self.linewiseWrites[board.name] = register.linewise ? board.changeCount : nil
         }
+        model.didYank = { [weak self] range in self?.highlightYank(range) }
+    }
+
+    private func highlightYank(_ range: VimEditor.YankedRange) {
+        clearYankHighlight()
+        textView.yankHighlight = range
+        yankTimer = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            self?.clearYankHighlight()
+        }
+    }
+
+    func clearYankHighlight() {
+        yankTimer?.cancel()
+        yankTimer = nil
+        if textView.yankHighlight != nil { textView.yankHighlight = nil }
     }
 
     func reload(_ file: EditorFile) {
+        clearYankHighlight()
         let offset = model.cursor
         let inserting = model.mode == .insert
         self.file = file
@@ -155,6 +178,9 @@ final class FileEditorView: NSScrollView, @MainActor NSTextStorageDelegate {
 
 final class EditorTextView: NSTextView {
     weak var owner: FileEditorView?
+    fileprivate(set) var yankHighlight: VimEditor.YankedRange? {
+        didSet { needsDisplay = true }
+    }
     var lineHeight: CGFloat { font.flatMap { layoutManager?.defaultLineHeight(for: $0) } ?? 16 }
     private var inputRange: NSRange?
 
@@ -212,10 +238,44 @@ final class EditorTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        owner?.clearYankHighlight()
         super.mouseDown(with: event)
         guard let owner else { return }
         owner.model.placeCursor(selectedRange().location)
         if owner.model.mode != .insert { owner.render() }
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard let yankHighlight, let model = owner?.model, let layoutManager, let textContainer else { return }
+        let origin = textContainerOrigin
+        let visible = rect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let visibleGlyphs = layoutManager.glyphRange(forBoundingRect: visible, in: textContainer)
+        PaneStyle.yank.setFill()
+        switch yankHighlight {
+        case .characters(let characters):
+            let glyphs = layoutManager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
+            let drawn = NSIntersectionRange(glyphs, visibleGlyphs)
+            guard drawn.length > 0 else { return }
+            layoutManager.enumerateEnclosingRects(forGlyphRange: drawn, withinSelectedGlyphRange: glyphs,
+                                                  in: textContainer) { glyphRect, _ in
+                glyphRect.offsetBy(dx: origin.x, dy: origin.y).intersection(rect).fill()
+            }
+        case .lines(let lines):
+            let chars = layoutManager.characterRange(forGlyphRange: visibleGlyphs, actualGlyphRange: nil)
+            let first = max(lines.lowerBound, model.line(at: chars.location))
+            let last = min(lines.upperBound, model.line(at: NSMaxRange(chars)))
+            guard first <= last else { return }
+            let length = (string as NSString).length
+            for row in first...last {
+                let start = model.start(of: row)
+                let fragment = start < length
+                    ? layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: start), effectiveRange: nil)
+                    : layoutManager.extraLineFragmentRect
+                let band = NSRect(x: rect.minX, y: fragment.minY + origin.y, width: rect.width, height: fragment.height)
+                band.intersection(rect).fill()
+            }
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {

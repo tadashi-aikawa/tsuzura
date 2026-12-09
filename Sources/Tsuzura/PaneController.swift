@@ -393,6 +393,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func handle(_ key: KeyStroke?, in editor: FileEditorView) -> Bool {
+        editor.clearYankHighlight()
         if awaitingPrefixKey || key == KeyStroke("w", modifiers: .control) {
             if searchField != nil { finishSearch(committing: nil) }
             if case .command(let command) = prefixKeys.interpret(key, mode: .navigation) { layoutCommand?(command) }
