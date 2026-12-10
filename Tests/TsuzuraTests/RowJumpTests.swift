@@ -46,10 +46,14 @@ import TsuzuraCore
     }
 }
 
-@Test @MainActor func rowJumpExtendsTheDestinationSelectionAndRecordsFocusHistory() async throws {
+@Test(arguments: [false, true]) @MainActor
+func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsSelection: Bool) async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let left = browser.activePane
         try send("v", code: 9, to: window)
+        if retainsSelection { try send("v", code: 9, to: window) }
+        try send("s", code: 1, to: window)
+        #expect(try status(left) == "選択モード　1件")
         try command("v", code: 9, in: window)
         try command("s", code: 1, in: window)
         let lowerRight = browser.activePane
@@ -61,7 +65,10 @@ import TsuzuraCore
         let label = String(try #require(target.jumpMatch?.label))
         try send(label, code: #require(ASCIIKeyboardLayout()?.keyCode(for: label)), to: window)
         try #require(browser.activePane === left && left.previewEntry?.name == "10.txt")
-        #expect(try status(left).contains("選択モード　11件"))
+        #expect(try status(left) == (retainsSelection ? "選択モード　1件" : "選択モード　11件"))
+        left.table.selectRowIndexes(IndexSet(integer: 11), byExtendingSelection: false)
+        #expect(left.previewEntry?.name == "11.txt")
+        #expect(try status(left) == (retainsSelection ? "選択モード　1件" : "選択モード　12件"))
         try command("l", code: 37, in: window)
         #expect(browser.activePane === lowerRight && window.firstResponder === lowerRight.table)
     }

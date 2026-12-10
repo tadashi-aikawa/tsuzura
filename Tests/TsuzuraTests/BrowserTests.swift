@@ -189,6 +189,27 @@ private func startupFitsTheWindowSizeToTheVisibleFrame(_ scenario: StartupWindow
     }
 }
 
+@Test @MainActor func visualSelectionCopiesTwoSeparateRanges() async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(preview: PreviewController { nil }, pasteboard: board) { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        for name in ["a.md", "b.md", "c.md", "d.md", "e.md"] {
+            try Data().write(to: root.appending(component: name))
+        }
+        pane.open(path: root.appending(component: "a.md").path)
+        try await waitFor { pane.previewEntry?.name == "a.md" && !pane.isLoading }
+        for key in ["v", "j", "v", "j", "j", "v", "j", "y"] {
+            #expect(pane.handle(key: KeyStroke(key)))
+        }
+        try await waitFor { !pane.isOperating }
+        let names = board.pasteboardItems?.compactMap {
+            $0.string(forType: .fileURL).flatMap { URL(string: $0)?.lastPathComponent }
+        }
+        #expect(names == ["a.md", "b.md", "d.md", "e.md"])
+    }
+}
+
 @Test(arguments: [false, true]) @MainActor
 func cutPasteMovesOnceAndFocusesFirstSuccessfulItem(allConflicting: Bool) async throws {
     let board = NSPasteboard.withUniqueName()

@@ -191,11 +191,96 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
         guard case .cut(let cut) = pane.handle(.cut) else { Issue.record("切り取り対象がない"); return }
         #expect(cut.map(\.url.lastPathComponent) == ["c", "d"])
         #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
-        for command in [PaneCommand.toggleSelection, .cancelSelection] {
-            _ = pane.handle(.toggleSelection)
-            _ = pane.handle(command)
-            #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.cancelSelection)
+        #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+    }
+}
+
+@Test func selectionRetainsSeparateRangesAndShrinksOnlyTheCurrentRange() throws {
+    try withFolder { root in
+        for name in ["a", "b", "c", "d", "e"] { try Data().write(to: root.appending(component: name)) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.down)
+        _ = pane.handle(.toggleSelection)
+        pane.placeCursor(at: 3)
+        #expect(pane.isSelecting && pane.targets().map(\.url.lastPathComponent) == ["a", "b"])
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.first)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["a", "b", "c", "d"])
+        _ = pane.handle(.last)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["a", "b", "d", "e"])
+
+        try Data([1]).write(to: root.appending(component: "a"), options: .atomic)
+        pane.reload()
+        _ = pane.handle(.up)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["b", "d"])
+        try FileManager.default.removeItem(at: root.appending(component: "d"))
+        pane.reload()
+        _ = pane.handle(.first)
+        #expect(pane.previewEntry?.name == "a" && pane.isSelecting && pane.targets().map(\.url.lastPathComponent) == ["b"])
+
+        _ = try pane.requireReload()
+        _ = pane.handle(.cancelSelection)
+        #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+    }
+}
+
+@Test(arguments: ["y", "x", "d"])
+func retainedSelectionUsesSingleKeyFileOperations(key: String) throws {
+    try withFolder { root in
+        for name in ["a", "b", "c"] { try Data().write(to: root.appending(component: name)) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.down)
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.last)
+        guard case .command(let command) = pane.interpret(KeyStroke(key)) else {
+            Issue.record("選択を残した状態でファイル操作を実行できない")
+            return
         }
+        let files: [FileReference]
+        switch (key, pane.handle(command)) {
+        case ("y", .copy(let copied)): files = copied
+        case ("x", .cut(let cut)): files = cut
+        case ("d", .trash(let trashed)): files = trashed
+        default: Issue.record("対応するファイル操作が実行されない"); return
+        }
+        #expect(files.map(\.url.lastPathComponent) == ["a", "b"])
+        #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+    }
+}
+
+@Test func retainedSelectionPrunesChangedItemsAndAsksToReselectBeforeTrash() throws {
+    try withFolder { root in
+        let a = root.appending(component: "a")
+        let b = root.appending(component: "b")
+        let c = root.appending(component: "c")
+        for item in [a, b, c] { try Data().write(to: item) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.down)
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.last)
+
+        try FileManager.default.removeItem(at: a)
+        pane.reload()
+        #expect(pane.isSelecting && pane.cursorPath == c.path && pane.selectedPaths == [b.path])
+        try Data([1]).write(to: b, options: .atomic)
+        pane.reload()
+        #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
+        let d = KeyStroke("d")
+        try #require(pane.interpret(d) == .command(.trash))
+        guard case .targetsChanged(["b"]) = pane.handle(.trash) else {
+            Issue.record("消えた選択の代わりにカーソル行をゴミ箱へ移そうとした")
+            return
+        }
+        pane.placeCursor(at: 1)
+        #expect(pane.interpret(d) == .pending([d]))
     }
 }
 

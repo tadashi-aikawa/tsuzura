@@ -34,9 +34,13 @@ public struct PaneState {
     public private(set) var entries: [FileEntry] = []
     public private(set) var cursorPath: String?
     public private(set) var selectedPaths: Set<String> = []
-    private var selectionAnchor: String?
+    private struct SelectionRange {
+        let anchor: String
+        var retainedPaths: Set<String>
+    }
+    private var selectionRange: SelectionRange?
     private var ambiguousPaths: Set<String> = []
-    public var isSelecting: Bool { selectionAnchor != nil }
+    public var isSelecting: Bool { selectionRange != nil || !selectedPaths.isEmpty }
     private var lastSearch = (term: "", direction: SearchDirection.forward)
     public var searchTerm: String { lastSearch.term }
     private var searchInput: (origin: String?, direction: SearchDirection)?
@@ -127,9 +131,10 @@ public struct PaneState {
         cursorPath = entries[index].path
         changedCursorName = nil
         lostSelection = nil
-        if let selectionAnchor, let anchor = entries.firstIndex(where: { $0.path == selectionAnchor }) {
+        if let selectionRange, let anchor = entries.firstIndex(where: { $0.path == selectionRange.anchor }) {
             let range = min(anchor, index)...max(anchor, index)
-            selectedPaths = Set(entries[range].map(\.path)).subtracting(ambiguousPaths)
+            let rangePaths = Set(entries[range].map(\.path)).subtracting(ambiguousPaths)
+            selectedPaths = selectionRange.retainedPaths.union(rangePaths)
         }
     }
 
@@ -141,6 +146,7 @@ public struct PaneState {
             selectedPaths.insert(path)
         } else {
             selectedPaths.remove(path)
+            selectionRange?.retainedPaths.remove(path)
         }
         lostSelection = nil
     }
@@ -205,7 +211,7 @@ public struct PaneState {
         guard inputMode == .navigation,
               !isLoading || [.parent, .back, .forward, .undo, .redo, .togglePreview,
                              .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants,
-                             .closeOrHide, .jump].contains(command) else { return .none }
+                             .closeOrHide, .jump, .cancelSelection].contains(command) else { return .none }
         switch command {
         case .jump: return isSelecting ? .none : .jump
         case .closeOrHide: return .closeOrHide
@@ -221,14 +227,14 @@ public struct PaneState {
             let hidden = showsHiddenFiles ? [] : entries.filter { $0.name.hasPrefix(".") }.map(\.url)
             return .read(startRead(preferredPath: cursorPath, fallbackIndex: cursorIndex ?? 0, removed: hidden))
         case .toggleSelection:
-            if isSelecting {
-                endSelection()
+            if selectionRange != nil {
+                selectionRange = nil
             } else if let index = cursorIndex, !ambiguousPaths.contains(entries[index].path) {
-                selectionAnchor = entries[index].path
+                selectionRange = SelectionRange(anchor: entries[index].path, retainedPaths: selectedPaths)
                 placeCursor(at: index)
             }
         case .cancelSelection:
-            if isSelecting { endSelection() }
+            endSelection()
             lostSelection?.wasSelecting = false
         case .search, .reverseSearch:
             let direction: SearchDirection = command == .search ? .forward : .backward
@@ -327,7 +333,7 @@ public struct PaneState {
     }
 
     private mutating func endSelection() {
-        selectionAnchor = nil
+        selectionRange = nil
         selectedPaths.removeAll()
     }
 
@@ -471,15 +477,19 @@ public struct PaneState {
             if selectedPaths.isEmpty {
                 let names = oldRows.keys.filter { !request.removedByOperation.contains($0) }
                     .map { ($0 as NSString).lastPathComponent }.sorted()
-                lostSelection = names.isEmpty ? nil : (names, isSelecting)
+                lostSelection = names.isEmpty ? nil : (names, true)
             }
         }
         directory = snapshot.directory
         entries = snapshot.rows
         var seen: Set<String> = []
         ambiguousPaths = Set(entries.compactMap { seen.insert($0.path).inserted ? nil : $0.path })
-        if let selectionAnchor, !selectedPaths.contains(selectionAnchor) {
-            self.selectionAnchor = entries.first(where: { selectedPaths.contains($0.path) })?.path
+        selectionRange?.retainedPaths.formIntersection(selectedPaths)
+        if let range = selectionRange, !selectedPaths.contains(range.anchor) {
+            // 起点が消えても、前に残した選択を編集中の範囲の起点にはしない。
+            let remainingRange = selectedPaths.subtracting(range.retainedPaths)
+            selectionRange = entries.first(where: { remainingRange.contains($0.path) })
+                .map { SelectionRange(anchor: $0.path, retainedPaths: range.retainedPaths) }
         }
         readError = snapshot.error
         cursorPath = snapshot.focusedFilePath ?? request.preferredPath
