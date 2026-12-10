@@ -132,6 +132,14 @@ package final class VimEditor {
 
     package var hasSearchHighlights: Bool { (displayedHighlights?.count ?? 0) > 0 }
 
+    package var searchStatus: String {
+        guard let highlights = displayedHighlights else { return "" }
+        let total = highlights.count
+        guard total > 0 else { return "一致する文字列がありません" }
+        let mark = searchWrapped ? "W " : ""
+        return "\(mark)[\(highlights.ordinal(at: cursor))/\(total)]"
+    }
+
     private func matches(for pattern: EditorSearchPattern) -> EditorSearchMatches {
         if let searchCache, searchCache.pattern == pattern { return searchCache.matches }
         let matches = EditorSearchMatches(pattern, in: buffer.string)
@@ -147,6 +155,7 @@ package final class VimEditor {
         let op: Character?
         let count: Int
         let origin: Int
+        var originalMatches: EditorSearchMatches?
         var argument = ""
     }
     private var prompt: Prompt?
@@ -350,7 +359,10 @@ package final class VimEditor {
     }
 
     package func cancelPending() {
-        if searchInput != nil, let prompt { cursor = prompt.origin }
+        if searchInput != nil, let prompt {
+            cursor = prompt.origin
+            if let original = prompt.originalMatches { searchCache = (search, original) }
+        }
         pending = ""; prompt = nil; desiredColumn = nil
     }
 
@@ -486,7 +498,8 @@ package final class VimEditor {
         if needsArgument && argument == nil { return nil }
         let count = Self.product(firstCount ?? 1, secondCount ?? 1)
         if "/?".contains(motion) || (op == nil && motion == ":") {
-            prompt = Prompt(keys: pending, prefix: motion, op: op, count: count, origin: cursor)
+            prompt = Prompt(keys: pending, prefix: motion, op: op, count: count, origin: cursor,
+                            originalMatches: displayedMatches)
             return nil
         }
         let keys = pending
@@ -931,7 +944,8 @@ package final class VimEditor {
             searchForward = prompt.prefix == "/"
             showsSearch = true
             guard let p = match(from: cursor, forward: searchForward, count: prompt.count) else {
-                message = "一致する文字列がありません"; return nil
+                if search.text.isEmpty { message = "検索語がありません" }
+                return nil
             }
             jumps.record(jumpPosition)
             if let op = prompt.op {

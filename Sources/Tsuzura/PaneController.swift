@@ -684,7 +684,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func updateStatus() {
         if let editor = fileEditor {
             let model = editor.model
-            statusLabel.stringValue = [model.mode.rawValue, model.dirty ? "[+]" : "",
+            statusLabel.stringValue = [model.mode.rawValue, model.dirty ? "[+]" : "", model.searchStatus,
                                        awaitingPrefixKey ? "Ctrl+W" : model.pending, model.message, statusMessage]
                 .filter { !$0.isEmpty }.joined(separator: "　")
             statusLabel.toolTip = statusLabel.stringValue

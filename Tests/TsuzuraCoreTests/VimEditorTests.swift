@@ -24,6 +24,34 @@ private extension VimEditor {
     }
 }
 
+@Test func editorShowsSearchOrdinalInDocumentOrderUntilEscape() {
+    let editor = VimEditor("abc abc abc")
+    editor.type("?abc")
+    #expect(editor.searchStatus == "[3/3]")
+    editor.type("\rn")
+    #expect(editor.searchStatus == "[2/3]")
+    editor.key("#")
+    #expect(editor.searchStatus == "[1/3]")
+    editor.key("N")
+    #expect(editor.searchStatus == "[2/3]")
+    editor.type("/absent")
+    #expect(editor.searchStatus == "一致する文字列がありません")
+    editor.key("\u{1b}")
+    #expect(editor.searchStatus == "[2/3]")
+    editor.key("\u{1b}")
+    #expect(editor.searchStatus.isEmpty)
+    editor.type("3n")
+    #expect(editor.searchStatus == "W [2/3]")
+    editor.key("N")
+    #expect(editor.searchStatus == "[3/3]")
+    editor.key("*")
+    #expect(editor.searchStatus == "W [1/3]")
+    editor.key("#")
+    #expect(editor.searchStatus == "W [3/3]")
+    editor.type("/abc\r")
+    #expect(editor.searchStatus == "W [1/3]")
+}
+
 @Test func editorSearchesNearestKeywordAndRecordsTheOriginalJump() {
     let editor = VimEditor(" -- ab\nabc AB\nab")
     editor.type("2*")

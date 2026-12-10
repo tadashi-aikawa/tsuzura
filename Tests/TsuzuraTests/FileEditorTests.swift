@@ -308,10 +308,12 @@ func fileEditorPaintsCurrentAndOtherSearchMatches(_ appearance: NSAppearance.Nam
         // MainActorを明け渡す前に、旧検索語の2件が残っていることを確かめる。
         try sendEditorKeys("d", in: window)
         #expect(editor.model.searchHighlights(in: firstLine).map(\.location) == [0, 5])
+        #expect(editor.model.searchStatus == "[2/2]")
         try await waitFor { editor.model.searchHighlights(in: firstLine).count == 1 }
         try sendEditorKeys("\ri", in: window)
         editor.textView.insertText("あ", replacementRange: editor.textView.selectedRange())
         #expect(editor.model.searchHighlights(in: firstLine).map(\.location) == [1])
+        #expect(editor.model.searchStatus == "[1/1]")
         try await waitFor { editor.model.searchScan == nil }
         editor.textView.insertText("日", replacementRange: NSRange(location: 0, length: 0))
         #expect(editor.model.searchHighlights(in: firstLine).map(\.location) == [2])
