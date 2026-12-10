@@ -135,7 +135,7 @@ struct EditorBuffer {
         } else if key == "w" || key == "W" {
             let current = kind(at: p)
             while p < end, kind(at: p) == current {
-                if bigWord, current == .space, p == lineEnd(line(p)) { p = next(p); break }
+                if current == .space, p == lineEnd(line(p)) { p = next(p); break }
                 p = next(p)
             }
             while p < end, kind(at: p) == .space {

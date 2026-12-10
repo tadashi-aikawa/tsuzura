@@ -448,6 +448,20 @@ package final class VimEditor {
             if motion == "{" || motion == "}" {
                 if op == "d", movement.end == cursor, !movement.inclusive { lastChange = change }
                 operateParagraphMotion(op, end: movement.end, inclusive: movement.inclusive, before: &previous)
+            } else if "bB".contains(motion), cursor == buffer.starts[row], buffer.line(movement.end) < row {
+                // 行頭で終わる排他的な範囲は、前の行の末尾までを使う。
+                let start = movement.end
+                let first = buffer.line(start), last = row - 1
+                if !buffer.isInIndent(start) {
+                    operate(op, range: start..<buffer.lineEnd(last))
+                } else if op == "_", first == last, start > buffer.starts[first] {
+                    // ReplaceWithRegister は終了マークが行頭に戻るため、ここでは置換範囲が空になる。
+                    operate(op, range: start..<start)
+                } else {
+                    if op == "d" { previous.cursor = start }
+                    operate(op, range: lineRange(first, last), lastLine: last)
+                    if op == "y" { cursor = start }
+                }
             } else {
                 let lo = min(cursor, movement.end), hi = max(cursor, movement.end)
                 let range = movement.lines ? lineRange(buffer.line(lo), buffer.line(hi))

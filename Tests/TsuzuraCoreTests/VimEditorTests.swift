@@ -54,6 +54,52 @@ func editorAroundWORDHandlesLineBreaks(
     #expect(counted.register == .init(" b\n  c", linewise: false))
 }
 
+@Test(arguments: ["b", "B"])
+func editorBackwardWordMotionFromLineStartKeepsTheNewline(_ motion: String) {
+    let editor = VimEditor("ab cd\nef")
+    editor.type("jd" + motion)
+    #expect(editor.text == "ab \nef")
+    #expect(editor.register == .init("cd", linewise: false))
+
+    let counted = VimEditor("ab cd\nef")
+    counted.type("j2d" + motion)
+    #expect(counted.text == "ef")
+    #expect(counted.register == .init("ab cd\n", linewise: true))
+}
+
+@Test(arguments: ["b", "B"])
+func editorBackwardWordYankFromLineStartKeepsTheStartColumn(_ motion: String) {
+    let text = "  ab\nef"
+    let editor = VimEditor(text)
+    editor.type("jy" + motion)
+    #expect(editor.text == text)
+    #expect(editor.register == .init("  ab\n", linewise: true))
+    #expect(editor.row == 0 && editor.column == 2)
+}
+
+@Test(arguments: [
+    ("src\n  ab\nef", "yiwjj_b", "src\n  srcab\nef"),
+    ("src\n  ab\nef", "yiwjj_B", "src\n  srcab\nef"),
+    ("src\nab\nef", "yiwjj_b", "src\nsrc\nef"),
+    ("src\n ab cd\nef", "yiwjj_b", "src\n ab src\nef"),
+    ("src\n  ab\n cd\nef", "yiwG_2b", "src\nsrc\nef"),
+])
+func editorReplacesBackwardWordFromLineStart(_ text: String, _ keys: String, _ expected: String) {
+    let editor = VimEditor(text)
+    editor.type(keys)
+    #expect(editor.text == expected)
+    #expect(editor.register == .init("src", linewise: false))
+    editor.key("u")
+    #expect(editor.text == text)
+}
+
+@Test(arguments: ["w", "W"])
+func editorForwardWordMotionStopsOnAnEmptyLineAfterTrailingSpaces(_ motion: String) {
+    let editor = VimEditor("a  \n\nb")
+    editor.type("l" + motion)
+    #expect(editor.row == 1 && editor.column == 0)
+}
+
 @Test(arguments: [
     ("foo bar baz", "wvawawd", "foo ", "bar baz"),
     ("x y z", "$vbawd", "", "x y z"),
