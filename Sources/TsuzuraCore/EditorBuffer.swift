@@ -399,6 +399,33 @@ struct EditorBuffer {
         return lower..<max(lower, upper)
     }
 
+    private static let bracketPairs: [UInt16: UInt16] = [
+        0x28: 0x29, 0x29: 0x28, 0x5b: 0x5d, 0x5d: 0x5b, 0x7b: 0x7d, 0x7d: 0x7b,
+    ]
+
+    func matchingBracket(from cursor: Int) -> Int? {
+        let limit = lineEnd(line(cursor))
+        var offset = cursor
+        while offset < limit, Self.bracketPairs[string.character(at: offset)] == nil { offset += 1 }
+        guard offset < limit else { return nil }
+        let opening = string.character(at: offset)
+        guard let partner = Self.bracketPairs[opening] else { return nil }
+        let step = opening < partner ? 1 : -1
+        var depth = 1
+        offset += step
+        while offset >= 0 && offset < end {
+            let symbol = string.character(at: offset)
+            if symbol == opening {
+                depth += 1
+            } else if symbol == partner {
+                depth -= 1
+                if depth == 0 { return offset }
+            }
+            offset += step
+        }
+        return nil
+    }
+
     private func quoteObject(_ quote: Character, around: Bool, at cursor: Int, count: Int) -> Range<Int>? {
         let row = line(cursor), limit = lineEnd(row)
         var p = starts[row], previousQuote: Int?, opening = true

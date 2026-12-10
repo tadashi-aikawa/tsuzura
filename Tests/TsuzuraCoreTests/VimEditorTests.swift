@@ -143,6 +143,54 @@ func editorPutsEmptyRegisterOverVisualSelection(
     #expect(editor.pending.isEmpty && editor.scrollRequest == nil)
 }
 
+@Test(arguments: [
+    ("before (a (b) c) after", "%", 0, 15),
+    ("[one\n  [two]\n]\nlast", "%", 2, 0),
+    ("[one\n  [two]\n]\nlast", "3G%", 0, 0),
+    ("x [ (\n)", "%", 0, 0),
+    ("x {y}\n", "l%", 0, 4),
+    (#"( ")" )"#, "%", 0, 3),
+    (#"( \) )"#, "%", 0, 3),
+    ("( '(' )", "%", 0, 0),
+    (#"("(")"#, "%", 0, 0),
+    (#"a "(" b)"#, "%", 0, 7),
+    ("12345\n  aaaaa\n     bbbb\n  c\n  d", "2l40%", 1, 2),
+    ("(text)", "101%", 0, 0),
+])
+func editorMovesToMatchingBrackets(_ text: String, _ keys: String, _ row: Int, _ column: Int) {
+    let editor = VimEditor(text)
+    editor.type(keys)
+    #expect(editor.row == row && editor.column == column)
+}
+
+@Test func editorUsesBracketMotionInOperatorsSelectionsAndJumpList() {
+    let text = "x [{a}\nb] tail"
+    let editor = VimEditor(text)
+    editor.type("l%")
+    #expect(editor.row == 1 && editor.column == 1)
+    editor.key("\u{0f}")
+    #expect(editor.row == 0 && editor.column == 1)
+    editor.key("\t")
+    #expect(editor.row == 1 && editor.column == 1)
+
+    for keys in ["2ld%", "2lv%d", "2lv%od"] {
+        let deleting = VimEditor(text)
+        deleting.type(keys)
+        #expect(deleting.text == "x  tail")
+    }
+}
+
+@Test(arguments: [
+    ("d%", "\nz", "  {\n    a\n  }"),
+    ("^d%", "  \nz", "{\n    a\n  }"),
+])
+func editorDeletesBracketMotionCharacterwise(_ keys: String, _ text: String, _ register: String) {
+    let editor = VimEditor("  {\n    a\n  }\nz")
+    editor.type(keys)
+    #expect(editor.text == text)
+    #expect(editor.register == VimEditor.Register(register, linewise: false))
+}
+
 @Test(arguments: ["　", "\u{0c}"])
 func editorIndentIncludesOnlyASCIISpacesAndTabs(_ nonIndent: String) {
     let text = " \t\(nonIndent)本文\n\nnext"
