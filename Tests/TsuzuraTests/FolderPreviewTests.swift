@@ -247,7 +247,7 @@ private enum PreviewFixtureTypes: CaseIterable {
         case "html": return .html
         case "txt": return .plainText
         case "json": return .json
-        case "yaml": return .yaml
+        case "xml": return .xml
         case "swift": return .swiftSource
         default: return systemType
         }
@@ -524,7 +524,7 @@ private func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection(types: Prev
                           ("sample.html", Data("<p>Text</p>".utf8)),
                           ("sample.txt", Data("plain text".utf8)),
                           ("sample.json", Data("{}".utf8)),
-                          ("sample.yaml", Data("value: true".utf8)),
+                          ("sample.xml", Data("<probe>XML</probe>".utf8)),
                           ("sample.swift", Data("let value = true".utf8)),
                           ("sample.plist", Data("<plist><dict/></plist>".utf8)),
                           ("sample.pem", Data("-----BEGIN CERTIFICATE-----".utf8))]
@@ -558,6 +558,46 @@ private func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection(types: Prev
         }
         #expect(metadata().contains { $0.contains("先頭16 KiB") })
         #expect(Array(reader.starts.dropFirst(before)) == ["slow.ts", "large.ts"])
+    }
+}
+
+private let vCalendarBody = """
+BEGIN:VCALENDAR
+VERSION:1.0
+BEGIN:VEVENT
+DTSTART:20261211T010000Z
+DTEND:20261211T020000Z
+SUMMARY:プレビュー
+END:VEVENT
+END:VCALENDAR
+
+"""
+
+@Test(arguments: [
+    ("yaml", "value: true\n", "YAML"),
+    ("yml", "value: true\n", "YAML"),
+    ("css", "body { color: red; }\n", "CSS"),
+    ("vtt", "WEBVTT\n\n00:00:00.000 --> 00:00:05.000\n本文\n", "WebVTT字幕"),
+    ("ndjson", "{\"value\":true}\n{\"value\":false}\n", "NDJSON"),
+    ("scc", "Scenarist_SCC V1.0\n\n00:00:01:00\t9420 9420 94ae 94ae c8e9 942f 942f\n", "Scenarist字幕"),
+    ("pls", "[playlist]\nFile1=audio.aiff\nTitle1=プレビュー\nNumberOfEntries=1\nVersion=2\n", "PLSプレイリスト"),
+    ("vcal", vCalendarBody, "vCalendar"),
+    ("vcs", vCalendarBody, "vCalendar"),
+]) @MainActor
+func textPreviewShowsRegisteredFormatsUsingTheSystemContentType(fileExtension: String, body: String,
+                                                                expectedKind: String) async throws {
+    let preview = PreviewController { nil }
+    try await withBrowser(preview: preview) { browser, _ in
+        let pane = browser.activePane
+        let file = URL(filePath: pane.directoryPath).appending(component: "sample.\(fileExtension)")
+        try Data(body.utf8).write(to: file)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file && !preview.isUpdating }
+        #expect(visibleText(in: preview)?.string == body)
+        let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let grid = try #require(stack.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
+        let kind = try #require(grid.cell(atColumnIndex: 1, rowIndex: 0).contentView as? NSTextField)
+        #expect(kind.stringValue == expectedKind)
     }
 }
 

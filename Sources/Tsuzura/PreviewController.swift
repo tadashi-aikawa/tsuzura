@@ -276,6 +276,10 @@ final class PreviewController: NSViewController {
         "lock": "ロックファイル", "mdx": "MDX", "dart": "Dart", "tf": "Terraform",
         "xcstrings": "文字列カタログ", "entitlements": "エンタイトルメント",
         "properties": "プロパティファイル", "srt": "SubRip字幕",
+        // macOSに種類が登録されていても、Quick Lookで本文を表示できない形式を含める。
+        "yaml": "YAML", "yml": "YAML", "css": "CSS", "ndjson": "NDJSON",
+        "vtt": "WebVTT字幕", "scc": "Scenarist字幕", "pls": "PLSプレイリスト",
+        "vcal": "vCalendar", "vcs": "vCalendar",
     ]
 
     private static func textKind(for url: URL) -> String? {
