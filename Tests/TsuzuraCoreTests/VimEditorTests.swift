@@ -24,6 +24,20 @@ private extension VimEditor {
     }
 }
 
+@Test func editorPreviewsFromOriginalCursorAndCommitsOperatorFromThere() {
+    let editor = VimEditor("aaa\nab\nabc")
+    editor.type("d/ab")
+    #expect(editor.cursor == 4)
+    editor.key("c")
+    #expect(editor.cursor == 7)
+    editor.key("z")
+    #expect(editor.cursor == 0)
+    editor.key("\u{1b}")
+    #expect(editor.text == "aaa\nab\nabc")
+    editor.type("d/abc\r")
+    #expect(editor.text == "abc")
+}
+
 @Test(arguments: [
     ("diW", "  c.d e-f\nnext"), ("daW", "c.d e-f\nnext"), ("d2aW", "e-f\nnext"),
     ("d2iW", "c.d e-f\nnext"), ("d3iW", " e-f\nnext"), ("dE", "  c.d e-f\nnext"),

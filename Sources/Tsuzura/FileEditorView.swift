@@ -23,6 +23,30 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private static var linewiseWrites: [NSPasteboard.Name: Int] = [:]
     private var rendering = false
     private var yankTimer: Task<Void, Never>?
+    private var searchOrigin: (point: NSPoint, cursor: Int)?
+
+    func previewSearch(_ text: String) {
+        guard let origin = searchOrigin else { return }
+        model.setSearchInput(text)
+        showSearchResult(from: origin)
+    }
+
+    func finishSearch(_ query: String?) {
+        guard let origin = searchOrigin else { return }
+        searchOrigin = nil
+        if let query {
+            model.setSearchInput(query)
+            model.key("\r")
+        } else { model.cancelPending() }
+        superview?.layoutSubtreeIfNeeded()
+        showSearchResult(from: origin)
+    }
+
+    private func showSearchResult(from origin: (point: NSPoint, cursor: Int)) {
+        let moved = origin.cursor != model.cursor
+        scrollVertically(to: origin.point.y, x: origin.point.x, allowBlankAfterEOF: true)
+        render(followCursor: moved, verticalOrigin: origin.point.y, previousRow: model.line(at: origin.cursor))
+    }
     var active = true {
         didSet {
             if !active { clearYankHighlight() }
@@ -154,6 +178,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         model.viewportRows = visibleRows
         let origin = clip.bounds.origin
         let previousRow = model.row
+        let startingCursor = model.cursor
+        let searching = model.searchInput != nil
         var oldLine: NSRect?
         var oldTop: Int?
         if character == "\u{04}" || character == "\u{15}" {
@@ -164,6 +190,11 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             }
         }
         let action = model.key(character, viewportTop: oldTop)
+        if !searching, model.searchInput != nil {
+            searchOrigin = (origin, startingCursor)
+            render(followCursor: false)
+            return action
+        }
         let request = model.scrollRequest
         render(followCursor: request == nil, verticalOrigin: origin.y, previousRow: previousRow)
         if case .halfPage(let topRow)? = request, let fragment = lineFragment(model.row) {

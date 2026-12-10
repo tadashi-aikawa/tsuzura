@@ -101,6 +101,7 @@ package final class VimEditor {
         let prefix: Character
         let op: Character?
         let count: Int
+        let origin: Int
         var argument = ""
     }
     private var prompt: Prompt?
@@ -111,9 +112,12 @@ package final class VimEditor {
     }
 
     package func setSearchInput(_ text: String) {
-        guard searchInput != nil, let keys = prompt?.keys else { return }
-        prompt?.argument = text
-        pending = keys + text
+        guard let direction = searchInput, var prompt else { return }
+        prompt.argument = text
+        self.prompt = prompt
+        pending = prompt.keys + text
+        cursor = matches(for: .init(text: text)).destination(from: prompt.origin, forward: direction == .forward,
+                                                              count: prompt.count).map { buffer.normal($0.position) } ?? prompt.origin
     }
 
     package init(_ text: String) {
@@ -270,7 +274,10 @@ package final class VimEditor {
         }
     }
 
-    package func cancelPending() { pending = ""; prompt = nil; desiredColumn = nil }
+    package func cancelPending() {
+        if searchInput != nil, let prompt { cursor = prompt.origin }
+        pending = ""; prompt = nil; desiredColumn = nil
+    }
 
     private func finishInsert() {
         if let indent = automaticIndent {
@@ -388,6 +395,7 @@ package final class VimEditor {
             } else { prompt.argument.append(key) }
             self.prompt = prompt
             pending = prompt.keys + prompt.argument
+            if prompt.prefix != ":" { setSearchInput(prompt.argument) }
             return nil
         }
         pending.append(key == "\u{7f}" || key == "\u{08}" ? "h" : Self.arrowMotions[key] ?? key)
@@ -402,7 +410,7 @@ package final class VimEditor {
         if needsArgument && argument == nil { return nil }
         let count = Self.product(firstCount ?? 1, secondCount ?? 1)
         if "/?".contains(motion) || (op == nil && motion == ":") {
-            prompt = Prompt(keys: pending, prefix: motion, op: op, count: count)
+            prompt = Prompt(keys: pending, prefix: motion, op: op, count: count, origin: cursor)
             return nil
         }
         let keys = pending
@@ -841,6 +849,7 @@ package final class VimEditor {
     private func command(_ prompt: Prompt) -> Action? {
         let value = prompt.argument
         if prompt.prefix != ":" {
+            cursor = prompt.origin
             desiredColumn = nil
             if !value.isEmpty { search = EditorSearchPattern(text: value) }
             searchForward = prompt.prefix == "/"

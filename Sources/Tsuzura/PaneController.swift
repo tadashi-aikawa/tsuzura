@@ -331,7 +331,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 guard let self, !Task.isCancelled, fileEditor === editor, !editorDirty, !savingEditor,
                       previous.sameVersion(editor.file) else { return }
                 guard let file else { setStatus("ファイルを読み直せません"); return }
-                if !file.sameVersion(previous) { editor.reload(file) }
+                if !file.sameVersion(previous) {
+                    if searchField != nil { finishSearch(committing: nil) }
+                    editor.reload(file)
+                }
             }
         }
         if let locationEntry, locationEntry.kind == .path {
@@ -1191,8 +1194,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         guard let field = searchField, notification.object as? NSTextField === field else { return }
         if let editor = fileEditor {
-            editor.model.setSearchInput(field.currentEditor()?.string ?? field.stringValue)
-            updateStatus()
+            let input = field.currentEditor() as? NSTextView
+            if input?.hasMarkedText() != true { editor.previewSearch(input?.string ?? field.stringValue) }
             return
         }
         let matched = state.updateSearch(field.currentEditor()?.string ?? field.stringValue)
@@ -1206,10 +1209,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let editor = fileEditor {
             field.abortEditing()
             field.removeFromSuperview()
-            if let query {
-                editor.model.setSearchInput(query)
-                _ = editor.key("\r")
-            } else { editor.model.cancelPending() }
+            editor.finishSearch(query)
             if isActivePane { view.window?.makeFirstResponder(editor.textView) }
             updateStatus()
             return
