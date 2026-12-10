@@ -784,6 +784,25 @@ func fileEditorOpensLongLinesAtTheLeftEdge(_ scrollerStyle: NSScroller.Style) as
     }
 }
 
+@Test @MainActor func fileEditorRecallsHistoryWithFunctionFlagArrowEvents() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let url = try #require(pane.previewEntry?.url)
+        try Data("histtoken A histtoken".utf8).write(to: url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        try sendEditorKeys("/histtoken\r?histt", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        for (code, chars, value) in [(126, "\u{f700}", "histtoken"), (125, "\u{f701}", "histt")] {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: UInt16(code)))
+            window.sendEvent(event)
+            #expect(field.string == value)
+        }
+    }
+}
+
 @Test(arguments: [NSEvent.ModifierFlags.command, .control]) @MainActor
 func fileEditorRedoShortcutsHonorCountsAndCancelTheLayoutPrefix(_ modifiers: NSEvent.ModifierFlags) async throws {
     try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in

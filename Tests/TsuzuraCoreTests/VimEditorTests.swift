@@ -24,6 +24,74 @@ private extension VimEditor {
     }
 }
 
+@Test func editorSharesPrefixHistoryAndPreservesWholeWordSearches() {
+    let history = EditorSearchHistory()
+    let first = VimEditor("alpha alpha", searchHistory: history)
+    for i in 0..<101 { first.type("/term\(i)\r") }
+    first.type("/alpine\r/alpha\r/other\r#")
+    let second = VimEditor("alpha alphabet alpha", searchHistory: history)
+    #expect(second.searchStatus.isEmpty && !second.hasSearchHighlights)
+    second.key("n")
+    #expect(second.column == 15 && second.searchStatus == "W [2/2]")
+    second.key("N")
+    #expect(second.column == 0 && second.searchStatus == "W [1/2]")
+    second.type("?al")
+    #expect(second.recallSearch(older: true) == "alpha")
+    #expect(second.searchStatus == "[3/3]")
+    #expect(second.recallSearch(older: true) == "alpine")
+    #expect(second.recallSearch(older: false) == "alpha")
+    #expect(second.recallSearch(older: false) == "al")
+    second.type("\u{1b}?\\<")
+    #expect(second.recallSearch(older: true) == #"\<alpha\>"#)
+    #expect(second.searchStatus == "[2/2]")
+    second.key("\r")
+    second.key("n")
+    #expect(second.cursor == 0 && second.searchStatus == "[1/2]")
+    let all = history.browsing(prefix: "").entries
+    #expect(all.count == 100 && all.first == #"\<alpha\>"#)
+    #expect(all.contains("alpha") && !all.contains("term0"))
+    second.type(#"/\<alpha\>"# + "\r")
+    #expect(second.column == 15 && second.searchStatus == "[2/2]")
+}
+
+@Test func editorPreviewsAndRecallsEachWordBoundaryIndependently() {
+    let editor = VimEditor("xfoo foobar foo")
+    editor.type(#"/\<fo"#)
+    #expect(editor.cursor == 5 && editor.searchStatus == "[1/2]")
+    editor.type(#"o\>"#)
+    #expect(editor.cursor == 12 && editor.searchStatus == "[1/1]")
+    editor.type("\r0/")
+    #expect(editor.recallSearch(older: true) == #"\<foo\>"#)
+    editor.type("\u{7f}\u{7f}")
+    #expect(editor.cursor == 5 && editor.searchStatus == "[1/2]")
+    editor.type("\rn")
+    #expect(editor.cursor == 12)
+
+    editor.type(#"0/foo\>"#)
+    #expect(editor.cursor == 1 && editor.searchStatus == "[1/2]")
+    editor.type("\rn")
+    #expect(editor.cursor == 12)
+    editor.type("?")
+    #expect(editor.recallSearch(older: true) == #"foo\>"#)
+    #expect(editor.cursor == 1)
+    #expect(editor.recallSearch(older: true) == #"\<foo"#)
+    #expect(editor.cursor == 5)
+}
+
+@Test func editorSearchesWordBoundariesWithoutLiteralText() {
+    let editor = VimEditor("a b\ncd")
+    editor.type(#"/\<"#)
+    #expect(editor.cursor == 2 && editor.searchStatus == "[2/3]")
+    editor.type("\rn")
+    #expect(editor.cursor == 4)
+    editor.type("gg0" + #"/\>"#)
+    #expect(editor.cursor == 1 && editor.searchStatus == "[1/3]")
+    editor.type("\rnn")
+    #expect(editor.cursor == 5 && editor.searchStatus == "[3/3]")
+    editor.type(#"/\<\>"#)
+    #expect(editor.searchStatus == "一致する文字列がありません")
+}
+
 @Test func editorShowsSearchOrdinalInDocumentOrderUntilEscape() {
     let editor = VimEditor("abc abc abc")
     editor.type("?abc")

@@ -86,19 +86,18 @@ package final class VimEditor {
     private var openIndent = ""
     private var anchor = 0
     private var desiredColumn: Int?
-    private var search = EditorSearchPattern(text: "")
-    private var searchForward = true
+    private var highlightedPattern: EditorSearchPattern?
+    private let searchHistory: EditorSearchHistory
     package private(set) var searchWrapped = false
     private var searchCache: (pattern: EditorSearchPattern, matches: EditorSearchMatches)?
     private var previousHighlights: EditorSearchHighlights?
     private var pendingScan: EditorSearchScan?
-    private var showsSearch = false
 
     private var displayedPattern: EditorSearchPattern? {
         if searchInput != nil, let prompt {
-            return prompt.argument.isEmpty ? nil : .init(text: prompt.argument)
+            return prompt.argument.isEmpty ? nil : prompt.pattern
         }
-        return showsSearch && !search.text.isEmpty ? search : nil
+        return highlightedPattern
     }
 
     package var searchScan: EditorSearchScan? {
@@ -157,6 +156,8 @@ package final class VimEditor {
         let origin: Int
         var originalMatches: EditorSearchMatches?
         var argument = ""
+        var history: EditorSearchHistory.Browse?
+        var pattern: EditorSearchPattern { .parse(argument) }
     }
     private var prompt: Prompt?
     package var enteringCommand: Bool { prompt?.prefix == ":" }
@@ -167,6 +168,7 @@ package final class VimEditor {
 
     package func setSearchInput(_ text: String, deferringScan: Bool = false) {
         guard searchInput != nil, var prompt else { return }
+        if prompt.argument != text { prompt.history = nil }
         prompt.argument = text
         self.prompt = prompt
         pending = prompt.keys + text
@@ -175,18 +177,30 @@ package final class VimEditor {
         updateSearchCursor()
     }
 
+    package func recallSearch(older: Bool, deferringScan: Bool = false) -> String? {
+        guard searchInput != nil, var prompt else { return nil }
+        if prompt.history == nil { prompt.history = searchHistory.browsing(prefix: prompt.argument) }
+        guard let entry = prompt.history?.move(older: older) else { return nil }
+        prompt.argument = entry
+        self.prompt = prompt
+        setSearchInput(entry, deferringScan: deferringScan)
+        return entry
+    }
+
     package func updateSearchCursor() {
         guard let direction = searchInput, let prompt else { return }
         let match = displayedMatches?.destination(from: prompt.origin, forward: direction == .forward, count: prompt.count)
         cursor = match.map { buffer.normal($0.position) } ?? prompt.origin
     }
 
-    package init(_ text: String) {
+    package init(_ text: String, searchHistory: EditorSearchHistory = .init()) {
+        self.searchHistory = searchHistory
         buffer = EditorBuffer(text)
         saved = buffer.string
     }
 
-    package init(file: EditorFile) {
+    package init(file: EditorFile, searchHistory: EditorSearchHistory = .init()) {
+        self.searchHistory = searchHistory
         buffer = EditorBuffer(file.text, starts: file.starts, mixedEndings: file.mixedEndings, defaultEnding: file.defaultEnding)
         saved = buffer.string
         savedEndings = file.mixedEndings
@@ -198,9 +212,7 @@ package final class VimEditor {
     }
 
     package func copySearch(from previous: VimEditor) {
-        search = previous.search
-        searchForward = previous.searchForward
-        showsSearch = previous.showsSearch
+        highlightedPattern = previous.highlightedPattern
     }
 
     package func markSaved(_ file: EditorFile) {
@@ -361,7 +373,7 @@ package final class VimEditor {
     package func cancelPending() {
         if searchInput != nil, let prompt {
             cursor = prompt.origin
-            if let original = prompt.originalMatches { searchCache = (search, original) }
+            if let original = prompt.originalMatches, let highlightedPattern { searchCache = (highlightedPattern, original) }
         }
         pending = ""; prompt = nil; desiredColumn = nil
     }
@@ -463,7 +475,7 @@ package final class VimEditor {
             return nil
         }
         if key == "\u{1b}" {
-            if mode == .normal, prompt == nil { showsSearch = false }
+            if mode == .normal, prompt == nil { highlightedPattern = nil }
             mode = .normal
             cursor = buffer.normal(cursor)
             cancelPending()
@@ -481,9 +493,10 @@ package final class VimEditor {
                 guard !prompt.argument.isEmpty else { cancelPending(); return nil }
                 prompt.argument.removeLast()
             } else { prompt.argument.append(key) }
-            self.prompt = prompt
-            pending = prompt.keys + prompt.argument
-            if prompt.prefix != ":" { setSearchInput(prompt.argument) }
+            if prompt.prefix == ":" {
+                self.prompt = prompt
+                pending = prompt.keys + prompt.argument
+            } else { setSearchInput(prompt.argument) }
             return nil
         }
         pending.append(key == "\u{7f}" || key == "\u{08}" ? "h" : Self.arrowMotions[key] ?? key)
@@ -940,13 +953,13 @@ package final class VimEditor {
         if prompt.prefix != ":" {
             cursor = prompt.origin
             desiredColumn = nil
-            if !value.isEmpty { search = EditorSearchPattern(text: value) }
-            searchForward = prompt.prefix == "/"
-            showsSearch = true
-            guard let p = match(from: cursor, forward: searchForward, count: prompt.count) else {
-                if search.text.isEmpty { message = "検索語がありません" }
+            guard let pattern = value.isEmpty ? searchHistory.last?.pattern : prompt.pattern else {
+                message = "検索語がありません"
                 return nil
             }
+            let forward = prompt.prefix == "/"
+            searchHistory.record(pattern, forward: forward)
+            guard let p = match(pattern, from: cursor, forward: forward, count: prompt.count) else { return nil }
             jumps.record(jumpPosition)
             if let op = prompt.op {
                 let previous = snapshot
@@ -974,8 +987,9 @@ package final class VimEditor {
         }
     }
 
-    private func match(from p: Int, forward: Bool, count: Int) -> Int? {
-        let match = matches(for: search).destination(from: p, forward: forward, count: count)
+    private func match(_ pattern: EditorSearchPattern, from p: Int, forward: Bool, count: Int) -> Int? {
+        highlightedPattern = pattern
+        let match = matches(for: pattern).destination(from: p, forward: forward, count: count)
         searchWrapped = match?.wrapped == true
         return match?.position
     }
@@ -1055,14 +1069,16 @@ package final class VimEditor {
                 message = "カーソル位置に検索する語がありません"
                 return nil
             }
-            search = .init(text: buffer.slice(word.range), wholeWord: word.wholeWord)
-            searchForward = key == "*"
-            showsSearch = true
-            guard let next = match(from: word.range.lowerBound, forward: searchForward, count: count) else { return nil }
+            let pattern = EditorSearchPattern(text: buffer.slice(word.range),
+                                              requiresWordStart: word.wholeWord, requiresWordEnd: word.wholeWord)
+            let forward = key == "*"
+            searchHistory.record(pattern, forward: forward)
+            guard let next = match(pattern, from: word.range.lowerBound, forward: forward, count: count) else { return nil }
             p = next
         case "n", "N":
-            showsSearch = true
-            guard let next = match(from: p, forward: key == "n" ? searchForward : !searchForward, count: count) else { return nil }
+            guard let last = searchHistory.last,
+                  let next = match(last.pattern, from: p, forward: key == "n" ? last.forward : !last.forward,
+                                   count: count) else { return nil }
             p = next
         case "%":
             if counted {

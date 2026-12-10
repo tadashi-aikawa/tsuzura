@@ -1273,6 +1273,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if locationEntry != nil, control === pathField { return handleLocationCommand(commandSelector, in: textView) }
         if control === searchField {
             switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
+                guard let editor = fileEditor else { return false }
+                let older = commandSelector == #selector(NSResponder.moveUp(_:))
+                if let value = editor.model.recallSearch(older: older, deferringScan: true) {
+                    textView.string = value
+                    textView.setSelectedRange(NSRange(location: value.utf16.count, length: 0))
+                    editor.previewSearch(value)
+                }
             case #selector(NSResponder.cancelOperation(_:)): finishSearch(committing: nil)
             case #selector(NSResponder.insertNewline(_:)): finishSearch(committing: textView.string)
             default: return false

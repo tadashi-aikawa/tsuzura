@@ -21,6 +21,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private let lineNumbers = EditorLineNumbers(frame: .zero)
     private lazy var lineNumberWidth = lineNumbers.widthAnchor.constraint(equalToConstant: 0)
     private static var linewiseWrites: [NSPasteboard.Name: Int] = [:]
+    private static let searchHistory = EditorSearchHistory()
     private var rendering = false
     private var yankTimer: Task<Void, Never>?
     private var searchOrigin: (point: NSPoint, cursor: Int)?
@@ -82,7 +83,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     init(file: EditorFile, board: NSPasteboard) {
         self.file = file
         self.board = board
-        model = VimEditor(file: file)
+        model = VimEditor(file: file, searchHistory: Self.searchHistory)
         super.init(frame: .zero)
         // 行番号と本文の描画を、共用のステータス行の手前で切り取る。
         clipsToBounds = true
@@ -187,7 +188,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let offset = model.cursor
         let inserting = model.mode == .insert
         self.file = file
-        let reloaded = VimEditor(file: file)
+        let reloaded = VimEditor(file: file, searchHistory: Self.searchHistory)
         reloaded.copyJumpList(from: model)
         reloaded.copySearch(from: model)
         model = reloaded
