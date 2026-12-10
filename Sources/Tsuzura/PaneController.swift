@@ -103,6 +103,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let positionLabel = NSTextField(labelWithString: "")
     private let footer = NSStackView()
     private var searchField: NSTextField?
+    private var editorSearchMenu: EditorSearchCompletionMenu?
     private var statusMessage = ""
     private let clipboard: FilePasteboard
     private var clipboardChangeCount: Int?
@@ -1183,6 +1184,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         searchField = field
         footer.insertArrangedSubview(field, at: 0)
         field.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
+        if let fileEditor { editorSearchMenu = EditorSearchCompletionMenu(in: view, above: field, editor: fileEditor) }
         if view.window?.makeFirstResponder(field) != true { finishSearch(committing: nil) }
         updateRowColors()
     }
@@ -1194,6 +1196,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         guard let field = searchField, notification.object as? NSTextField === field else { return }
         if let editor = fileEditor {
+            editorSearchMenu?.dismiss()
             let input = field.currentEditor() as? NSTextView
             if input?.hasMarkedText() != true { editor.previewSearch(input?.string ?? field.stringValue) }
             return
@@ -1207,6 +1210,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard let field = searchField else { return }
         searchField = nil
         if let editor = fileEditor {
+            editorSearchMenu?.close()
+            editorSearchMenu = nil
             field.abortEditing()
             field.removeFromSuperview()
             editor.finishSearch(query)
@@ -1273,8 +1278,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if locationEntry != nil, control === pathField { return handleLocationCommand(commandSelector, in: textView) }
         if control === searchField {
             switch commandSelector {
+            case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+                guard let editorSearchMenu else { return false }
+                editorSearchMenu.cycle(backward: commandSelector == #selector(NSResponder.insertBacktab(_:)),
+                                       input: textView.string)
             case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
                 guard let editor = fileEditor else { return false }
+                editorSearchMenu?.dismiss()
                 let older = commandSelector == #selector(NSResponder.moveUp(_:))
                 if let value = editor.model.recallSearch(older: older, deferringScan: true) {
                     textView.string = value

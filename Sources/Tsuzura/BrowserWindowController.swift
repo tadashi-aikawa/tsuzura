@@ -377,6 +377,11 @@ class BrowserWindow: NSWindow {
         let event = pane.fileEditor == nil ? event : (event.editorRedoEquivalent ?? event.editorEscapeEquivalent)
         if let editor = firstResponder as? NSTextView, editor.isFieldEditor {
             let key = KeyStroke(event: event)
+            if pane.fileEditor?.model.searchInput != nil, !editor.hasMarkedText(),
+               key == KeyStroke("i", modifiers: .control) {
+                editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+                return
+            }
             if pane.fileEditor != nil, key == KeyStroke("w", modifiers: .control) {
                 _ = pane.handle(key: key)
                 return

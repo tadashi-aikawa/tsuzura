@@ -68,14 +68,21 @@ struct EditorBuffer {
         string = string.replacingCharacters(in: NSRange(range), with: text) as NSString
     }
 
-    enum WordKind { case space, keyword, punctuation, hiragana, katakana, hangul, ideograph, emoji }
+    enum WordKind {
+        case space, keyword, punctuation, hiragana, katakana, hangul, ideograph, emoji
+        var isSearchWord: Bool { self != .space && self != .punctuation }
+    }
 
     func wordKind(_ p: Int, bigWord: Bool = false) -> WordKind {
         Self.wordKind(of: character(p), bigWord: bigWord)
     }
 
     static func wordKind(of text: String, bigWord: Bool = false) -> WordKind {
-        guard let c = text.first, !c.isWhitespace, let scalar = c.unicodeScalars.first else { return .space }
+        text.first.map { wordKind(of: $0, bigWord: bigWord) } ?? .space
+    }
+
+    static func wordKind(of c: Character, bigWord: Bool = false) -> WordKind {
+        guard !c.isWhitespace, let scalar = c.unicodeScalars.first else { return .space }
         if bigWord { return .keyword }
         switch scalar.value {
         case 0x3040...0x309f: return .hiragana
@@ -94,7 +101,7 @@ struct EditorBuffer {
         var offset = position, firstSymbol: Int?
         while offset < limit {
             let kind = wordKind(offset)
-            if kind != .space && kind != .punctuation { break }
+            if kind.isSearchWord { break }
             if firstSymbol == nil, kind == .punctuation { firstSymbol = offset }
             offset = next(offset)
         }

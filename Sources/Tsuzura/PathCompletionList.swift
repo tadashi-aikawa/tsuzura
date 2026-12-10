@@ -60,7 +60,7 @@ final class PathInputRing: NSView {
 }
 
 final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTableViewDelegate {
-    private let icons: FileIconCache
+    private let icons: FileIconCache?
     private let table = FileTableView()
     private let scroll = NSScrollView()
     var documentView: NSView? { scroll.documentView }
@@ -68,21 +68,22 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     private let nameColumn = NSTableColumn(identifier: .init("name"))
     private let modifiedColumn = NSTableColumn(identifier: .init("modified"))
     private var candidates: [PathCandidate] = []
+    private(set) var words: [String] = []
     private var areDirectories = true
     private var lineBreakMode: NSLineBreakMode = .byTruncatingTail
     private lazy var listHeight = heightAnchor.constraint(equalToConstant: 0)
     var chooseRow: ((Int) -> Void)?
-    var numberOfCandidates: Int { candidates.count }
+    var numberOfCandidates: Int { icons == nil ? words.count : candidates.count }
     var selectedRow: Int? { table.selectedRow >= 0 ? table.selectedRow : nil }
     var selectedPath: String? {
         guard let selectedRow, candidates.indices.contains(selectedRow) else { return nil }
         return candidates[selectedRow].path
     }
 
-    init(icons: FileIconCache) {
+    init(icons: FileIconCache? = nil) {
         self.icons = icons
         super.init(frame: .zero)
-        setAccessibilityLabel("パスの補完候補")
+        setAccessibilityLabel(icons == nil ? "本文の語の補完候補" : "パスの補完候補")
         wantsLayer = true
         layer?.cornerRadius = 9
         clipsToBounds = false
@@ -111,6 +112,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
             table.addTableColumn(column)
         }
         modifiedColumn.isHidden = true
+        iconColumn.isHidden = icons == nil
         table.delegate = self
         table.dataSource = self
         table.target = self
@@ -135,7 +137,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         scroll.frame = NSRect(x: 5, y: 5, width: max(0, bounds.width - 10), height: max(0, bounds.height - 10))
         let width = floor(scroll.contentView.bounds.width)
         let dateWidth = modifiedColumn.isHidden ? 0 : min(102, floor(width * 0.45))
-        let iconWidth: CGFloat = 34
+        let iconWidth: CGFloat = iconColumn.isHidden ? 0 : 34
         let nameWidth = max(0, width - iconWidth - dateWidth)
         if iconColumn.width != iconWidth { iconColumn.width = iconWidth }
         if !modifiedColumn.isHidden, modifiedColumn.width != dateWidth { modifiedColumn.width = dateWidth }
@@ -148,12 +150,21 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         self.areDirectories = areDirectories
         self.lineBreakMode = lineBreakMode
         modifiedColumn.isHidden = !candidates.contains { $0.modificationDate != nil }
+        reload(maxRows: 6)
+    }
+
+    func show(words: [String], maxRows: Int) {
+        self.words = words
+        reload(maxRows: maxRows)
+    }
+
+    private func reload(maxRows: Int) {
         table.reloadData()
         table.deselectAll(nil)
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
-        listHeight.constant = candidates.isEmpty ? 0 : CGFloat(min(6, candidates.count)) * table.rowHeight + 10
-        isHidden = candidates.isEmpty
+        listHeight.constant = numberOfCandidates == 0 ? 0 : CGFloat(min(maxRows, numberOfCandidates)) * table.rowHeight + 10
+        isHidden = numberOfCandidates == 0
         needsLayout = true
     }
 
@@ -165,17 +176,17 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     func chooseRow(at windowPoint: NSPoint, hit: NSView) -> Bool {
         guard hit.isDescendant(of: table) else { return false }
         let row = table.row(at: table.convert(windowPoint, from: nil))
-        guard candidates.indices.contains(row) else { return false }
+        guard (0..<numberOfCandidates).contains(row) else { return false }
         chooseRow?(row)
         return true
     }
 
     @objc private func rowClicked() {
-        guard candidates.indices.contains(table.clickedRow) else { return }
+        guard (0..<numberOfCandidates).contains(table.clickedRow) else { return }
         chooseRow?(table.clickedRow)
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { candidates.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { numberOfCandidates }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let id = NSUserInterfaceItemIdentifier("candidateRow")
@@ -186,10 +197,20 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let id = tableColumn?.identifier, candidates.indices.contains(row) else { return nil }
-        let candidate = candidates[row]
+        guard let id = tableColumn?.identifier else { return nil }
         let reused = tableView.makeView(withIdentifier: id, owner: self)
-        if tableColumn === iconColumn {
+        if icons == nil {
+            guard words.indices.contains(row), tableColumn === nameColumn else { return nil }
+            let label = reused as? NSTextField ?? NSTextField(labelWithString: "")
+            label.identifier = id
+            label.font = .systemFont(ofSize: 13)
+            label.lineBreakMode = .byTruncatingTail
+            label.stringValue = words[row]
+            return label
+        }
+        guard candidates.indices.contains(row) else { return nil }
+        let candidate = candidates[row]
+        if tableColumn === iconColumn, let icons {
             let icon = reused as? FileIconView ?? FileIconView(icons: icons)
             icon.identifier = id
             icon.show(path: candidate.path, isDirectory: candidate.isDirectory ?? areDirectories)

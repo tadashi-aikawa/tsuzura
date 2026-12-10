@@ -24,6 +24,24 @@ private extension VimEditor {
     }
 }
 
+@Test func editorCompletesDistinctBufferWordsInSearchOrder() throws {
+    let text = "CompOne compTwo compone compThree"
+    let editor = VimEditor(text)
+    editor.placeCursor(9)
+    editor.key("?")
+    let reverse = try #require(editor.wordCompletion(for: "a comp"))
+    #expect(reverse.leadingText == "a ")
+    #expect(reverse.candidates() == ["compTwo", "CompOne", "compThree"])
+    editor.type("\u{1b}/")
+    #expect(editor.wordCompletion(for: "comp")?.candidates() == ["compTwo", "compone", "compThree"])
+    #expect(editor.wordCompletion(for: "comp!") == nil)
+    #expect(editor.wordCompletion(for: "") == nil)
+    #expect(editor.wordCompletion(for: "zzz")?.candidates().isEmpty == true)
+    let many = VimEditor((0..<55).map { "w\($0)" }.joined(separator: " "))
+    many.key("/")
+    #expect(many.wordCompletion(for: "w")?.candidates() == (0..<50).map { "w\($0)" })
+}
+
 @Test func editorSharesPrefixHistoryAndPreservesWholeWordSearches() {
     let history = EditorSearchHistory()
     let first = VimEditor("alpha alpha", searchHistory: history)

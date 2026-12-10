@@ -187,6 +187,11 @@ package final class VimEditor {
         return entry
     }
 
+    package func wordCompletion(for input: String) -> EditorWordCompletion? {
+        guard let prompt, let direction = searchInput else { return nil }
+        return EditorWordCompletion(input: input, source: text, origin: prompt.origin, forward: direction == .forward)
+    }
+
     package func updateSearchCursor() {
         guard let direction = searchInput, let prompt else { return }
         let match = displayedMatches?.destination(from: prompt.origin, forward: direction == .forward, count: prompt.count)

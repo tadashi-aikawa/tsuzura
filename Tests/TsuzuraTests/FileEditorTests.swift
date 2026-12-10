@@ -803,6 +803,49 @@ func fileEditorOpensLongLinesAtTheLeftEdge(_ scrollerStyle: NSScroller.Style) as
     }
 }
 
+@Test @MainActor func fileEditorCyclesSearchCompletionAboveTheField() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let url = try #require(pane.previewEntry?.url)
+        try Data("here components composables".utf8).write(to: url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("/comp\t", in: window)
+        let input = try #require(window.firstResponder as? NSTextView)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first { !$0.isHidden })
+        #expect(list.words == ["components", "composables"])
+        #expect(list.selectedRow == 0 && input.string == "components")
+        #expect(editor.model.column == 5 && editor.model.searchStatus == "[1/1]")
+        window.contentView?.layoutSubtreeIfNeeded()
+        let field = try #require(input.delegate as? NSTextField)
+        #expect(list.convert(list.bounds, to: nil).minY >= field.convert(field.bounds, to: nil).maxY)
+        window.sendEvent(try editorKeyEvent("i", .control, "\t", in: window))
+        #expect(list.selectedRow == 1 && input.string == "composables" && editor.model.column == 16)
+        let backtab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{19}",
+            charactersIgnoringModifiers: "\u{19}", isARepeat: false, keyCode: 48))
+        window.sendEvent(backtab)
+        #expect(list.selectedRow == 0 && input.string == "components")
+        try sendEditorKeys("x", in: window)
+        #expect(list.isHidden)
+        window.sendEvent(try editorKeyEvent("i", .control, "\t", in: window))
+        #expect(list.isHidden && input.string == "componentsx")
+        try sendEditorKeys("\u{1b}", in: window)
+        #expect(editor.model.cursor == 0 && list.superview == nil)
+        try sendEditorKeys("/comp\t", in: window)
+        let reopened = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first { !$0.isHidden })
+        let delete = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{7f}",
+            charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51))
+        window.sendEvent(delete)
+        #expect(reopened.isHidden && input.string == "component")
+        try sendEditorKeys("\u{1b}", in: window)
+        try sendEditorKeys("/comp\t\t\r", in: window)
+        #expect(window.firstResponder === editor.textView && editor.model.column == 16)
+    }
+}
+
 @Test(arguments: [NSEvent.ModifierFlags.command, .control]) @MainActor
 func fileEditorRedoShortcutsHonorCountsAndCancelTheLayoutPrefix(_ modifiers: NSEvent.ModifierFlags) async throws {
     try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in
