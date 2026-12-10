@@ -2,6 +2,20 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
+@Test func editorCyclesThroughNonOverlappingMatchesInBothDirections() {
+    let editor = VimEditor("aaaaa")
+    editor.type("/aa\r")
+    #expect(editor.cursor == 2 && !editor.searchWrapped)
+    editor.type("9999999999999999999999n")
+    #expect(editor.cursor == 0 && editor.searchWrapped)
+    editor.type("?aa\r")
+    #expect(editor.cursor == 2 && editor.searchWrapped)
+    editor.type("N")
+    #expect(editor.cursor == 0 && editor.searchWrapped)
+    editor.type("/aaaaa\rnN")
+    #expect(editor.cursor == 0)
+}
+
 private extension VimEditor {
     @discardableResult func type(_ keys: String) -> Action? {
         var result: Action?

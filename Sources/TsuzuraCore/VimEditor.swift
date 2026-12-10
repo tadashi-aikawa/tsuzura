@@ -84,8 +84,17 @@ package final class VimEditor {
     private var openIndent = ""
     private var anchor = 0
     private var desiredColumn: Int?
-    private var search = ""
+    private var search = EditorSearchPattern(text: "")
     private var searchForward = true
+    package private(set) var searchWrapped = false
+    private var searchCache: (source: NSString, pattern: EditorSearchPattern, matches: EditorSearchMatches)?
+
+    private func matches(for pattern: EditorSearchPattern) -> EditorSearchMatches {
+        if let searchCache, searchCache.source === buffer.string, searchCache.pattern == pattern { return searchCache.matches }
+        let matches = EditorSearchMatches(pattern, in: buffer)
+        searchCache = (buffer.string, pattern, matches)
+        return matches
+    }
     private var lastFind: (Character, Character)?
     private struct Prompt {
         let keys: String
@@ -142,6 +151,7 @@ package final class VimEditor {
     }
 
     package func placeCursor(_ offset: Int, moving: Bool = true) {
+        if moving { searchWrapped = false }
         let position = mode == .insert ? min(max(0, offset), buffer.end) : buffer.normal(offset)
         // 挿入中にカーソルを移した場合、Neovim は残りの回数を取り消す。
         if moving, position != cursor { cancelCountedInsert() }
@@ -343,6 +353,7 @@ package final class VimEditor {
     }
 
     @discardableResult package func key(_ key: Character, viewportTop: Int? = nil) -> Action? {
+        searchWrapped = false
         message = ""
         scrollRequest = nil
         if mode == .insert {
@@ -831,7 +842,7 @@ package final class VimEditor {
         let value = prompt.argument
         if prompt.prefix != ":" {
             desiredColumn = nil
-            if !value.isEmpty { search = value }
+            if !value.isEmpty { search = EditorSearchPattern(text: value) }
             searchForward = prompt.prefix == "/"
             guard let p = match(from: cursor, forward: searchForward, count: prompt.count) else {
                 message = "一致する文字列がありません"; return nil
@@ -863,31 +874,10 @@ package final class VimEditor {
         }
     }
 
-    private func match(from p: Int, forward: Bool) -> Int? {
-        guard !search.isEmpty else { return nil }
-        let options: NSString.CompareOptions = forward ? [.caseInsensitive] : [.caseInsensitive, .backwards]
-        let first = forward ? buffer.next(p)..<buffer.end : 0..<p
-        for range in [first, 0..<buffer.end] {
-            let found = buffer.string.range(of: search, options: options, range: NSRange(range))
-            if found.location != NSNotFound { return found.location }
-        }
-        return nil
-    }
-
     private func match(from p: Int, forward: Bool, count: Int) -> Int? {
-        guard let first = match(from: p, forward: forward) else { return nil }
-        var position = first, remaining = count - 1
-        var previousWrap: Int?
-        while remaining > 0 {
-            guard let next = match(from: position, forward: forward) else { return nil }
-            remaining -= 1
-            if forward ? next <= position : next >= position {
-                if let previousWrap { remaining %= previousWrap - remaining }
-                previousWrap = remaining
-            }
-            position = next
-        }
-        return position
+        let match = matches(for: search).destination(from: p, forward: forward, count: count)
+        searchWrapped = match?.wrapped == true
+        return match?.position
     }
 
     private var verticalColumn: Int { desiredColumn ?? buffer.displayColumn(at: cursor) }
