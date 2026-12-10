@@ -46,6 +46,9 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.backgroundColor = PaneStyle.list
+        let clip = EditorClipView()
+        clip.backgroundColor = PaneStyle.list
+        scrollView.contentView = clip
         textView.isRichText = false
         textView.allowsUndo = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
@@ -88,7 +91,6 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             scrollView.topAnchor.constraint(equalTo: topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        let clip = scrollView.contentView
         clip.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrollBoundsChanged),
             name: NSView.boundsDidChangeNotification, object: clip)
@@ -153,15 +155,66 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let clip = scrollView.contentView
         let origin = clip.bounds.origin
         let action = model.key(character)
-        render()
-        if character == "\u{04}" || character == "\u{15}" {
+        let request = model.scrollRequest
+        render(followCursor: request == nil)
+        if let request {
+            scrollVertically(to: alignedOrigin(for: request), x: origin.x, allowBlankAfterEOF: request != .bottom)
+        } else if character == "\u{04}" || character == "\u{15}" {
             clip.scroll(to: NSPoint(x: origin.x, y: origin.y + CGFloat(model.row - oldRow) * textView.lineHeight))
             scrollView.reflectScrolledClipView(clip)
         }
         return action
     }
 
-    func render(resetHorizontalScroll: Bool = false) {
+    private var visibleRows: Int {
+        max(1, Int(scrollView.contentView.bounds.height / max(1, textView.lineHeight)))
+    }
+
+    private func lineFragment(_ row: Int) -> NSRect? {
+        textView.lineFragment(at: model.start(of: row))
+    }
+
+    private func topOrigin(for row: Int) -> CGFloat {
+        row > 0 ? lineFragment(row)?.minY ?? 0 : 0
+    }
+
+    private func bottomOrigin(for row: Int) -> CGFloat {
+        let last = min(row, model.lineCount - 1)
+        guard let fragment = lineFragment(last) else { return 0 }
+        return max(topOrigin(for: last - visibleRows + 1), fragment.maxY - scrollView.contentView.bounds.height)
+    }
+
+    private func alignedOrigin(for request: VimEditor.ScrollRequest) -> CGFloat {
+        let row = model.row
+        let middle = (visibleRows - 1) / 2
+        switch request {
+        case .top:
+            let above = min(row, VimEditor.scrollContext)
+            let below = min(above, max(0, model.lineCount - row - 2))
+            // 末尾付近では、余裕を片側だけに取れる場合もある。
+            let top = above + below + 1 <= visibleRows
+                ? row - above : min(row - middle, model.lineCount - visibleRows)
+            return topOrigin(for: top)
+        case .center:
+            return topOrigin(for: row - middle)
+        case .bottom:
+            return bottomOrigin(for: row + min(VimEditor.scrollContext, middle))
+        }
+    }
+
+    private func scrollVertically(to origin: CGFloat, x: CGFloat, allowBlankAfterEOF: Bool = false) {
+        guard let clip = scrollView.contentView as? EditorClipView else { return }
+        // zt と zz で本文末尾の下に出た空きを、上へ戻るにつれて詰める。
+        clip.trailingScrollLimit = max(0, allowBlankAfterEOF ? origin : min(origin, clip.trailingScrollLimit))
+        var bounds = clip.bounds
+        bounds.origin = NSPoint(x: x, y: origin)
+        let constrained = clip.constrainBoundsRect(bounds).origin
+        guard clip.bounds.origin != constrained else { return }
+        clip.scroll(to: constrained)
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    func render(resetHorizontalScroll: Bool = false, followCursor: Bool = true) {
         rendering = true
         defer { rendering = false }
         if !(textView.string as NSString).isEqual(to: model.text) { textView.string = model.text }
@@ -176,7 +229,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY))
             scrollView.reflectScrolledClipView(clip)
         }
-        if window != nil { textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0)) }
+        if followCursor && window != nil { textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0)) }
         textView.needsDisplay = true
         statusChanged?()
     }
@@ -201,6 +254,16 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
 }
 
+private final class EditorClipView: NSClipView {
+    var trailingScrollLimit: CGFloat = 0
+
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var constrained = super.constrainBoundsRect(proposedBounds)
+        constrained.origin.y = max(constrained.minY, min(proposedBounds.minY, trailingScrollLimit))
+        return constrained
+    }
+}
+
 private final class EditorScrollView: NSScrollView {
     override func tile() {
         super.tile()
@@ -221,6 +284,14 @@ final class EditorTextView: NSTextView {
     }
     var lineHeight: CGFloat { font.flatMap { layoutManager?.defaultLineHeight(for: $0) } ?? 16 }
     private var inputRange: NSRange?
+
+    func lineFragment(at lineStart: Int) -> NSRect? {
+        guard let layout = layoutManager else { return nil }
+        let fragment = lineStart < (string as NSString).length
+            ? layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: lineStart), effectiveRange: nil)
+            : layout.extraLineFragmentRect
+        return fragment.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    }
 
     // IME が文字と属性を同時に変更すると NSTextStorage の通知範囲は段落まで広がる。
     // 確定前に置換対象を取り、ドットと数の繰り返しには文字の変更だけを記録する。
@@ -370,11 +441,8 @@ private final class EditorLineNumbers: NSView {
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
                                                      .foregroundColor: NSColor.secondaryLabelColor]
         for row in first...last {
-            let start = editor.model.start(of: row)
-            let fragment = start < (view.string as NSString).length
-                ? layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: start), effectiveRange: nil)
-                : layout.extraLineFragmentRect
-            let point = convert(NSPoint(x: 0, y: fragment.minY + view.textContainerOrigin.y), from: view)
+            guard let fragment = view.lineFragment(at: editor.model.start(of: row)) else { continue }
+            let point = convert(fragment.origin, from: view)
             let number = "\(row + 1)" as NSString
             number.draw(at: NSPoint(x: bounds.maxX - number.size(withAttributes: attrs).width - 4, y: point.y + 1),
                         withAttributes: attrs)

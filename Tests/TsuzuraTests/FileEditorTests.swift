@@ -281,6 +281,36 @@ func fileEditorOpensLongLinesAtTheLeftEdge(_ scrollerStyle: NSScroller.Style) as
     }
 }
 
+@Test @MainActor func fileEditorAlignsCursorLineInTheViewport() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data(String(repeating: "line of text\n", count: 160).utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("80G3l", in: window)
+        let cursor = editor.model.cursor
+        let row = editor.model.row
+        let clip = editor.scrollView.contentView
+        let rows = Int(clip.bounds.height / editor.textView.lineHeight)
+        let middle = (rows - 1) / 2
+        for (keys, offset) in [("zt", -5), ("zz", -middle), ("zb", 5 - rows + 1)] {
+            try sendEditorKeys(keys, in: window)
+            let fragment = try #require(editor.textView.lineFragment(at: editor.model.start(of: row + offset)))
+            #expect(abs(clip.bounds.minY - fragment.minY) <= 1)
+            #expect(editor.model.cursor == cursor)
+        }
+
+        try sendEditorKeys("Gzt", in: window)
+        let lastContext = try #require(editor.textView.lineFragment(at: editor.model.start(of: editor.model.row - 5)))
+        #expect(abs(clip.bounds.minY - lastContext.minY) <= 1)
+        try sendEditorKeys("ggzt", in: window)
+        #expect(clip.bounds.minY == 0 && editor.model.row == 0)
+    }
+}
+
 @Test @MainActor func fileEditorDoesNotScrollHorizontallyWhenItsLinesFit() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane

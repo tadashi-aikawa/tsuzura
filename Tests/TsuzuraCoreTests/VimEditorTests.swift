@@ -126,6 +126,23 @@ func editorPutsEmptyRegisterOverVisualSelection(
     #expect(editor.text == original)
 }
 
+@Test func editorAlignsCurrentLineWithoutMovingCursorOrSelection() {
+    let editor = VimEditor("first\nsecond\nthird")
+    editor.type("jlv")
+    let cursor = editor.cursor, selection = editor.selection
+    editor.key("z")
+    #expect(editor.pending == "z" && editor.scrollRequest == nil)
+    editor.key("z")
+    #expect(editor.scrollRequest == .center)
+    editor.type("zt")
+    #expect(editor.scrollRequest == .top)
+    editor.type("zb")
+    #expect(editor.scrollRequest == .bottom)
+    #expect(editor.cursor == cursor && editor.selection == selection)
+    editor.type("z\u{1b}")
+    #expect(editor.pending.isEmpty && editor.scrollRequest == nil)
+}
+
 @Test(arguments: ["　", "\u{0c}"])
 func editorIndentIncludesOnlyASCIISpacesAndTabs(_ nonIndent: String) {
     let text = " \t\(nonIndent)本文\n\nnext"

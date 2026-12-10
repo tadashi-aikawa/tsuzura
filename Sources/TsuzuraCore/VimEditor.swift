@@ -2,8 +2,10 @@ import Foundation
 
 package final class VimEditor {
     package static let tabWidth = 8
+    package static let scrollContext = 5
     package enum Mode: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", visualLine = "VISUAL LINE" }
     package enum Action: Equatable { case save(force: Bool, close: Bool), close(force: Bool) }
+    package enum ScrollRequest: Equatable { case top, center, bottom }
     package struct Register: Equatable {
         package let text: String
         package let linewise: Bool
@@ -36,6 +38,7 @@ package final class VimEditor {
     package var didYank: ((YankedRange) -> Void)?
     package var readRegister: (() -> Register)?
     package var halfPage = 12
+    package private(set) var scrollRequest: ScrollRequest?
     package var text: String { buffer.string as String }
     package var row: Int { buffer.line(cursor) }
     package var column: Int { buffer.slice(buffer.starts[row]..<cursor).count }
@@ -338,6 +341,7 @@ package final class VimEditor {
 
     @discardableResult package func key(_ key: Character) -> Action? {
         message = ""
+        scrollRequest = nil
         if mode == .insert {
             if key == "\u{1b}" {
                 finishInsert()
@@ -379,7 +383,7 @@ package final class VimEditor {
         let op = Self.operators.contains(first) && !visual ? first : nil
         let secondCount = op != nil ? Self.count(&input) : nil
         guard let motion = op != nil ? input.popFirst() : first else { return nil }
-        let needsArgument = "ftFTrgZ".contains(motion) || ((op != nil || visual) && "ia".contains(motion))
+        let needsArgument = "ftFTrgZz".contains(motion) || ((op != nil || visual) && "ia".contains(motion))
         let argument = input.popFirst()
         if needsArgument && argument == nil { return nil }
         let count = Self.product(firstCount ?? 1, secondCount ?? 1)
@@ -450,6 +454,14 @@ package final class VimEditor {
             }
         } else if op == nil {
             switch motion {
+            case "z":
+                switch argument {
+                case "t": scrollRequest = .top
+                case "z": scrollRequest = .center
+                case "b": scrollRequest = .bottom
+                default: break
+                }
+                return nil
             case "Z":
                 if argument == "Z" { return closeSavingChanges }
                 if argument == "Q" { return .close(force: true) }
