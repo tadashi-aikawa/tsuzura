@@ -417,12 +417,12 @@ package final class VimEditor {
                 if op == nil { return nil }
             } else if let range = argument == "W"
                 ? buffer.bigWordObject(around: motion == "a", at: cursor, count: count, anchor: visual ? anchor : nil)
-                : buffer.object(argument, around: motion == "a", at: cursor, count: count) {
+                : buffer.object(argument, around: motion == "a", at: cursor, count: count, anchor: visual ? anchor : nil) {
                 if let op {
                     let first = buffer.line(range.lowerBound), end = buffer.line(range.upperBound)
                     let innerBracketLines = motion == "i" && "([{".contains(argument) && first < end
                         && range.lowerBound == buffer.starts[first] && range.upperBound == buffer.starts[end]
-                    let deleteWordLines = op == "d" && motion == "a" && argument == "W" && first < end
+                    let deleteWordLines = op == "d" && motion == "a" && "wW".contains(argument) && first < end
                         && buffer.isInIndent(range.lowerBound)
                         && (range.upperBound == buffer.starts[end]
                             || buffer.hasOnlyIndent(in: range.upperBound..<buffer.lineEnd(end)))
@@ -437,7 +437,7 @@ package final class VimEditor {
                 }
                 else {
                     let end = max(range.lowerBound, buffer.previous(range.upperBound))
-                    let backward = argument == "W" && cursor < anchor
+                    let backward = (argument == "W" || motion == "a" && argument == "w") && cursor < anchor
                     anchor = backward ? end : range.lowerBound
                     cursor = backward ? range.lowerBound : end
                     mode = .visual

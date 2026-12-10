@@ -269,6 +269,21 @@ struct EditorBuffer {
     }
 
     private func aroundWordObject(at cursor: Int, count: Int, bigWord: Bool, anchor: Int? = nil) -> Range<Int>? {
+        if let anchor, anchor > cursor {
+            var lower = cursor
+            for _ in 0..<count {
+                guard lower > 0 else { return nil }
+                let prior = previous(lower)
+                lower = startOfWordRun(at: prior, bigWord: bigWord)
+                if lower > starts[line(lower)] {
+                    let before = previous(lower)
+                    if wordKind(prior, bigWord: bigWord) == .space || wordKind(before, bigWord: bigWord) == .space {
+                        lower = startOfWordRun(at: before, bigWord: bigWord)
+                    }
+                }
+            }
+            return lower..<next(anchor)
+        }
         let extending = anchor.map { $0 < cursor } == true
         var lower = extending ? anchor ?? cursor : startOfWordRun(at: cursor, bigWord: bigWord)
         var upper = extending ? next(cursor) : lower
@@ -300,20 +315,15 @@ struct EditorBuffer {
     }
 
     func bigWordObject(around: Bool, at cursor: Int, count: Int, anchor: Int?) -> Range<Int>? {
+        if around { return aroundWordObject(at: cursor, count: count, bigWord: true, anchor: anchor) }
         if let anchor, anchor > cursor {
             var lower = cursor
             for _ in 0..<count {
                 guard lower > 0 else { return nil }
-                lower = previous(lower)
-                if around {
-                    let start = startOfWordRun(at: lower, bigWord: true)
-                    if start > starts[line(start)] { lower = previous(start) }
-                }
-                lower = startOfWordRun(at: lower, bigWord: true)
+                lower = startOfWordRun(at: previous(lower), bigWord: true)
             }
             return lower..<next(anchor)
         }
-        if around { return aroundWordObject(at: cursor, count: count, bigWord: true, anchor: anchor) }
         let extending = anchor != nil && anchor != cursor
         let lower = extending ? anchor ?? cursor : startOfWordRun(at: cursor, bigWord: true)
         var upper = extending ? next(cursor) : endOfWordRun(at: cursor, bigWord: true)
@@ -326,31 +336,16 @@ struct EditorBuffer {
         return lower..<upper
     }
 
-    func object(_ key: Character, around: Bool, at cursor: Int, count: Int) -> Range<Int>? {
+    func object(_ key: Character, around: Bool, at cursor: Int, count: Int, anchor: Int? = nil) -> Range<Int>? {
         if key == "w" {
+            if around { return aroundWordObject(at: cursor, count: count, bigWord: false, anchor: anchor) }
             guard cursor < end else { return nil }
-            let kind = wordKind(cursor)
-            var lower = cursor
-            while lower > starts[line(cursor)], wordKind(previous(lower)) == kind { lower = previous(lower) }
-            var upper = cursor
-            func consumeRun() {
-                let type = wordKind(upper)
-                let limit = lineEnd(line(upper))
-                while upper < limit, wordKind(upper) == type { upper = next(upper) }
-            }
-            consumeRun()
-            if around && kind == .space && upper < lineEnd(line(upper)) { consumeRun() }
+            let lower = startOfWordRun(at: cursor, bigWord: false)
+            var upper = endOfWordRun(at: cursor, bigWord: false)
             for _ in 1..<count {
                 if upper >= end { break }
                 if upper == lineEnd(line(upper)) { upper = next(upper) }
-                if around && wordKind(upper) == .space { consumeRun() }
-                consumeRun()
-            }
-            if around && kind != .space {
-                if upper < lineEnd(line(upper)), wordKind(upper) == .space { consumeRun() }
-                else {
-                    while lower > starts[line(lower)], wordKind(previous(lower)) == .space { lower = previous(lower) }
-                }
+                upper = endOfWordRun(at: upper, bigWord: false)
             }
             return lower..<upper
         }

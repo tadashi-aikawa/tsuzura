@@ -42,6 +42,34 @@ func editorAroundWORDHandlesLineBreaks(
     #expect(editor.register == VimEditor.Register(register, linewise: linewise))
 }
 
+@Test func editorAroundWordHandlesLineBreaks() {
+    let fromEmptyLine = VimEditor("a\n\nb")
+    fromEmptyLine.type("jdaw")
+    #expect(fromEmptyLine.text == "a")
+    #expect(fromEmptyLine.register == .init("\nb\n", linewise: true))
+
+    let counted = VimEditor("a b\n  c d")
+    counted.type("$d2aw")
+    #expect(counted.text == "a d")
+    #expect(counted.register == .init(" b\n  c", linewise: false))
+}
+
+@Test(arguments: [
+    ("foo bar baz", "wvawawd", "foo ", "bar baz"),
+    ("x y z", "$vbawd", "", "x y z"),
+    ("foo bar baz qux", "wvaw2awd", "foo ", "bar baz qux"),
+    ("foo bar\n baz", "wvawawd", "foo", " bar\n baz"),
+    ("a-b c-d e-f", "$vb2awd", "a-b c-", "d e-f"),
+])
+func editorAroundWordExtendsVisualSelection(
+    _ original: String, _ keys: String, _ expected: String, _ register: String
+) {
+    let editor = VimEditor(original)
+    editor.type(keys)
+    #expect(editor.text == expected)
+    #expect(editor.register == .init(register, linewise: false))
+}
+
 @Test(arguments: [
     ("src dst end", "yiwW_iwW.", "src src src", "src", false),
     ("src dst end", "yiwW_iwW_iw", "src src src", "src", false),
