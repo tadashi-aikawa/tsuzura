@@ -31,11 +31,12 @@ final class PreviewController: NSViewController {
 
     private var pending: Task<Void, Never>?
     private var requested: FileEntry?
+    private var grepOffset: Int?
     private var requestedFolderSource: FolderSource?
     private var queuedFolderRead: FolderRequest?
     private var folderRead: Task<Void, Never>?
     private var textRead: Task<Void, Never>?
-    private var queuedTextRead: (entry: FileEntry, fileSystem: any FileSystem)?
+    private var queuedTextRead: (entry: FileEntry, fileSystem: any FileSystem, grepOffset: Int?)?
     var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil }
     private var textScroll: NSScrollView?
     private var folderList: FolderPreviewList?
@@ -123,7 +124,11 @@ final class PreviewController: NSViewController {
         metadata.isHidden = true
     }
 
-    func update(_ entry: FileEntry?, immediately: Bool = false, folderSource: FolderSource? = nil) {
+    func update(_ entry: FileEntry?, immediately: Bool = false, folderSource: FolderSource? = nil, grepOffset: Int? = nil) {
+        if let grepOffset, self.grepOffset == grepOffset, let entry, let requested,
+           entry.path.utf8.elementsEqual(requested.path.utf8), folderSource?.pane == requestedFolderSource?.pane { return }
+        let sameMode = self.grepOffset == grepOffset
+        self.grepOffset = grepOffset
         let source = entry?.isDirectory == true ? folderSource : nil
         let isLink = entry?.isDirectory == false && entry?.contentType == .symbolicLink
         let retainsFolder = if let entry, entry.isDirectory, let requested, requested.isDirectory,
@@ -142,7 +147,7 @@ final class PreviewController: NSViewController {
         } else { false }
         let sameLinkSource = folderSource?.pane == requestedFolderSource?.pane
             && folderSource?.revision == requestedFolderSource?.revision
-        if sameEntry, !isLink || sameLinkSource,
+        if sameMode, sameEntry, !isLink || sameLinkSource,
            !immediately || pending == nil { return }
         // 一覧の読み直しだけではリンク先の変更は分からない。照合が終わるまで表示を保つ。
         let retainsLink = sameEntry && isLink && folderSource != nil && displayedLink != nil
@@ -171,7 +176,7 @@ final class PreviewController: NSViewController {
             return
         }
         let type = resolveContentType(entry) ?? (entry.isDirectory ? UTType.folder : .data)
-        let checkText = !entry.isDirectory && folderSource != nil && (isLink || Self.needsTextCheck(type, at: entry.url))
+        let checkText = !entry.isDirectory && folderSource != nil && (grepOffset != nil || isLink || Self.needsTextCheck(type, at: entry.url))
         if !retainsLink {
             if entry.isDirectory || checkText {
                 textScroll?.isHidden = true
@@ -214,7 +219,7 @@ final class PreviewController: NSViewController {
             return
         }
         if let folderSource, checkText {
-            queuedTextRead = (entry, folderSource.fileSystem)
+            queuedTextRead = (entry, folderSource.fileSystem, grepOffset)
             startTextRead()
         } else { showQuickLook(entry) }
     }
@@ -235,6 +240,15 @@ final class PreviewController: NSViewController {
             defer {
                 self?.textRead = nil
                 self?.startTextRead()
+            }
+            if let offset = request.grepOffset {
+                let preview = await FileIO.run { try? request.fileSystem.readGrepPreview(request.entry.url, offset: offset) }
+                guard let self, !Task.isCancelled else { return }
+                if let preview {
+                    kindValue.stringValue = Self.textKind(for: request.entry.url) ?? "テキスト"
+                    showText(preview)
+                } else { kindValue.stringValue = "読み込めません" }
+                return
             }
             let isLink = request.entry.contentType == .symbolicLink
             let target: (entry: FileEntry, isRegularFile: Bool)? = if isLink {
@@ -321,7 +335,14 @@ final class PreviewController: NSViewController {
         ]))
         scroll.contentView.scroll(to: .zero)
         scroll.isHidden = false
-        if preview.truncated { sizeValue.stringValue += "（先頭\(FileTextPreview.byteLimit / 1024) KiBを表示）" }
+        if let line = preview.highlightedLine, let position = preview.matchPosition {
+            text?.textStorage?.addAttribute(.backgroundColor, value: PaneStyle.selection, range: line)
+            view.layoutSubtreeIfNeeded()
+            text?.scrollRangeToVisible(NSRange(location: position, length: 0))
+            sizeValue.stringValue = preview.size.map(FileListSize.string) ?? "—"
+            modifiedValue.stringValue = preview.modificationDate.map(FileListDate.string) ?? "—"
+            if preview.truncated { sizeValue.stringValue += "（一致箇所の前後を表示）" }
+        } else if preview.truncated { sizeValue.stringValue += "（先頭\(FileTextPreview.byteLimit / 1024) KiBを表示）" }
     }
 
     private func installMedia(_ child: NSView) {

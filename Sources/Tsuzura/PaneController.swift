@@ -55,7 +55,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let visitedFolders: VisitedFolderStore
     private let recentFileSearch: any RecentFileSearching
     private let descendantSearch: DescendantSearch
-    private enum LocationEntryKind { case path, visited, recent, descendants }
+    var grepCommand: String?
+    private var grepTask: Task<Void, Never>?
+    private enum LocationEntryKind { case path, visited, recent, descendants, grep }
+    var selectedGrepMatch: GrepMatch? {
+        guard let results = locationEntry?.grepResult?.matches, let row = pathCompletionList.selectedRow,
+              results.indices.contains(row) else { return nil }
+        return results[row]
+    }
     private enum PathCompletionCommand { case tab, next, previous }
     private enum PathListing {
         case loading
@@ -73,6 +80,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var descendants: DescendantSearch.Snapshot?
         var filteredDescendantCount: Int?
         var descendantSubmitMessage: String?
+        var grepExecutable: URL?
+        var grepResult: GrepSearch.Snapshot?
+        var hasCurrentGrepResult = false
     }
     private var locationEntry: LocationEntry?
     private var pathCompletions: PathCompletions?
@@ -135,6 +145,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let copy = PaneController(state: state.splitCopy(), pasteboard: clipboard.board, operations: operations,
                        home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch,
                        descendantSearch: descendantSearch, iconLoader: fileIcons.loader)
+        copy.grepCommand = grepCommand
         copy.openExternally = openExternally
         return copy
     }
@@ -460,6 +471,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if kind != .path {
                 cancelLocationSearch()
                 locationEntry = LocationEntry(kind: .path, directory: state.directory)
+                cursorDidChange?()
                 // 空欄でプレースホルダーを変えると、AppKit がフィールドエディタの編集を一度終了する。
                 replacePathText(pathWithTrailingSlash, in: editor)
                 pathField.placeholderString = nil
@@ -490,6 +502,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .visitFolder: beginLocationEntry(.visited)
             case .recentFiles: beginLocationEntry(.recent)
             case .findDescendants: beginLocationEntry(.descendants)
+            case .grep: beginLocationEntry(.grep)
             case .search(let direction): beginSearch(direction: direction)
             case .undo, .redo:
                 guard !operations.isOperating else { return true }
@@ -582,15 +595,30 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         updateStatus()
     }
 
-    private func openEditor(_ url: URL) {
+    private func openEditor(_ url: URL, grepOffset: Int? = nil) {
+        func position(_ editor: FileEditorView?) {
+            guard let grepOffset, let editor, !editor.model.dirty else { return }
+            editor.model.placeCursor(editor.file.editorOffset(forFileOffset: grepOffset))
+            editor.superview?.layoutSubtreeIfNeeded()
+            editor.render()
+        }
         fileRead?.cancel()
-        if focusOpenEditor?(url, nil) == true { return }
+        if focusOpenEditor?(url, nil) == true {
+            position(workspace?.activePane.fileEditor)
+            return
+        }
         fileRead = Task { [weak self, fs = state.fileSystem] in
             let file = await FileIO.run { try? fs.readEditorFile(url) }
             guard let self, !Task.isCancelled, !isClosed, isActivePane, fileEditor == nil,
                   state.cursorPath == url.path, state.inputMode == .navigation, !state.isSelecting else { return }
-            guard let file else { openExternally(url); return }
-            if focusOpenEditor?(url, file) == true { return }
+            guard let file else {
+                if grepOffset == nil { openExternally(url) }
+                return
+            }
+            if focusOpenEditor?(url, file) == true {
+                position(workspace?.activePane.fileEditor)
+                return
+            }
             let editor = FileEditorView(file: file, board: clipboard.board)
             fileEditor = editor
             editor.statusChanged = { [weak self] in self?.updateStatus() }
@@ -604,6 +632,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             ])
             render()
             view.window?.makeFirstResponder(editor.textView)
+            position(editor)
         }
     }
 
@@ -687,11 +716,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         cancelExternalOpen()
         guard fileEditor == nil, state.inputMode == .navigation, !isOperating, !operations.isReplayingHistory,
               let window = view.window else { return }
+        let executable = kind == .grep ? GrepSearch.executable(command: grepCommand, home: home) : nil
+        if kind == .grep, executable == nil {
+            setStatus("実行できるripgrepが見つかりません")
+            return
+        }
         cancelPendingKeys()
         state.beginLocationEntry()
         historyReadTask?.cancel()
         historyReadTask = nil
-        locationEntry = LocationEntry(kind: kind, directory: state.directory)
+        locationEntry = LocationEntry(kind: kind, directory: state.directory, grepExecutable: executable)
         let appendsToCurrentPath = pathStart == .appendToCurrentPath
         pathField.setEditing(true)
         updateRowColors()
@@ -702,6 +736,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .recent:
             pathField.stringValue = ""
             pathField.placeholderString = "最近のファイルを絞り込む"
+        case .grep:
+            pathField.stringValue = ""
+            pathField.placeholderString = "このフォルダの配下を全文検索"
         case .descendants:
             pathField.stringValue = ""
             pathField.placeholderString = "このフォルダの配下を絞り込む"
@@ -728,6 +765,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func updateLocationCandidates(_ text: String) {
         guard let kind = locationEntry?.kind else { return }
         cancelLocationSubmit()
+        if kind == .grep { searchContents(text); return }
         if kind == .descendants {
             descendantFilterTask?.cancel()
             descendantFilterTask = nil
@@ -799,7 +837,42 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
+    private func searchContents(_ query: String) {
+        grepTask?.cancel()
+        guard let entry = locationEntry, let executable = entry.grepExecutable else { return }
+        locationEntry?.hasCurrentGrepResult = false
+        guard !query.isEmpty else {
+            locationEntry?.grepResult = nil
+            pathCompletionList.show([])
+            cursorDidChange?()
+            setStatus("")
+            return
+        }
+        setStatus("検索中…")
+        grepTask = Task { [weak self, hidden = state.showsHiddenFiles, directory = entry.directory, id = entry.id] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            let updates = GrepSearch().search(query, in: directory, executable: executable, hidden: hidden)
+            for await update in updates {
+                guard let self, !Task.isCancelled, locationEntry?.id == id else { return }
+                let selected = selectedGrepMatch
+                let row = selected.flatMap { previous in
+                    update.matches.firstIndex {
+                        $0.line == previous.line && $0.candidate.path.utf8.elementsEqual(previous.candidate.path.utf8)
+                    }
+                }
+                locationEntry?.grepResult = update
+                locationEntry?.hasCurrentGrepResult = true
+                pathCompletionList.show(update.matches.map(\.candidate), areDirectories: false)
+                if !update.matches.isEmpty { pathCompletionList.select(row ?? 0) }
+                setStatus(update.status)
+                cursorDidChange?()
+            }
+        }
+    }
+
     private func cancelLocationSearch() {
+        grepTask?.cancel()
+        grepTask = nil
         recentFileSearchTask?.cancel()
         recentFileSearchTask = nil
         descendantSearchTask?.cancel()
@@ -865,7 +938,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func showListedCandidates(matching query: String) {
         guard let entry = locationEntry else { return }
         switch entry.kind {
-        case .path, .descendants: return
+        case .path, .descendants, .grep: return
         case .visited:
             let candidates = visitedFolders.candidates(matching: query, excluding: directoryPath, home: home.path)
             pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead)
@@ -935,9 +1008,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             locationEntry?.descendantSubmitMessage = nil
             updateDescendantStatus()
         }
-        else { setStatus("") }
+        else if locationEntry?.kind != .grep { setStatus("") }
         if let pathCompletions { replacePathText(pathCompletions.text(for: row), in: editor) }
         pathCompletionList.select(row)
+        if locationEntry?.kind == .grep { cursorDidChange?() }
     }
 
     private func replacePathText(_ text: String, in editor: NSTextView) {
@@ -950,7 +1024,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         editor.scrollRangeToVisible(editor.selectedRange)
     }
 
-    private func submitPath(_ text: String, selectedPath: String? = nil, requiresFile: Bool = false) {
+    private func submitPath(_ text: String, selectedPath: String? = nil, requiresFile: Bool = false, grepOffset: Int? = nil) {
         guard let directory = locationEntry?.directory, locationSubmitTask == nil else { return }
         locationEntry?.queuedCommands.removeAll()
         let input = PathInput(selectedPath ?? text, directory: directory, home: home)
@@ -972,11 +1046,32 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let request = state.navigate(to: destination)
             render()
             load(request)
+            if let grepOffset, case .file(let url) = destination {
+                fileRead?.cancel()
+                fileRead = Task { [weak self, readTask] in
+                    await readTask?.value
+                    guard let self, !Task.isCancelled, isActivePane, !isClosed, state.inputMode == .navigation,
+                          state.cursorPath == url.path else { return }
+                    openEditor(url, grepOffset: grepOffset)
+                }
+            }
         }
     }
 
     private func submitListedLocation(matching text: String) {
         guard locationSubmitTask == nil, let entry = locationEntry else { return }
+        if entry.kind == .grep {
+            guard entry.hasCurrentGrepResult else {
+                setStatus(text.isEmpty ? "検索語を入力してください" : "検索中です")
+                return
+            }
+            guard let match = selectedGrepMatch else {
+                setStatus("一致する行がありません　" + (entry.grepResult?.status ?? ""))
+                return
+            }
+            submitPath(text, selectedPath: match.candidate.path, requiresFile: true, grepOffset: match.offset)
+            return
+        }
         if entry.kind == .descendants {
             submitDescendantLocation(matching: text, in: entry)
             return
@@ -1059,7 +1154,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func closeLocationEntry(restoringFocus: Bool = true) {
+        let wasGrep = locationEntry?.kind == .grep
         locationEntry = nil
+        if wasGrep { cursorDidChange?() }
         cancelLocationSubmit()
         cancelLocationSearch()
         state.inputMode = .navigation

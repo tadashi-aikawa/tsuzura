@@ -970,6 +970,162 @@ private func sendEditorKey(_ characters: String, code: UInt16, modifiers: NSEven
     window.sendEvent(event)
 }
 
+@Test(arguments: [false, true]) @MainActor
+func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let folder = root.appending(component: "docs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let prefix = String(repeating: "0123456789\r\n", count: 2000)
+        let second = folder.appending(component: "b.md")
+        let body = prefix + "日本語 match\r\n" + (largeFile ? String(repeating: "x", count: 1024 * 1024) : "end")
+        try Data(body.utf8).write(to: second)
+        try Data("first match\n".utf8).write(to: folder.appending(component: "a.md"))
+        let tool = root.appending(component: "rg-fixture")
+        let script = #"""
+        #!/bin/sh
+        /bin/cat <<'JSON'
+        {"type":"match","data":{"path":{"text":"./docs/a.md"},"lines":{"text":"first match\n"},"line_number":1,"absolute_offset":0,"submatches":[{"start":6,"end":11}]}}
+        {"type":"match","data":{"path":{"text":"./docs/b.md"},"lines":{"text":"日本語 match\r\n"},"line_number":2001,"absolute_offset":24000,"submatches":[{"start":10,"end":15}]}}
+        JSON
+        """#
+        try Data(script.utf8).write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        pane.grepCommand = tool.path
+
+        @MainActor func openPicker() throws -> NSTextView {
+            try sendEditorKey("F", code: 3, modifiers: .shift, in: window)
+            let input = try #require(window.firstResponder as? NSTextView)
+            #expect((input.delegate as? NSTextField)?.placeholderString == "このフォルダの配下を全文検索")
+            return input
+        }
+        @MainActor func previewText() -> NSTextView? {
+            browser.preview.view.subviews.compactMap { $0 as? NSScrollView }.first { !$0.isHidden }?.documentView as? NSTextView
+        }
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let input = try openPicker()
+        #expect(list.numberOfCandidates == 0)
+        input.insertText("match", replacementRange: input.selectedRange())
+        try await waitFor { previewText()?.string == "first match\n" }
+        input.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try await waitFor { previewText()?.string.contains("日本語 match") == true }
+        let preview = try #require(previewText())
+        let stack = try #require(browser.preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let grid = try #require(stack.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
+        let size = try #require(grid.cell(atColumnIndex: 1, rowIndex: 1).contentView as? NSTextField)
+        let modified = try #require(grid.cell(atColumnIndex: 1, rowIndex: 2).contentView as? NSTextField)
+        #expect(size.stringValue == FileListSize.string(body.utf8.count) + "（一致箇所の前後を表示）")
+        let date = try #require(second.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        #expect(modified.stringValue == FileListDate.string(date))
+        let hit = (preview.string as NSString).range(of: "日本語 match")
+        #expect(preview.textStorage?.attribute(.backgroundColor, at: hit.location, effectiveRange: nil) != nil)
+        #expect(window.firstResponder === input)
+        input.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await waitFor { pane.inputMode == .navigation && !pane.isLoading && !browser.preview.isUpdating }
+        #expect(previewText()?.string.contains("日本語 match") != true)
+
+        let reopened = try openPicker()
+        reopened.insertText("match", replacementRange: reopened.selectedRange())
+        try await waitFor { list.numberOfCandidates == 2 }
+        reopened.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        reopened.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == folder.path && !pane.isLoading }
+        #expect(pane.previewEntry?.path == second.path)
+        if largeFile {
+            #expect(pane.fileEditor == nil)
+            #expect(window.firstResponder === pane.table)
+        } else {
+            try await waitFor { pane.fileEditor != nil }
+            let editor = try #require(pane.fileEditor)
+            #expect(editor.model.row == 2000 && editor.model.column == 4)
+            #expect(editor.scrollView.contentView.bounds.minY > 0)
+
+            for key: Character in ["g", "g", "x"] { _ = editor.key(key) }
+            try #require(pane.editorDirty && editor.model.row == 0)
+            let savedCursor = editor.model.cursor
+            pane.layoutCommand?(.split(.columns))
+            let other = browser.activePane
+            try #require(other !== pane)
+            other.open(path: root.path)
+            try await waitFor { other.directoryPath == root.path && !other.isLoading }
+            try sendEditorKey("F", code: 3, modifiers: .shift, in: window)
+            let picker = try #require(window.firstResponder as? NSTextView)
+            picker.insertText("match", replacementRange: picker.selectedRange())
+            try await waitFor { other.selectedGrepMatch != nil }
+            picker.doCommand(by: #selector(NSResponder.moveDown(_:)))
+            picker.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await waitFor { browser.activePane === pane }
+            #expect(editor.model.cursor == savedCursor && pane.editorDirty)
+        }
+    }
+}
+
+@Test(arguments: ["replace", "escape", "closePane", "hide"]) @MainActor
+func grepPickerStopsTheRunningProcess(_ action: String) async throws {
+    let defaults = MemoryDefaults()
+    defaults.set(true, forKey: "previewHidden")
+    try await withBrowser(defaults: defaults) { browser, window in
+        if action == "closePane" { browser.activePane.layoutCommand?(.split(.columns)) }
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let pidFile = root.appending(component: "old.pid")
+        let tool = root.appending(component: "rg-fixture")
+        let script = #"""
+        #!/bin/sh
+        for arg do
+          if [ "$arg" = absent ]; then exit 1; fi
+          if [ "$arg" = first ]; then
+            echo $$ > old.pid
+            exec /bin/sleep 10
+          fi
+        done
+        printf '%s\n' '{"type":"match","data":{"path":{"text":"./1.txt"},"lines":{"text":"text"},"line_number":1,"absolute_offset":0,"submatches":[{"start":0,"end":4}]}}'
+        """#
+        try Data(script.utf8).write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+        pane.grepCommand = tool.path
+        try sendEditorKey("F", code: 3, modifiers: .shift, in: window)
+        let input = try #require(window.firstResponder as? NSTextView)
+        input.insertText("text", replacementRange: input.selectedRange())
+        try await waitFor { pane.selectedGrepMatch?.candidate.path == root.appending(component: "1.txt").path }
+        input.selectAll(nil)
+        input.insertText("first", replacementRange: input.selectedRange())
+        let status = try statusField(of: pane)
+        #expect(pane.selectedGrepMatch?.candidate.path == root.appending(component: "1.txt").path)
+        input.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        #expect(status.stringValue.contains("検索中です"))
+        try await waitFor { (try? String(contentsOf: pidFile, encoding: .utf8))?.isEmpty == false }
+        let pid = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        let cancelling = ContinuousClock.now
+        switch action {
+        case "replace":
+            input.selectAll(nil)
+            input.insertText("absent", replacementRange: input.selectedRange())
+            try await waitFor { pane.selectedGrepMatch == nil && status.stringValue.hasSuffix("0 件") }
+            input.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            #expect(status.stringValue.contains("一致する行がありません") && window.firstResponder === input)
+            window.makeFirstResponder(pane.table)
+            try await waitFor { pane.inputMode == .navigation }
+        case "escape":
+            input.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            #expect(pane.inputMode == .navigation)
+        case "closePane":
+            pane.layoutCommand?(.close)
+            #expect(browser.panes.count == 1 && browser.activePane !== pane)
+        default:
+            var hidden = false
+            let hotKey = GlobalHotKeyController(browser: browser, environment: .init(hide: { hidden = true }))
+            withExtendedLifetime(hotKey) { browser.hideApplication?() }
+            #expect(hidden && pane.inputMode == .navigation)
+        }
+        try await waitFor { kill(pid, 0) == -1 && errno == ESRCH }
+        #expect(cancelling.duration(to: .now) < .seconds(5))
+        #expect(defaults.bool(forKey: "previewHidden"))
+        #expect(!browser.preview.isViewLoaded || browser.preview.view.superview == nil)
+    }
+}
+
 @Test @MainActor func renameRightArrowMovesFromTheSelectionAndAppendsToTheName() async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane

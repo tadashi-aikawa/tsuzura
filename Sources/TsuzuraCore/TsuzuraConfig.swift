@@ -2,9 +2,10 @@ import Foundation
 import TOMLKit
 
 package struct TsuzuraConfig: Sendable {
-    package let globalHotKey: GlobalHotKey?
+    package var globalHotKey: GlobalHotKey?
+    package var grepCommand: String?
 
-    private static let defaults = Self(globalHotKey: nil)
+    package var errors: [LoadError] = []
 
     package enum LoadError: LocalizedError, Equatable {
         case file(path: String, reason: String)
@@ -32,7 +33,7 @@ package struct TsuzuraConfig: Sendable {
             text = try String(contentsOf: url, encoding: .utf8)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             if isBrokenSymlink(url) { throw fileError("シンボリックリンクのリンク先がありません") }
-            return defaults
+            return Self()
         } catch let error as CocoaError where error.code == .fileReadNoPermission {
             throw fileError("読み取り権限がありません")
         } catch {
@@ -52,13 +53,30 @@ package struct TsuzuraConfig: Sendable {
         } catch {
             throw fileError(error.localizedDescription)
         }
-        guard let hotkey = root["hotkey"] else { return defaults }
-        guard let table = hotkey.tomlValue.table else { throw fileError("[hotkey] がテーブルではありません") }
-        guard let global = table["global"] else { return defaults }
-        guard let specification = global.tomlValue.string, let hotKey = GlobalHotKey(specification) else {
-            throw .invalidGlobalHotKey
+        func globalHotKey() throws(LoadError) -> GlobalHotKey? {
+            guard let hotkey = root["hotkey"] else { return nil }
+            guard let table = hotkey.tomlValue.table else { throw fileError("[hotkey] がテーブルではありません") }
+            guard let global = table["global"] else { return nil }
+            guard let specification = global.tomlValue.string, let key = GlobalHotKey(specification) else {
+                throw .invalidGlobalHotKey
+            }
+            return key
         }
-        return Self(globalHotKey: hotKey)
+        func grepCommand() throws(LoadError) -> String? {
+            guard let grep = root["grep"] else { return nil }
+            guard let table = grep.tomlValue.table else { throw fileError("[grep] がテーブルではありません") }
+            guard let value = table["command"] else { return nil }
+            guard let path = value.tomlValue.string, !path.utf8.contains(0),
+                  path.hasPrefix("/") || path.hasPrefix("~/") else {
+                throw fileError("[grep] の command には実行ファイルの絶対パスか ~/ で始まるパスを指定してください")
+            }
+            return path.hasPrefix("~/") ? home.appending(path: String(path.dropFirst(2))).path : path
+        }
+
+        var config = Self()
+        do { config.globalHotKey = try globalHotKey() } catch { config.errors.append(error) }
+        do { config.grepCommand = try grepCommand() } catch { config.errors.append(error) }
+        return config
     }
 
     private static func isBrokenSymlink(_ url: URL) -> Bool {

@@ -74,7 +74,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     private func updatePreview(immediately: Bool = false) {
         let visible = split.arrangedSubviews.count == 2
-        preview.update(visible ? activePane.previewEntry : nil, immediately: immediately, folderSource: activePane.previewFolderSource)
+        let match = visible ? activePane.selectedGrepMatch : nil
+        let entry = match.map { FileEntry(url: URL(filePath: $0.candidate.path), isDirectory: false, values: nil) }
+        preview.update(visible ? entry ?? activePane.previewEntry : nil, immediately: immediately,
+                       folderSource: activePane.previewFolderSource, grepOffset: match?.offset)
     }
 
     func focusActivePaneTable() {

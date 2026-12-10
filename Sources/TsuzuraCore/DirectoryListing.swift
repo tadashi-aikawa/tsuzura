@@ -114,6 +114,7 @@ public struct DescendantKind: Sendable {
 public protocol FileSystem: DirectoryReading {
     func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)?
     func readTextPreview(_ url: URL) throws -> FileTextPreview
+    func readGrepPreview(_ url: URL, offset: Int) throws -> FileTextPreview
     func readEditorFile(_ url: URL) throws -> EditorFile
     func saveEditorFile(_ file: EditorFile, text: String, force: Bool) throws -> EditorFile
     func folderModificationDate(at directory: URL) -> Date?

@@ -94,7 +94,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try TsuzuraConfig.load(from: TsuzuraConfig.fileURL(in: home), home: home)
                 }
             }
-            globalHotKey.configure(config.map(\.globalHotKey))
+            switch config {
+            case .success(let settings):
+                for pane in browser.panes { pane.grepCommand = settings.grepCommand }
+                if !settings.errors.isEmpty {
+                    browser.activePane.setStatus(settings.errors.map(\.localizedDescription).joined(separator: "　"))
+                }
+                globalHotKey.configure(.success(settings.globalHotKey))
+            case .failure(let error):
+                browser.activePane.setStatus(error.localizedDescription)
+            }
         }
     }
 

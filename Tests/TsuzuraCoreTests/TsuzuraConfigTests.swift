@@ -93,9 +93,8 @@ func configLoadsGlobalHotKeyAndIgnoresUnknownKeys(symlink: Bool) async throws {
     try await withWorkspace { root, _, _ in
         let url = root.appending(component: "config.toml")
         try Data("hotkey = true".utf8).write(to: url)
-        #expect(throws: TsuzuraConfig.LoadError.file(path: "~/config.toml", reason: "[hotkey] がテーブルではありません")) {
-            try TsuzuraConfig.load(from: url, home: root)
-        }
+        let config = try TsuzuraConfig.load(from: url, home: root)
+        #expect(config.errors == [.file(path: "~/config.toml", reason: "[hotkey] がテーブルではありません")])
     }
 }
 
@@ -104,8 +103,7 @@ func configRejectsInvalidGlobalHotKey(_ toml: String) async throws {
     try await withWorkspace { root, _, _ in
         let url = root.appending(component: "config.toml")
         try Data(toml.utf8).write(to: url)
-        #expect(throws: TsuzuraConfig.LoadError.invalidGlobalHotKey) {
-            try TsuzuraConfig.load(from: url, home: root)
-        }
+        let config = try TsuzuraConfig.load(from: url, home: root)
+        #expect(config.errors == [.invalidGlobalHotKey])
     }
 }

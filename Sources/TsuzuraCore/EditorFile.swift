@@ -85,6 +85,11 @@ public struct EditorFile: Sendable {
         return file
     }
 
+    package func editorOffset(forFileOffset offset: Int) -> Int {
+        let bytes = encoded(text).utf8.prefix(max(0, offset - (hasBOM ? 3 : 0)))
+        return Self.normalizedNewlines(String(decoding: bytes, as: UTF8.self)).utf16.count
+    }
+
     fileprivate func encoded(_ body: String) -> String {
         guard let mixedEndings else {
             let converted = defaultEnding == .lf ? body : body.replacingOccurrences(of: "\n", with: defaultEnding.string)
@@ -106,10 +111,15 @@ public struct FileTextPreview: Sendable {
     package static let byteLimit = 16 * 1024
     package let text: String
     package let truncated: Bool
+    package var highlightedLine: NSRange?
+    package var matchPosition: Int?
+    package var size: Int?
+    package var modificationDate: Date?
 }
 
 public extension FileSystem {
     func readTextPreview(_ url: URL) throws -> FileTextPreview { throw CocoaError(.featureUnsupported) }
+    func readGrepPreview(_ url: URL, offset: Int) throws -> FileTextPreview { throw CocoaError(.featureUnsupported) }
     func readEditorFile(_ url: URL) throws -> EditorFile { throw CocoaError(.featureUnsupported) }
     func saveEditorFile(_ file: EditorFile, text: String, force: Bool) throws -> EditorFile {
         throw CocoaError(.featureUnsupported)
@@ -192,6 +202,38 @@ extension LocalFileSystem {
     public func readTextPreview(_ url: URL) throws -> FileTextPreview {
         let file = try readText(url, previewByteLimit: FileTextPreview.byteLimit)
         return FileTextPreview(text: EditorFile.normalizedNewlines(file.raw), truncated: file.truncated)
+    }
+
+    public func readGrepPreview(_ url: URL, offset: Int) throws -> FileTextPreview {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, offset >= 0, offset <= info.st_size else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        let lastStart = max(0, Int(info.st_size) - FileTextPreview.byteLimit)
+        let start = min(lastStart, max(0, offset - FileTextPreview.byteLimit / 2))
+        try handle.seek(toOffset: UInt64(start))
+        let data = try handle.read(upToCount: FileTextPreview.byteLimit) ?? Data()
+        var index = offset - start
+        guard index <= data.count else { throw EditorFileError.changed }
+        var lower = 0
+        if start > 0 {
+            while lower < index && data[lower] & 0xc0 == 0x80 { lower += 1 }
+        } else if data.starts(with: [0xef, 0xbb, 0xbf]) {
+            lower = 3
+            index = max(index, lower)
+        }
+        let before = EditorFile.normalizedNewlines(String(decoding: data[lower..<index], as: UTF8.self))
+        let text = EditorFile.normalizedNewlines(String(decoding: data[lower...], as: UTF8.self))
+        let position = before.utf16.count
+        let range = (text as NSString).lineRange(for: NSRange(location: position, length: 0))
+        return FileTextPreview(text: text, truncated: start > 0 || data.count < info.st_size,
+                               highlightedLine: range, matchPosition: position, size: Int(info.st_size),
+                               modificationDate: Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)
+                                   + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000))
     }
 
     private func readText(_ url: URL, previewByteLimit: Int? = nil) throws

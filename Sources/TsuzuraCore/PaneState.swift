@@ -24,7 +24,7 @@ public enum PaneEffect {
     case create
     case search(SearchDirection)
     case enterPath(PathEntryStart)
-    case noMatch, togglePreview, visitFolder, recentFiles, findDescendants
+    case noMatch, togglePreview, visitFolder, recentFiles, findDescendants, grep
     case closeOrHide, jump
     case targetsChanged([String])
 }
@@ -210,7 +210,7 @@ public struct PaneState {
         // 親移動と履歴は一覧に頼らないため、応答しないボリュームからも別のフォルダへ移れる。
         guard inputMode == .navigation,
               !isLoading || [.parent, .back, .forward, .undo, .redo, .togglePreview,
-                             .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants,
+                             .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants, .grep,
                              .closeOrHide, .jump, .cancelSelection].contains(command) else { return .none }
         switch command {
         case .jump: return isSelecting ? .none : .jump
@@ -221,6 +221,7 @@ public struct PaneState {
         case .visitFolder: return .visitFolder
         case .recentFiles: return .recentFiles
         case .findDescendants: return .findDescendants
+        case .grep: return .grep
         case .togglePreview: return .togglePreview
         case .toggleHidden:
             showsHiddenFiles.toggle()
