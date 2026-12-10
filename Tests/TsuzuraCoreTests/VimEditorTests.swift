@@ -70,6 +70,62 @@ func editorReplacesWithRegister(_ text: String, _ keys: String, _ result: String
     #expect(editor.message.contains("1 MiB"))
 }
 
+@Test(arguments: [
+    ("yiwWviwp", "src dst end", "src src end", "dst", false, 0, 6),
+    ("yiwWviwP", "src dst end", "src src end", "src", false, 0, 6),
+    ("yiwWviw2P", "src dst end", "src srcsrc end", "src", false, 0, 9),
+    ("yiwWviwPw.", "src dst end", "src src src", "src", false, 0, 10),
+    ("yyj^viwp", "  src\n  dst end", "  src\n  \n  src\n end", "dst", false, 2, 2),
+    ("yyj^viwP", "  src\n  dst end", "  src\n  \n  src\n end", "  src\n", true, 2, 2),
+    ("yyjvllP", "  src\none", "  src\n\n  src\n", "  src\n", true, 2, 2),
+    ("yiwjVp", "src\n one\n two", "src\nsrc\n two", " one\n", true, 1, 0),
+    ("yiwjVP", "src\n one", "src\nsrc", "src", false, 1, 0),
+    ("yyjVp", " src\n one", " src\n src", " one\n", true, 1, 1),
+])
+func editorPutsOverVisualSelection(
+    _ keys: String, _ text: String, _ result: String, _ value: String, _ linewise: Bool, _ row: Int, _ column: Int
+) {
+    let editor = VimEditor(text)
+    editor.type(keys)
+    #expect(editor.text == result)
+    #expect(editor.register == VimEditor.Register(value, linewise: linewise))
+    #expect(editor.mode == .normal)
+    #expect(editor.row == row && editor.column == column)
+}
+
+@Test func editorVisualPutWritesRegisterOnlyAfterSizeCheck() {
+    let editor = VimEditor("text")
+    let register = VimEditor.Register(String(repeating: "木", count: EditorFile.limit / 3 + 1), linewise: false)
+    editor.register = register
+    var writes = 0
+    editor.didWriteRegister = { _ in writes += 1 }
+    editor.type("viwp")
+    #expect(editor.text == "text" && !editor.dirty)
+    #expect(editor.register == register && writes == 0)
+    #expect(editor.mode == .visual && editor.message.contains("1 MiB"))
+}
+
+@Test(arguments: [
+    ("abc def", "viwp", " def", "abc", false),
+    ("abc def", "viwP", " def", "", false),
+    ("src\ndst\nx", "jVp", "src\n\nx", "dst\n", true),
+    ("src\ndst\nx", "jVjp", "src\n", "dst\nx\n", true),
+    ("src\ndst\nx", "jVP", "src\n\nx", "", false),
+    ("src\ndst\nx", "VGp", "", "src\ndst\nx\n", true),
+    ("abc\ndef", "GVp", "abc\n", "def\n", true),
+    ("abc\ndef", "GVP", "abc\n", "", false),
+])
+func editorPutsEmptyRegisterOverVisualSelection(
+    _ original: String, _ keys: String, _ expected: String, _ register: String, _ linewise: Bool
+) {
+    let editor = VimEditor(original)
+    editor.type(keys)
+    #expect(editor.text == expected && editor.mode == .normal)
+    #expect(editor.register == VimEditor.Register(register, linewise: linewise))
+    editor.key("u")
+    #expect(editor.text == original)
+}
+
 @Test(arguments: ["　", "\u{0c}"])
 func editorIndentIncludesOnlyASCIISpacesAndTabs(_ nonIndent: String) {
     let text = " \t\(nonIndent)本文\n\nnext"

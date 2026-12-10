@@ -390,7 +390,7 @@ package final class VimEditor {
         let keys = pending
         pending = ""
         // 選択中に使える編集は選択範囲に適用する。通常モード専用の変更で起点を無効にしない。
-        if visual && "IArJpPu.\u{12}DCZ".contains(motion) { return nil }
+        if visual && "IArJu.\u{12}DCZ".contains(motion) { return nil }
         if visual && (motion == "o" || motion == "O") {
             let old = anchor
             anchor = cursor
@@ -484,7 +484,13 @@ package final class VimEditor {
                     let end = buffer.lineEnd(row + min(lineCount - 1 - row, count - 1))
                     operate(motion == "C" ? "c" : "d", range: cursor..<end)
                 }
-            case "p", "P": paste(after: motion == "p", count: count)
+            case "p", "P":
+                if let range = visualRange {
+                    let lastLine = mode == .visualLine ? max(row, buffer.line(anchor)) : nil
+                    putReplacing(range, lastLine: lastLine, count: count, visualKey: motion)
+                } else {
+                    paste(after: motion == "p", count: count)
+                }
             case "r":
                 if let argument {
                     let end = advanced(cursor, by: count, limit: buffer.lineEnd(row))
@@ -616,11 +622,7 @@ package final class VimEditor {
 
     private func operate(_ op: Character, range: Range<Int>, lastLine: Int? = nil, yankEmpty: Bool = false) {
         if op == "_" {
-            let source = readRegister?() ?? register
-            guard !source.text.isEmpty else { return }
-            var payload = EditorFile.normalizedNewlines(source.text)
-            if source.linewise && payload.hasSuffix("\n") { payload.removeLast() }
-            putReplacing(range, lastLine: lastLine, payload: payload)
+            putReplacing(range, lastLine: lastLine)
             return
         }
         let linewise = lastLine != nil
@@ -631,10 +633,7 @@ package final class VimEditor {
             return
         }
         if !range.isEmpty || linewise || yankEmpty && op == "y" {
-            var value = buffer.slice(range)
-            if endsAtLastLine { value += "\n" }
-            register = Register(value, linewise: linewise)
-            didWriteRegister?(register)
+            writeRegister(range, lastLine: lastLine)
             if op == "y" {
                 if let lastLine { didYank?(.lines(buffer.line(range.lowerBound)...lastLine)) }
                 else if !range.isEmpty { didYank?(.characters(NSRange(range))) }
@@ -664,17 +663,37 @@ package final class VimEditor {
         mode = op == "c" ? .insert : .normal
     }
 
-    private func putReplacing(_ range: Range<Int>, lastLine: Int?, payload: String) {
-        let suffix = lastLine.map { $0 < lineCount - 1 } == true ? "\n" : ""
+    private func writeRegister(_ range: Range<Int>, lastLine: Int?) {
+        var value = buffer.slice(range)
+        if lastLine == lineCount - 1 { value += "\n" }
+        register = Register(value, linewise: lastLine != nil)
+        didWriteRegister?(register)
+    }
+
+    private func putReplacing(_ range: Range<Int>, lastLine: Int?, count: Int = 1, visualKey: Character? = nil) {
+        let source = readRegister?() ?? register
+        guard visualKey != nil || !source.text.isEmpty else { return }
+        var unit = EditorFile.normalizedNewlines(source.text)
+        if source.linewise && unit.hasSuffix("\n") { unit.removeLast() }
+        let insertsWholeLines = visualKey != nil && source.linewise
+        if insertsWholeLines { unit += "\n" }
+        let splitsLine = insertsWholeLines && lastLine == nil
+        let prefix = splitsLine ? "\n" : ""
+        let suffix = !insertsWholeLines && lastLine.map { $0 < lineCount - 1 } == true ? "\n" : ""
+        let trimLastNewline = insertsWholeLines && lastLine == lineCount - 1
         let available = EditorFile.limit - text.utf8.count + buffer.slice(range).utf8.count
-        guard payload.utf8.count + suffix.utf8.count <= available else {
+            - prefix.utf8.count - suffix.utf8.count + (trimLastNewline ? 1 : 0)
+        guard available >= 0, unit.utf8.count <= available / count else {
             message = Self.repeatSizeMessage
             return
         }
+        var payload = unit.isEmpty ? "" : String(repeating: unit, count: count)
+        if trimLastNewline { payload.removeLast() }
+        if visualKey == "p" { writeRegister(range, lastLine: lastLine) }
         let start = range.lowerBound
-        replace(range, with: payload + suffix, linewiseStart: lastLine == nil ? nil : buffer.line(start))
-        if lastLine != nil {
-            cursor = buffer.firstNonblank(buffer.line(start))
+        replace(range, with: prefix + payload + suffix, linewiseStart: lastLine == nil ? nil : buffer.line(start))
+        if lastLine != nil || splitsLine {
+            cursor = buffer.firstNonblank(buffer.line(start + prefix.utf16.count))
         } else {
             cursor = payload.contains("\n") || payload.isEmpty ? start : buffer.previous(start + payload.utf16.count)
         }

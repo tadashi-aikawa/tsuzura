@@ -25,6 +25,27 @@ import TsuzuraCore
         charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
 }
 
+@Test @MainActor func fileEditorVisualPutUsesThePasteboardRegister() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withBrowser(preview: PreviewController { nil }, pasteboard: board) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("src dst end".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("yiwW", in: window)
+        let changeCount = board.changeCount
+        try sendEditorKeys("viwP", in: window)
+        #expect(editor.model.text == "src src end")
+        #expect(board.string(forType: .string) == "src" && board.changeCount == changeCount)
+        try sendEditorKeys("Wviwp", in: window)
+        #expect(editor.model.text == "src src src")
+        #expect(board.string(forType: .string) == "end")
+    }
+}
+
 @Test @MainActor func fileEditorOpensInPlaceAndWritesCommittedJapaneseInput() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
