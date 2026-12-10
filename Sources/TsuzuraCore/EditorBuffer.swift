@@ -71,7 +71,11 @@ struct EditorBuffer {
     enum WordKind { case space, keyword, punctuation, hiragana, katakana, hangul, ideograph, emoji }
 
     func wordKind(_ p: Int, bigWord: Bool = false) -> WordKind {
-        guard let c = character(p).first, !c.isWhitespace, let scalar = c.unicodeScalars.first else { return .space }
+        Self.wordKind(of: character(p), bigWord: bigWord)
+    }
+
+    static func wordKind(of text: String, bigWord: Bool = false) -> WordKind {
+        guard let c = text.first, !c.isWhitespace, let scalar = c.unicodeScalars.first else { return .space }
         if bigWord { return .keyword }
         switch scalar.value {
         case 0x3040...0x309f: return .hiragana
@@ -83,6 +87,24 @@ struct EditorBuffer {
         if scalar.properties.isIdeographic { return .ideograph }
         if scalar.value > 127 && scalar.properties.isEmoji { return .emoji }
         return c.isLetter || c.isNumber || c == "_" ? .keyword : .punctuation
+    }
+
+    func searchWord(at position: Int) -> (range: Range<Int>, wholeWord: Bool)? {
+        let limit = lineEnd(line(position))
+        var offset = position, firstSymbol: Int?
+        while offset < limit {
+            let kind = wordKind(offset)
+            if kind != .space && kind != .punctuation { break }
+            if firstSymbol == nil, kind == .punctuation { firstSymbol = offset }
+            offset = next(offset)
+        }
+        let keyword = offset < limit
+        if !keyword {
+            guard let firstSymbol else { return nil }
+            offset = firstSymbol
+        }
+        let range = startOfWordRun(at: offset, bigWord: false)..<endOfWordRun(at: offset, bigWord: false)
+        return (range, keyword)
     }
 
     private static let wide = try! NSRegularExpression(pattern: #"^[\p{ea=W}\p{ea=F}]"#)

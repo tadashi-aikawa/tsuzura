@@ -24,6 +24,36 @@ private extension VimEditor {
     }
 }
 
+@Test func editorSearchesNearestKeywordAndRecordsTheOriginalJump() {
+    let editor = VimEditor(" -- ab\nabc AB\nab")
+    editor.type("2*")
+    #expect(editor.row == 2 && editor.column == 0)
+    editor.key("\u{0f}")
+    #expect(editor.cursor == 0)
+    editor.key("#")
+    #expect(editor.row == 2)
+    editor.key("n")
+    #expect(editor.row == 1 && editor.column == 4)
+    editor.key("N")
+    #expect(editor.row == 2)
+    let symbol = VimEditor(" -- +---")
+    symbol.key("*")
+    #expect(symbol.cursor == 5)
+    let japanese = VimEditor("漢字かな 漢字数 漢字のみ")
+    japanese.key("*")
+    #expect(japanese.column == 9)
+    let blank = VimEditor(" \nword")
+    blank.key("*")
+    #expect(blank.cursor == 0)
+    let emoji = VimEditor("👨‍👩‍👦 👩")
+    emoji.type("/👩\r")
+    #expect(emoji.column == 2)
+    emoji.key("n")
+    #expect(emoji.cursor == 0)
+    emoji.key("n")
+    #expect(emoji.column == 2)
+}
+
 @Test func editorSearchRejectsStaleScansAndSlicesDenseMatches() async throws {
     let editor = VimEditor(String(repeating: "x", count: 1024 * 1024))
     editor.key("/")

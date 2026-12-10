@@ -2,6 +2,18 @@ import Foundation
 
 struct EditorSearchPattern: Equatable, Sendable {
     let text: String
+    var wholeWord = false
+
+    func accepts(_ range: NSRange, in source: NSString) -> Bool {
+        guard wholeWord else { return true }
+        func kind(at offset: Int) -> EditorBuffer.WordKind {
+            let cluster = source.rangeOfComposedCharacterSequence(at: offset)
+            return EditorBuffer.wordKind(of: source.substring(with: cluster))
+        }
+        let start = range.location, end = NSMaxRange(range)
+        return (start == 0 || kind(at: start - 1) != kind(at: start))
+            && (end == source.length || kind(at: end - 1) != kind(at: end))
+    }
 }
 
 package final class EditorSearchScan: Sendable {
@@ -29,8 +41,14 @@ package struct EditorSearchMatches: Sendable {
             if cancelled() { break }
             let range = source.range(of: pattern.text, options: .caseInsensitive, range: NSRange(offset..<end))
             guard range.location != NSNotFound, range.length > 0 else { break }
-            found.append(range)
-            offset = NSMaxRange(range)
+            if pattern.accepts(range, in: source) {
+                // 結合した絵文字の内部にも文字列は一致する。エディターが止まれる単位にそろえる。
+                let characters = source.rangeOfComposedCharacterSequences(for: range)
+                found.append(characters)
+                offset = NSMaxRange(characters)
+            } else {
+                offset = NSMaxRange(source.rangeOfComposedCharacterSequence(at: range.location))
+            }
         }
         ranges = found
     }

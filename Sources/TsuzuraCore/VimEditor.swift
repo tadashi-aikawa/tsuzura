@@ -78,7 +78,7 @@ package final class VimEditor {
     private var countedInsert: CountedInsert?
     private static let repeatSizeMessage = "繰り返すと本文が1 MiBを超えます"
     private static let operators = "dcy_"
-    private static let jumpMotions = "gGnN{}%"
+    private static let jumpMotions = "gGnN*#{}%"
     private static let arrowMotions: [Character: Character] = [
         "\u{f700}": "k", "\u{f701}": "j", "\u{f702}": "h", "\u{f703}": "l"
     ]
@@ -1036,6 +1036,16 @@ package final class VimEditor {
             if direction == "t" { p = buffer.previous(p) }
             if direction == "T" { p = buffer.next(p) }
             inclusive = forward
+        case "*", "#":
+            guard let word = buffer.searchWord(at: p) else {
+                message = "カーソル位置に検索する語がありません"
+                return nil
+            }
+            search = .init(text: buffer.slice(word.range), wholeWord: word.wholeWord)
+            searchForward = key == "*"
+            showsSearch = true
+            guard let next = match(from: word.range.lowerBound, forward: searchForward, count: count) else { return nil }
+            p = next
         case "n", "N":
             showsSearch = true
             guard let next = match(from: p, forward: key == "n" ? searchForward : !searchForward, count: count) else { return nil }
