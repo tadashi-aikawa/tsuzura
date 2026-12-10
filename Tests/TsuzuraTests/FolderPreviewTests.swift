@@ -397,7 +397,7 @@ private enum PreviewFixtureTypes: CaseIterable {
         #expect(pane.previewEntry?.url == second && heading.stringValue == second.lastPathComponent)
         let size = grid.cell(atColumnIndex: 1, rowIndex: 1).contentView as? NSTextField
         let modified = grid.cell(atColumnIndex: 1, rowIndex: 2).contentView as? NSTextField
-        #expect(size?.stringValue == ByteCountFormatter.string(fromByteCount: Int64(secondBody.count), countStyle: .file))
+        #expect(size?.stringValue == "\(secondBody.count) B")
         #expect(modified?.stringValue == FileListDate.string(stamp))
         #expect(!quick.isHidden && quick.previewItem?.previewItemURL == first)
         try await waitFor { quick.previewItem?.previewItemURL == second }
@@ -558,6 +558,33 @@ private func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection(types: Prev
         }
         #expect(metadata().contains { $0.contains("先頭16 KiB") })
         #expect(Array(reader.starts.dropFirst(before)) == ["slow.ts", "large.ts"])
+    }
+}
+
+@Test(arguments: [0, 1, 22, 450, 999, 1000]) @MainActor
+func listAndPreviewShowTheSameFileSize(size: Int) async throws {
+    let preview = PreviewController { nil }
+    try await withBrowser(preview: preview) { browser, window in
+        let pane = browser.activePane
+        let file = URL(filePath: pane.directoryPath).appending(component: "size.txt")
+        try Data(repeating: 65, count: size).write(to: file)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let column = pane.table.column(withIdentifier: NSUserInterfaceItemIdentifier("size"))
+        try #require(column >= 0)
+        let row = pane.table.selectedRow
+        let listSize = try #require(pane.table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField)
+        let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let grid = try #require(stack.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
+        let previewSize = try #require(grid.cell(atColumnIndex: 1, rowIndex: 1).contentView as? NSTextField)
+        let expected = size < 1000 ? "\(size) B" : ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+        #expect(listSize.stringValue == expected && previewSize.stringValue == expected)
+        let cellWidth = pane.table.frameOfCell(atColumn: column, row: row).width
+        #expect(cellWidth == 62)
+        if size == 450 {
+            #expect(listSize.fittingSize.width <= cellWidth)
+        }
     }
 }
 

@@ -1453,8 +1453,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         label.lineBreakMode = .byTruncatingMiddle
         switch id.rawValue {
         case "modified": label.stringValue = entry.modificationDate.map(FileListDate.string) ?? ""
-        case "size":
-            label.stringValue = entry.size.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""
+        case "size": label.stringValue = entry.size.map(FileListSize.string) ?? ""
         default: return nil
         }
         label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)

@@ -196,7 +196,7 @@ final class PreviewController: NSViewController {
         heading.stringValue = entry.name
         heading.toolTip = entry.name
         kindValue.stringValue = kind
-        sizeValue.stringValue = entry.itemSize.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "—"
+        sizeValue.stringValue = entry.itemSize.map(FileListSize.string) ?? "—"
         grid.row(at: 1).isHidden = entry.isDirectory
         modifiedValue.stringValue = entry.modificationDate.map(FileListDate.string) ?? "—"
         // QLPreviewViewには描画失敗の通知がない。拡張機能にも描画の機会を残し、項目情報は常に読めるようにする。

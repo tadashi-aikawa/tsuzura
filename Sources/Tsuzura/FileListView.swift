@@ -21,6 +21,13 @@ enum FileListDate {
     }
 }
 
+enum FileListSize {
+    static func string(_ size: Int) -> String {
+        if size < 1000 { return "\(size) B" }
+        return ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+    }
+}
+
 class FileTableView: NSTableView {
     func configureList() {
         style = .plain
