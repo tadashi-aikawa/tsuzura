@@ -24,6 +24,28 @@ private extension VimEditor {
     }
 }
 
+@Test func editorSearchRejectsStaleScansAndSlicesDenseMatches() async throws {
+    let editor = VimEditor(String(repeating: "x", count: 1024 * 1024))
+    editor.key("/")
+    editor.setSearchInput("x", deferringScan: true)
+    let scan = try #require(editor.searchScan)
+    let dense = try #require(await scan.run())
+    editor.setSearchInput("xx", deferringScan: true)
+    #expect(!editor.apply(dense, from: scan))
+    editor.setSearchInput("x", deferringScan: true)
+    let fresh = try #require(editor.searchScan)
+    #expect(editor.apply(dense, from: fresh))
+    editor.updateSearchCursor()
+    #expect(editor.cursor == 1)
+    editor.key("\r")
+    let tail = NSRange(location: 1_048_572, length: 4)
+    #expect(editor.searchHighlights(in: tail).count == 4)
+    editor.type("x")
+    let edited = try #require(editor.searchScan)
+    #expect(editor.apply(try #require(await edited.run()), from: edited))
+    #expect(editor.searchHighlights(in: tail).count == 3)
+}
+
 @Test func editorPreviewsFromOriginalCursorAndCommitsOperatorFromThere() {
     let editor = VimEditor("aaa\nab\nabc")
     editor.type("d/ab")

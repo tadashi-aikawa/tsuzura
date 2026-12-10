@@ -28,7 +28,9 @@ package final class VimEditor {
         var edits: [InsertEdit] = []
     }
 
-    private(set) var buffer: EditorBuffer
+    private(set) var buffer: EditorBuffer {
+        didSet { searchCache = nil; pendingScan = nil }
+    }
     package private(set) var cursor = 0
     package private(set) var mode = Mode.normal
     package private(set) var pending = ""
@@ -87,12 +89,55 @@ package final class VimEditor {
     private var search = EditorSearchPattern(text: "")
     private var searchForward = true
     package private(set) var searchWrapped = false
-    private var searchCache: (source: NSString, pattern: EditorSearchPattern, matches: EditorSearchMatches)?
+    private var searchCache: (pattern: EditorSearchPattern, matches: EditorSearchMatches)?
+    private var previousHighlights: EditorSearchHighlights?
+    private var pendingScan: EditorSearchScan?
+    private var showsSearch = false
+
+    private var displayedPattern: EditorSearchPattern? {
+        if searchInput != nil, let prompt {
+            return prompt.argument.isEmpty ? nil : .init(text: prompt.argument)
+        }
+        return showsSearch && !search.text.isEmpty ? search : nil
+    }
+
+    package var searchScan: EditorSearchScan? {
+        guard let pattern = displayedPattern, searchCache?.pattern != pattern else { return nil }
+        if buffer.end < 16 * 1024 { _ = matches(for: pattern); return nil }
+        if pendingScan?.pattern != pattern { pendingScan = EditorSearchScan(pattern: pattern, text: text) }
+        return pendingScan
+    }
+
+    package func apply(_ result: EditorSearchMatches, from scan: EditorSearchScan) -> Bool {
+        guard scan === pendingScan, displayedPattern == scan.pattern else { return false }
+        searchCache = (scan.pattern, result)
+        previousHighlights = nil
+        pendingScan = nil
+        return true
+    }
+
+    private var displayedMatches: EditorSearchMatches? {
+        guard let searchCache, displayedPattern == searchCache.pattern else { return nil }
+        return searchCache.matches
+    }
+
+    package func searchHighlights(in visible: NSRange) -> ArraySlice<NSRange> {
+        displayedHighlights?.intersecting(visible) ?? []
+    }
+
+    private var displayedHighlights: EditorSearchHighlights? {
+        guard displayedPattern != nil else { return nil }
+        return searchCache.map { EditorSearchHighlights($0.matches) } ?? previousHighlights
+    }
+
+    package var hasSearchHighlights: Bool { (displayedHighlights?.count ?? 0) > 0 }
 
     private func matches(for pattern: EditorSearchPattern) -> EditorSearchMatches {
-        if let searchCache, searchCache.source === buffer.string, searchCache.pattern == pattern { return searchCache.matches }
-        let matches = EditorSearchMatches(pattern, in: buffer)
-        searchCache = (buffer.string, pattern, matches)
+        if let searchCache, searchCache.pattern == pattern { return searchCache.matches }
+        let matches = EditorSearchMatches(pattern, in: buffer.string)
+        searchCache = (pattern, matches)
+        previousHighlights = nil
+        pendingScan = nil
         return matches
     }
     private var lastFind: (Character, Character)?
@@ -111,13 +156,20 @@ package final class VimEditor {
         return prompt.prefix == "/" ? .forward : .backward
     }
 
-    package func setSearchInput(_ text: String) {
-        guard let direction = searchInput, var prompt else { return }
+    package func setSearchInput(_ text: String, deferringScan: Bool = false) {
+        guard searchInput != nil, var prompt else { return }
         prompt.argument = text
         self.prompt = prompt
         pending = prompt.keys + text
-        cursor = matches(for: .init(text: text)).destination(from: prompt.origin, forward: direction == .forward,
-                                                              count: prompt.count).map { buffer.normal($0.position) } ?? prompt.origin
+        if deferringScan, searchScan != nil { return }
+        if let pattern = displayedPattern { _ = matches(for: pattern) }
+        updateSearchCursor()
+    }
+
+    package func updateSearchCursor() {
+        guard let direction = searchInput, let prompt else { return }
+        let match = displayedMatches?.destination(from: prompt.origin, forward: direction == .forward, count: prompt.count)
+        cursor = match.map { buffer.normal($0.position) } ?? prompt.origin
     }
 
     package init(_ text: String) {
@@ -134,6 +186,12 @@ package final class VimEditor {
     package func copyJumpList(from previous: VimEditor) {
         jumps = previous.jumps
         jumps.keepRows(through: lineCount - 1)
+    }
+
+    package func copySearch(from previous: VimEditor) {
+        search = previous.search
+        searchForward = previous.searchForward
+        showsSearch = previous.showsSearch
     }
 
     package func markSaved(_ file: EditorFile) {
@@ -216,6 +274,17 @@ package final class VimEditor {
     }
 
     private func restore(_ item: Snapshot) {
+        // 取り消し・やり直しではスナップショットを丸ごと戻す。両端の共通部分は引き続き描く。
+        if displayedHighlights != nil {
+            let old = buffer.string, new = item.buffer.string
+            var start = 0, oldEnd = old.length, newEnd = new.length
+            while start < min(oldEnd, newEnd), old.character(at: start) == new.character(at: start) { start += 1 }
+            while oldEnd > start, newEnd > start, old.character(at: oldEnd - 1) == new.character(at: newEnd - 1) {
+                oldEnd -= 1
+                newEnd -= 1
+            }
+            adjustSearchHighlights(replacing: start..<oldEnd, inserted: newEnd - start)
+        }
         buffer = item.buffer
         cursor = buffer.normal(item.cursor)
         updateDirty()
@@ -237,6 +306,7 @@ package final class VimEditor {
         let oldCount = lineCount
         let first = buffer.line(range.lowerBound)
         let last = buffer.line(range.upperBound)
+        adjustSearchHighlights(replacing: range, inserted: text.utf16.count)
         buffer.replace(range, with: text, removingAllLines: removingAllLines)
         let delta = lineCount - oldCount
         guard delta != 0 else { return }
@@ -251,6 +321,11 @@ package final class VimEditor {
         }
         jumps.adjust(edit)
         lineEdits.append(edit)
+    }
+
+    private func adjustSearchHighlights(replacing range: Range<Int>, inserted: Int) {
+        previousHighlights = displayedHighlights
+        previousHighlights?.adjust(replacing: range, inserted: inserted)
     }
 
     private func restoreHistory(_ item: Snapshot, undo: Bool) {
@@ -376,6 +451,7 @@ package final class VimEditor {
             return nil
         }
         if key == "\u{1b}" {
+            if mode == .normal, prompt == nil { showsSearch = false }
             mode = .normal
             cursor = buffer.normal(cursor)
             cancelPending()
@@ -853,6 +929,7 @@ package final class VimEditor {
             desiredColumn = nil
             if !value.isEmpty { search = EditorSearchPattern(text: value) }
             searchForward = prompt.prefix == "/"
+            showsSearch = true
             guard let p = match(from: cursor, forward: searchForward, count: prompt.count) else {
                 message = "一致する文字列がありません"; return nil
             }
@@ -960,6 +1037,7 @@ package final class VimEditor {
             if direction == "T" { p = buffer.next(p) }
             inclusive = forward
         case "n", "N":
+            showsSearch = true
             guard let next = match(from: p, forward: key == "n" ? searchForward : !searchForward, count: count) else { return nil }
             p = next
         case "%":

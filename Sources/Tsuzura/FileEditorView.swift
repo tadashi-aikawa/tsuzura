@@ -24,11 +24,35 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private var rendering = false
     private var yankTimer: Task<Void, Never>?
     private var searchOrigin: (point: NSPoint, cursor: Int)?
+    private var activeSearchScan: EditorSearchScan?
+    private var searchTask: Task<Void, Never>?
+
+    private func refreshSearchHighlights() {
+        let scan = model.searchScan
+        guard scan !== activeSearchScan else { return }
+        searchTask?.cancel()
+        activeSearchScan = scan
+        guard let scan else { return }
+        searchTask = Task { [weak self] in
+            guard let matches = await scan.run(), let self, !Task.isCancelled,
+                  model.apply(matches, from: scan) else { return }
+            activeSearchScan = nil
+            if let origin = searchOrigin {
+                model.updateSearchCursor()
+                showSearchResult(from: origin)
+            } else {
+                textView.needsDisplay = true
+                statusChanged?()
+            }
+        }
+    }
 
     func previewSearch(_ text: String) {
         guard let origin = searchOrigin else { return }
-        model.setSearchInput(text)
-        showSearchResult(from: origin)
+        model.setSearchInput(text, deferringScan: true)
+        refreshSearchHighlights()
+        if activeSearchScan == nil { showSearchResult(from: origin) }
+        else { textView.needsDisplay = true; statusChanged?() }
     }
 
     func finishSearch(_ query: String?) {
@@ -39,13 +63,13 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             model.key("\r")
         } else { model.cancelPending() }
         superview?.layoutSubtreeIfNeeded()
-        showSearchResult(from: origin)
+        showSearchResult(from: origin, revealMatch: query != nil)
     }
 
-    private func showSearchResult(from origin: (point: NSPoint, cursor: Int)) {
-        let moved = origin.cursor != model.cursor
+    private func showSearchResult(from origin: (point: NSPoint, cursor: Int), revealMatch: Bool = true) {
+        let follow = origin.cursor != model.cursor || (revealMatch && model.hasSearchHighlights)
         scrollVertically(to: origin.point.y, x: origin.point.x, allowBlankAfterEOF: true)
-        render(followCursor: moved, verticalOrigin: origin.point.y, previousRow: model.line(at: origin.cursor))
+        render(followCursor: follow, verticalOrigin: origin.point.y, previousRow: model.line(at: origin.cursor))
     }
     var active = true {
         didSet {
@@ -165,6 +189,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         self.file = file
         let reloaded = VimEditor(file: file)
         reloaded.copyJumpList(from: model)
+        reloaded.copySearch(from: model)
         model = reloaded
         model.placeCursor(offset)
         if inserting { model.key("i") }
@@ -280,6 +305,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         textView.insertionPointColor = model.mode == .insert ? .labelColor : .clear
         textView.setSelectedRange(model.selection)
         updateLineNumbers()
+        refreshSearchHighlights()
         if resetHorizontalScroll {
             layoutSubtreeIfNeeded()
             let clip = scrollView.contentView
@@ -347,6 +373,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let original = textView.replacedCharacters(in: reported, delta: delta)
         let inserted = NSRange(location: original.location, length: original.length + delta)
         model.insert((textStorage.string as NSString).substring(with: inserted), replacing: original)
+        refreshSearchHighlights()
+        textView.needsDisplay = true
         updateLineNumbers()
         statusChanged?()
     }
@@ -481,8 +509,37 @@ final class EditorTextView: NSTextView {
         if owner.model.mode != .insert { owner.render(verticalOrigin: origin, previousRow: previousRow) }
     }
 
+    func enumerateSearchHighlights(in rect: NSRect, draw: @escaping (NSRect, Bool) -> Void) {
+        guard let model = owner?.model, model.hasSearchHighlights, let layoutManager, let textContainer else { return }
+        let origin = textContainerOrigin
+        let visible = rect.intersection(visibleRect).offsetBy(dx: -origin.x, dy: -origin.y)
+        guard !visible.isEmpty else { return }
+        let visibleGlyphs = layoutManager.glyphRange(forBoundingRect: visible, in: textContainer)
+        // 複数行の連続範囲には、長い行の右端の見えないグリフも含まれる。行ごとに横幅を絞る。
+        layoutManager.enumerateLineFragments(forGlyphRange: visibleGlyphs) { _, used, _, line, _ in
+            let strip = used.intersection(visible)
+            guard !strip.isEmpty else { return }
+            let visibleLine = NSIntersectionRange(line, layoutManager.glyphRange(forBoundingRect: strip, in: textContainer))
+            let chars = layoutManager.characterRange(forGlyphRange: visibleLine, actualGlyphRange: nil)
+            for match in model.searchHighlights(in: chars) {
+                let current = NSLocationInRange(model.cursor, match)
+                let glyphs = layoutManager.glyphRange(forCharacterRange: NSIntersectionRange(match, chars),
+                                                      actualCharacterRange: nil)
+                layoutManager.enumerateEnclosingRects(forGlyphRange: glyphs,
+                    withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: textContainer) { box, _ in
+                    let clipped = box.intersection(strip)
+                    if !clipped.isEmpty { draw(clipped.offsetBy(dx: origin.x, dy: origin.y), current) }
+                }
+            }
+        }
+    }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        enumerateSearchHighlights(in: rect) { box, current in
+            (current ? PaneStyle.editorCurrentMatch : PaneStyle.editorMatch).setFill()
+            box.fill()
+        }
         guard let yankHighlight, let model = owner?.model, let layoutManager, let textContainer else { return }
         let origin = textContainerOrigin
         let visible = rect.offsetBy(dx: -origin.x, dy: -origin.y)

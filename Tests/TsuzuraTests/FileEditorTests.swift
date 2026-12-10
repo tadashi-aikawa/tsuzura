@@ -196,6 +196,131 @@ func fileEditorDrawsYanksAndClearsThemOnInputOrTimeout(_ appearance: NSAppearanc
     }
 }
 
+@Test(arguments: [NSAppearance.Name.aqua, .darkAqua]) @MainActor
+func fileEditorPaintsCurrentAndOtherSearchMatches(_ appearance: NSAppearance.Name) async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        window.appearance = NSAppearance(named: appearance)
+        let pane = browser.activePane
+        let url = try #require(pane.previewEntry?.url)
+        try Data("word word".utf8).write(to: url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("/word", in: window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let text = editor.textView
+        let layout = try #require(text.layoutManager)
+        let container = try #require(text.textContainer)
+        let rect = text.visibleRect
+        let bitmap = try #require(text.bitmapImageRepForCachingDisplay(in: rect))
+        text.cacheDisplay(in: rect, to: bitmap)
+        @MainActor func background(at offset: Int) throws -> NSColor {
+            let glyph = layout.glyphIndexForCharacter(at: offset)
+            let box = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+            let x = box.midX + text.textContainerOrigin.x - rect.minX
+            let y = box.minY + text.textContainerOrigin.y + 1 - rect.minY
+            return try #require(bitmap.colorAt(x: Int(x * CGFloat(bitmap.pixelsWide) / rect.width),
+                                               y: Int(y * CGFloat(bitmap.pixelsHigh) / rect.height))?.usingColorSpace(.sRGB))
+        }
+        let originalBackground = try background(at: 4)
+        let other = try background(at: 2), current = try background(at: 7)
+        #expect(other.blueComponent > other.redComponent + 0.05)
+        #expect(current.redComponent > current.blueComponent + 0.1)
+        try sendEditorKeys("\r\u{1b}", in: window)
+        text.cacheDisplay(in: rect, to: bitmap)
+        #expect(try background(at: 2) == originalBackground)
+        #expect(try background(at: 7) == originalBackground)
+        let range = NSRange(location: 0, length: 9)
+        #expect(editor.model.searchHighlights(in: range).isEmpty)
+        try sendEditorKeys("n", in: window)
+        #expect(editor.model.searchHighlights(in: range).count == 2)
+    }
+}
+
+@Test @MainActor func fileEditorClipsDenseSearchHighlightsAndReindexesReloadedText() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let url = try #require(pane.previewEntry?.url)
+        let line = String(repeating: "x ", count: 2048)
+        try Data(Array(repeating: line, count: 5).joined(separator: "\n").utf8).write(to: url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("/x", in: window)
+        try await waitFor {
+            editor.model.cursor == 2 && editor.model.searchHighlights(in: NSRange(location: 0, length: 20_484)).count == 10_240
+        }
+        try sendEditorKeys("\r", in: window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let rect = NSRect(x: 5, y: 5, width: 100, height: 50)
+        var boxes = [NSRect]()
+        editor.textView.enumerateSearchHighlights(in: rect) { box, _ in boxes.append(box) }
+        #expect((10..<45).contains(boxes.count))
+        #expect(boxes.allSatisfy(rect.contains))
+        try Data("new xx".utf8).write(to: url)
+        pane.applicationDidBecomeActive()
+        try await waitFor { editor.model.text == "new xx" }
+        #expect(Array(editor.model.searchHighlights(in: NSRange(location: 0, length: 6))).map(\.location) == [4, 5])
+        try sendEditorKeys("n", in: window)
+        #expect(editor.model.column == 4)
+    }
+}
+
+@Test @MainActor func fileEditorRevealsWrappedMatchesAcrossBothScrollAxes() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let url = try #require(pane.previewEntry?.url)
+        let body = "hit-only\n" + String(repeating: "line\n", count: 120) + String(repeating: "z", count: 300) + "hit"
+        try Data(body.utf8).write(to: url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let clip = editor.scrollView.contentView
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("G$/hit", in: window)
+        #expect(editor.model.cursor == 0 && clip.bounds.origin == .zero)
+        try sendEditorKeys("\rN", in: window)
+        #expect(editor.model.searchWrapped && editor.model.row == 121)
+        #expect(clip.bounds.minX > 0 && clip.bounds.minY > 0)
+        try sendEditorKeys("n", in: window)
+        #expect(editor.model.searchWrapped && editor.model.cursor == 0 && clip.bounds.origin == .zero)
+        // 1件だけの一致が現在のカーソル位置でも、手動スクロールで見えなくなった行を表示する。
+        clip.scroll(to: NSPoint(x: 0, y: 500))
+        #expect(clip.bounds.minY > 0)
+        try sendEditorKeys("/hit-", in: window)
+        #expect(editor.model.cursor == 0 && clip.bounds.minY == 0)
+        try sendEditorKeys("\r", in: window)
+        #expect(editor.model.searchWrapped && clip.bounds.minY == 0)
+    }
+}
+
+@Test @MainActor func fileEditorKeepsShiftedHighlightsUntilTheNewScanArrives() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let url = try #require(pane.previewEntry?.url)
+        try Data(("find fine\n" + String(repeating: "padding\n", count: 3_000)).utf8).write(to: url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("/fin", in: window)
+        let firstLine = NSRange(location: 0, length: 12)
+        try await waitFor { editor.model.searchHighlights(in: firstLine).count == 2 }
+        // MainActorを明け渡す前に、旧検索語の2件が残っていることを確かめる。
+        try sendEditorKeys("d", in: window)
+        #expect(editor.model.searchHighlights(in: firstLine).map(\.location) == [0, 5])
+        try await waitFor { editor.model.searchHighlights(in: firstLine).count == 1 }
+        try sendEditorKeys("\ri", in: window)
+        editor.textView.insertText("あ", replacementRange: editor.textView.selectedRange())
+        #expect(editor.model.searchHighlights(in: firstLine).map(\.location) == [1])
+        try await waitFor { editor.model.searchScan == nil }
+        editor.textView.insertText("日", replacementRange: NSRange(location: 0, length: 0))
+        #expect(editor.model.searchHighlights(in: firstLine).map(\.location) == [2])
+        var painted = false
+        editor.textView.enumerateSearchHighlights(in: editor.textView.visibleRect) { _, _ in painted = true }
+        #expect(painted)
+    }
+}
+
 @Test(arguments: [NSScroller.Style.legacy, .overlay]) @MainActor
 func fileEditorOpensLongLinesAtTheLeftEdge(_ scrollerStyle: NSScroller.Style) async throws {
     let defaults = MemoryDefaults()
