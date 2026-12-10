@@ -281,6 +281,40 @@ func fileEditorOpensLongLinesAtTheLeftEdge(_ scrollerStyle: NSScroller.Style) as
     }
 }
 
+@Test @MainActor func fileEditorHalfPageRevealsTheCursorHorizontallyOnShortAndLongLines() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let lines = Array(repeating: String(repeating: "x", count: 300), count: 40) + Array(repeating: "x", count: 60)
+        try Data(lines.joined(separator: "\n").utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let source = try #require(pane.fileEditor)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let editor = FileEditorView(file: source.file, board: board)
+        editor.scrollView.scrollerStyle = .overlay
+        let shortWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: editor.textView.lineHeight * 20 + 2),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        shortWindow.contentView = editor
+        editor.layoutSubtreeIfNeeded()
+        let clip = editor.scrollView.contentView
+        try #require(Int(clip.bounds.height / editor.textView.lineHeight) == 20)
+
+        for key in "20G$" { _ = editor.key(key) }
+        #expect(clip.bounds.minX > 0)
+        for _ in 0..<3 { _ = editor.key("\u{04}") }
+        #expect(editor.model.row == 49 && editor.model.column == 0)
+        #expect(clip.bounds.minX == 0)
+        let top = try #require(editor.textView.lineFragment(at: editor.model.start(of: 35)))
+        #expect(abs(clip.bounds.minY - top.minY) <= 1)
+        _ = editor.key("\u{15}")
+        #expect(editor.model.row == 39 && editor.model.column == 299)
+        #expect(clip.bounds.minX > 0)
+        #expect(!shortWindow.isVisible)
+    }
+}
+
 @Test @MainActor func fileEditorAlignsCursorLineInTheViewport() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
@@ -308,6 +342,49 @@ func fileEditorOpensLongLinesAtTheLeftEdge(_ scrollerStyle: NSScroller.Style) as
         #expect(abs(clip.bounds.minY - lastContext.minY) <= 1)
         try sendEditorKeys("ggzt", in: window)
         #expect(clip.bounds.minY == 0 && editor.model.row == 0)
+    }
+}
+
+@Test @MainActor func fileEditorHalfPageKeysKeepTheCursorAtTheSameViewportHeight() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let line = "line 日本語 🐦\n"
+        let body = String(repeating: "ASCII line\n", count: 84) + String(repeating: line, count: 120)
+        try Data(body.utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("80G3lzz", in: window)
+        let clip = editor.scrollView.contentView
+        let start = editor.model.row
+        let fragment = try #require(editor.textView.lineFragment(at: editor.model.start(of: start)))
+        let relativeY = fragment.minY - clip.bounds.minY
+        let halfPage = max(1, Int(clip.bounds.height / editor.textView.lineHeight) / 2)
+        let down = try editorKeyEvent("d", .control, "\u{04}", in: window)
+        let up = try editorKeyEvent("u", .control, "\u{15}", in: window)
+
+        window.sendEvent(down)
+        #expect(editor.model.row == start + halfPage && editor.model.column == 3)
+        let moved = try #require(editor.textView.lineFragment(at: editor.model.start(of: editor.model.row)))
+        #expect(abs(moved.minY - clip.bounds.minY - relativeY) <= 1)
+        window.sendEvent(up)
+        #expect(editor.model.row == start && editor.model.column == 3)
+        #expect(abs(fragment.minY - clip.bounds.minY - relativeY) <= 1)
+
+        try sendEditorKeys("3", in: window)
+        window.sendEvent(down)
+        window.sendEvent(up)
+        #expect(editor.model.row == start && editor.model.column == 3)
+
+        let farBelow = try #require(editor.textView.lineFragment(at: editor.model.start(of: 140)))
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: farBelow.minY))
+        editor.scrollView.reflectScrolledClipView(clip)
+        #expect(clip.bounds.minY > fragment.maxY)
+        window.sendEvent(down)
+        let visible = try #require(editor.textView.lineFragment(at: editor.model.start(of: editor.model.row)))
+        #expect(visible.minY >= clip.bounds.minY - 1 && visible.maxY <= clip.bounds.maxY + 1)
     }
 }
 

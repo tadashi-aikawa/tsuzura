@@ -5,7 +5,7 @@ package final class VimEditor {
     package static let scrollContext = 5
     package enum Mode: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", visualLine = "VISUAL LINE" }
     package enum Action: Equatable { case save(force: Bool, close: Bool), close(force: Bool) }
-    package enum ScrollRequest: Equatable { case top, center, bottom }
+    package enum ScrollRequest: Equatable { case top, center, bottom, halfPage }
     package struct Register: Equatable {
         package let text: String
         package let linewise: Bool
@@ -37,8 +37,11 @@ package final class VimEditor {
     package var didWriteRegister: ((Register) -> Void)?
     package var didYank: ((YankedRange) -> Void)?
     package var readRegister: (() -> Register)?
-    package var halfPage = 12
+    package var viewportRows = 24 {
+        didSet { if oldValue != viewportRows { scrollRows = nil } }
+    }
     package private(set) var scrollRequest: ScrollRequest?
+    private var scrollRows: Int?
     package var text: String { buffer.string as String }
     package var row: Int { buffer.line(cursor) }
     package var column: Int { buffer.slice(buffer.starts[row]..<cursor).count }
@@ -462,6 +465,16 @@ package final class VimEditor {
                 default: break
                 }
                 return nil
+            case "\u{04}", "\u{15}":
+                if let firstCount { scrollRows = min(firstCount, max(1, viewportRows)) }
+                let step = scrollRows ?? max(1, viewportRows / 2)
+                let target = motion == "\u{04}" ? row + min(lineCount - 1 - row, step) : max(0, row - step)
+                if target != row {
+                    desiredColumn = verticalColumn
+                    cursor = buffer.position(in: target, column: verticalColumn)
+                    scrollRequest = .halfPage
+                }
+                return nil
             case "Z":
                 if argument == "Z" { return closeSavingChanges }
                 if argument == "Q" { return .close(force: true) }
@@ -573,7 +586,7 @@ package final class VimEditor {
                 modified = false
             }
         }
-        if op != nil || !"jk$gG\u{04}\u{15}\u{0f}\t".contains(motion) { desiredColumn = nil }
+        if op != nil || !"jk$gG\u{0f}\t".contains(motion) { desiredColumn = nil }
         if mode == .insert {
             beforeInsert = previous; currentChange = change
             insertCount = op == nil && "iaIAoO".contains(motion) ? count : 1
@@ -877,9 +890,8 @@ package final class VimEditor {
             let target = counted ? min(lineCount, count) - 1 : key == "g" ? 0 : lineCount - 1
             desiredColumn = verticalColumn
             p = buffer.position(in: target, column: verticalColumn); lines = true
-        case "j", "k", "\u{04}", "\u{15}":
-            let step = key == "j" || key == "k" ? count : counted ? count : halfPage
-            let target = key == "j" || key == "\u{04}" ? row + min(lineCount - 1 - row, step) : max(0, row - step)
+        case "j", "k":
+            let target = key == "j" ? row + min(lineCount - 1 - row, count) : max(0, row - count)
             guard row != target else { return nil }
             desiredColumn = verticalColumn
             p = buffer.position(in: target, column: verticalColumn); lines = true

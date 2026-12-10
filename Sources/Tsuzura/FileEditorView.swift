@@ -150,18 +150,25 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
 
     func key(_ character: Character) -> VimEditor.Action? {
         if model.mode == .insert { model.placeCursor(textView.selectedRange().location, moving: false) }
-        model.halfPage = max(1, Int(scrollView.contentSize.height / max(1, textView.lineHeight) / 2))
-        let oldRow = model.row
         let clip = scrollView.contentView
+        model.viewportRows = max(1, Int(clip.bounds.height / max(1, textView.lineHeight)))
         let origin = clip.bounds.origin
+        let oldLineStart = model.start(of: model.row)
         let action = model.key(character)
         let request = model.scrollRequest
+        let oldFragment = request == .halfPage ? textView.lineFragment(at: oldLineStart) : nil
         render(followCursor: request == nil)
-        if let request {
-            scrollVertically(to: alignedOrigin(for: request), x: origin.x, allowBlankAfterEOF: request != .bottom)
-        } else if character == "\u{04}" || character == "\u{15}" {
-            clip.scroll(to: NSPoint(x: origin.x, y: origin.y + CGFloat(model.row - oldRow) * textView.lineHeight))
-            scrollView.reflectScrolledClipView(clip)
+        if request == .halfPage, let fragment = lineFragment(model.row) {
+            let available = max(0, clip.bounds.height - fragment.height)
+            let offset = min(available, max(0, (oldFragment?.minY ?? origin.y) - origin.y))
+            scrollVertically(to: fragment.minY - offset, x: origin.x)
+            if window != nil {
+                let alignedY = clip.bounds.minY
+                textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
+                scrollVertically(to: alignedY, x: clip.bounds.minX)
+            }
+        } else if let request, let aligned = alignedOrigin(for: request) {
+            scrollVertically(to: aligned, x: origin.x, allowBlankAfterEOF: request != .bottom)
         }
         return action
     }
@@ -184,7 +191,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         return max(topOrigin(for: last - visibleRows + 1), fragment.maxY - scrollView.contentView.bounds.height)
     }
 
-    private func alignedOrigin(for request: VimEditor.ScrollRequest) -> CGFloat {
+    private func alignedOrigin(for request: VimEditor.ScrollRequest) -> CGFloat? {
         let row = model.row
         let middle = (visibleRows - 1) / 2
         switch request {
@@ -199,6 +206,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             return topOrigin(for: row - middle)
         case .bottom:
             return bottomOrigin(for: row + min(VimEditor.scrollContext, middle))
+        case .halfPage:
+            return nil
         }
     }
 

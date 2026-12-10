@@ -523,11 +523,30 @@ private struct ParagraphMovement: Sendable {
 
 @Test func editorUncountedHalfPageUsesViewportHeight() {
     let editor = VimEditor("一\n二\n三\n四\n五")
-    editor.halfPage = 3
+    editor.viewportRows = 6
     editor.type("\u{04}")
     #expect(editor.row == 3)
+    #expect(editor.scrollRequest == .halfPage)
     editor.type("\u{15}")
     #expect(editor.row == 0)
+}
+
+@Test func editorCountedHalfPageKeepsTheStepUntilTheViewportChanges() {
+    let editor = VimEditor(String(repeating: "abc\n", count: 90) + "last")
+    editor.viewportRows = 24
+    editor.type("30G2l3\u{04}")
+    #expect(editor.row == 32 && editor.column == 2)
+    editor.type("\u{15}")
+    #expect(editor.row == 29 && editor.column == 2)
+    editor.viewportRows = 10
+    editor.type("\u{04}")
+    #expect(editor.row == 34 && editor.column == 2)
+    editor.type("100\u{15}")
+    #expect(editor.row == 24 && editor.column == 2)
+    editor.type("d\u{04}")
+    #expect(editor.row == 24 && !editor.dirty && editor.scrollRequest == nil)
+    editor.type("G\u{04}")
+    #expect(editor.row == 90 && editor.scrollRequest == nil)
 }
 
 @Test func editorDeleteLineKeepsDisplayColumn() {
