@@ -43,7 +43,7 @@ extension KeyStroke {
     }
 
     var editorCharacter: Character? {
-        if modifiers == .control { return ["d": "\u{04}", "u": "\u{15}", "r": "\u{12}", "[": "\u{1b}"][key] }
+        if modifiers == .control { return editorHalfPageCharacter ?? ["r": "\u{12}", "[": "\u{1b}"][key] }
         if modifiers == .shift { return key.uppercased().first }
         // CoreのCtrl+Iには、Tabキーを押したときの文字を渡さない。
         return modifiers.isEmpty && key != "\t" ? key.first : nil

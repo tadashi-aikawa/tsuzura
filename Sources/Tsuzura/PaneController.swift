@@ -423,12 +423,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             return true
         }
         let model = editor.model
-        let jumpKey = model.mode == .normal && !model.enteringCommand && model.searchInput == nil ? key?.editorJumpCharacter : nil
-        if key?.modifiers.contains(.command) == true && jumpKey == nil { return false }
+        var shortcut: Character?
+        if model.mode != .insert && !model.enteringCommand && model.searchInput == nil {
+            shortcut = key?.editorHalfPageCharacter
+            if model.mode == .normal { shortcut = shortcut ?? key?.editorJumpCharacter }
+        }
+        if key?.modifiers.contains(.command) == true && shortcut == nil { return false }
         if savingEditor { return true }
         guard let key else { return editor.model.mode != .insert }
         if editor.model.mode == .insert && (key.editorCharacter != "\u{1b}" || editor.textView.hasMarkedText()) { return false }
-        guard let character = jumpKey ?? key.editorCharacter else { return true }
+        guard let character = shortcut ?? key.editorCharacter else { return true }
         setStatus("")
         switch editor.key(character) {
         case .save(let force, let close):

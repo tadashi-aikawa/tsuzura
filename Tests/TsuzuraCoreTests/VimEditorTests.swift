@@ -829,6 +829,30 @@ private struct ParagraphMovement: Sendable {
     #expect(editor.scrollRequest == .halfPage(topRow: 90))
 }
 
+@Test(arguments: ["", "v", "V"])
+func editorHalfPageShortcutsShareTheCountAndPreserveTheSelection(_ selectionKey: String) throws {
+    let editor = VimEditor(String(repeating: "abc\n", count: 100))
+    editor.viewportRows = 20
+    editor.type("40G2l" + selectionKey)
+    let initialMode = editor.mode
+    let initialSelection = editor.selection
+    let down = try #require(KeyStroke("d", modifiers: .command).editorHalfPageCharacter)
+    let up = try #require(KeyStroke("u", modifiers: .control).editorHalfPageCharacter)
+    #expect(down == KeyStroke("d", modifiers: .control).editorHalfPageCharacter)
+    #expect(up == KeyStroke("u", modifiers: .command).editorHalfPageCharacter)
+
+    editor.key("3")
+    editor.key(down, viewportTop: 30)
+    #expect(editor.row == 42 && editor.column == 2 && editor.mode == initialMode)
+    #expect(editor.scrollRequest == .halfPage(topRow: 33))
+    if !selectionKey.isEmpty {
+        #expect(editor.selection.location == initialSelection.location && editor.selection.length == initialSelection.length + 12)
+    }
+    editor.key(up, viewportTop: 33)
+    #expect(editor.row == 39 && editor.column == 2 && editor.selection == initialSelection)
+    #expect(editor.scrollRequest == .halfPage(topRow: 30))
+}
+
 @Test func editorDeleteLineKeepsDisplayColumn() {
     let editor = VimEditor("abcd\n  日本語")
     editor.type("3ldd")

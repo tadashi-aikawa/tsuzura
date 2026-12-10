@@ -1,5 +1,16 @@
 import Foundation
 
+extension KeyStroke {
+    package var editorHalfPageCharacter: Character? {
+        guard modifiers == .command || modifiers == .control else { return nil }
+        switch key {
+        case "d": return "\u{04}"
+        case "u": return "\u{15}"
+        default: return nil
+        }
+    }
+}
+
 package final class VimEditor {
     package static let tabWidth = 8
     package static let scrollContext = 5
