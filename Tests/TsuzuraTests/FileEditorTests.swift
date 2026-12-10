@@ -345,6 +345,123 @@ func fileEditorOpensLongLinesAtTheLeftEdge(_ scrollerStyle: NSScroller.Style) as
     }
 }
 
+@Test @MainActor func fileEditorKeepsFiveContextLinesWhenMovingOneLine() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data(String(repeating: "line of text\n", count: 160).utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let clip = editor.scrollView.contentView
+        let text = editor.textView
+
+        try sendEditorKeys("80Gzb", in: window)
+        for _ in 0..<8 {
+            let before = clip.bounds.minY
+            try sendEditorKeys("j", in: window)
+            #expect(abs(clip.bounds.minY - before - text.lineHeight) <= 1)
+            let context = try #require(text.lineFragment(at: editor.model.start(of: editor.model.row + 5)))
+            #expect(context.maxY <= clip.bounds.maxY + 1)
+        }
+
+        try sendEditorKeys("zt", in: window)
+        for _ in 0..<8 {
+            let before = clip.bounds.minY
+            try sendEditorKeys("k", in: window)
+            #expect(abs(clip.bounds.minY - before + text.lineHeight) <= 1)
+            let context = try #require(text.lineFragment(at: editor.model.start(of: editor.model.row - 5)))
+            #expect(context.minY >= clip.bounds.minY - 1)
+        }
+
+        try sendEditorKeys("zb", in: window)
+        let beforeInsert = clip.bounds.minY
+        try sendEditorKeys("o", in: window)
+        #expect(abs(clip.bounds.minY - beforeInsert - text.lineHeight) <= 1)
+        let beforeInput = clip.bounds.minY
+        text.insertText("\n日本", replacementRange: text.selectedRange())
+        #expect(abs(clip.bounds.minY - beforeInput - text.lineHeight) <= 1)
+        try sendEditorKeys("\u{1b}u", in: window)
+    }
+}
+
+@Test @MainActor func fileEditorCentersFarJumpsAndUsesBothMiddleRowsInAShortViewport() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let url = try #require(pane.previewEntry?.url)
+        let lines = (1...199).map { $0 == 150 ? "needle" : "line \($0)" }
+        try Data(lines.joined(separator: "\n").utf8).write(to: url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let clip = editor.scrollView.contentView
+        let rows = Int(clip.bounds.height / editor.textView.lineHeight)
+        let center = (rows - 1) / 2
+
+        try sendEditorKeys("40Gzt", in: window)
+        let near = 34 + rows
+        try sendEditorKeys("\(near + 1)G", in: window)
+        let nearContext = try #require(editor.textView.lineFragment(at: editor.model.start(of: near + 5)))
+        #expect(clip.bounds.maxY - nearContext.maxY >= -1)
+        #expect(clip.bounds.maxY - nearContext.maxY < editor.textView.lineHeight)
+        try sendEditorKeys("/needle\r", in: window)
+        #expect(editor.model.row == 149)
+        let searchTop = try #require(editor.textView.lineFragment(at: editor.model.start(of: 149 - center)))
+        #expect(abs(clip.bounds.minY - searchTop.minY) <= 1)
+        window.sendEvent(try editorKeyEvent("o", .control, "\u{0f}", in: window))
+        #expect(editor.model.row == near)
+        let jumpTop = try #require(editor.textView.lineFragment(at: editor.model.start(of: near - center)))
+        #expect(abs(clip.bounds.minY - jumpTop.minY) <= 1)
+
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let short = FileEditorView(file: editor.file, board: board)
+        let size = NSSize(width: 420, height: short.textView.lineHeight * 10 + 2)
+        let shortWindow = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
+                                   backing: .buffered, defer: false)
+        shortWindow.contentView = short
+        short.layoutSubtreeIfNeeded()
+        try #require(Int(short.scrollView.contentView.bounds.height / short.textView.lineHeight) == 10)
+        for key in "80Gzt" { _ = short.key(key) }
+        let top = short.scrollView.contentView.bounds.minY
+        _ = short.key("j")
+        #expect(short.scrollView.contentView.bounds.minY == top)
+        _ = short.key("j")
+        #expect(abs(short.scrollView.contentView.bounds.minY - top - short.textView.lineHeight) <= 1)
+        _ = short.key("k")
+        #expect(abs(short.scrollView.contentView.bounds.minY - top - short.textView.lineHeight) <= 1)
+        _ = short.key("k")
+        #expect(abs(short.scrollView.contentView.bounds.minY - top) <= 1)
+        for key in "Gzz" { _ = short.key(key) }
+        let centeredEnd = try #require(short.textView.lineFragment(at: short.model.start(of: 194)))
+        #expect(abs(short.scrollView.contentView.bounds.minY - centeredEnd.minY) <= 1)
+        for key in "Gzt" { _ = short.key(key) }
+        let endContext = try #require(short.textView.lineFragment(at: short.model.start(of: short.model.row - 5)))
+        #expect(abs(short.scrollView.contentView.bounds.minY - endContext.minY) <= 1)
+        shortWindow.setContentSize(NSSize(width: size.width, height: short.textView.lineHeight * 8 + 2))
+        short.layoutSubtreeIfNeeded()
+        try #require(Int(short.scrollView.contentView.bounds.height / short.textView.lineHeight) == 8)
+        for key in "80Gzt" { _ = short.key(key) }
+        let eightRowTop = short.scrollView.contentView.bounds.minY
+        _ = short.key("j")
+        #expect(abs(short.scrollView.contentView.bounds.minY - eightRowTop - short.textView.lineHeight) <= 1)
+        shortWindow.setContentSize(NSSize(width: size.width, height: short.textView.lineHeight * 6 + 2))
+        short.layoutSubtreeIfNeeded()
+        try #require(Int(short.scrollView.contentView.bounds.height / short.textView.lineHeight) == 6)
+        for key in "80Gzb" { _ = short.key(key) }
+        let bottomTop = try #require(short.textView.lineFragment(at: short.model.start(of: 76)))
+        #expect(abs(short.scrollView.contentView.bounds.minY - bottomTop.minY) <= 1)
+        for key in "ggjjj" { _ = short.key(key) }
+        #expect(short.scrollView.contentView.bounds.minY == 0 && short.model.row == 3)
+        _ = short.key("j")
+        let nextTop = try #require(short.textView.lineFragment(at: short.model.start(of: 1)))
+        #expect(abs(short.scrollView.contentView.bounds.minY - nextTop.minY) <= 1)
+        #expect(!shortWindow.isVisible)
+    }
+}
+
 @Test @MainActor func fileEditorHalfPageKeysKeepTheCursorAtTheSameViewportHeight() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane

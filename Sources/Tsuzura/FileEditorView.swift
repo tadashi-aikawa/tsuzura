@@ -151,17 +151,32 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     func key(_ character: Character) -> VimEditor.Action? {
         if model.mode == .insert { model.placeCursor(textView.selectedRange().location, moving: false) }
         let clip = scrollView.contentView
-        model.viewportRows = max(1, Int(clip.bounds.height / max(1, textView.lineHeight)))
+        model.viewportRows = visibleRows
         let origin = clip.bounds.origin
-        let oldLineStart = model.start(of: model.row)
-        let action = model.key(character)
+        let previousRow = model.row
+        var oldLine: NSRect?
+        var oldTop: Int?
+        if character == "\u{04}" || character == "\u{15}" {
+            oldLine = lineFragment(model.row)
+            if let oldLine, oldLine.minY >= clip.bounds.minY - 0.5, oldLine.maxY <= clip.bounds.maxY + 0.5,
+               let index = textView.characterIndex(atY: origin.y + 0.5) {
+                oldTop = model.line(at: index)
+            }
+        }
+        let action = model.key(character, viewportTop: oldTop)
         let request = model.scrollRequest
-        let oldFragment = request == .halfPage ? textView.lineFragment(at: oldLineStart) : nil
-        render(followCursor: request == nil)
-        if request == .halfPage, let fragment = lineFragment(model.row) {
-            let available = max(0, clip.bounds.height - fragment.height)
-            let offset = min(available, max(0, (oldFragment?.minY ?? origin.y) - origin.y))
-            scrollVertically(to: fragment.minY - offset, x: origin.x)
+        render(followCursor: request == nil, verticalOrigin: origin.y, previousRow: previousRow)
+        if case .halfPage(let topRow)? = request, let fragment = lineFragment(model.row) {
+            let scrollY: CGFloat
+            if let topRow, let oldTop {
+                let phase = origin.y - topOrigin(for: oldTop)
+                scrollY = topOrigin(for: topRow) + phase
+            } else {
+                let available = max(0, clip.bounds.height - fragment.height)
+                let offset = min(available, max(0, (oldLine?.minY ?? origin.y) - origin.y))
+                scrollY = contextOrigin(for: model.row, from: fragment.minY - offset, moved: true)
+            }
+            scrollVertically(to: scrollY, x: origin.x)
             if window != nil {
                 let alignedY = clip.bounds.minY
                 textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
@@ -223,9 +238,11 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         scrollView.reflectScrolledClipView(clip)
     }
 
-    func render(resetHorizontalScroll: Bool = false, followCursor: Bool = true) {
+    func render(resetHorizontalScroll: Bool = false, followCursor: Bool = true,
+                verticalOrigin: CGFloat? = nil, previousRow: Int? = nil) {
         rendering = true
         defer { rendering = false }
+        let originY = verticalOrigin ?? scrollView.contentView.bounds.minY
         if !(textView.string as NSString).isEqual(to: model.text) { textView.string = model.text }
         textView.isEditable = model.mode == .insert
         textView.isSelectable = true
@@ -238,9 +255,50 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY))
             scrollView.reflectScrolledClipView(clip)
         }
-        if followCursor && window != nil { textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0)) }
+        if followCursor && window != nil {
+            textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
+            followCursorVertically(at: model.cursor, from: originY, previousRow: previousRow)
+        }
         textView.needsDisplay = true
         statusChanged?()
+    }
+
+    private func contextOrigin(for row: Int, from origin: CGFloat, moved: Bool) -> CGFloat {
+        let rows = visibleRows
+        let middle = (rows - 1) / 2
+        let context = min(VimEditor.scrollContext, middle)
+        let top = topOrigin(for: row - context)
+        let bottom = bottomOrigin(for: row + context)
+        let height = max(1, textView.lineHeight)
+        if rows < 2 * VimEditor.scrollContext && moved {
+            if origin <= 0.5, rows >= 3 {
+                // 先頭行が見えている間は、中央を越えるまで表示を送らない。
+                if row <= rows / 2 { return 0 }
+                if row == rows / 2 + 1 { return bottom }
+            }
+            return topOrigin(for: row - middle)
+        }
+        if top < origin - 0.5 {
+            let shift = (origin - top) / height
+            return shift >= CGFloat(max(2, rows / 2 - 1)) - 0.5 ? topOrigin(for: row - middle) : top
+        }
+        if bottom > origin + 0.5 {
+            guard let cursorLine = lineFragment(row) else { return bottom }
+            let outside = (cursorLine.maxY - scrollView.contentView.bounds.height - origin) / height
+            // Neovim は近くなら必要な行数だけスクロールし、遠くなら中央に置く。
+            if outside + CGFloat(VimEditor.scrollContext) > CGFloat(rows + 1) {
+                return topOrigin(for: row - middle)
+            }
+            if outside > CGFloat((rows + 1) / 2) { return topOrigin(for: row - rows / 2) }
+            return bottom
+        }
+        return origin
+    }
+
+    func followCursorVertically(at offset: Int, from origin: CGFloat, previousRow: Int?) {
+        let row = model.line(at: offset)
+        scrollVertically(to: contextOrigin(for: row, from: origin, moved: row != previousRow),
+                         x: scrollView.contentView.bounds.minX)
     }
 
     private func updateLineNumbers() {
@@ -293,6 +351,7 @@ final class EditorTextView: NSTextView {
     }
     var lineHeight: CGFloat { font.flatMap { layoutManager?.defaultLineHeight(for: $0) } ?? 16 }
     private var inputRange: NSRange?
+    private var trackingNativeCursor = false
 
     func lineFragment(at lineStart: Int) -> NSRect? {
         guard let layout = layoutManager else { return nil }
@@ -300,6 +359,22 @@ final class EditorTextView: NSTextView {
             ? layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: lineStart), effectiveRange: nil)
             : layout.extraLineFragmentRect
         return fragment.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    }
+
+    func characterIndex(atY y: CGFloat) -> Int? {
+        guard let layoutManager, let textContainer else { return nil }
+        let point = NSPoint(x: textContainer.lineFragmentPadding, y: y - textContainerOrigin.y)
+        return layoutManager.characterIndex(for: point, in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
+    }
+
+    private func trackNativeCursor(_ edit: () -> Void) {
+        guard let owner, isEditable, !trackingNativeCursor else { edit(); return }
+        let origin = owner.scrollView.contentView.bounds.minY
+        let previousRow = owner.model.line(at: selectedRange().location)
+        trackingNativeCursor = true
+        defer { trackingNativeCursor = false }
+        edit()
+        owner.followCursorVertically(at: selectedRange().location, from: origin, previousRow: previousRow)
     }
 
     // IME が文字と属性を同時に変更すると NSTextStorage の通知範囲は段落まで広がる。
@@ -319,22 +394,32 @@ final class EditorTextView: NSTextView {
     }
 
     override func setMarkedText(_ text: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        withInputRange(replacementRange) {
-            super.setMarkedText(text, selectedRange: selectedRange, replacementRange: replacementRange)
+        trackNativeCursor {
+            withInputRange(replacementRange) {
+                super.setMarkedText(text, selectedRange: selectedRange, replacementRange: replacementRange)
+            }
         }
     }
 
     override func insertText(_ text: Any, replacementRange: NSRange) {
-        withInputRange(replacementRange) { super.insertText(text, replacementRange: replacementRange) }
+        trackNativeCursor {
+            withInputRange(replacementRange) { super.insertText(text, replacementRange: replacementRange) }
+        }
     }
 
     override func keyDown(with event: NSEvent) {
-        let composing = hasMarkedText()
-        super.keyDown(with: event)
-        if let owner, owner.model.mode == .insert {
-            owner.model.placeCursor(selectedRange().location, moving: !composing && !hasMarkedText())
-            owner.statusChanged?()
+        trackNativeCursor {
+            let composing = hasMarkedText()
+            super.keyDown(with: event)
+            if let owner, owner.model.mode == .insert {
+                owner.model.placeCursor(selectedRange().location, moving: !composing && !hasMarkedText())
+                owner.statusChanged?()
+            }
         }
+    }
+
+    override func cut(_ sender: Any?) {
+        trackNativeCursor { super.cut(sender) }
     }
 
     override func insertNewline(_ sender: Any?) {
@@ -357,10 +442,12 @@ final class EditorTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         owner?.clearYankHighlight()
-        super.mouseDown(with: event)
+        let origin = owner?.scrollView.contentView.bounds.minY
+        let previousRow = owner?.model.row
+        trackNativeCursor { super.mouseDown(with: event) }
         guard let owner else { return }
         owner.model.placeCursor(selectedRange().location)
-        if owner.model.mode != .insert { owner.render() }
+        if owner.model.mode != .insert { owner.render(verticalOrigin: origin, previousRow: previousRow) }
     }
 
     override func drawBackground(in rect: NSRect) {

@@ -5,7 +5,7 @@ package final class VimEditor {
     package static let scrollContext = 5
     package enum Mode: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", visualLine = "VISUAL LINE" }
     package enum Action: Equatable { case save(force: Bool, close: Bool), close(force: Bool) }
-    package enum ScrollRequest: Equatable { case top, center, bottom, halfPage }
+    package enum ScrollRequest: Equatable { case top, center, bottom, halfPage(topRow: Int?) }
     package struct Register: Equatable {
         package let text: String
         package let linewise: Bool
@@ -342,7 +342,7 @@ package final class VimEditor {
         if length > 0, cursor >= length { automaticIndent = (cursor - length)..<cursor }
     }
 
-    @discardableResult package func key(_ key: Character) -> Action? {
+    @discardableResult package func key(_ key: Character, viewportTop: Int? = nil) -> Action? {
         message = ""
         scrollRequest = nil
         if mode == .insert {
@@ -468,12 +468,22 @@ package final class VimEditor {
             case "\u{04}", "\u{15}":
                 if let firstCount { scrollRows = min(firstCount, max(1, viewportRows)) }
                 let step = scrollRows ?? max(1, viewportRows / 2)
-                let target = motion == "\u{04}" ? row + min(lineCount - 1 - row, step) : max(0, row - step)
-                if target != row {
-                    desiredColumn = verticalColumn
-                    cursor = buffer.position(in: target, column: verticalColumn)
-                    scrollRequest = .halfPage
+                let down = motion == "\u{04}"
+                var target = down ? row + min(lineCount - 1 - row, step) : max(0, row - step)
+                guard target != row else { return nil }
+                let top = viewportTop.map { oldTop in
+                    let lastTop = max(oldTop, lineCount - viewportRows)
+                    return down ? oldTop + min(step, lastTop - oldTop) : max(0, oldTop - step)
                 }
+                if let top {
+                    let bottom = min(lineCount - 1, top + viewportRows - 1)
+                    let above = top == 0 ? 0 : min(Self.scrollContext, (viewportRows - 1) / 2)
+                    let below = bottom == lineCount - 1 ? 0 : min(Self.scrollContext, viewportRows / 2)
+                    target = min(bottom - below, max(top + above, target))
+                }
+                desiredColumn = verticalColumn
+                cursor = buffer.position(in: target, column: verticalColumn)
+                scrollRequest = .halfPage(topRow: top)
                 return nil
             case "Z":
                 if argument == "Z" { return closeSavingChanges }

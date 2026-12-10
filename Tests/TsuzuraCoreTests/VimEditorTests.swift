@@ -526,7 +526,7 @@ private struct ParagraphMovement: Sendable {
     editor.viewportRows = 6
     editor.type("\u{04}")
     #expect(editor.row == 3)
-    #expect(editor.scrollRequest == .halfPage)
+    #expect(editor.scrollRequest == .halfPage(topRow: nil))
     editor.type("\u{15}")
     #expect(editor.row == 0)
 }
@@ -547,6 +547,18 @@ private struct ParagraphMovement: Sendable {
     #expect(editor.row == 24 && !editor.dirty && editor.scrollRequest == nil)
     editor.type("G\u{04}")
     #expect(editor.row == 90 && editor.scrollRequest == nil)
+}
+
+@Test func editorHalfPageKeepsContextWhenLeavingABufferEdge() {
+    let editor = VimEditor(String(repeating: "abc\n", count: 119) + "last")
+    editor.viewportRows = 20
+    editor.key("\u{04}", viewportTop: 0)
+    #expect(editor.row == 15)
+    #expect(editor.scrollRequest == .halfPage(topRow: 10))
+    editor.key("G")
+    editor.key("\u{15}", viewportTop: 100)
+    #expect(editor.row == 104)
+    #expect(editor.scrollRequest == .halfPage(topRow: 90))
 }
 
 @Test func editorDeleteLineKeepsDisplayColumn() {
