@@ -70,8 +70,9 @@ struct EditorBuffer {
 
     enum WordKind { case space, keyword, punctuation, hiragana, katakana, hangul, ideograph, emoji }
 
-    func wordKind(_ p: Int) -> WordKind {
+    func wordKind(_ p: Int, bigWord: Bool = false) -> WordKind {
         guard let c = character(p).first, !c.isWhitespace, let scalar = c.unicodeScalars.first else { return .space }
+        if bigWord { return .keyword }
         switch scalar.value {
         case 0x3040...0x309f: return .hiragana
         case 0x30a0...0x30ff: return .katakana
@@ -119,28 +120,33 @@ struct EditorBuffer {
     }
 
     func word(_ key: Character, from position: Int) -> Int {
+        let bigWord = key.isUppercase
+        func kind(at offset: Int) -> WordKind { wordKind(offset, bigWord: bigWord) }
         var p = position
-        if key == "b" {
+        if key == "b" || key == "B" {
             guard p > 0 else { return 0 }
             p = previous(p)
-            while p > 0, wordKind(p) == .space {
+            while p > 0, kind(at: p) == .space {
                 if p == starts[line(p)], p == lineEnd(line(p)) { return p }
                 p = previous(p)
             }
-            let kind = wordKind(p)
-            while p > 0, wordKind(previous(p)) == kind { p = previous(p) }
-        } else if key == "w" {
-            let kind = wordKind(p)
-            while p < end, wordKind(p) == kind { p = next(p) }
-            while p < end, wordKind(p) == .space {
+            let current = kind(at: p)
+            while p > 0, kind(at: previous(p)) == current { p = previous(p) }
+        } else if key == "w" || key == "W" {
+            let current = kind(at: p)
+            while p < end, kind(at: p) == current {
+                if bigWord, current == .space, p == lineEnd(line(p)) { p = next(p); break }
+                p = next(p)
+            }
+            while p < end, kind(at: p) == .space {
                 if p == starts[line(p)], p == lineEnd(line(p)) { break }
                 p = next(p)
             }
         } else {
             p = next(p)
-            while p < end, wordKind(p) == .space { p = next(p) }
-            let kind = wordKind(p)
-            while next(p) < end, wordKind(next(p)) == kind { p = next(p) }
+            while p < end, kind(at: p) == .space { p = next(p) }
+            let current = kind(at: p)
+            while next(p) < end, kind(at: next(p)) == current { p = next(p) }
         }
         return p
     }
@@ -244,6 +250,80 @@ struct EditorBuffer {
             }
         }
         return target
+    }
+
+    private func startOfWordRun(at offset: Int, bigWord: Bool) -> Int {
+        var start = offset
+        let limit = starts[line(offset)]
+        let kind = wordKind(offset, bigWord: bigWord)
+        while start > limit, wordKind(previous(start), bigWord: bigWord) == kind { start = previous(start) }
+        return start
+    }
+
+    private func endOfWordRun(at offset: Int, bigWord: Bool) -> Int {
+        var end = offset
+        let limit = lineEnd(line(offset))
+        let kind = wordKind(offset, bigWord: bigWord)
+        while end < limit, wordKind(end, bigWord: bigWord) == kind { end = next(end) }
+        return end
+    }
+
+    private func aroundWordObject(at cursor: Int, count: Int, bigWord: Bool, anchor: Int? = nil) -> Range<Int>? {
+        let extending = anchor.map { $0 < cursor } == true
+        var lower = extending ? anchor ?? cursor : startOfWordRun(at: cursor, bigWord: bigWord)
+        var upper = extending ? next(cursor) : lower
+        let startsInWord = wordKind(lower, bigWord: bigWord) != .space
+        for index in 0..<count {
+            // 次の語を探すときだけ改行をまたぐ。行末の空白は直前の語に含める。
+            if index > 0, upper < end, upper == lineEnd(line(upper)) { upper = next(upper) }
+            guard upper < end else { return nil }
+            if wordKind(upper, bigWord: bigWord) == .space {
+                repeat {
+                    upper = next(upper)
+                    if isEmptyLine(line(upper)) { break }
+                } while upper < end && wordKind(upper, bigWord: bigWord) == .space
+                guard upper < end || isEmptyLine(line(upper)) else { return nil }
+                upper = endOfWordRun(at: upper, bigWord: bigWord)
+            } else {
+                upper = endOfWordRun(at: upper, bigWord: bigWord)
+                if upper < lineEnd(line(upper)), wordKind(upper, bigWord: bigWord) == .space {
+                    upper = endOfWordRun(at: upper, bigWord: bigWord)
+                }
+            }
+        }
+        if !extending, startsInWord, wordKind(previous(upper), bigWord: bigWord) != .space,
+           lower > starts[line(lower)], wordKind(previous(lower), bigWord: bigWord) == .space {
+            let space = startOfWordRun(at: previous(lower), bigWord: bigWord)
+            if space > starts[line(space)] { lower = space }
+        }
+        return lower..<upper
+    }
+
+    func bigWordObject(around: Bool, at cursor: Int, count: Int, anchor: Int?) -> Range<Int>? {
+        if let anchor, anchor > cursor {
+            var lower = cursor
+            for _ in 0..<count {
+                guard lower > 0 else { return nil }
+                lower = previous(lower)
+                if around {
+                    let start = startOfWordRun(at: lower, bigWord: true)
+                    if start > starts[line(start)] { lower = previous(start) }
+                }
+                lower = startOfWordRun(at: lower, bigWord: true)
+            }
+            return lower..<next(anchor)
+        }
+        if around { return aroundWordObject(at: cursor, count: count, bigWord: true, anchor: anchor) }
+        let extending = anchor != nil && anchor != cursor
+        let lower = extending ? anchor ?? cursor : startOfWordRun(at: cursor, bigWord: true)
+        var upper = extending ? next(cursor) : endOfWordRun(at: cursor, bigWord: true)
+        let remaining = extending ? count : count - 1
+        for _ in 0..<remaining {
+            guard upper < end else { return nil }
+            if upper == lineEnd(line(upper)) { upper = next(upper) }
+            upper = endOfWordRun(at: upper, bigWord: true)
+        }
+        return lower..<upper
     }
 
     func object(_ key: Character, around: Bool, at cursor: Int, count: Int) -> Range<Int>? {

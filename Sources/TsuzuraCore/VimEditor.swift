@@ -407,17 +407,33 @@ package final class VimEditor {
             if argument == "p" {
                 selectParagraph(around: motion == "a", count: count, op: op, change: change, before: &previous)
                 if op == nil { return nil }
-            } else if let range = buffer.object(argument, around: motion == "a", at: cursor, count: count) {
+            } else if let range = argument == "W"
+                ? buffer.bigWordObject(around: motion == "a", at: cursor, count: count, anchor: visual ? anchor : nil)
+                : buffer.object(argument, around: motion == "a", at: cursor, count: count) {
                 if let op {
                     let first = buffer.line(range.lowerBound), end = buffer.line(range.upperBound)
-                    let wholeLines = motion == "i" && "([{".contains(argument) && first < end
+                    let innerBracketLines = motion == "i" && "([{".contains(argument) && first < end
                         && range.lowerBound == buffer.starts[first] && range.upperBound == buffer.starts[end]
-                    operate(op, range: range, lastLine: wholeLines ? end - 1 : nil)
-                    if wholeLines && op != "c" {
+                    let deleteWordLines = op == "d" && motion == "a" && argument == "W" && first < end
+                        && buffer.isInIndent(range.lowerBound)
+                        && (range.upperBound == buffer.starts[end]
+                            || buffer.hasOnlyIndent(in: range.upperBound..<buffer.lineEnd(end)))
+                    if deleteWordLines {
+                        operate(op, range: lineRange(first, end), lastLine: end)
+                    } else {
+                        operate(op, range: range, lastLine: innerBracketLines ? end - 1 : nil)
+                    }
+                    if innerBracketLines && op != "c" {
                         cursor = op == "d" ? buffer.firstNonblank(first) : buffer.starts[first]
                     }
                 }
-                else { anchor = range.lowerBound; cursor = max(anchor, buffer.previous(range.upperBound)); mode = .visual }
+                else {
+                    let end = max(range.lowerBound, buffer.previous(range.upperBound))
+                    let backward = argument == "W" && cursor < anchor
+                    anchor = backward ? end : range.lowerBound
+                    cursor = backward ? range.lowerBound : end
+                    mode = .visual
+                }
             }
         } else if let op, let movement = movement(motion, argument, count, counted: firstCount != nil || secondCount != nil, op: op) {
             if Self.jumpMotions.contains(motion) { jumps.record(jumpPosition) }
@@ -810,21 +826,25 @@ package final class VimEditor {
             guard row != target else { return nil }
             desiredColumn = verticalColumn
             p = buffer.position(in: target, column: verticalColumn); lines = true
-        case "w", "b", "e":
-            let changeWord = key == "w" && op == "c" && buffer.wordKind(cursor) != .space
+        case "w", "b", "e", "W", "B", "E":
+            let forward = key == "w" || key == "W"
+            let bigWord = key.isUppercase
+            let changeWord = forward && op == "c" && buffer.wordKind(cursor, bigWord: bigWord) != .space
             for step in 0..<count {
                 if changeWord && step + 1 == count {
-                    let kind = buffer.wordKind(p)
-                    while buffer.next(p) < buffer.end, buffer.wordKind(buffer.next(p)) == kind { p = buffer.next(p) }
+                    let kind = buffer.wordKind(p, bigWord: bigWord)
+                    while buffer.next(p) < buffer.end, buffer.wordKind(buffer.next(p), bigWord: bigWord) == kind {
+                        p = buffer.next(p)
+                    }
                 } else {
                     let next = buffer.word(key, from: p)
                     if next == p { break }
-                    if op != nil && key == "w" && step + 1 == count && buffer.line(next) > buffer.line(p)
+                    if op != nil && forward && step + 1 == count && buffer.line(next) > buffer.line(p)
                         && p < buffer.lineEnd(buffer.line(p)) { p = buffer.lineEnd(buffer.line(p)) }
                     else { p = next }
                 }
             }
-            inclusive = key == "e" || changeWord
+            inclusive = key == "e" || key == "E" || changeWord
         case "f", "t", "F", "T", ";", ",":
             var direction = key
             var target = arg

@@ -10,6 +10,38 @@ private extension VimEditor {
     }
 }
 
+@Test(arguments: [
+    ("diW", "  c.d e-f\nnext"), ("daW", "c.d e-f\nnext"), ("d2aW", "e-f\nnext"),
+    ("d2iW", "c.d e-f\nnext"), ("d3iW", " e-f\nnext"), ("dE", "  c.d e-f\nnext"),
+    ("d2W", "e-f\nnext"), ("2WldB", "a-b  c.d -f\nnext"),
+    ("cWX\u{1b}", "X  c.d e-f\nnext"), ("viWd", "  c.d e-f\nnext"),
+    ("vWd", ".d e-f\nnext"), ("2WdaW", "a-b  c.d\nnext"),
+    ("viWiWd", "c.d e-f\nnext"), ("viWaWd", " e-f\nnext"),
+    ("WvhaWd", ".d e-f\nnext"), ("WvhiWd", "a-b.d e-f\nnext"),
+])
+func editorSupportsWhitespaceDelimitedWords(_ keys: String, _ result: String) {
+    let editor = VimEditor("a-b  c.d e-f\nnext")
+    editor.type(keys)
+    #expect(editor.text == result)
+}
+
+@Test(arguments: [
+    ("a\n\nb", "jdaW", "a", "\nb\n", true),
+    ("a\n\nb", "jyaW", "a\n\nb", "\nb", false),
+    ("a\n\n\nb", "jdaW", "a\nb", "\n\n", true),
+    ("a b\n  c d", "$d2aW", "a d", " b\n  c", false),
+    ("a b\nc d", "$d2aW", "a d", "b\nc ", false),
+    ("a  \n\n  b", "ld2aW", "a", "  \n\n  b", false),
+])
+func editorAroundWORDHandlesLineBreaks(
+    _ original: String, _ keys: String, _ expected: String, _ register: String, _ linewise: Bool
+) {
+    let editor = VimEditor(original)
+    editor.type(keys)
+    #expect(editor.text == expected)
+    #expect(editor.register == VimEditor.Register(register, linewise: linewise))
+}
+
 @Test(arguments: ["　", "\u{0c}"])
 func editorIndentIncludesOnlyASCIISpacesAndTabs(_ nonIndent: String) {
     let text = " \t\(nonIndent)本文\n\nnext"
