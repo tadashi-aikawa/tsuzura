@@ -69,6 +69,7 @@ package final class VimEditor {
     }
     private var countedInsert: CountedInsert?
     private static let repeatSizeMessage = "繰り返すと本文が1 MiBを超えます"
+    private static let operators = "dcy_"
     private static let jumpMotions = "gGnN{}"
     private static let arrowMotions: [Character: Character] = [
         "\u{f700}": "k", "\u{f701}": "j", "\u{f702}": "h", "\u{f703}": "l"
@@ -375,7 +376,7 @@ package final class VimEditor {
         var input = pending[...]
         let firstCount = Self.count(&input)
         guard let first = input.popFirst() else { return nil }
-        let op = "dcy".contains(first) && !visual ? first : nil
+        let op = Self.operators.contains(first) && !visual ? first : nil
         let secondCount = op != nil ? Self.count(&input) : nil
         guard let motion = op != nil ? input.popFirst() : first else { return nil }
         let needsArgument = "ftFTrgZ".contains(motion) || ((op != nil || visual) && "ia".contains(motion))
@@ -423,7 +424,7 @@ package final class VimEditor {
                     } else {
                         operate(op, range: range, lastLine: innerBracketLines ? end - 1 : nil)
                     }
-                    if innerBracketLines && op != "c" {
+                    if innerBracketLines && (op == "d" || op == "y") {
                         cursor = op == "d" ? buffer.firstNonblank(first) : buffer.starts[first]
                     }
                 }
@@ -530,7 +531,7 @@ package final class VimEditor {
                     if let firstCount {
                         _ = Self.count(&keys)
                         var prefix = String(firstCount)
-                        if lastChange.visualLength == nil, let op = keys.first, "dcy".contains(op) {
+                        if lastChange.visualLength == nil, let op = keys.first, Self.operators.contains(op) {
                             prefix.append(keys.removeFirst())
                             _ = Self.count(&keys)
                         }
@@ -614,6 +615,14 @@ package final class VimEditor {
     }
 
     private func operate(_ op: Character, range: Range<Int>, lastLine: Int? = nil, yankEmpty: Bool = false) {
+        if op == "_" {
+            let source = readRegister?() ?? register
+            guard !source.text.isEmpty else { return }
+            var payload = EditorFile.normalizedNewlines(source.text)
+            if source.linewise && payload.hasSuffix("\n") { payload.removeLast() }
+            putReplacing(range, lastLine: lastLine, payload: payload)
+            return
+        }
         let linewise = lastLine != nil
         let endsAtLastLine = lastLine == lineCount - 1
         // 最終行を削除した直後にドットを打っても、レジスターに空行を書き込まない。
@@ -653,6 +662,23 @@ package final class VimEditor {
             cursor = linewise ? buffer.position(in: row, column: column) : min(original, cursor)
         }
         mode = op == "c" ? .insert : .normal
+    }
+
+    private func putReplacing(_ range: Range<Int>, lastLine: Int?, payload: String) {
+        let suffix = lastLine.map { $0 < lineCount - 1 } == true ? "\n" : ""
+        let available = EditorFile.limit - text.utf8.count + buffer.slice(range).utf8.count
+        guard payload.utf8.count + suffix.utf8.count <= available else {
+            message = Self.repeatSizeMessage
+            return
+        }
+        let start = range.lowerBound
+        replace(range, with: payload + suffix, linewiseStart: lastLine == nil ? nil : buffer.line(start))
+        if lastLine != nil {
+            cursor = buffer.firstNonblank(buffer.line(start))
+        } else {
+            cursor = payload.contains("\n") || payload.isEmpty ? start : buffer.previous(start + payload.utf16.count)
+        }
+        mode = .normal
     }
 
     private func selectParagraph(around: Bool, count: Int, op: Character?, change: Change, before: inout Snapshot) {

@@ -42,6 +42,34 @@ func editorAroundWORDHandlesLineBreaks(
     #expect(editor.register == VimEditor.Register(register, linewise: linewise))
 }
 
+@Test(arguments: [
+    ("src dst end", "yiwW_iwW.", "src src src", "src", false),
+    ("src dst end", "yiwW_iwW_iw", "src src src", "src", false),
+    ("  src\n  dst end", "yyj^_iw", "  src\n    src end", "  src\n", true),
+    ("  src\nsecond\n  dst end", "2yy2j^_iw", "  src\nsecond\n    src\nsecond end", "  src\nsecond\n", true),
+    ("src\n one\n two\nthree", "yiwj2__", "src\nsrc\nthree", "src", false),
+    ("src\n one\n two\nthree", "yiwj_j", "src\nsrc\nthree", "src", false),
+    ("  src\n  one", "yyj__", "  src\n  src", "  src\n", true),
+    ("src\none\ntwo\nthree", "yiwj__j2.", "src\nsrc\nsrc", "src", false),
+])
+func editorReplacesWithRegister(_ text: String, _ keys: String, _ result: String, _ value: String, _ linewise: Bool) {
+    let editor = VimEditor(text)
+    editor.type(keys)
+    #expect(editor.text == result)
+    #expect(editor.register == VimEditor.Register(value, linewise: linewise))
+    editor.type("u")
+    #expect(editor.text != result)
+    #expect(editor.register == VimEditor.Register(value, linewise: linewise))
+}
+
+@Test func editorRejectsOversizedRegisterReplacementBeforeEditing() {
+    let editor = VimEditor("a-b")
+    editor.register = .init(String(repeating: "木", count: EditorFile.limit / 3 + 1), linewise: false)
+    editor.type("_iW")
+    #expect(editor.text == "a-b" && !editor.dirty)
+    #expect(editor.message.contains("1 MiB"))
+}
+
 @Test(arguments: ["　", "\u{0c}"])
 func editorIndentIncludesOnlyASCIISpacesAndTabs(_ nonIndent: String) {
     let text = " \t\(nonIndent)本文\n\nnext"
