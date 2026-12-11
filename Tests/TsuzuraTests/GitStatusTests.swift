@@ -257,6 +257,10 @@ private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
         #expect(mark(in: table, row: 0)?.stringValue == "")
         let text = try status(pane)
         #expect(text.isEmpty)
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let label = try #require(footer.arrangedSubviews.last as? NSTextField)
+        let icon = try #require(label.subviews.compactMap { $0 as? NSImageView }.first)
+        #expect(icon.isHidden)
     }
 }
 
@@ -286,24 +290,88 @@ private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
     }
 }
 
-@Test @MainActor func gitStatusShowsTheBranchAlongsideTheHiddenFilesSetting() async throws {
+@Test @MainActor func gitStatusShowsTheIconOnlyAlongsideABranchName() async throws {
     let fixture = GitStatusFixture()
     defer { fixture.completeRemaining() }
-    try await withBrowser(gitStatusLoader: GitStatusLoader(read: fixture.load(in:))) { browser, _ in
+    let defaults = MemoryDefaults()
+    defaults.set(true, forKey: "previewHidden")
+    try await withBrowser(defaults: defaults, gitStatusLoader: GitStatusLoader(read: fixture.load(in:))) { browser, window in
+        window.appearance = NSAppearance(named: .aqua)
         let pane = browser.activePane
         try await waitFor { fixture.requests.count == 1 }
         try fixture.complete(0, displaying: "# branch.head fixture\0")
         await pane.gitStatusTask?.value
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let label = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.last)
+        let icon = try #require(label.subviews.compactMap { $0 as? NSImageView }.first)
+        try #require(icon.image != nil && !icon.isHidden)
+        #expect(try status(pane) == "fixture")
+        #expect(icon.contentTintColor == label.attributedStringValue.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
+
         #expect(pane.handle(key: KeyStroke(".")))
         try await waitFor { fixture.requests.count == 2 }
+        window.contentView?.layoutSubtreeIfNeeded()
         #expect(try status(pane) == "fixture　隠しファイルを非表示")
+        #expect(!icon.isHidden)
+
+        let frame = try #require(window.contentView?.superview)
+        let image = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
+        frame.cacheDisplay(in: frame.bounds, to: image)
+        let scale = CGFloat(image.pixelsWide) / frame.bounds.width
+        let font = try #require(label.font)
+        let branchWidth = NSAttributedString(string: "fixture", attributes: [.font: font]).size().width
+        let letterWidth = NSAttributedString(string: "M", attributes: [.font: font]).size().width
+        let iconRect = icon.convert(icon.bounds, to: frame)
+        let labelRect = label.convert(label.bounds, to: frame)
+        let branchRect = NSRect(x: iconRect.maxX, y: labelRect.minY, width: branchWidth + 5, height: labelRect.height)
+        @MainActor func inkBounds(in rect: NSRect) -> NSRect {
+            let top = frame.isFlipped ? rect.minY : frame.bounds.maxY - rect.maxY
+            var ink = NSRect.null
+            for y in Int((top * scale).rounded())..<Int(((top + rect.height) * scale).rounded()) {
+                for x in Int((rect.minX * scale).rounded())..<Int((rect.maxX * scale).rounded()) {
+                    if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.redComponent < 0.8 {
+                        ink = ink.union(NSRect(x: x, y: y, width: 1, height: 1))
+                    }
+                }
+            }
+            return ink
+        }
+        let iconInk = inkBounds(in: iconRect)
+        let branchInk = inkBounds(in: branchRect)
+        try #require(!iconInk.isNull && !branchInk.isNull)
+        #expect(abs(iconInk.midY - branchInk.midY) <= scale)
+        #expect(abs(iconInk.height - branchInk.height) <= 2 * scale)
+        let gap = (branchInk.minX - iconInk.maxX) / scale
+        #expect(gap > 0 && gap < letterWidth)
+
         pane.setStatus("操作結果")
         #expect(try status(pane) == "隠しファイルを非表示　操作結果")
+        #expect(icon.isHidden)
         pane.setStatus("")
+        #expect(!icon.isHidden)
+        try send("s", code: 1, to: window)
+        #expect(try status(pane) == "s")
+        #expect(icon.isHidden)
+        try send("\u{1b}", code: 53, to: window)
         #expect(pane.handle(key: KeyStroke("v")))
         #expect(try status(pane) == "選択モード　1件　隠しファイルを非表示")
+        #expect(icon.isHidden)
         #expect(pane.handle(key: KeyStroke("\u{1b}")))
         #expect(try status(pane) == "fixture　隠しファイルを非表示")
+        #expect(!icon.isHidden)
+
+        try send("\r", code: 36, to: window)
+        try await waitFor { pane.fileEditor != nil }
+        #expect(icon.isHidden)
+        try send("Z", code: 6, modifiers: .shift, to: window)
+        try send("Z", code: 6, modifiers: .shift, to: window)
+        try await waitFor { pane.fileEditor == nil }
+        #expect(!icon.isHidden)
+
+        try fixture.complete(1, displaying: "# branch.oid 1234567890abcdef\0# branch.head (detached)\0")
+        await pane.gitStatusTask?.value
+        #expect(try status(pane) == "1234567890ab　隠しファイルを非表示")
+        #expect(icon.isHidden)
     }
 }
 

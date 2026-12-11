@@ -40,6 +40,7 @@ enum PaneStyle {
     static let gitIgnoredOnCursor = color("GitIgnoredOnCursor", 0xf1f1f1, 0xf1f1f1)
     static let gitIgnoredMark = color("GitIgnoredMark", 0x7b7b7b, 0x898989)
     static let gitIgnoredMarkOnCursor = color("GitIgnoredMarkOnCursor", 0xd6d6d6, 0xd6d6d6)
+    static let gitBranch = color("GitBranch", 0x404040, 0xd1d1d1)
     static let jumpLabel = color("JumpLabel", 0xffcf54, 0xffcf54)
     static let jumpEnterBackground = color("JumpEnterBackground", 0x4e340c, 0xc5ffff)
     static let jumpEnterForeground = color("JumpEnterForeground", 0xffcf54, 0x000000)

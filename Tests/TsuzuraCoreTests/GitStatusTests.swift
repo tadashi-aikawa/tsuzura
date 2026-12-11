@@ -30,6 +30,7 @@ import Testing
     let status = try #require(GitFolderStatus(Data(output.utf8), relativeDirectory: "target"))
 
     #expect(status.branch == "feature/preview")
+    #expect(!status.isDetachedHead)
     #expect(status.status(of: "名前 with space\nline", isDirectory: false) == .modified)
     #expect(status.status(of: " added", isDirectory: false) == .added)
     #expect(status.status(of: "conflict", isDirectory: false) == .conflict)
@@ -54,6 +55,7 @@ import Testing
     let output = "# branch.oid 1234567890abcdef\0# branch.head (detached)\0! cache/\0"
     let status = try #require(GitFolderStatus(Data(output.utf8), relativeDirectory: "cache/inside"))
     #expect(status.branch == "1234567890ab")
+    #expect(status.isDetachedHead)
     #expect(status.status(of: "file.txt", isDirectory: false) == .ignored)
     let neighbor = try #require(GitFolderStatus(Data(output.utf8), relativeDirectory: "cache-other"))
     #expect(neighbor.status(of: "file.txt", isDirectory: false) == nil)

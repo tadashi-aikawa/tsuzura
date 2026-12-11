@@ -121,7 +121,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var isRendering = false
     private var renderedSelection: Set<String> = []
     // 分割したときに他方の結果を消さないよう、操作結果はそのペインの下端に出す。
-    private let statusLabel = NSTextField(labelWithString: "")
+    private let statusLabel = PaneStatusField(labelWithString: "")
     private let positionLabel = NSTextField(labelWithString: "")
     private let footer = NSStackView()
     private var searchField: NSTextField?
@@ -302,6 +302,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         statusLabel.setAccessibilityLabel("操作結果")
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
+        statusLabel.configureBranchIcon()
         positionLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         positionLabel.textColor = .secondaryLabelColor
         positionLabel.alignment = .right
@@ -796,6 +797,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func updateStatus() {
         if let editor = fileEditor {
+            statusLabel.showBranchIcon(false)
             let model = editor.model
             statusLabel.stringValue = [model.mode.rawValue, model.dirty ? "[+]" : "", model.searchStatus,
                                        awaitingPrefixKey ? "Ctrl+W" : model.pending, model.message, statusMessage]
@@ -811,10 +813,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         } else {
             prefixKeys.commandLine
         }
-        let stateText = mode.isEmpty && statusMessage.isEmpty ? gitStatus?.branch ?? "" : mode
-        let text = commandLine ?? [stateText, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
+        let branch = mode.isEmpty && statusMessage.isEmpty && commandLine == nil ? gitStatus : nil
+        let showsBranchIcon = branch?.isDetachedHead == false
+        statusLabel.showBranchIcon(showsBranchIcon)
+        let text = commandLine ?? [branch?.branch ?? mode, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
         let message = NSMutableAttributedString(string: text.components(separatedBy: .newlines).joined(separator: " "))
-        if commandLine == nil && !mode.isEmpty {
+        if let branch, showsBranchIcon {
+            message.addAttribute(.foregroundColor, value: PaneStyle.gitBranch, range: NSRange(location: 0, length: branch.branch.utf16.count))
+        } else if commandLine == nil && !mode.isEmpty {
             message.addAttributes([.foregroundColor: PaneStyle.mode, .font: NSFont.systemFont(ofSize: 11, weight: .semibold)],
                                   range: NSRange(location: 0, length: mode.utf16.count))
         }
@@ -1720,6 +1726,43 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func gitStatus(for entry: FileEntry) -> GitItemStatus? {
         gitStatus?.status(of: entry.name, isDirectory: entry.isDirectory && !entry.isSymbolicLink,
                           allowsPrecomposedName: !state.hasAmbiguousPath(entry.path))
+    }
+}
+
+private final class PaneStatusField: NSTextField {
+    private let branchIcon = NSImageView()
+
+    func configureBranchIcon() {
+        guard let font else { return }
+        branchIcon.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .regular, scale: .small))
+        branchIcon.contentTintColor = PaneStyle.gitBranch
+        branchIcon.imageScaling = .scaleNone
+        branchIcon.setAccessibilityElement(false)
+        branchIcon.isHidden = true
+        branchIcon.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(branchIcon)
+        NSLayoutConstraint.activate([
+            branchIcon.leadingAnchor.constraint(equalTo: leadingAnchor),
+            // ステータス行のラベルは枠の中央より字形が少し上に来る。
+            branchIcon.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
+        ])
+    }
+
+    func showBranchIcon(_ shows: Bool) {
+        let hidden = !shows || branchIcon.image == nil
+        guard branchIcon.isHidden != hidden else { return }
+        branchIcon.isHidden = hidden
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !branchIcon.isHidden, let cell else { super.draw(dirtyRect); return }
+        var title = bounds
+        let inset = branchIcon.frame.width + 1
+        title.origin.x += inset
+        title.size.width = max(0, title.width - inset)
+        cell.draw(withFrame: title, in: self)
     }
 }
 

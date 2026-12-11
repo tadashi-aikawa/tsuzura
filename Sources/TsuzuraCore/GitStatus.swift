@@ -7,6 +7,7 @@ package enum GitItemStatus: Equatable, Sendable {
 
 package struct GitFolderStatus: Sendable {
     package let branch: String
+    package let isDetachedHead: Bool
     private struct Item: Sendable {
         var ownStatus: GitItemStatus?
         var hasChangedDescendants = false
@@ -106,7 +107,8 @@ package struct GitFolderStatus: Sendable {
             }
         }
         guard start == output.endIndex, let head, !head.isEmpty else { return nil }
-        if head == "(detached)" {
+        isDetachedHead = head == "(detached)"
+        if isDetachedHead {
             guard let oid, !oid.isEmpty, oid != "(initial)" else { return nil }
             branch = String(oid.prefix(12))
         } else {
