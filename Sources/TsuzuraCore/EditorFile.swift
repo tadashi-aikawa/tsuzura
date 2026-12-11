@@ -109,6 +109,12 @@ public struct EditorFile: Sendable {
 
 public struct FileTextPreview: Sendable {
     package static let byteLimit = 16 * 1024
+    package static let markdownByteLimit = 1024 * 1024
+
+    package static func isMarkdown(_ url: URL) -> Bool {
+        ["md", "markdown"].contains(url.pathExtension.lowercased())
+    }
+
     package let text: String
     package let truncated: Bool
     package var highlightedLine: NSRange?
@@ -200,7 +206,8 @@ extension LocalFileSystem {
     }
 
     public func readTextPreview(_ url: URL) throws -> FileTextPreview {
-        let file = try readText(url, previewByteLimit: FileTextPreview.byteLimit)
+        let limit = FileTextPreview.isMarkdown(url) ? FileTextPreview.markdownByteLimit : FileTextPreview.byteLimit
+        let file = try readText(url, previewByteLimit: limit)
         return FileTextPreview(text: EditorFile.normalizedNewlines(file.raw), truncated: file.truncated)
     }
 

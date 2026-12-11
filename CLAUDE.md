@@ -10,7 +10,8 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 - `Tests/TsuzuraCoreTests/` にSwift Testingのテストがあります。
 - `Tests/TsuzuraTests/` に非表示ウィンドウで実行するAppKitの回帰テストがあります。
 - `Resources/Info.plist` と `scripts/make-app.sh` でアプリバンドルを組み立てます。
-  - アプリバンドルの `Contents/Resources/Licenses/` に TSUZURA、TOMLKit、toml++ のライセンスを同梱します。
+  - アプリバンドルの `Contents/Resources/Licenses/` に TSUZURA、TOMLKit、toml++、markdown-it のライセンスを同梱します。
+  - `Resources/markdown-it.min.js` は markdown-it の公式npm配布版です。`Resources/markdown-preview.js` と `Resources/markdown-preview.css` でMarkdownの本文を描画します。
   - `Resources/tomlplusplus-LICENSE.txt` は TOMLKit が含む toml++ のライセンス文です。
 - `Resources/tsuzura.png` は「雀のつづら」の元画像を変換したもので、アプリアイコンとウィンドウ右上の雀に使います。元画像のパスと変換手順は [docs/logo.md](docs/logo.md) にあります。
 - `./scripts/make-icon.sh` で `Resources/tsuzura.png` から `Resources/tsuzura.icns` を再生成します。
@@ -162,14 +163,18 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
   - アイコン取得はペインの一覧を優先します。プレビューの未完了の取得は1件までです。
   - パッケージは従来どおりQuick Lookに渡します。フォルダを指すシンボリックリンクは、ペインで移動できる場合に中身を表示します。
 - プレビューのビュー階層には、フォーカスとキー割り当てを渡しません。
-  - フォルダのプレビュー一覧、テキストの本文、プレビューの背景をクリックすると、アクティブなペインの一覧へフォーカスを戻します。
+  - フォルダのプレビュー一覧、Markdownやテキストの本文、プレビューの背景をクリックすると、アクティブなペインの一覧へフォーカスを戻します。
 - 動的な種類、汎用データ、既知のMPEG-2トランスポートストリームは、先頭16 KiBがNULを含まないUTF-8ならテキストプレビューを表示します。
   - YAML、NDJSON、WebVTTなど、ファイル名か拡張子が種類名の対応表にあれば、macOSの種類にかかわらず同じ判定を使います。
-  - Markdownの整形表示や画像、PDF、RTF、HTML、XMLのプレビューにはQuick Lookを使います。
+  - 画像、PDF、RTF、HTML、XMLのプレビューにはQuick Lookを使います。
   - プレビューにはファイルサイズの上限を設けません。Enterでは1 MiB以下の全文を同じ関数で検証します。
   - 種類名はファイル名と拡張子から引き、対応表にない場合は「テキスト」と表示します。本文は等幅でタブ幅は空白8文字分です。先頭で打ち切った場合はサイズ欄に明記します。
   - ファイルへのシンボリックリンクは、バックグラウンドでリンク先の種類を取得して判定します。リンク先の確認とテキストの読み込みは合わせて同時に1件とし、待機中は最後に選んだ対象だけを保持します。
-- 表示中のパスでファイルが入れ替わったときや、更新日時かサイズが変わったときは、Quick Lookとテキストプレビューのどちらも内容を読み直します。
+- `.md` と `.markdown` は先頭1 MiBまでのUTF-8をmarkdown-itで整形します。NULや不正なUTF-8を含む場合はQuick Lookへ渡します。
+  - 最初のMarkdownを選んだときにWKWebViewを準備し、以降は同じページの本文だけを差し替えます。テーマはmacOSの外観に追従します。
+  - 画像はMarkdownからの相対パスか絶対パスで指定したローカルファイルを読みます。生のHTMLは文字として表示し、リンクの遷移とネットワーク通信を無効にします。
+  - 全文検索の候補では、一致した行を強調したテキストを表示します。
+- 表示中のパスでファイルが入れ替わったときや、更新日時かサイズが変わったときは、Quick Look、テキスト、Markdownの各プレビューで内容を読み直します。
   - 表示前後のどちらかでファイルIDを取得できない場合は、更新日時とサイズで判断します。
   - 一覧を読み直したときは、表示中のシンボリックリンクとリンク先を照合します。リンク先のパス・ファイルID・更新日時・サイズを確認し、リンク自体とリンク先が同じなら表示を保ちます。
 - 一覧は見出しを省き、26 ptの行にアイコン・名前・更新日時・サイズを表示します。幅380 pt未満のペインではサイズを隠します。
@@ -333,7 +338,7 @@ open .build/TSUZURA.app
   - タグを作成する前に、`git push --dry-run` で tap への認証を確認します。
 - Release ワークフローには `MACOS_CERT_P12_BASE64`、`MACOS_CERT_PASSWORD`、`TAP_GITHUB_TOKEN` が必要です。署名に使う PKCS#12 には `tsuzura-dev` と対応する秘密鍵を含めます。
 - `./scripts/build_release.sh <version>` で `dist/TSUZURA-<version>.zip` を作ります。`CI=true` では `tsuzura-dev` の署名が必要です。
-  - ZIPを展開し、同梱したライセンス3件を検証します。
+  - ZIPを展開し、同梱したライセンス4件を検証します。
 - `./scripts/render_cask.sh <version> <sha256>` で Cask を標準出力に書き出します。
 - semantic-release の依存は `.github/release/package.json` と `pnpm-lock.yaml` で固定します。pnpm を更新するときは `release.yml` と `package.json` のバージョンをそろえ、lockfile を作り直します。
 

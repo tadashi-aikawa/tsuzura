@@ -3,6 +3,7 @@ import ImageIO
 import Quartz
 import Testing
 import UniformTypeIdentifiers
+import WebKit
 @testable import Tsuzura
 import TsuzuraCore
 
@@ -205,7 +206,7 @@ private final class DelayedTextRead {
     func read(_ fs: any FileSystem, _ url: URL) async -> FileTextPreview? {
         starts.append(url.lastPathComponent)
         let result = await FileIO.run { try? fs.readTextPreview(url) }
-        if url.lastPathComponent == "slow.ts" {
+        if ["slow.ts", "slow.md"].contains(url.lastPathComponent) {
             await withCheckedContinuation { release = $0 }
         }
         return result
@@ -214,6 +215,223 @@ private final class DelayedTextRead {
 
 @MainActor private func visibleText(in preview: PreviewController) -> NSTextView? {
     preview.view.subviews.compactMap { $0 as? NSScrollView }.first { !$0.isHidden }?.documentView as? NSTextView
+}
+
+@MainActor private func visibleWeb(in preview: PreviewController) -> WebPreview? {
+    guard let web = preview.webPreview, !web.isHidden else { return nil }
+    return web
+}
+
+@MainActor private func finishTextPreview(_ browser: BrowserWindowController, grepOffset: Int? = nil) async throws {
+    let pane = browser.activePane
+    browser.preview.update(try #require(pane.previewEntry), immediately: true,
+                           folderSource: pane.previewFolderSource, grepOffset: grepOffset)
+    // WebKitがページ読み込みとJavaScriptの完了を通知してから読み込みタスクが終了する。
+    while let read = browser.preview.textRead { await read.value }
+}
+
+@MainActor private final class WebMouseWindow: BrowserWindow {
+    var delivered: [NSEvent.EventType] = []
+    override func sendAppKitEvent(_ event: NSEvent) { delivered.append(event.type) }
+}
+
+@Test @MainActor func markdownPreviewRendersLocalContentAndKeepsListKeys() async throws {
+    let mouseWindow = WebMouseWindow()
+    try await withBrowser(window: mouseWindow) { browser, window in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let file = root.appending(component: "0-preview.md")
+        let icon = root.appending(component: "図 1.svg")
+        try #"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"></svg>"#.write(to: icon, atomically: true, encoding: .utf8)
+        let body = """
+        ---
+        title: Example
+        ---
+        # 見出し
+        - 親
+          1. 子
+        - [x] 完了
+
+        | A | B |
+        |---|---|
+        | 1 | 2 |
+
+        > **強調**と~~取り消し~~
+
+        `inline` [リンク](https://example.invalid/)
+
+        ~~~swift
+        let x = "<tag>"
+        ~~~
+
+        ---
+
+        ![相対](<図 1.svg>) ![絶対](<\(icon.path)>) ![外部](https://example.invalid/no.svg)
+        <script>window.fromMarkdown = true</script>
+        """
+        try body.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        try await finishTextPreview(browser)
+        let web = try #require(browser.preview.webPreview)
+        try #require(!web.isHidden)
+        let markup = try await web.callAsyncJavaScript("""
+            await Promise.all(Array.from(document.images, image => image.decode()));
+            const has = selector => !!document.querySelector(selector);
+            return document.body.firstElementChild.className === 'front-matter'
+                && document.querySelector('h1').textContent === '見出し'
+                && ['ul ol li', 'li.task input:checked', 'table td', 'blockquote strong', 's', 'pre code',
+                    'p > code', 'hr', 'a[aria-disabled=true]'].every(has)
+                && !has('a[href], script') && document.body.textContent.includes('<script>')
+                && document.images.length === 2 && Array.from(document.images).every(i => i.naturalWidth === 2);
+            """, in: nil, contentWorld: .defaultClient)
+        #expect(markup as? Bool == true)
+        #expect(!web.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        #expect(web.registeredDraggedTypes.isEmpty)
+        web.effectiveAppearance.performAsCurrentDrawingAppearance {
+            #expect(web.underPageBackgroundColor.usingColorSpace(.sRGB) == PaneStyle.preview.usingColorSpace(.sRGB))
+        }
+        #expect(!web.acceptsFirstResponder && !window.makeFirstResponder(web))
+
+        _ = pane.handle(key: KeyStroke("l", modifiers: .command))
+        try #require(window.firstResponder is NSTextView)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let point = web.convert(NSPoint(x: 8, y: 8), to: nil)
+        @MainActor func mouse(_ type: NSEvent.EventType, modifiers: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+        }
+        mouseWindow.delivered = []
+        let responder = window.firstResponder
+        try mouse(.rightMouseDown)
+        try mouse(.rightMouseUp)
+        #expect(mouseWindow.delivered.isEmpty && window.firstResponder === responder)
+        try mouse(.leftMouseDown, modifiers: .control)
+        #expect(mouseWindow.delivered.isEmpty && window.firstResponder === pane.table)
+        try mouse(.leftMouseDown)
+        try mouse(.leftMouseDragged)
+        try mouse(.leftMouseUp)
+        #expect(mouseWindow.delivered == [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
+        #expect(window.firstResponder === pane.table)
+        try await waitFor { pane.inputMode == .navigation && !pane.isLoading }
+        let row = pane.table.selectedRow
+        let down = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                 windowNumber: window.windowNumber, context: nil, characters: "j",
+                                                 charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38))
+        window.sendEvent(down)
+        #expect(pane.table.selectedRow == row + 1)
+    }
+}
+
+@Test @MainActor func markdownPreviewDiscardsOldReadsAndReusesThePageForChangedFiles() async throws {
+    let reader = DelayedTextRead()
+    defer { reader.release?.resume() }
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read, makeQuickLook: { nil })
+    try await withBrowser(preview: preview) { browser, _ in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let latest = root.appending(component: "latest.markdown")
+        let link = root.appending(component: "alias")
+        let paragraphs = String(repeating: "\n\n本文", count: 150)
+        try Data(("# Latest" + paragraphs).utf8).write(to: latest)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: latest)
+        pane.open(path: latest.path)
+        try await waitFor { pane.previewEntry?.url == latest }
+        try await finishTextPreview(browser)
+        let web = try #require(preview.webPreview)
+        try #require(!web.isHidden)
+        _ = try await web.evaluateJavaScript("window.pageMarker = 1")
+
+        let slow = root.appending(component: "slow.md")
+        try Data("# Old".utf8).write(to: slow)
+        pane.open(path: slow.path)
+        try await waitFor { reader.release != nil }
+        pane.open(path: link.path)
+        try await waitFor { pane.previewEntry?.url == link }
+        #expect(web.isHidden)
+        reader.release?.resume()
+        reader.release = nil
+        try await finishTextPreview(browser)
+        #expect(preview.webPreview === web && !web.isHidden)
+        #expect(try await web.evaluateJavaScript("document.querySelector('h1').textContent") as? String == "Latest")
+        let scroll = try await web.evaluateJavaScript("window.scrollTo(0, 120); window.scrollY") as? Int
+        #expect(scroll == 120)
+        try Data(("# Replaced" + paragraphs).utf8).write(to: latest, options: .atomic)
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        try await finishTextPreview(browser)
+        #expect(try await web.evaluateJavaScript("document.querySelector('h1').textContent") as? String == "Replaced")
+        #expect(try await web.evaluateJavaScript("window.pageMarker") as? Int == 1)
+        #expect(try await web.evaluateJavaScript("window.scrollY") as? Int == scroll)
+        // 別の項目を描画する前に選び直した場合も、読み直しとは区別する。
+        preview.update(nil)
+        try await finishTextPreview(browser)
+        #expect(try await web.evaluateJavaScript("window.scrollY") as? Int == 0)
+        pane.open(path: latest.path)
+        try await waitFor { pane.previewEntry?.url == latest }
+        try await finishTextPreview(browser, grepOffset: 2)
+        #expect(web.isHidden)
+        let text = try #require(visibleText(in: preview))
+        #expect(text.string.hasPrefix("# Replaced"))
+        #expect(text.textStorage?.attribute(.backgroundColor, at: 2, effectiveRange: nil) != nil)
+    }
+}
+
+@Test @MainActor func markdownPreviewShowsTruncationAndRecoversAfterWebContentStops() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane
+        let file = URL(filePath: pane.directoryPath).appending(component: "rules.md")
+        let prefix = "---\n\nA paragraph.\n\n---\n\n"
+        try Data((prefix + String(repeating: " ", count: FileTextPreview.markdownByteLimit)).utf8).write(to: file)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        try await finishTextPreview(browser)
+        let preview = browser.preview
+        let web = try #require(visibleWeb(in: preview))
+        let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let grid = try #require(stack.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
+        let size = try #require(grid.cell(atColumnIndex: 1, rowIndex: 1).contentView as? NSTextField)
+        #expect(size.stringValue.hasSuffix("（先頭1 MiBを表示）"))
+        #expect(try await web.evaluateJavaScript("document.querySelectorAll('hr').length") as? Int == 2)
+        web.webViewWebContentProcessDidTerminate(web)
+        while let task = preview.textRead { await task.value }
+        let recovered = try #require(visibleWeb(in: preview))
+        #expect(recovered !== web)
+        #expect(try await recovered.evaluateJavaScript("document.querySelector('p').textContent") as? String == "A paragraph.")
+    }
+}
+
+private final class RejectedImageTask: NSObject, WKURLSchemeTask {
+    let request: URLRequest
+    let finish: (URLError.Code?) -> Void
+    init(_ url: URL, finish: @escaping (URLError.Code?) -> Void) {
+        request = URLRequest(url: url)
+        self.finish = finish
+    }
+    func didReceive(_ response: URLResponse) { Issue.record("画像以外にレスポンスを返しました") }
+    func didReceive(_ data: Data) { Issue.record("画像以外の本文を返しました") }
+    func didFinish() { finish(nil) }
+    func didFailWithError(_ error: Error) { finish((error as? URLError)?.code) }
+}
+
+@Test @MainActor func markdownImageHandlerRejectsOtherExtensionsAndNamedPipes() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fifo = root.appending(component: "pipe.png")
+    try #require(mkfifo(fifo.path, 0o600) == 0)
+    let web = WebPreview()
+    let handler = try #require(web.configuration.urlSchemeHandler(forURLScheme: "tsuzura-image"))
+    for (file, expected) in [(root.appending(component: "body.txt"), URLError.Code.unsupportedURL), (fifo, .fileDoesNotExist)] {
+        var url = URLComponents()
+        url.scheme = "tsuzura-image"
+        url.host = "local"
+        url.path = file.path
+        let imageURL = try #require(url.url)
+        let error: URLError.Code? = await withCheckedContinuation { continuation in
+            handler.webView(web, start: RejectedImageTask(imageURL) { continuation.resume(returning: $0) })
+        }
+        #expect(error == expected)
+    }
 }
 
 private enum PreviewFixtureTypes: CaseIterable {
@@ -291,8 +509,8 @@ private enum PreviewFixtureTypes: CaseIterable {
         let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
         let manager = FileManager.default
         let link = root.appending(component: "alias")
-        let target = root.appending(component: "target.md")
-        let other = root.appending(component: "other.md")
+        let target = root.appending(component: "target.rtf")
+        let other = root.appending(component: "other.rtf")
         let stamp = Date(timeIntervalSince1970: 120)
         for file in [target, other] {
             try Data("# A".utf8).write(to: file)
@@ -483,12 +701,12 @@ func imagePreviewShowsOrientedDimensionsAndReloadsChangedImages(throughLink: Boo
     #expect(row.isHidden && value.stringValue.isEmpty && !preview.isUpdating)
 }
 
-@Test @MainActor func markdownPreviewKeepsPreviousQuickLookUntilTheNextItemIsAssigned() async throws {
+@Test @MainActor func richTextPreviewKeepsPreviousQuickLookUntilTheNextItemIsAssigned() async throws {
     let preview = PreviewController(readFolder: FolderPreviewRead.load, resolveContentType: PreviewFixtureTypes.declared.resolve,
                                     makeQuickLook: { FolderTestQuickLook(frame: .zero, style: .compact) })
     try await withBrowser(preview: preview) { browser, _ in
         let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
-        let first = root.appending(component: "a.md"), second = root.appending(component: "b.md")
+        let first = root.appending(component: "a.rtf"), second = root.appending(component: "b.rtf")
         let candidate = root.appending(component: "c.ts")
         try Data("# A".utf8).write(to: first)
         let secondBody = Data("# Second".utf8)
@@ -627,7 +845,7 @@ private func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection(types: Prev
         }
         let knownFiles = [("video.ts", Data([0x47, 0x40, 0, 0x10])),
                           ("binary.toml", Data([0, 1, 2])),
-                          ("notes.md", Data("# Markdown".utf8)),
+                          ("binary.md", Data([0x23, 0, 0xff])),
                           ("sample.png", Data([0x89, 0x50, 0x4e, 0x47])),
                           ("sample.pdf", Data("%PDF-1.7".utf8)),
                           ("sample.rtf", Data("{\\rtf1 text}".utf8)),
@@ -647,7 +865,7 @@ private func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection(types: Prev
             #expect(text() == nil)
             let type = try #require(pane.previewEntry.flatMap(types.resolve))
             #expect(metadata().first == (type.localizedDescription ?? "ファイル"))
-            #expect(reader.starts.contains(name) == ["video.ts", "binary.toml"].contains(name))
+            #expect(reader.starts.contains(name) == ["video.ts", "binary.toml", "binary.md"].contains(name))
         }
         let before = reader.starts.count
         try await select("slow.ts", Data("古い対象".utf8))

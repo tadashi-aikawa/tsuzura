@@ -76,7 +76,8 @@ Ctrl+W に続くキーはCtrlを押したままでも使えます。Escで分割
 - ピクセル数を取得できる画像では、プレビュー下端の「寸法」に表示される向きの幅 × 高さを表示します。
 - 種類が不明なファイル、汎用データ、MPEG-2トランスポートストリームは、サイズにかかわらず先頭16 KiBがNULを含まないUTF-8なら本文と種類名を表示します。
   - YAML、NDJSON、WebVTTなど、名前が種類名の対応表にあるファイルは、macOSの種類にかかわらず同じ判定を使います。
-  - Markdownの整形表示や画像、PDF、RTF、HTML、XMLのプレビューにはQuick Lookを使います。
+- `.md` と `.markdown` は先頭1 MiBまでを整形表示します。ネストしたリスト、表、タスクリスト、ローカル画像に対応します。
+- 画像、PDF、RTF、HTML、XMLのプレビューにはQuick Lookを使います。
 - Enterでの編集は1 MiB以下が対象です。編集できるかは全文を検証します。
 
 隠すときと終了するときに、操作中のペインのフォルダを保存します。次回の起動時は、保存したフォルダが1ペインで開きます。
@@ -215,4 +216,4 @@ macOS 26以降とSwift 6.2以降が必要です。
 open .build/TSUZURA.app
 ```
 
-アプリバンドルの `Contents/Resources/Licenses/` に TSUZURA、TOMLKit、toml++ のライセンスが入ります。
+アプリバンドルの `Contents/Resources/Licenses/` に TSUZURA、TOMLKit、toml++、markdown-it のライセンスが入ります。

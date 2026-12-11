@@ -1,0 +1,238 @@
+import AppKit
+import TsuzuraCore
+import UniformTypeIdentifiers
+import WebKit
+
+@MainActor
+final class WebPreview: WKWebView, WKNavigationDelegate {
+    private static var networkRules: WKContentRuleList?
+    private static let rulesJSON = """
+            [
+              {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+              {"trigger":{"url-filter":"^about:blank$"},"action":{"type":"ignore-previous-rules"}},
+              {"trigger":{"url-filter":"^tsuzura-image://local/","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}
+            ]
+            """
+    private var pageLoad: ((Result<Void, Error>) -> Void)?
+    private var pageNavigation: WKNavigation?
+    private var ready = false
+    private var preparation: Task<Void, Error>?
+    var processTerminated: (() -> Void)?
+    var responseTimeout: Duration = .seconds(5)
+
+    init() {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.setURLSchemeHandler(PreviewImageHandler(), forURLScheme: "tsuzura-image")
+        super.init(frame: .zero, configuration: config)
+        navigationDelegate = self
+        allowsLinkPreview = false
+        underPageBackgroundColor = PaneStyle.preview
+        unregisterDraggedTypes()
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override var acceptsFirstResponder: Bool { false }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
+
+    // 読み込みと描画はPreviewControllerで直列化し、最新の要求だけがビューを表示する。
+    func render(_ source: String, at url: URL, keepsScroll: Bool) async throws {
+        try await prepareIfNeeded()
+        try Task.checkCancellation()
+        var base = URLComponents()
+        base.scheme = "tsuzura-image"
+        base.host = "local"
+        base.path = url.path
+        guard let imageBase = base.string else { throw URLError(.badURL) }
+        try await runScript("return renderMarkdown(source, keepsScroll, imageBase)",
+                            arguments: ["source": source, "keepsScroll": keepsScroll, "imageBase": imageBase])
+    }
+
+    // WebKitが完了通知を返さなくても、次の選択の読み込みを解放する。遅れて届いた通知は破棄する。
+    private func waitForWebKit(_ start: (@escaping @MainActor (Result<Void, Error>) -> Void) -> Void) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            var waiting = true
+            let timeout = Task {
+                try await Task.sleep(for: responseTimeout)
+                guard waiting else { return }
+                waiting = false
+                continuation.resume(throwing: URLError(.timedOut))
+            }
+            start { result in
+                guard waiting else { return }
+                waiting = false
+                timeout.cancel()
+                continuation.resume(with: result)
+            }
+        }
+    }
+
+    private func runScript(_ script: String, arguments: [String: Any]) async throws {
+        try await waitForWebKit { finish in
+            callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { result in
+                finish(result.map { _ in () })
+            }
+        }
+    }
+
+    func prepareIfNeeded() async throws {
+        if ready { return }
+        if let preparation { return try await preparation.value }
+        let task = Task { try await prepare() }
+        preparation = task
+        defer { preparation = nil }
+        try await task.value
+    }
+
+    private nonisolated static func resource(_ name: String) throws -> String {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Resources").appending(component: name)
+        return try String(contentsOf: Bundle.main.url(forResource: name, withExtension: nil) ?? source, encoding: .utf8)
+    }
+
+    private func prepare() async throws {
+        if Self.networkRules == nil {
+            try await waitForWebKit { finish in
+                WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "TsuzuraLocalPreview",
+                                                                        encodedContentRuleList: Self.rulesJSON) { rules, error in
+                    if let rules {
+                        Self.networkRules = rules
+                        finish(.success(()))
+                    } else { finish(.failure(error ?? URLError(.cannotDecodeContentData))) }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        let (sources, stylesheet) = try await FileIO.run {
+            Result {
+                let names = ["markdown-it.min.js", "markdown-preview.js"]
+                return (try names.map(Self.resource), try Self.resource("markdown-preview.css"))
+            }
+        }.get()
+        let scripts = configuration.userContentController
+        scripts.removeAllUserScripts()
+        scripts.removeAllContentRuleLists()
+        guard let rules = Self.networkRules else { throw URLError(.cannotDecodeContentData) }
+        scripts.add(rules)
+        for source in sources {
+            scripts.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd,
+                                               forMainFrameOnly: true, in: .defaultClient))
+        }
+        let html = """
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src tsuzura-image:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+        <style>\(Self.palette(.aqua))
+        @media (prefers-color-scheme: dark) { \(Self.palette(.darkAqua)) }
+        \(stylesheet)</style></head><body></body></html>
+        """
+        defer { pageLoad = nil; pageNavigation = nil }
+        try await waitForWebKit { finish in
+            pageLoad = finish
+            pageNavigation = loadHTMLString(html, baseURL: nil)
+        }
+        ready = true
+    }
+
+    private static func palette(_ name: NSAppearance.Name) -> String {
+        let colors: [(String, NSColor)] = [
+            ("background", PaneStyle.preview), ("text", .labelColor), ("secondary", .secondaryLabelColor),
+            ("inset", PaneStyle.inactiveCursor), ("border", PaneStyle.divider), ("link", .linkColor),
+        ]
+        var properties = ""
+        NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
+            for (key, color) in colors {
+                guard let rgb = color.usingColorSpace(.sRGB) else { continue }
+                properties += "--\(key):rgba(\(Int((rgb.redComponent * 255).rounded())),"
+                    + "\(Int((rgb.greenComponent * 255).rounded())),\(Int((rgb.blueComponent * 255).rounded())),"
+                    + "\(rgb.alphaComponent));"
+            }
+        }
+        return ":root{\(properties)}"
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        pageLoad != nil && action.targetFrame?.isMainFrame == true && action.navigationType == .other
+            && action.request.url?.absoluteString == "about:blank" ? .allow : .cancel
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard navigation === pageNavigation else { return }
+        pageLoad?(.success(()))
+        pageLoad = nil
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard navigation === pageNavigation else { return }
+        finishLoading(with: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard navigation === pageNavigation else { return }
+        finishLoading(with: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finishLoading(with: URLError(.cannotLoadFromNetwork))
+        processTerminated?()
+    }
+
+    private func finishLoading(with error: Error) {
+        ready = false
+        pageLoad?(.failure(error))
+        pageLoad = nil
+    }
+}
+
+@MainActor
+private final class PreviewImageHandler: NSObject, WKURLSchemeHandler {
+    private var reads: [ObjectIdentifier: Task<Void, Never>] = [:]
+
+    func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+        guard let url = task.request.url, url.host == "local",
+              let type = UTType(filenameExtension: url.pathExtension), type.conforms(to: .image),
+              let mime = type.preferredMIMEType else {
+            task.didFailWithError(URLError(.unsupportedURL))
+            return
+        }
+        let id = ObjectIdentifier(task)
+        reads[id] = Task {
+            defer { reads[id] = nil }
+            let image = await FileIO.run { () -> (FileHandle, Int)? in
+                let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { return nil }
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                var info = stat(), volume = statfs()
+                guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                      fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else { return nil }
+                return (handle, Int(info.st_size))
+            }
+            guard !Task.isCancelled else { return }
+            guard let (handle, size) = image else {
+                task.didFailWithError(URLError(.fileDoesNotExist))
+                return
+            }
+            task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: size, textEncodingName: nil))
+            var remaining = size
+            while remaining > 0 {
+                let count = min(256 * 1024, remaining)
+                let data = await FileIO.run { try? handle.read(upToCount: count) }
+                guard !Task.isCancelled else { return }
+                guard let data, !data.isEmpty else {
+                    task.didFailWithError(URLError(.cannotDecodeContentData))
+                    return
+                }
+                task.didReceive(data)
+                remaining -= data.count
+            }
+            task.didFinish()
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        reads.removeValue(forKey: ObjectIdentifier(task))?.cancel()
+    }
+}

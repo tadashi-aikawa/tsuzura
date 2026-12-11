@@ -2,6 +2,27 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
+@Test func markdownPreviewUsesTheMarkdownExtensionAndOneMiBOfValidUTF8() throws {
+    let fs = LocalFileSystem { _ in throw CocoaError(.featureUnsupported) }
+    for ext in ["md", "MARKDOWN", "Md", "mdx", "txt"] {
+        let url = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString + "." + ext)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let markdown = ["md", "MARKDOWN", "Md"].contains(ext)
+        #expect(FileTextPreview.isMarkdown(url) == markdown)
+        let limit = markdown ? 1_048_576 : 16_384
+        let prefix = Data(repeating: 65, count: limit - 1)
+        try (prefix + [65]).write(to: url)
+        #expect(try !fs.readTextPreview(url).truncated)
+        try (prefix + Data("日".utf8)).write(to: url)
+        let preview = try fs.readTextPreview(url)
+        #expect(preview.truncated && preview.text.utf8.count == prefix.count)
+        for invalid: UInt8 in [0, 0xff] {
+            try (prefix + [invalid, 65]).write(to: url)
+            #expect(throws: CocoaError.self) { try fs.readTextPreview(url) }
+        }
+    }
+}
+
 @Test func previewAndEditorUseTheSameUTF8RulesWithinTheirReadLimits() throws {
     let url = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString + ".ts")
     defer { try? FileManager.default.removeItem(at: url) }

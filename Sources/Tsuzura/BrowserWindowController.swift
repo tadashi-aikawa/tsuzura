@@ -310,6 +310,7 @@ class BrowserWindow: NSWindow {
     private enum MousePress {
         case titleBar(NSEvent)
         case path(PathField, boundsInWindow: NSRect)
+        case webPreview
     }
     private var mousePress: MousePress?
     private var heldJumpKeys: Set<UInt16> = []
@@ -379,18 +380,30 @@ class BrowserWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
         if consumesKeyRepeat(event) { return }
         if event.type == .leftMouseDragged, let mousePress {
+            if case .webPreview = mousePress { sendAppKitEvent(event); return }
             self.mousePress = nil
             if case .titleBar(let down) = mousePress { performDrag(with: down) }
             return
         }
         if event.type == .leftMouseUp, let mousePress {
             self.mousePress = nil
+            if case .webPreview = mousePress {
+                sendAppKitEvent(event)
+                (windowController as? BrowserWindowController)?.focusActivePaneTable()
+                return
+            }
             if case .path(let path, let bounds) = mousePress, bounds.contains(event.locationInWindow) {
                 path.beginEditing?()
             }
             return
         }
         if event.type == .keyDown { mousePress = nil }
+        if event.type == .rightMouseDown || event.type == .rightMouseUp ||
+            (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
+           let browser = windowController as? BrowserWindowController, hitsWebPreview(event, in: browser) {
+            if event.type == .leftMouseDown { browser.focusActivePaneTable() }
+            return
+        }
         if event.type == .leftMouseDown, let browser = windowController as? BrowserWindowController {
             browser.workspace.cancelJump()
             mousePress = nil
@@ -402,6 +415,13 @@ class BrowserWindow: NSWindow {
             }
             // ペインの外に出た候補は、hitTestで入力中のペインを維持しても通常のクリック配送では行が選択されない。
             if browser.activePane.chooseOverlappingCandidate(at: event.locationInWindow) { return }
+            if hitsWebPreview(event, in: browser) {
+                mousePress = .webPreview
+                sendAppKitEvent(event)
+                // AppKitの同期トラッキングがmouseUpまで消費した場合にもフォーカスを戻す。
+                if NSEvent.pressedMouseButtons & 1 == 0 { browser.focusActivePaneTable() }
+                return
+            }
             browser.dispatchPaneClick {
                 browser.workspace.focusPane(at: event.locationInWindow)
                 if let path = contentView?.superview?.hitTest(event.locationInWindow) as? PathField, !path.isEditable {
@@ -437,6 +457,11 @@ class BrowserWindow: NSWindow {
     }
 
     func sendAppKitEvent(_ event: NSEvent) { super.sendEvent(event) }
+
+    private func hitsWebPreview(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {
+        guard let web = browser.preview.webPreview, !web.isHiddenOrHasHiddenAncestor else { return false }
+        return web.bounds.contains(web.convert(event.locationInWindow, from: nil))
+    }
 
     private func hitsWindowButton(at point: NSPoint) -> Bool {
         let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]

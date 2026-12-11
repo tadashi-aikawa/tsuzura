@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 import Quartz
 import TsuzuraCore
 import UniformTypeIdentifiers
@@ -36,12 +37,16 @@ final class PreviewController: NSViewController {
     private var requestedFolderSource: FolderSource?
     private var queuedFolderRead: FolderRequest?
     private var folderRead: Task<Void, Never>?
-    private var textRead: Task<Void, Never>?
+    private(set) var textRead: Task<Void, Never>?
     private var queuedTextRead: (entry: FileEntry, fileSystem: any FileSystem, grepOffset: Int?)?
     private var imageRead: Task<Void, Never>?
     private var queuedImageRead: (url: URL, fileSystem: any FileSystem)?
     var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil || imageRead != nil }
     private var textScroll: NSScrollView?
+    private(set) var webPreview: WebPreview?
+    private var displayedMarkdown: FileEntry?
+    private var consecutiveWebFailures = 0
+    private var retryWebAfter: ContinuousClock.Instant?
     private var folderList: FolderPreviewList?
     private var listedFolderModificationDate: Date?
     private var quickLook: QLPreviewView?
@@ -139,6 +144,9 @@ final class PreviewController: NSViewController {
         if let grepOffset, self.grepOffset == grepOffset, let entry, let requested,
            entry.path.utf8.elementsEqual(requested.path.utf8), folderSource?.pane == requestedFolderSource?.pane { return }
         let sameMode = self.grepOffset == grepOffset
+        if !sameMode || entry?.url != requested?.url || folderSource?.pane != requestedFolderSource?.pane {
+            displayedMarkdown = nil
+        }
         self.grepOffset = grepOffset
         let source = entry?.isDirectory == true ? folderSource : nil
         let isLink = entry?.isDirectory == false && entry?.contentType == .symbolicLink
@@ -161,14 +169,17 @@ final class PreviewController: NSViewController {
         if sameMode, sameEntry, !isLink || sameLinkSource,
            !immediately || pending == nil { return }
         // 一覧の読み直しだけではリンク先の変更は分からない。照合が終わるまで表示を保つ。
-        let retainsLink = sameEntry && isLink && folderSource != nil && displayedLink != nil
+        let retainsLink = sameMode && sameEntry && isLink && folderSource != nil && displayedLink != nil
         pending?.cancel()
         pending = nil
         queuedFolderRead = nil
         folderRead?.cancel()
         queuedTextRead = nil
         textRead?.cancel()
-        if !retainsLink { displayedLink = nil }
+        if !retainsLink {
+            webPreview?.isHidden = true
+            displayedLink = nil
+        }
         requested = entry
         requestedFolderSource = folderSource
         if !retainsFolder {
@@ -250,6 +261,7 @@ final class PreviewController: NSViewController {
     ]
 
     private static func needsTextCheck(_ type: UTType?, at url: URL) -> Bool {
+        if FileTextPreview.isMarkdown(url) { return true }
         if let type, type.isDynamic || type == .data || misidentifiedTypes.contains(type.identifier) { return true }
         return textKind(for: url) != nil
     }
@@ -284,6 +296,7 @@ final class PreviewController: NSViewController {
             } else { nil }
             if displayedLink != nil {
                 self?.displayedLink = nil
+                self?.webPreview?.isHidden = true
                 if url != nil {
                     self?.textScroll?.isHidden = true
                     self?.clearQuickLook()
@@ -292,16 +305,22 @@ final class PreviewController: NSViewController {
             }
             let preview: FileTextPreview? = if let url { await readText(request.fileSystem, url) } else { nil }
             guard let self, !Task.isCancelled else { return }
-            self.displayedLink = isLink ? DisplayedLink(target: target?.entry) : nil
             if let preview, let url {
-                kindValue.stringValue = Self.textKind(for: url) ?? Self.textKind(for: request.entry.url) ?? "テキスト"
-                showText(preview)
+                if FileTextPreview.isMarkdown(url) {
+                    await showMarkdown(preview, at: url, file: target?.entry ?? request.entry)
+                    guard !Task.isCancelled else { return }
+                } else {
+                    kindValue.stringValue = Self.textKind(for: url) ?? Self.textKind(for: request.entry.url) ?? "テキスト"
+                    showText(preview)
+                    if preview.truncated { sizeValue.stringValue += "（先頭\(FileTextPreview.byteLimit / 1024) KiBを表示）" }
+                }
             } else {
                 showQuickLook(request.entry, refresh: displayedLink != nil)
                 if let target, target.isRegularFile, targetType?.supportsImageDimensions == true {
                     requestImageDimensions(at: target.entry.url, fileSystem: request.fileSystem)
                 }
             }
+            self.displayedLink = isLink ? DisplayedLink(target: target?.entry) : nil
         }
     }
 
@@ -334,6 +353,72 @@ final class PreviewController: NSViewController {
                 }
             }
             self.startImageRead()
+        }
+    }
+
+    private func sharedWebPreview() -> WebPreview {
+        if let webPreview { return webPreview }
+        let web = WebPreview()
+        installMedia(web)
+        webPreview = web
+        web.processTerminated = { [weak self, weak web] in
+            guard let self, let web, webPreview === web else { return }
+            let wasVisible = !web.isHidden
+            discardWebPreview(web)
+            if wasVisible, let entry = requested {
+                requested = nil
+                update(entry, immediately: true, folderSource: requestedFolderSource, grepOffset: grepOffset)
+            }
+        }
+        return web
+    }
+
+    private func discardWebPreview(_ web: WebPreview) {
+        guard webPreview === web else { return }
+        web.processTerminated = nil
+        web.removeFromSuperview()
+        webPreview = nil
+        displayedMarkdown = nil
+    }
+
+    private func showMarkdown(_ preview: FileTextPreview, at url: URL, file: FileEntry) async {
+        kindValue.stringValue = "Markdown"
+        let keepsScroll = displayedMarkdown.map { previous in
+            file.path.utf8.elementsEqual(previous.path.utf8)
+                && (file.modificationDate != previous.modificationDate || file.itemSize != previous.itemSize)
+        } ?? false
+        if let retryWebAfter, ContinuousClock.now < retryWebAfter {
+            showText(preview)
+        } else {
+            await renderMarkdown(preview, at: url, file: file, keepsScroll: keepsScroll)
+        }
+        guard !Task.isCancelled else { return }
+        if preview.truncated { sizeValue.stringValue += "（先頭1 MiBを表示）" }
+    }
+
+    private func renderMarkdown(_ preview: FileTextPreview, at url: URL, file: FileEntry, keepsScroll: Bool) async {
+        let web = sharedWebPreview()
+        do {
+            try await web.render(preview.text, at: url, keepsScroll: keepsScroll)
+            guard !Task.isCancelled, webPreview === web else { return }
+            consecutiveWebFailures = 0
+            retryWebAfter = nil
+            textScroll?.isHidden = true
+            web.isHidden = false
+            displayedMarkdown = file
+        } catch is CancellationError { return }
+        catch {
+            if (error as? WKError)?.code == .javaScriptExceptionOccurred {
+                web.isHidden = true
+                displayedMarkdown = nil
+                consecutiveWebFailures = 0
+            } else {
+                discardWebPreview(web)
+                consecutiveWebFailures += 1
+                if consecutiveWebFailures >= 2 { retryWebAfter = .now.advanced(by: .seconds(30)) }
+            }
+            guard !Task.isCancelled else { return }
+            showText(preview)
         }
     }
 
@@ -398,7 +483,7 @@ final class PreviewController: NSViewController {
             sizeValue.stringValue = preview.size.map(FileListSize.string) ?? "—"
             modifiedValue.stringValue = preview.modificationDate.map(FileListDate.string) ?? "—"
             if preview.truncated { sizeValue.stringValue += "（一致箇所の前後を表示）" }
-        } else if preview.truncated { sizeValue.stringValue += "（先頭\(FileTextPreview.byteLimit / 1024) KiBを表示）" }
+        }
     }
 
     private func installMedia(_ child: NSView) {
@@ -413,6 +498,7 @@ final class PreviewController: NSViewController {
     }
 
     private func showQuickLook(_ entry: FileEntry, refresh: Bool = false) {
+        displayedMarkdown = nil
         textScroll?.isHidden = true
         kindValue.stringValue = (resolveContentType(entry) ?? .data).localizedDescription ?? "ファイル"
         if quickLook == nil, let preview = makeQuickLook() {

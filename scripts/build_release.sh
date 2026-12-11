@@ -42,6 +42,10 @@ test -f "$EXTRACTED_APP/Contents/Resources/tsuzura.icns"
 test -f "$EXTRACTED_APP/Contents/Resources/Licenses/TSUZURA.txt"
 test -f "$EXTRACTED_APP/Contents/Resources/Licenses/TOMLKit.txt"
 test -f "$EXTRACTED_APP/Contents/Resources/Licenses/tomlplusplus.txt"
+test -s "$EXTRACTED_APP/Contents/Resources/Licenses/markdown-it.txt"
+for file in markdown-it.min.js markdown-preview.js markdown-preview.css; do
+  test -s "$EXTRACTED_APP/Contents/Resources/$file"
+done
 codesign --verify --deep --strict "$EXTRACTED_APP"
 
 mv -f "$ARCHIVE" "$DIST_DIR/$ARCHIVE_NAME"
