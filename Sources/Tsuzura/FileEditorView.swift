@@ -23,6 +23,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private static var linewiseWrites: [NSPasteboard.Name: Int] = [:]
     private static let searchHistory = EditorSearchHistory()
     private var rendering = false
+    let syntaxDrawing = EditorSyntaxDrawing()
     private var yankTimer: Task<Void, Never>?
     private var searchOrigin: (point: NSPoint, cursor: Int)?
     private var activeSearchScan: EditorSearchScan?
@@ -144,10 +145,16 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(scrollBoundsChanged),
             name: NSView.boundsDidChangeNotification, object: clip)
         setupRegister()
+        syntaxDrawing.editor = self
         render()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        syntaxDrawing.refresh()
+    }
 
     private func updateSelectionColor() {
         textView.selectedTextAttributes = [.backgroundColor: active ? PaneStyle.selection : PaneStyle.inactiveCursor,
@@ -300,7 +307,12 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         rendering = true
         defer { rendering = false }
         let originY = verticalOrigin ?? scrollView.contentView.bounds.minY
-        if !(textView.string as NSString).isEqual(to: model.text) { textView.string = model.text }
+        if !(textView.string as NSString).isEqual(to: model.text) {
+            textView.string = model.text
+            syntaxDrawing.refresh()
+        } else if resetHorizontalScroll {
+            syntaxDrawing.refresh()
+        }
         textView.isEditable = model.mode == .insert
         textView.isSelectable = true
         textView.insertionPointColor = model.mode == .insert ? .labelColor : .clear
@@ -374,6 +386,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let original = textView.replacedCharacters(in: reported, delta: delta)
         let inserted = NSRange(location: original.location, length: original.length + delta)
         model.insert((textStorage.string as NSString).substring(with: inserted), replacing: original)
+        syntaxDrawing.refresh()
         refreshSearchHighlights()
         textView.needsDisplay = true
         updateLineNumbers()

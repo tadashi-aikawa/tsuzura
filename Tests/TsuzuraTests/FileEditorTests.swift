@@ -78,6 +78,106 @@ import TsuzuraCore
     }
 }
 
+@MainActor private extension NSLayoutManager {
+    func syntaxInk(at offset: Int) -> NSColor? {
+        var range = NSRange(location: 0, length: textStorage?.length ?? 0)
+        return delegate?.layoutManager?(self, shouldUseTemporaryAttributes: [:], forDrawingToScreen: true,
+            atCharacterIndex: offset, effectiveRange: &range)?[.foregroundColor] as? NSColor
+    }
+}
+
+@Test @MainActor func fileEditorKeepsSyntaxOnFollowingLinesWhileAnalysisIsPending() async throws {
+    try await withBrowser(fixtureExtension: "swift") { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("// 🦉\nlet value = 2\n// end".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let layout = try #require(editor.textView.layoutManager)
+        await editor.syntaxDrawing.pending?.value
+        let keyword = try #require(layout.syntaxInk(at: editor.model.start(of: 1)))
+        let comment = try #require(layout.syntaxInk(at: editor.model.start(of: 2)))
+        #expect(keyword != comment)
+
+        // このブロックの同期操作の間、MainActorへ解析結果は届かない。
+        try sendEditorKeys("o", in: window)
+        #expect(editor.model.lineCount == 4)
+        #expect(layout.syntaxInk(at: editor.model.start(of: 2)) == keyword)
+        #expect(layout.syntaxInk(at: editor.model.start(of: 3)) == comment)
+        editor.textView.insertText("日本🦉\n\n", replacementRange: editor.textView.selectedRange())
+        #expect(layout.syntaxInk(at: editor.model.start(of: 4)) == keyword)
+        try sendEditorKeys("\u{1b}u", in: window)
+        #expect(editor.model.lineCount == 3)
+        #expect(layout.syntaxInk(at: editor.model.start(of: 1)) == keyword)
+        #expect(layout.syntaxInk(at: editor.model.start(of: 2)) == comment)
+    }
+}
+
+@Test @MainActor func fileEditorDrawsSyntaxAroundIMEAndSelection() async throws {
+    try await withBrowser(fixtureExtension: "swift") { browser, window in
+        window.appearance = NSAppearance(named: .aqua)
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("    let 絵 = 42\nlet b = 2".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let text = editor.textView
+        let layout = try #require(text.layoutManager)
+        await editor.syntaxDrawing.pending?.value
+        let light = try #require(layout.syntaxInk(at: 4))
+        #expect(layout.syntaxInk(at: 4) != layout.syntaxInk(at: 12))
+        // 非表示ウィンドウのビットマップでもキーワードの赤い画素が見える。
+        window.contentView?.layoutSubtreeIfNeeded()
+        let bounds = text.visibleRect
+        let bitmap = try #require(text.bitmapImageRepForCachingDisplay(in: bounds))
+        text.cacheDisplay(in: bounds, to: bitmap)
+        let red = (0..<min(200, bitmap.pixelsWide)).contains { x in
+            (0..<min(50, bitmap.pixelsHigh)).contains { y in
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return color.redComponent > color.greenComponent + 0.25 && color.redComponent > color.blueComponent + 0.25
+            }
+        }
+        #expect(red)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.displayIfNeeded()
+        await editor.syntaxDrawing.pending?.value
+        let dark = try #require(layout.syntaxInk(at: 4))
+        #expect(dark != light)
+        try sendEditorKeys("i", in: window)
+        let selection = NSRange(location: NSNotFound, length: 0)
+        text.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: selection)
+        await editor.syntaxDrawing.pending?.value
+        #expect(text.hasMarkedText() && layout.syntaxInk(at: 0) == nil)
+        text.insertText("/*", replacementRange: selection)
+        try sendEditorKeys("\u{1b}", in: window)
+        await editor.syntaxDrawing.pending?.value
+        let comment = try #require(layout.syntaxInk(at: editor.model.start(of: 1)))
+        #expect(comment != dark)
+        try sendEditorKeys(":w\r", in: window)
+        try await waitFor { !pane.savingEditor && !pane.isLoading }
+        #expect(try String(contentsOf: file, encoding: .utf8).hasPrefix("/*"))
+        try sendEditorKeys("u", in: window)
+        await editor.syntaxDrawing.pending?.value
+        #expect(layout.syntaxInk(at: editor.model.start(of: 1)) == dark)
+        _ = pane.handle(key: KeyStroke("r", modifiers: .control))
+        await editor.syntaxDrawing.pending?.value
+        #expect(layout.syntaxInk(at: editor.model.start(of: 1)) == comment)
+        try sendEditorKeys("ggV", in: window)
+        #expect(layout.syntaxInk(at: 4) == nil)
+        #expect(text.textStorage?.attribute(.foregroundColor, at: 4, effectiveRange: nil) as? NSColor != comment)
+        let fs = LocalFileSystem { _ in throw CocoaError(.featureUnsupported) }
+        try Data("    let x = 1".utf8).write(to: file)
+        editor.reload(try fs.readEditorFile(file))
+        await editor.syntaxDrawing.pending?.value
+        #expect(layout.syntaxInk(at: 4) == dark)
+        try Data(repeating: 97, count: EditorSyntax.byteLimit + 1).write(to: file)
+        editor.reload(try fs.readEditorFile(file))
+        #expect(layout.delegate == nil && editor.syntaxDrawing.pending == nil)
+    }
+}
+
 @Test(arguments: [":q\r", "ZZ", "ZQ", ":wq\r"]) @MainActor
 func fileEditorHidesPreviewAndRestoresItsWidthOnQuit(_ keys: String) async throws {
     let defaults = MemoryDefaults()
@@ -311,7 +411,7 @@ func splittingFromTheEditorUsesTheSameWidthAsTheListWithPreview(_ width: CGFloat
 
 @Test(arguments: [NSAppearance.Name.aqua, .darkAqua]) @MainActor
 func fileEditorDrawsYanksAndClearsThemOnInputOrTimeout(_ appearance: NSAppearance.Name) async throws {
-    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+    try await withBrowser(fixtureExtension: "swift") { browser, window in
         window.appearance = NSAppearance(named: appearance)
         let pane = browser.activePane
         let file = try #require(pane.previewEntry?.url)
@@ -319,6 +419,7 @@ func fileEditorDrawsYanksAndClearsThemOnInputOrTimeout(_ appearance: NSAppearanc
         try sendEditorKeys("\r", in: window)
         try await waitFor { pane.fileEditor != nil }
         let editor = try #require(pane.fileEditor)
+        await editor.syntaxDrawing.pending?.value
         let content = try #require(window.contentView)
         content.layoutSubtreeIfNeeded()
 
@@ -364,7 +465,7 @@ func fileEditorDrawsYanksAndClearsThemOnInputOrTimeout(_ appearance: NSAppearanc
 
 @Test(arguments: [NSAppearance.Name.aqua, .darkAqua]) @MainActor
 func fileEditorPaintsCurrentAndOtherSearchMatches(_ appearance: NSAppearance.Name) async throws {
-    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+    try await withBrowser(fixtureExtension: "swift") { browser, window in
         window.appearance = NSAppearance(named: appearance)
         let pane = browser.activePane
         let url = try #require(pane.previewEntry?.url)
@@ -372,6 +473,7 @@ func fileEditorPaintsCurrentAndOtherSearchMatches(_ appearance: NSAppearance.Nam
         try sendEditorKeys("\r", in: window)
         try await waitFor { pane.fileEditor != nil }
         let editor = try #require(pane.fileEditor)
+        await editor.syntaxDrawing.pending?.value
         try sendEditorKeys("/word", in: window)
         window.contentView?.layoutSubtreeIfNeeded()
         let text = editor.textView

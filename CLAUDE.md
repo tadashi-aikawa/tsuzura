@@ -4,7 +4,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 
 ## リポジトリ構成
 
-- エディターのキー解釈・本文・保存は `Sources/TsuzuraCore/`、日本語入力・描画は `Sources/Tsuzura/FileEditorView.swift` にあります。設計は [docs/editor-design.md](docs/editor-design.md) にあります。
+- エディターのキー解釈・本文・保存は `Sources/TsuzuraCore/`、日本語入力・描画は `Sources/Tsuzura/FileEditorView.swift` にあります。シンタックスハイライトの解析と描画時の文字色は `Sources/Tsuzura/EditorSyntax.swift` が担当します。設計は [docs/editor-design.md](docs/editor-design.md) にあります。
 - `Sources/TsuzuraCore/` にペインの状態、キー解釈、一覧の読み込み、ファイル操作と項目ごとの結果があります。
 - `Sources/Tsuzura/` にAppKitのウィンドウとペイン、名前の入力、クリップボードとドラッグ、アプリを隠すときと終了するときにアクティブなペインのフォルダを保存する処理があります。
 - `Tests/TsuzuraCoreTests/` にSwift Testingのテストがあります。
@@ -12,7 +12,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 - `Resources/Info.plist` と `scripts/make-app.sh` でアプリバンドルを組み立てます。
   - アプリバンドルの `Contents/Resources/Licenses/` にライセンス文を5ファイル同梱します。Shikiの文法・テーマ・依存ライブラリのライセンスは `shiki.txt` にまとめます。
   - `Resources/markdown-it.min.js` は markdown-it 15.0.3 の公式npm配布版です。`Resources/markdown-preview.js` と `Resources/markdown-preview.css` でMarkdownの本文を描画します。
-  - `Resources/shiki.min.js` はShiki 4.6.1、JavaScriptの正規表現エンジン、プレビューで使う文法とGitHubのテーマをまとめたものです。ファイル名と文法の対応はCoreの `PreviewLanguage` にあります。
+  - `Resources/shiki.min.js` はShiki 4.6.1、JavaScriptの正規表現エンジン、プレビューとエディターで使う文法とGitHubのテーマをまとめたものです。ファイル名と文法の対応はCoreの `PreviewLanguage` にあります。
   - `Resources/tomlplusplus-LICENSE.txt` は TOMLKit が含む toml++ のライセンス文です。
 - `Resources/tsuzura.png` は「雀のつづら」の元画像を変換したもので、アプリアイコンとウィンドウ右上の雀に使います。元画像のパスと変換手順は [docs/logo.md](docs/logo.md) にあります。
 - `./scripts/make-icon.sh` で `Resources/tsuzura.png` から `Resources/tsuzura.icns` を再生成します。
@@ -231,6 +231,8 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
       - `e` の候補が持つ更新日時は選択直後に表示します。
     - `z` とパス入力の候補は、更新日時を「—」で表示します。
 - Coreのファイルシステムアクセスは `FileSystem` を通します。一覧の Enter と `l` は1 MiB以下でNULを含まないUTF-8の通常ファイルを同じペインで編集し、ほかのファイルとパッケージを既定のアプリで開きます。
+  - エディターはUTF-8の本文が64 KiB以下なら、プレビューと同じ言語判定・Shiki・GitHubの配色で文字を描きます。未対応の言語と上限を超えた本文は標準の文字色で表示します。
+  - エディター用のJSContextで非同期に解析します。編集時は変更行から文法状態が一致するまで再解析し、外観が変わるとテーマを切り替えます。
   - 同じファイルを開くと既存のエディターへ移ります。エディターでも Ctrl+W に続くペイン操作を使えます。分割先では親フォルダの一覧を開き、編集中のファイルにカーソルを合わせます。
   - ノーマルモードの `q` は何もしません。`:q` で一覧に戻ります。未保存のペインでは `:q` とペインを閉じる操作を止めます。
   - `ZZ` と `:x` は、変更があるときだけ保存して一覧に戻ります。`ZQ` と `:q!` は変更を破棄して一覧に戻ります。
@@ -353,6 +355,7 @@ open .build/TSUZURA.app
 - CIはビルド、CoreとAppKitのテスト、アプリバンドルの組み立てを検証します。
 - テストは `swift test --no-parallel` で直列に実行します。
   - 色付け時間の計測は `TSUZURA_PREVIEW_BENCHMARK=1 swift test --no-parallel --filter syntaxPreviewMeasures16KiBInWebKit` で実行します。
+  - エディターの初回描画・1文字の入力・再解析の計測は `TSUZURA_EDITOR_BENCHMARK=1 swift test --no-parallel --filter editorSyntaxMeasuresOpenAndInsert` で実行します。
   - CIでは成功を示す集計行 `Test run with … passed` が出なければ失敗にします。
 - CoreのTOMLの解釈にはTOMLKit 0.6.0を使います。バージョンは `Package.swift` と `Package.resolved` で固定します。
 - Shikiの更新時だけ `scripts/shiki/` で `npm ci --ignore-scripts` と `npm run bundle` を順に実行します。通常のビルドとテストでは、コミット済みのJSとライセンス文を使います。

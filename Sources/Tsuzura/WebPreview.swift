@@ -86,7 +86,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     }
 
     // Shikiは文法を登録した後、構文に初めて当たったときに正規表現をコンパイルする。
-    static let frequentSources = [
+    nonisolated static let frequentSources = [
         ("tsx", #"import type { ReactNode } from "react";"#),
         ("tsx", "type CardProps = { children: ReactNode; active?: boolean };"),
         ("tsx", #"const Card = ({ children }: CardProps) => <section className="card">{children}</section>;"#),
@@ -119,7 +119,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         try await task.value
     }
 
-    private nonisolated static func resource(_ name: String) throws -> String {
+    nonisolated static func resource(_ name: String) throws -> String {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "Resources").appending(component: name)
         return try String(contentsOf: Bundle.main.url(forResource: name, withExtension: nil) ?? source, encoding: .utf8)
