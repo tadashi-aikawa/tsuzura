@@ -102,6 +102,21 @@ func resizeWindowAsUser(_ browser: BrowserWindowController, window: NSWindow, to
     }
 }
 
+@Test @MainActor func togglingPreviewRepeatedlyPreservesTheDividerPosition() async throws {
+    try await withBrowser(preview: PreviewController { nil }, startupVisibleFrame: roomyVisibleFrame) { browser, window in
+        let preview = browser.preview.view
+        let split = try #require(preview.superview as? NSSplitView)
+        split.setPosition(650, ofDividerAt: 0)
+        let width = preview.frame.width
+        for _ in 0..<3 {
+            try sendEditorKey("P", code: 35, modifiers: .shift, in: window)
+            #expect(preview.superview == nil)
+            try sendEditorKey("P", code: 35, modifiers: .shift, in: window)
+            #expect(preview.superview === split && preview.frame.width == width)
+        }
+    }
+}
+
 @Test @MainActor func restoredWindowDrawsTheFileListAndPreviewBelowTheTitleBar() async throws {
     let restoredSize = NSSize(width: 1140, height: 700)
     let defaults = MemoryDefaults()

@@ -17,6 +17,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private let split = NSSplitView()
     fileprivate let titleBar = WindowTitleBar()
     private var previewFraction: CGFloat = 0.4
+    private var availableSplitWidth: CGFloat { split.bounds.width - split.dividerThickness }
     private var userWindowSize: NSSize?
     private var liveResizeStartSize: NSSize?
 
@@ -113,13 +114,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         preview.view.frame = split.bounds
         split.addArrangedSubview(preview.view)
         updateMinimumSize()
-        split.setPosition(max(workspace.arrangement.minimum.width, split.bounds.width * (1 - previewFraction)), ofDividerAt: 0)
+        let position = (availableSplitWidth * (1 - previewFraction)).rounded()
+        split.setPosition(max(workspace.arrangement.minimum.width, position), ofDividerAt: 0)
     }
 
     private func togglePreview() {
         let hide = split.arrangedSubviews.count == 2
         if hide {
-            previewFraction = preview.view.frame.width / max(1, split.bounds.width)
+            previewFraction = preview.view.frame.width / max(1, availableSplitWidth)
             preview.view.removeFromSuperview()
             split.adjustSubviews()
             updateMinimumSize()
