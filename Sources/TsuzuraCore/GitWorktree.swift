@@ -14,7 +14,7 @@ struct GitWorktree {
     let root: URL
 
     // sandbox-exec は最初の Git に exec で置き換わる。子プロセスは Git 自身も含めて作らせない。
-    private static let statusSandbox = """
+    private static let readSandbox = """
         (version 1)
         (allow default)
         (deny process-fork)
@@ -69,13 +69,10 @@ struct GitWorktree {
         ]
         if mode == .status {
             options += ["-c", "core.worktree=\(root.path)", "-c", "status.submoduleSummary=false"]
-            process.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
-            process.arguments = ["-D", "GIT_EXECUTABLE=\(executable.path)", "-p", Self.statusSandbox,
-                                 executable.path] + options + arguments
-        } else {
-            process.executableURL = executable
-            process.arguments = options + arguments
         }
+        process.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
+        process.arguments = ["-D", "GIT_EXECUTABLE=\(executable.path)", "-p", Self.readSandbox,
+                             executable.path] + options + arguments
         // リポジトリや外部コマンドの検索先を環境から差し替えさせない。部分クローンの追加取得も止める。
         var environment = ProcessInfo.processInfo.environment.filter { ["HOME", "XDG_CONFIG_HOME", "TMPDIR"].contains($0.key) }
         if let configurationHome {

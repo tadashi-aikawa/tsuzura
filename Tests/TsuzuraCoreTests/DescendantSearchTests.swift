@@ -75,6 +75,25 @@ import Testing
 }
 
 @Test(.enabled(if: GitWorktree.executable() != nil))
+func descendantGitProcessCannotWriteRepositoryConfiguration() async throws {
+    try await withWorkspace { root, _, configurationHome in
+        let git = try #require(GitWorktree.executable())
+        try runFixtureGit(git, in: root, arguments: ["init", "-q"])
+        let config = root.appending(path: ".git/config")
+        let before = try Data(contentsOf: config)
+        let worktree = try #require(GitWorktree(containing: root, isCancelled: { false }))
+        var remaining = GitDescendantListing.outputLimit
+        let end = worktree.read(["config", "--local", "tsuzura.fixture", "probe"], executable: git,
+                                configurationHome: configurationHome, mode: .descendants,
+                                deadline: ContinuousClock.now + .seconds(3), isCancelled: { false },
+                                remainingBytes: &remaining) { _ in true }
+        let after = try Data(contentsOf: config)
+        #expect(end == .unavailable)
+        #expect(after == before)
+    }
+}
+
+@Test(.enabled(if: GitWorktree.executable() != nil))
 func realGitListsExistingTrackedAndUnignoredPathsOnlyUnderTheCurrentFolder() async throws {
     try await withWorkspace { root, fileSystem, configurationHome in
         let git = try #require(GitWorktree.executable())
