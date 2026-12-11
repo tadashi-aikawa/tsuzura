@@ -1,5 +1,43 @@
 const markdown = markdownit({ html: false });
 
+const wikiPattern = /(!?)\[\[([^\[\]\n|]+?)(?:\\?\|([^\[\]\n]*))?\]\]/y;
+markdown.inline.ruler.before("link", "wikilink", (state, silent) => {
+    // リンクラベルの終端を探す段階では、markdown-itに角括弧の対応を数えさせる。
+    if (silent) return false;
+    wikiPattern.lastIndex = state.pos;
+    const match = wikiPattern.exec(state.src);
+    if (!match || wikiPattern.lastIndex > state.posMax) return false;
+    const target = match[2].trim();
+    if (!target) return false;
+    state.pos = wikiPattern.lastIndex;
+    const alias = match[3]?.trim();
+    const [path, ...sections] = target.split("#");
+    const filename = path.split("/").pop();
+    const heading = sections.join(" > ");
+    const label = [filename, heading.startsWith("^") ? "" : heading].filter(Boolean).join(" > ");
+    const token = state.push("wikilink", state.linkLevel ? "span" : "a", 0);
+    token.content = alias || label || (heading.startsWith("^") ? heading.slice(1) : target);
+    if (match[1] && /\.(?:avif|bmp|gif|heic|ico|jpe?g|png|svg|tiff?|webp)$/i.test(path)
+        && !/^[a-z][a-z\d+.-]*:|^\/\/|\\/i.test(path)) {
+        const size = /^(\d+)(?:x(\d+))?$/.exec(alias || "");
+        token.content = size ? filename : alias || filename;
+        token.meta = { path, size };
+    }
+    return true;
+});
+markdown.renderer.rules.wikilink = (tokens, index, options, env) => {
+    const { content, meta, tag } = tokens[index];
+    let body = markdown.utils.escapeHtml(content);
+    if (meta) {
+        const url = new URL(meta.path.split("/").map(encodeURIComponent).join("/"), env.imageBase);
+        url.search = "wiki";
+        const width = meta.size ? ' width="' + meta.size[1] + '"' : "";
+        const height = meta.size?.[2] ? ' height="' + meta.size[2] + '"' : "";
+        body = '<img src="' + markdown.utils.escapeHtml(url.href) + '" alt="' + body + '"' + width + height + '>';
+    }
+    return tag === "span" ? "<span>" + body + "</span>" : '<a role="link" aria-disabled="true">' + body + '</a>';
+};
+
 const renderImage = markdown.renderer.rules.image;
 markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
     const token = tokens[index];
@@ -102,6 +140,9 @@ function renderMarkdown(source, keepsScroll, imageBase) {
     }
     const template = document.createElement("template");
     template.innerHTML = markdown.render(source, { imageBase });
+    for (const image of template.content.querySelectorAll("a img")) {
+        image.addEventListener("error", () => image.replaceWith(image.alt), { once: true });
+    }
     for (const item of template.content.querySelectorAll("li")) {
         const paragraph = item.firstElementChild;
         const first = paragraph?.tagName === "P" ? paragraph.firstChild : item.firstChild;
@@ -117,6 +158,13 @@ function renderMarkdown(source, keepsScroll, imageBase) {
         item.classList.add("task");
     }
     fragment.append(template.content);
+    for (const image of fragment.querySelectorAll("img[width][height]")) {
+        const width = image.getAttribute("width"), height = image.getAttribute("height");
+        if (/^\d+$/.test(width) && /^\d+$/.test(height) && Number(width) > 0 && Number(height) > 0) {
+            image.style.aspectRatio = width + " / " + height;
+            image.style.height = "auto";
+        }
+    }
     document.body.replaceChildren(fragment);
     window.scrollTo(0, top);
     const blocks = [];

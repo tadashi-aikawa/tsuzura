@@ -30,7 +30,8 @@ td, th { border: 1px solid var(--border); padding: 2px 7px; overflow-wrap: norma
 blockquote { margin-inline: 0; padding-inline-start: 9px; border-inline-start: 3px solid var(--border); }
 a { color: var(--link); }
 hr { border: 0; border-top: 1px solid var(--border); }
-img { max-width: 100%; height: auto; -webkit-user-drag: none; }
+img { max-width: 100%; -webkit-user-drag: none; }
+img:not([height]) { height: auto; }
 .source {
     padding: 0; margin: 0; border-radius: 0; background: transparent;
     font: 12px/1.45 ui-monospace, Menlo, monospace; tab-size: 8; white-space: normal;

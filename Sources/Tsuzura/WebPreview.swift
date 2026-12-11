@@ -17,6 +17,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     private var pageNavigation: WKNavigation?
     private var ready = false
     private var preparation: Task<Void, Error>?
+    private let images = PreviewImageHandler()
     var processTerminated: (() -> Void)?
     var responseTimeout: Duration = .seconds(5)
 
@@ -24,7 +25,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
-        config.setURLSchemeHandler(PreviewImageHandler(), forURLScheme: "tsuzura-image")
+        config.setURLSchemeHandler(images, forURLScheme: "tsuzura-image")
         super.init(frame: .zero, configuration: config)
         navigationDelegate = self
         allowsLinkPreview = false
@@ -49,6 +50,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             base.host = "local"
             base.path = url.path
             guard let imageBase = base.string else { throw URLError(.badURL) }
+            images.wikiLookup = WikiImageLookup(directory: url.deletingLastPathComponent())
             try await runScript("return renderMarkdown(source, keepsScroll, imageBase)",
                                 arguments: ["source": preview.text, "keepsScroll": keepsScroll, "imageBase": imageBase])
         } else {
@@ -222,6 +224,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
 @MainActor
 private final class PreviewImageHandler: NSObject, WKURLSchemeHandler {
     private var reads: [ObjectIdentifier: Task<Void, Never>] = [:]
+    var wikiLookup: WikiImageLookup?
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url, url.host == "local",
@@ -231,10 +234,13 @@ private final class PreviewImageHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let id = ObjectIdentifier(task)
-        reads[id] = Task {
+        reads[id] = Task { [wikiLookup] in
             defer { reads[id] = nil }
+            let file = URL(filePath: url.path, directoryHint: .notDirectory)
+            let resolved = url.query == "wiki" ? await wikiLookup?.resolve(file) ?? file : file
+            guard !Task.isCancelled else { return }
             let image = await FileIO.run { () -> (FileHandle, Int)? in
-                let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+                let fd = open(resolved.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
                 guard fd >= 0 else { return nil }
                 let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
                 var info = stat(), volume = statfs()
