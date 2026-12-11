@@ -1,5 +1,43 @@
 import Darwin
 import Foundation
+import os
+
+package enum GitRootDestination: Sendable, Equatable {
+    case directory(URL, child: URL)
+    case noWorktree, noOuterWorktree
+
+    package static func find(from directory: URL) async -> Self {
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await FileIO.run { resolve(from: directory, isCancelled: { cancelled.withLock { $0 } }) }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+        }
+    }
+
+    static func resolve(from directory: URL, isCancelled: () -> Bool = { false }) -> Self {
+        let logical = resolveAlongAncestors(from: directory, isCancelled: isCancelled)
+        if case .directory = logical { return logical }
+        guard !isCancelled() else { return logical }
+        let resolved = directory.resolvingSymlinksInPath()
+        guard !resolved.path.utf8.elementsEqual(directory.path.utf8) else { return logical }
+        return resolveAlongAncestors(from: resolved, isCancelled: isCancelled)
+    }
+
+    private static func resolveAlongAncestors(from directory: URL, isCancelled: () -> Bool) -> Self {
+        guard var root = GitWorktree.findRoot(containing: directory, isCancelled: isCancelled) else {
+            return .noWorktree
+        }
+        if root == directory {
+            guard let outer = GitWorktree.findRoot(containing: directory, excludingStart: true, isCancelled: isCancelled) else {
+                return .noOuterWorktree
+            }
+            root = outer
+        }
+        let childName = directory.pathComponents[root.pathComponents.count]
+        return .directory(root, child: root.appending(component: childName, directoryHint: .isDirectory))
+    }
+}
 
 struct GitWorktree {
     enum End: Equatable {
@@ -161,14 +199,15 @@ struct GitWorktree {
         FileManager.default.fileExists(atPath: directory.appending(component: ".git").path)
     }
 
-    private static func findRoot(containing directory: URL, onlyRoot: Bool, isCancelled: () -> Bool) -> URL? {
+    fileprivate static func findRoot(containing directory: URL, onlyRoot: Bool = false,
+                                     excludingStart: Bool = false, isCancelled: () -> Bool) -> URL? {
         var ancestor = directory
         if onlyRoot { return hasWorktreeMarker(ancestor) ? ancestor : nil }
         var info = stat()
         guard !isCancelled(), stat(ancestor.path, &info) == 0 else { return nil }
         let device = info.st_dev
         while !isCancelled() {
-            if hasWorktreeMarker(ancestor) { return ancestor }
+            if (!excludingStart || ancestor != directory), hasWorktreeMarker(ancestor) { return ancestor }
             if ancestor.path == "/" { return nil }
             ancestor.deleteLastPathComponent()
             guard stat(ancestor.path, &info) == 0, info.st_dev == device else { return nil }

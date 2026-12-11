@@ -46,6 +46,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     private var readTask: Task<Void, Never>?
     private var historyReadTask: Task<Void, Never>?
+    private var gitRootTask: Task<Void, Never>?
     private let gitStatusLoader: GitStatusLoader
     private var gitStatus: GitFolderStatus?
     private var gitStatusGeneration: UInt64 = 0
@@ -159,6 +160,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func cancelPendingKeys() {
+        cancelGitRootSearch()
         workspace?.cancelJump()
         if fileEditor != nil, searchField != nil { finishSearch(committing: nil) }
         fileEditor?.model.cancelPending()
@@ -187,6 +189,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         readTask = nil
         historyReadTask?.cancel()
         historyReadTask = nil
+        cancelGitRootSearch()
         invalidateGitStatusRead()
         for task in pathReadsInFlight.values { task.cancel() }
         pathReadsInFlight.removeAll()
@@ -443,6 +446,28 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
+    private func findGitRoot() {
+        gitRootTask = Task { [weak self, directory = state.directory] in
+            let destination = await GitRootDestination.find(from: directory)
+            guard let self, !Task.isCancelled else { return }
+            gitRootTask = nil
+            guard state.directory.path.utf8.elementsEqual(directory.path.utf8) else { return }
+            guard state.inputMode == .navigation, fileEditor == nil, !isOperating, !operations.isReplayingHistory else {
+                return
+            }
+            switch destination {
+            case .directory(let root, let child): load(state.navigate(to: root, focusing: child))
+            case .noWorktree: setStatus("Gitの作業ツリーが見つかりません")
+            case .noOuterWorktree: setStatus("外側にGitの作業ツリーがありません")
+            }
+        }
+    }
+
+    private func cancelGitRootSearch() {
+        gitRootTask?.cancel()
+        gitRootTask = nil
+    }
+
     private func invalidateGitStatusRead() {
         gitStatusGeneration &+= 1
         gitStatusTask?.cancel()
@@ -514,6 +539,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func handle(key: KeyStroke?) -> Bool {
         // 渡されたパスを確かめている間にキーを打ったら、利用者の操作を優先して渡されたパスへは移らない。
         cancelExternalOpen()
+        cancelGitRootSearch()
         if let editor = fileEditor { return handle(key, in: editor) }
         if workspace?.isJumping == true {
             workspace?.handleJump(key)
@@ -568,6 +594,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .noMatch: setStatus("一致する項目がありません")
             case .noPreviousDirectory, .noNextDirectory: showHistoryBoundary(effect)
             case .readHistory(let request): loadHistory(request)
+            case .findGitRoot: findGitRoot()
             case .enterPath(let start): beginLocationEntry(.path, pathStart: start)
             case .visitFolder: beginLocationEntry(.visited)
             case .recentFiles: beginLocationEntry(.recent)
@@ -1516,6 +1543,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard locationEntry == nil else { return }
         let directoryChanged = displayedDirectory?.utf8.elementsEqual(directoryPath.utf8) != true
         if directoryChanged {
+            cancelGitRootSearch()
             invalidateGitStatusRead()
             gitStatus = nil
         }
@@ -1536,6 +1564,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     @objc private func chooseClickedRow() {
         cancelExternalOpen()
+        cancelGitRootSearch()
         // 同じ行の再クリックではselectionDidChangeが来ないが、対象を選び直したことは伝える。
         guard state.inputMode == .navigation, !isOperating else { return }
         state.placeCursor(at: table.clickedRow)

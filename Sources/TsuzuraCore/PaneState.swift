@@ -14,6 +14,7 @@ public enum PaneEffect {
     case none
     case open(URL)
     case read(DirectoryRead)
+    case findGitRoot
     case readHistory(DirectoryHistoryRead), noPreviousDirectory, noNextDirectory
     case copy([FileReference])
     case cut([FileReference])
@@ -47,9 +48,10 @@ public struct PaneState {
     private var searchInput: (origin: String?, direction: SearchDirection)?
     public private(set) var readError: DirectoryReadError?
     public private(set) var pendingKeys: [KeyStroke] = []
+    private var pendingGitRootWhileLoading = false
     public var showsHiddenFiles = true
     public var inputMode: InputMode = .navigation {
-        didSet { pendingKeys = [] }
+        didSet { cancelPendingKeys() }
     }
     public let fileSystem: any FileSystem
     private var pendingRead: DirectoryRead?
@@ -111,7 +113,10 @@ public struct PaneState {
         return copy
     }
 
-    package mutating func cancelPendingKeys() { pendingKeys = [] }
+    package mutating func cancelPendingKeys() {
+        pendingKeys = []
+        pendingGitRootWhileLoading = false
+    }
 
     public mutating func placeCursor(at index: Int) {
         guard !isLoading, entries.indices.contains(index) else { return }
@@ -154,11 +159,14 @@ public struct PaneState {
 
     public mutating func interpret(_ key: KeyStroke?) -> KeyResult {
         let usesSelectionKeys = isSelecting || lostSelection?.wasSelecting == true
-        let result = PaneKeys.interpret(key, after: pendingKeys, mode: inputMode, isSelecting: usesSelectionKeys)
-        if case .pending(let prefix) = result, !isLoading {
-            pendingKeys = prefix
-        } else {
-            pendingKeys = []
+        let gitRootPrefix = [KeyStroke("g")]
+        // 読み込み中の g は gr にだけ使う。一覧が2打の間に届いても、行を操作するキー列には引き継がない。
+        let pending = pendingGitRootWhileLoading && key == KeyStroke("r") ? gitRootPrefix : pendingKeys
+        let result = PaneKeys.interpret(key, after: pending, mode: inputMode, isSelecting: usesSelectionKeys)
+        cancelPendingKeys()
+        if case .pending(let prefix) = result {
+            if isLoading { pendingGitRootWhileLoading = prefix == gitRootPrefix }
+            else { pendingKeys = prefix }
         }
         return result
     }
@@ -208,9 +216,9 @@ public struct PaneState {
 
     public mutating func handle(_ command: PaneCommand) -> PaneEffect {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
-        // 親移動と履歴は一覧に頼らないため、応答しないボリュームからも別のフォルダへ移れる。
+        // フォルダを遡る操作と履歴は一覧に頼らない。
         guard inputMode == .navigation,
-              !isLoading || [.parent, .back, .forward, .undo, .redo, .togglePreview,
+              !isLoading || [.parent, .gitRoot, .back, .forward, .undo, .redo, .togglePreview,
                              .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants, .grep,
                              .closeOrHide, .jump, .cancelSelection].contains(command) else { return .none }
         switch command {
@@ -279,6 +287,7 @@ public struct PaneState {
             guard directory.path != "/" else { break }
             let child = directory.path
             return .read(navigate(to: directory.deletingLastPathComponent(), preferredPath: child))
+        case .gitRoot: return .findGitRoot
         case .open:
             guard let index = cursorIndex else { break }
             let entry = entries[index]
@@ -343,9 +352,13 @@ public struct PaneState {
         switch destination {
         case .directory(let url): return navigate(to: url, preferredPath: nil)
         case .file(let url):
-            if url.lastPathComponent.hasPrefix(".") { showsHiddenFiles = true }
-            return navigate(to: url.deletingLastPathComponent(), preferredPath: url.path, focusesPathFile: true)
+            return navigate(to: url.deletingLastPathComponent(), focusing: url, focusesPathFile: true)
         }
+    }
+
+    package mutating func navigate(to destination: URL, focusing item: URL, focusesPathFile: Bool = false) -> DirectoryRead {
+        if item.lastPathComponent.hasPrefix(".") { showsHiddenFiles = true }
+        return navigate(to: destination, preferredPath: item.path, focusesPathFile: focusesPathFile)
     }
 
     private mutating func navigate(to destination: URL, preferredPath: String?, focusesPathFile: Bool = false) -> DirectoryRead {
@@ -432,7 +445,7 @@ public struct PaneState {
         entries = []
         cursorPath = nil
         endSelection()
-        pendingKeys = []
+        cancelPendingKeys()
         readError = nil
         startupFallback = nil
         changedCursorName = nil
@@ -442,7 +455,7 @@ public struct PaneState {
     private mutating func startRead(preferredPath: String?, fallbackIndex: Int,
                                     removed: [URL] = [], focusesResult: Bool = false,
                                     focusesPathFile: Bool = false) -> DirectoryRead {
-        pendingKeys = []
+        cancelPendingKeys()
         let request = DirectoryRead(directory: directory, startupFallback: startupFallback,
                                     showsHiddenFiles: showsHiddenFiles, preferredPath: preferredPath,
                                     fallbackIndex: fallbackIndex, fileSystem: fileSystem,

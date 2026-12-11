@@ -1,5 +1,5 @@
 public enum PaneCommand: Equatable, Sendable {
-    case down, up, first, last, parent, open, back, forward
+    case down, up, first, last, parent, gitRoot, open, back, forward
     case copy, cut, paste, trash, rename, create, undo, redo
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
     case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, findDescendants
@@ -44,6 +44,7 @@ public enum PaneKeys {
         [KeyStroke("j")]: .down, [KeyStroke("k")]: .up,
         [KeyStroke("g"), KeyStroke("g")]: .first, [KeyStroke("g", modifiers: .shift)]: .last,
         [KeyStroke("h")]: .parent, [KeyStroke("-")]: .parent,
+        [KeyStroke("g"), KeyStroke("r")]: .gitRoot,
         [KeyStroke("l")]: .open, [KeyStroke("\r")]: .open,
         [KeyStroke("g"), KeyStroke("x")]: .openExternally,
         [KeyStroke("o", modifiers: .command)]: .back, [KeyStroke("o", modifiers: .control)]: .back,
@@ -70,8 +71,6 @@ public enum PaneKeys {
         if isSelecting, let command = selectionBindings[key] { return .command(command) }
         // ペインを閉じるキーは、一覧キーの入力途中なら取り消しだけに使う。
         if !pending.isEmpty, bindings[[key]] == .closeOrHide { return .unhandled }
-        // 一覧キーは未割り当ての2打目を単独キーとしても調べる。g に続く r は改名へのフォールバックより取り消しを優先する。
-        if pending == [KeyStroke("g")], key == KeyStroke("r") { return .unhandled }
         // 未完成のキー列は同じ表から判定する。別のキー列に移った場合は今回の1打から再開する。
         let sequences = pending.isEmpty ? [[key]] : [pending + [key], [key]]
         for sequence in sequences {

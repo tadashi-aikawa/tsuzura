@@ -47,9 +47,9 @@ private extension PaneState {
     }
 }
 
-private func withFolder(_ test: (URL) throws -> Void) throws {
+private func withFolder(in parent: URL = FileManager.default.temporaryDirectory, _ test: (URL) throws -> Void) throws {
     let manager = FileManager.default
-    let folder = manager.temporaryDirectory.appending(path: "TsuzuraTests-" + UUID().uuidString, directoryHint: .isDirectory)
+    let folder = parent.appending(path: "TsuzuraTests-" + UUID().uuidString, directoryHint: .isDirectory)
     try manager.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? manager.removeItem(at: folder) }
     try test(folder)
@@ -64,12 +64,102 @@ private func withFolder(_ test: (URL) throws -> Void) throws {
     let g = KeyStroke("g")
     #expect(PaneKeys.interpret(g, after: [], mode: .navigation) == .pending([g]))
     #expect(PaneKeys.interpret(g, after: [g], mode: .navigation) == .command(.first))
+    #expect(PaneKeys.interpret(KeyStroke("x"), after: [g], mode: .navigation) == .command(.openExternally))
     #expect(PaneKeys.interpret(KeyStroke("j"), after: [g], mode: .navigation) == .command(.down))
-    #expect(PaneKeys.interpret(KeyStroke("r"), after: [g], mode: .navigation) == .unhandled)
-    #expect(PaneKeys.interpret(KeyStroke("r"), after: [], mode: .navigation) == .command(.rename))
+    let r = KeyStroke("r")
+    #expect(PaneKeys.interpret(r, after: [g], mode: .navigation) == .command(.gitRoot))
+    #expect(PaneKeys.interpret(r, after: [g], mode: .navigation, isSelecting: true) == .command(.gitRoot))
+    #expect(PaneKeys.interpret(r, after: [g], mode: .textEntry) == .unhandled)
+    #expect(PaneKeys.interpret(r, after: [], mode: .navigation) == .command(.rename))
     #expect(PaneKeys.interpret(KeyStroke("q"), after: [], mode: .navigation) == .command(.closeOrHide))
     #expect(PaneKeys.interpret(nil, after: [g], mode: .navigation) == .unhandled)
     #expect(PaneKeys.interpret(g, after: [g], mode: .textEntry) == .unhandled)
+}
+
+@Test func gitRootKeyWorksDuringLoadingAndWhenTheListingArrivesBetweenKeys() throws {
+    try withFolder { root in
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        let g = KeyStroke("g")
+        let r = KeyStroke("r")
+        let loading = try pane.requireReload()
+        #expect(pane.interpret(g) == .pending([g]))
+        #expect(pane.interpret(r) == .command(.gitRoot))
+        guard case .findGitRoot = pane.handle(.gitRoot) else {
+            Issue.record("読み込み中にGitの作業ツリーを探せない")
+            return
+        }
+        #expect(pane.interpret(g) == .pending([g]))
+        pane.apply(loading.load())
+        #expect(pane.interpret(r) == .command(.gitRoot))
+
+        let next = try pane.requireReload()
+        #expect(pane.interpret(g) == .pending([g]))
+        pane.apply(next.load())
+        #expect(pane.interpret(KeyStroke("x")) == .command(.cut))
+    }
+}
+
+@Test func gitRootDestinationUsesTheNearestWorktreeAndTheChildUnderItsRoot() throws {
+    try withFolder { temporaryFolder in
+        let folder = temporaryFolder.resolvingSymlinksInPath()
+        let outer = folder.appending(path: "outer", directoryHint: .isDirectory)
+        let project = outer.appending(path: "project", directoryHint: .isDirectory)
+        let inner = project.appending(path: "deps/inner", directoryHint: .isDirectory)
+        let sources = inner.appending(path: "sources", directoryHint: .isDirectory)
+        let deep = sources.appending(path: "sub/deep", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: deep, withIntermediateDirectories: true)
+        try manager.createDirectory(at: outer.appending(component: ".git"), withIntermediateDirectories: false)
+        try Data("gitdir: ../metadata\n".utf8).write(to: inner.appending(component: ".git"))
+
+        #expect(GitRootDestination.resolve(from: deep) == .directory(inner, child: sources))
+        #expect(GitRootDestination.resolve(from: inner) == .directory(outer, child: project))
+        #expect(GitRootDestination.resolve(from: project) == .directory(outer, child: project))
+        #expect(GitRootDestination.resolve(from: outer) == .noOuterWorktree)
+        #expect(GitRootDestination.resolve(from: folder) == .noWorktree)
+    }
+}
+
+@Test func gitRootDestinationPrefersTheEnteredPathAndFallsBackToTheSymlinkTarget() throws {
+    try withFolder(in: URL(filePath: "/private/tmp", directoryHint: .isDirectory)) { folder in
+        let repo = folder.appending(component: "repo", directoryHint: .isDirectory)
+        let sources = repo.appending(component: "sources", directoryHint: .isDirectory)
+        let deep = sources.appending(component: "deep", directoryHint: .isDirectory)
+        let repoLink = folder.appending(component: "repo-link", directoryHint: .isDirectory)
+        let innerLink = repo.appending(component: "inner-link", directoryHint: .isDirectory)
+        let outsideLink = folder.appending(component: "outside-link", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: deep, withIntermediateDirectories: true)
+        try manager.createDirectory(at: repo.appending(component: ".git"), withIntermediateDirectories: false)
+        try manager.createSymbolicLink(at: repoLink, withDestinationURL: repo)
+        try manager.createSymbolicLink(at: innerLink, withDestinationURL: deep)
+        try manager.createSymbolicLink(at: outsideLink, withDestinationURL: deep)
+
+        #expect(GitRootDestination.resolve(from: deep) == .directory(repo, child: sources))
+        let linkedSources = repoLink.appending(component: "sources", directoryHint: .isDirectory)
+        let linkedDeep = linkedSources.appending(component: "deep", directoryHint: .isDirectory)
+        #expect(GitRootDestination.resolve(from: linkedDeep) == .directory(repoLink, child: linkedSources))
+        #expect(GitRootDestination.resolve(from: innerLink) == .directory(repo, child: innerLink))
+        #expect(GitRootDestination.resolve(from: outsideLink) ==
+                .directory(repo.resolvingSymlinksInPath(), child: sources.resolvingSymlinksInPath()))
+    }
+}
+
+@Test func gitRootDestinationFindsTheOuterWorktreeThroughTheSymlinkTarget() throws {
+    try withFolder { temporaryFolder in
+        let folder = temporaryFolder.resolvingSymlinksInPath()
+        let outer = folder.appending(component: "outer", directoryHint: .isDirectory)
+        let project = outer.appending(component: "project", directoryHint: .isDirectory)
+        let inner = project.appending(component: "inner", directoryHint: .isDirectory)
+        let innerLink = folder.appending(component: "inner-link", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: inner, withIntermediateDirectories: true)
+        try manager.createDirectory(at: outer.appending(component: ".git"), withIntermediateDirectories: false)
+        try Data("gitdir: ../metadata\n".utf8).write(to: inner.appending(component: ".git"))
+        try manager.createSymbolicLink(at: innerLink, withDestinationURL: inner)
+
+        #expect(GitRootDestination.resolve(from: innerLink) == .directory(outer, child: project))
+    }
 }
 
 @Test func quitKeyClosesOrHidesWhileLoadingAndInSelectionMode() throws {

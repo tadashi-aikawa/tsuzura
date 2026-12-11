@@ -1043,6 +1043,97 @@ func historyShortcutsGoBackAndForward(usesControl: Bool) async throws {
     }
 }
 
+@Test(arguments: [false, true]) @MainActor
+func gitRootKeyNavigatesDuringLoadingAndRecordsBackHistory(usesControl: Bool) async throws {
+    try await withBrowser(gitStatusLoader: GitStatusLoader(read: { _ in nil })) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath).resolvingSymlinksInPath()
+            .appending(component: "repo", directoryHint: .isDirectory)
+        let sources = root.appending(component: "sources", directoryHint: .isDirectory)
+        let deep = sources.appending(path: "sub/deep", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: deep, withIntermediateDirectories: true)
+        try manager.createDirectory(at: root.appending(component: ".git"), withIntermediateDirectories: false)
+        try Data().write(to: deep.appending(component: "file.txt"))
+        pane.open(path: deep.path)
+        try await waitFor { pane.directoryPath == deep.path && !pane.isLoading }
+
+        pane.reload()
+        try #require(pane.isLoading)
+        try sendEditorKey("g", code: 5, in: window)
+        try sendEditorKey("r", code: 15, in: window)
+        try await waitFor { pane.directoryPath == root.path && !pane.isLoading }
+        #expect(pane.previewEntry?.path == sources.path)
+
+        try sendEditorKey(usesControl ? "\u{F}" : "o", code: 31, modifiers: usesControl ? .control : .command,
+                          ignoringModifiers: "o", in: window)
+        try await waitFor { pane.directoryPath == deep.path && !pane.isLoading }
+        #expect(pane.previewEntry?.name == "file.txt")
+    }
+}
+
+@Test @MainActor func gitRootKeyMovesOutOfNestedWorktreeAndReportsMissingRoots() async throws {
+    try await withBrowser(gitStatusLoader: GitStatusLoader(read: { _ in nil })) { browser, window in
+        let pane = browser.activePane
+        let outside = URL(filePath: pane.directoryPath).resolvingSymlinksInPath()
+        let outer = outside.appending(component: "outer", directoryHint: .isDirectory)
+        let project = outer.appending(component: "project", directoryHint: .isDirectory)
+        let inner = project.appending(path: "deps/inner", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: inner, withIntermediateDirectories: true)
+        try manager.createDirectory(at: outer.appending(component: ".git"), withIntermediateDirectories: false)
+        try Data("gitdir: ../metadata\n".utf8).write(to: inner.appending(component: ".git"))
+        let status = try statusField(of: pane)
+
+        pane.open(path: inner.path)
+        try await waitFor { pane.directoryPath == inner.path && !pane.isLoading }
+        try sendEditorKey("g", code: 5, in: window)
+        try sendEditorKey("r", code: 15, in: window)
+        try await waitFor { pane.directoryPath == outer.path && !pane.isLoading }
+        #expect(pane.previewEntry?.path == project.path)
+
+        try sendEditorKey("g", code: 5, in: window)
+        try sendEditorKey("r", code: 15, in: window)
+        try await waitFor { status.stringValue == "外側にGitの作業ツリーがありません" }
+        #expect(pane.directoryPath == outer.path)
+        #expect(pane.previewEntry?.path == project.path)
+
+        try sendEditorKey("h", code: 4, in: window)
+        try await waitFor { pane.directoryPath == outside.path && !pane.isLoading }
+        try sendEditorKey("g", code: 5, in: window)
+        try sendEditorKey("r", code: 15, in: window)
+        try await waitFor { status.stringValue == "Gitの作業ツリーが見つかりません" }
+        #expect(pane.directoryPath == outside.path)
+    }
+}
+
+@Test @MainActor func gitRootKeyDuringAnInitialListingRevealsTheHiddenChild() async throws {
+    try await withBrowser(gitStatusLoader: GitStatusLoader(read: { _ in nil })) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath).appending(component: "repo", directoryHint: .isDirectory)
+        let hidden = root.appending(component: ".sources", directoryHint: .isDirectory)
+        let parent = hidden.appending(component: "sub", directoryHint: .isDirectory)
+        let deep = parent.appending(component: "deep", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: deep, withIntermediateDirectories: true)
+        try manager.createDirectory(at: root.appending(component: ".git"), withIntermediateDirectories: false)
+        let status = try statusField(of: pane)
+        pane.open(path: parent.path)
+        try await waitFor { pane.directoryPath == parent.path && !pane.isLoading }
+        try sendEditorKey(".", code: 47, in: window)
+        try await waitFor { !pane.isLoading && status.stringValue.contains("隠しファイルを非表示") }
+        try #require(pane.previewEntry?.path == deep.path)
+
+        try sendEditorKey("l", code: 37, in: window)
+        try #require(pane.directoryPath == deep.path && pane.isLoading)
+        try sendEditorKey("g", code: 5, in: window)
+        try sendEditorKey("r", code: 15, in: window)
+        try await waitFor { pane.directoryPath == root.path && !pane.isLoading }
+        #expect(pane.previewEntry?.path == hidden.path)
+        #expect(!status.stringValue.contains("隠しファイルを非表示"))
+    }
+}
+
 @MainActor
 private func pathEntryKey(in window: NSWindow) throws -> NSEvent {
     try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
