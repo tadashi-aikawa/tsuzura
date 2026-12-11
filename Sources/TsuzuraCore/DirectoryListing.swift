@@ -53,10 +53,14 @@ public struct FileEntry: Sendable {
     }
 
     public init(url: URL, isDirectory: Bool, values: URLResourceValues?) {
+        self.init(url: url, isDirectory: isDirectory, values: values, fallbackModificationDate: nil)
+    }
+
+    package init(url: URL, isDirectory: Bool, values: URLResourceValues?, fallbackModificationDate: Date?) {
         reference = FileReference(url: url, values: values)
         self.isDirectory = isDirectory
         isSymbolicLink = values?.isSymbolicLink == true
-        modificationDate = values?.contentModificationDate
+        modificationDate = values?.contentModificationDate ?? fallbackModificationDate
         itemSize = values?.fileSize
         contentType = values?.contentType
     }
@@ -114,6 +118,7 @@ public struct DescendantKind: Sendable {
 }
 
 public protocol FileSystem: DirectoryReading {
+    func previewEntry(at url: URL) -> FileEntry?
     func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)?
     func readImageDimensions(_ url: URL) -> (width: Int, height: Int)?
     func readTextPreview(_ url: URL) throws -> FileTextPreview
@@ -135,6 +140,7 @@ public protocol FileSystem: DirectoryReading {
 }
 
 public extension FileSystem {
+    func previewEntry(at url: URL) -> FileEntry? { nil }
     func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)? { nil }
     func readImageDimensions(_ url: URL) -> (width: Int, height: Int)? { nil }
 }
@@ -195,6 +201,16 @@ public struct LocalFileSystem: FileSystem {
     }
 
     private static let kindKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
+    private static let entryKeys = kindKeys.union([
+        .contentModificationDateKey, .fileSizeKey, .fileIdentifierKey, .volumeUUIDStringKey, .contentTypeKey,
+    ])
+
+    public func previewEntry(at url: URL) -> FileEntry? {
+        guard let values = try? url.resourceValues(forKeys: Self.entryKeys) else { return nil }
+        let isDirectory = Self.isBrowsableFolder(url, values: values)
+        let path = URL(filePath: url.path, directoryHint: isDirectory ? .isDirectory : .notDirectory)
+        return FileEntry(url: path, isDirectory: isDirectory, values: values)
+    }
 
     public func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)? {
         let target = url.resolvingSymlinksInPath()
@@ -216,10 +232,7 @@ public struct LocalFileSystem: FileSystem {
     }
 
     public func contents(of directory: URL, showsHiddenFiles: Bool) throws -> [FileEntry] {
-        let keys = Self.kindKeys.union([
-            .contentModificationDateKey,
-            .fileSizeKey, .fileIdentifierKey, .volumeUUIDStringKey, .contentTypeKey,
-        ])
+        let keys = Self.entryKeys
         var rows: [FileEntry] = []
         try enumerateContents(of: directory, showsHiddenFiles: showsHiddenFiles, keys: keys) { url, name in
             // 読めない項目が1つあっても、列挙できた名前は一覧に残す。

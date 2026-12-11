@@ -32,6 +32,84 @@ private func reloadAndSelectFirstFolder(in pane: PaneController) async throws {
     try #require(pane.previewEntry?.isDirectory == true)
 }
 
+@Test(arguments: ["i", "z"]) @MainActor
+func folderPickerPreviewsTheSelectedFolderAndReturnsAfterFocusLeaves(key: String) async throws {
+    let visits = VisitedFolderStore()
+    let reader = DelayedTextRead()
+    defer { reader.release?.resume() }
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read, makeQuickLook: { nil })
+    try await withBrowser(preview: preview, visitedFolders: visits) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let fixtures = [("Current", "cursor.txt"), ("Project Alpha", "alpha.txt"), ("Project Bravo", "bravo.txt")]
+        for (folder, name) in fixtures {
+            let url = root.appending(component: folder, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            try Data().write(to: url.appending(component: name))
+        }
+        visits.record(root.appending(component: "Project Bravo").path)
+        let alpha = root.appending(component: "Project Alpha").path
+        visits.record(alpha)
+        visits.record(alpha)
+        let slow = root.appending(component: "slow.ts")
+        try Data("// slow".utf8).write(to: slow)
+        pane.open(path: slow.path)
+        try await waitFor { reader.release != nil }
+
+        try await reloadAndSelectFirstFolder(in: pane)
+        @MainActor func hasPreview(_ name: String) -> Bool {
+            guard let table = folderTable(in: preview) else { return false }
+            return names(in: table) == [name]
+        }
+        try await waitFor { hasPreview("cursor.txt") }
+
+        _ = pane.handle(key: KeyStroke(key))
+        let input = try #require(window.firstResponder as? NSTextView)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        input.insertText("Project", replacementRange: input.selectedRange())
+        try await waitFor { list.numberOfCandidates == 2 }
+        if key == "i" {
+            #expect(list.selectedRow == nil)
+            #expect(hasPreview("cursor.txt"))
+            input.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        }
+        try await waitFor { hasPreview("alpha.txt") }
+        input.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try await waitFor { hasPreview("bravo.txt") }
+
+        #expect(window.makeFirstResponder(pane.table))
+        try await waitFor { pane.inputMode == .navigation && !pane.isLoading && hasPreview("cursor.txt") }
+    }
+}
+
+@Test @MainActor func pathPickerReturnsToTheListCursorAfterTabCompletion() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let current = root.appending(component: "Current", directoryHint: .isDirectory)
+        let project = root.appending(component: "Project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: current, withIntermediateDirectories: false)
+        try Data().write(to: current.appending(component: "cursor.txt"))
+        try FileManager.default.createDirectory(at: project.appending(component: "Child"), withIntermediateDirectories: true)
+        try await reloadAndSelectFirstFolder(in: pane)
+        let preview = browser.preview
+        try await waitFor { folderTable(in: preview).map(names(in:)) == ["cursor.txt"] }
+
+        _ = pane.handle(key: KeyStroke("i"))
+        let input = try #require(window.firstResponder as? NSTextView)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        input.insertText("Pro", replacementRange: input.selectedRange())
+        try await waitFor { list.numberOfCandidates == 1 }
+        input.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try await waitFor { folderTable(in: preview).map(names(in:)) == ["Child"] }
+        input.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        try await waitFor {
+            list.numberOfCandidates == 1 && list.selectedRow == nil && folderTable(in: preview).map(names(in:)) == ["cursor.txt"]
+        }
+        #expect(input.string == "Project/" && window.firstResponder === input)
+    }
+}
+
 @Test @MainActor func folderPreviewUsesPaneOrderAndHiddenSettingThroughADirectoryLink() async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane
@@ -210,6 +288,59 @@ private final class DelayedTextRead {
             await withCheckedContinuation { release = $0 }
         }
         return result
+    }
+}
+
+@Test @MainActor func hiddenPreviewSkipsCandidateReads() async throws {
+    let defaults = MemoryDefaults()
+    defaults.set(true, forKey: "previewHidden")
+    let reader = DelayedTextRead()
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read, makeQuickLook: { nil })
+    try await withBrowser(preview: preview, fixtureExtension: "txt", defaults: defaults) { browser, _ in
+        let pane = browser.activePane
+        _ = pane.handle(key: KeyStroke("f"))
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        try await waitFor { list.selectedRow == 0 }
+        #expect(!preview.isUpdating && reader.starts.isEmpty)
+    }
+}
+
+@Test @MainActor func descendantPickerReadsOnlyTheLastCandidateWaitingForThePreview() async throws {
+    let reader = DelayedTextRead()
+    defer { reader.release?.resume() }
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read,
+                                    makeQuickLook: { FolderTestQuickLook(frame: .zero, style: .compact) })
+    try await withBrowser(preview: preview) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        for name in ["slow.ts", "t-middle.ts", "u-last.ts"] {
+            try Data("// \(name)".utf8).write(to: root.appending(component: name))
+        }
+        let cursor = try #require(pane.previewEntry)
+        let quick = try await requireQuickLook(in: preview, for: cursor.url)
+        _ = pane.handle(key: KeyStroke("f"))
+        let input = try #require(window.firstResponder as? NSTextView)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        try await waitFor { list.numberOfCandidates > 1 && list.selectedRow == 0 }
+        let previousQuickLookURL = quick.previewItem?.previewItemURL
+        input.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        #expect(!quick.isHidden && quick.previewItem?.previewItemURL == previousQuickLookURL)
+
+        input.insertText(".ts", replacementRange: input.selectedRange())
+        try await waitFor { list.selectedCandidate?.displayPath == "slow.ts" }
+        #expect(quick.isHidden)
+        try await waitFor { reader.release != nil }
+        #expect(reader.starts == ["slow.ts"])
+        input.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        input.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        #expect(list.selectedCandidate?.displayPath == "u-last.ts")
+        await preview.pending?.value
+        #expect(reader.starts == ["slow.ts"])
+
+        reader.release?.resume()
+        reader.release = nil
+        #expect(try await previewSource(preview) == "// u-last.ts")
+        #expect(reader.starts == ["slow.ts", "u-last.ts"])
     }
 }
 

@@ -1502,6 +1502,99 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
     return try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
 }
 
+@Test @MainActor func descendantPickerPreviewsTheSelectionAndReturnsToTheListCursor() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let docs = root.appending(component: "docs", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: false)
+        let first = docs.appending(component: "alpha.md")
+        let second = docs.appending(component: "bravo.md")
+        try Data("# Alpha\n".utf8).write(to: first)
+        try Data("# Bravo\n".utf8).write(to: second)
+        _ = pane.handle(key: KeyStroke("g", modifiers: .shift))
+        let cursor = try #require(pane.previewEntry)
+        let preview = browser.preview
+        let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let heading = try #require(stack.arrangedSubviews.first as? NSTextField)
+
+        try sendEditorKey("f", code: 3, in: window)
+        let input = try #require(window.firstResponder as? NSTextView)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        try await waitFor { list.selectedRow == 0 && heading.stringValue == "0.rtf" }
+
+        @MainActor func expectMarkdown(_ file: URL, title: String) async throws {
+            try await waitFor { list.selectedPath == file.path && heading.stringValue == file.lastPathComponent }
+            while let task = preview.pending ?? preview.textRead { await task.value }
+            let web = try #require(preview.webPreview)
+            try #require(!web.isHidden)
+            #expect(try await web.evaluateJavaScript("document.querySelector('h1')?.textContent") as? String == title)
+            #expect(try await web.evaluateJavaScript("document.querySelectorAll('.match').length") as? Int == 0)
+        }
+
+        input.insertText(".md", replacementRange: input.selectedRange())
+        try await expectMarkdown(first, title: "Alpha")
+        input.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        try await expectMarkdown(second, title: "Bravo")
+        input.doCommand(by: #selector(NSResponder.moveUp(_:)))
+        input.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await waitFor { pane.inputMode == .navigation && !pane.isLoading && !preview.isUpdating }
+        #expect(heading.stringValue == cursor.name && pane.previewEntry?.path == cursor.path)
+        #expect(preview.webPreview?.isHidden == true)
+    }
+}
+
+@Test @MainActor func descendantPickerReturnsToTheListCursorWhenThereAreNoMatches() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        _ = pane.handle(key: KeyStroke("g", modifiers: .shift))
+        let cursor = try #require(pane.previewEntry)
+        let preview = browser.preview
+        let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let heading = try #require(stack.arrangedSubviews.first as? NSTextField)
+
+        try sendEditorKey("f", code: 3, in: window)
+        let input = try #require(window.firstResponder as? NSTextView)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        try await waitFor { list.selectedRow == 0 && heading.stringValue == "0.rtf" }
+        input.insertText("no-such-candidate", replacementRange: input.selectedRange())
+        try await waitFor { list.numberOfCandidates == 0 && heading.stringValue == cursor.name }
+        #expect(window.firstResponder === input)
+    }
+}
+
+@Test(arguments: ["z", "e"]) @MainActor
+func listedPickerReturnsToTheListCursorOnEscape(key: String) async throws {
+    let visits = VisitedFolderStore()
+    let search = RecentFileSearchFixture()
+    try await withBrowser(visitedFolders: visits, recentFileSearch: search) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let folder = root.appending(component: "Project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let file = folder.appending(component: "recent.txt")
+        try Data("recent text".utf8).write(to: file)
+        visits.record(folder.path)
+        let cursor = try #require(pane.previewEntry)
+        let preview = browser.preview
+        let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let heading = try #require(stack.arrangedSubviews.first as? NSTextField)
+
+        let input = try key == "z" ? beginVisitedInput(in: window) : beginRecentFileInput(in: window)
+        if key == "e" {
+            try await waitFor { search.requests.count == 1 }
+            search.deliver([RecentFile(path: file.path, modificationDate: Date(), kind: .file)])
+        }
+        let candidate = key == "z" ? folder : file
+        try await waitFor { heading.stringValue == candidate.lastPathComponent && !preview.isUpdating }
+
+        input.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await waitFor { !pane.isLoading && !preview.isUpdating }
+        #expect(window.firstResponder === pane.table)
+        #expect(heading.stringValue == cursor.name)
+    }
+}
+
 @Test(arguments: [
     ("Project sources", "Project sources", "deep"),
     ("prjsrcs ガイド", "Project sources/deep", "ガイド.txt"),
@@ -1626,7 +1719,7 @@ func descendantEnterWithNoMatchExpiresBeforeLaterCandidatesArrive(whileMatching:
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         let note = folder.appending(component: "notes.txt")
         let guide = folder.appending(component: "guide.rtfd", directoryHint: .isDirectory)
-        try Data().write(to: note)
+        try Data("recent note\n".utf8).write(to: note)
         try FileManager.default.createDirectory(at: guide, withIntermediateDirectories: false)
 
         try sendEditorKey("g", code: 5, in: window)
@@ -1647,8 +1740,9 @@ func descendantEnterWithNoMatchExpiresBeforeLaterCandidatesArrive(whileMatching:
         #expect(search.requests.first?.home.path == root.path)
 
         let now = Date()
+        let noteDate = now.addingTimeInterval(-120)
         search.deliver([
-            RecentFile(path: note.path, modificationDate: now.addingTimeInterval(-5), kind: .file),
+            RecentFile(path: note.path, modificationDate: noteDate, kind: .file),
             RecentFile(path: guide.path, modificationDate: now, kind: .package),
         ])
         let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
@@ -1663,8 +1757,13 @@ func descendantEnterWithNoMatchExpiresBeforeLaterCandidatesArrive(whileMatching:
         #expect(first.stringValue == "~/Work/guide.rtfd")
         #expect(first.lineBreakMode == .byTruncatingHead)
         #expect(modified.stringValue == FileListDate.string(now))
+        let metadata = try #require(browser.preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let grid = try #require(metadata.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
+        let previewDate = try #require(grid.cell(atColumnIndex: 1, rowIndex: 2).contentView as? NSTextField)
         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
         #expect(list.selectedRow == 1)
+        #expect(previewDate.stringValue == FileListDate.string(noteDate))
+        #expect(try await previewSource(browser.preview) == "recent note\n")
         editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
         #expect(list.selectedRow == 1 && editor.string.isEmpty)
         for (key, character, keyCode, row) in [("p", "\u{10}", 35, 0), ("n", "\u{e}", 45, 1)] {

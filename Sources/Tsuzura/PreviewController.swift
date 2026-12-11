@@ -43,12 +43,13 @@ final class PreviewController: NSViewController {
 
     private(set) var pending: Task<Void, Never>?
     private var requested: FileEntry?
+    private var isCandidate = false
     private var grepOffset: Int?
     private var requestedFolderSource: FolderSource?
     private var queuedFolderRead: FolderRequest?
     private var folderRead: Task<Void, Never>?
     private(set) var textRead: Task<Void, Never>?
-    private var queuedTextRead: (entry: FileEntry, fileSystem: any FileSystem, grepOffset: Int?)?
+    private var queuedTextRead: (entry: FileEntry, source: FolderSource, grepOffset: Int?, resolvesCandidate: Bool)?
     private var warmingWeb = false
     private var deferredWebRender: WebRender?
     private var imageRead: Task<Void, Never>?
@@ -159,10 +160,15 @@ final class PreviewController: NSViewController {
         metadata.isHidden = true
     }
 
-    func update(_ entry: FileEntry?, immediately: Bool = false, folderSource: FolderSource? = nil, grepOffset: Int? = nil) {
+    func update(_ entry: FileEntry?, immediately: Bool = false, folderSource: FolderSource? = nil,
+                grepOffset: Int? = nil, resolvesCandidate: Bool = false) {
         if let grepOffset, self.grepOffset == grepOffset, let entry, let requested,
            entry.path.utf8.elementsEqual(requested.path.utf8), folderSource?.pane == requestedFolderSource?.pane { return }
-        let sameMode = self.grepOffset == grepOffset
+        let sameSource = folderSource?.pane == requestedFolderSource?.pane
+            && folderSource?.revision == requestedFolderSource?.revision
+        if resolvesCandidate, isCandidate, sameSource, let entry, let requested,
+           entry.path.utf8.elementsEqual(requested.path.utf8), !immediately || pending == nil { return }
+        let sameMode = self.grepOffset == grepOffset && isCandidate == resolvesCandidate
         if !sameMode || entry?.url != requested?.url || folderSource?.pane != requestedFolderSource?.pane {
             displayedMarkdown = nil
         }
@@ -183,9 +189,7 @@ final class PreviewController: NSViewController {
                     && entry.modificationDate == requested.modificationDate && entry.itemSize == requested.itemSize
             }
         } else { false }
-        let sameLinkSource = folderSource?.pane == requestedFolderSource?.pane
-            && folderSource?.revision == requestedFolderSource?.revision
-        if sameMode, sameEntry, !isLink || sameLinkSource,
+        if !resolvesCandidate, sameMode, sameEntry, !isLink || sameSource,
            !immediately || pending == nil { return }
         // 一覧の読み直しだけではリンク先の変更は分からない。照合が終わるまで表示を保つ。
         let retainsLink = sameMode && sameEntry && isLink && folderSource != nil && displayedLink != nil
@@ -201,6 +205,7 @@ final class PreviewController: NSViewController {
             displayedLink = nil
         }
         requested = entry
+        isCandidate = resolvesCandidate
         requestedFolderSource = folderSource
         if !retainsFolder {
             listedFolderModificationDate = nil
@@ -218,6 +223,34 @@ final class PreviewController: NSViewController {
             }
             return
         }
+        let media: (checksText: Bool, readsImageDimensions: Bool)
+        if resolvesCandidate {
+            textScroll?.isHidden = true
+            // 属性を待つ間も、ファイル名からテキスト判定が必要と分かる場合は前の本文を消す。
+            let type = UTType(filenameExtension: entry.url.pathExtension) ?? .data
+            if entry.isDirectory || Self.needsTextCheck(type, at: entry.url) { clearQuickLook() }
+            showMetadata(entry, kind: "")
+            media = (false, false)
+        } else {
+            media = prepareMedia(entry, folderSource: folderSource, retainsLink: retainsLink)
+        }
+        if immediately {
+            display(entry, checkText: media.checksText, readsImageDimensions: media.readsImageDimensions,
+                    folderSource: folderSource, resolvesCandidate: resolvesCandidate)
+            return
+        }
+        pending = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
+            self.pending = nil
+            self.display(entry, checkText: media.checksText, readsImageDimensions: media.readsImageDimensions,
+                         folderSource: folderSource, resolvesCandidate: resolvesCandidate)
+        }
+    }
+
+    private func prepareMedia(_ entry: FileEntry, folderSource: FolderSource?, retainsLink: Bool = false)
+        -> (checksText: Bool, readsImageDimensions: Bool) {
+        let isLink = !entry.isDirectory && entry.contentType == .symbolicLink
         let type = resolveContentType(entry) ?? (entry.isDirectory ? UTType.folder : .data)
         let checkText = !entry.isDirectory && folderSource != nil && (grepOffset != nil || isLink || Self.needsTextCheck(type, at: entry.url))
         let readsImageDimensions = folderSource != nil && !entry.isDirectory && !isLink && grepOffset == nil
@@ -230,16 +263,7 @@ final class PreviewController: NSViewController {
             showMetadata(entry, kind: checkText ? "" : type.localizedDescription ?? "ファイル",
                          expectsImageDimensions: readsImageDimensions)
         }
-        if immediately {
-            display(entry, checkText: checkText, readsImageDimensions: readsImageDimensions, folderSource: folderSource)
-            return
-        }
-        pending = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, let self else { return }
-            self.pending = nil
-            self.display(entry, checkText: checkText, readsImageDimensions: readsImageDimensions, folderSource: folderSource)
-        }
+        return (checkText, readsImageDimensions)
     }
 
     private func showMetadata(_ entry: FileEntry, kind: String, expectsImageDimensions: Bool = false) {
@@ -257,7 +281,13 @@ final class PreviewController: NSViewController {
         metadataBottom.isActive = true
     }
 
-    private func display(_ entry: FileEntry, checkText: Bool, readsImageDimensions: Bool, folderSource: FolderSource?) {
+    private func display(_ entry: FileEntry, checkText: Bool, readsImageDimensions: Bool, folderSource: FolderSource?,
+                         resolvesCandidate: Bool = false) {
+        if resolvesCandidate, let folderSource {
+            queuedTextRead = (entry, folderSource, nil, true)
+            startTextRead()
+            return
+        }
         if entry.isDirectory {
             if let folderSource {
                 queuedFolderRead = FolderRequest(directory: entry.url, source: folderSource)
@@ -266,7 +296,7 @@ final class PreviewController: NSViewController {
             return
         }
         if let folderSource, checkText {
-            queuedTextRead = (entry, folderSource.fileSystem, grepOffset)
+            queuedTextRead = (entry, folderSource, grepOffset, false)
             startTextRead()
         } else {
             showQuickLook(entry)
@@ -300,8 +330,24 @@ final class PreviewController: NSViewController {
         queuedTextRead = nil
         textRead = Task { [weak self, readText, displayedLink] in
             defer { self?.finishTextRead() }
+            let fileSystem = request.source.fileSystem
+            if request.resolvesCandidate {
+                // 属性の取得もリンク先や本文と同じ枠で行い、同期I/Oが戻るまでは次の取得を始めない。
+                let entry = await FileIO.run { fileSystem.previewEntry(at: request.entry.url) } ?? request.entry
+                guard let self, !Task.isCancelled else { return }
+                if entry.isDirectory != request.entry.isDirectory {
+                    listedFolderModificationDate = nil
+                    folderList?.clear()
+                    folderList?.scroll.isHidden = true
+                }
+                requested = entry
+                let media = prepareMedia(entry, folderSource: request.source)
+                display(entry, checkText: media.checksText, readsImageDimensions: media.readsImageDimensions,
+                        folderSource: request.source)
+                return
+            }
             if let offset = request.grepOffset {
-                let preview = await FileIO.run { try? request.fileSystem.readGrepPreview(request.entry.url, offset: offset) }
+                let preview = await FileIO.run { try? fileSystem.readGrepPreview(request.entry.url, offset: offset) }
                 guard let self, !Task.isCancelled else { return }
                 if let preview {
                     await showPreview(preview, at: request.entry.url)
@@ -310,7 +356,7 @@ final class PreviewController: NSViewController {
             }
             let isLink = request.entry.contentType == .symbolicLink
             let target: (entry: FileEntry, isRegularFile: Bool)? = if isLink {
-                await FileIO.run { request.fileSystem.previewTarget(ofSymbolicLink: request.entry.url) }
+                await FileIO.run { fileSystem.previewTarget(ofSymbolicLink: request.entry.url) }
             } else { nil }
             guard !Task.isCancelled, displayedLink?.matches(target?.entry) != true else { return }
             let targetType = target.flatMap { self?.resolveContentType($0.entry) }
@@ -328,14 +374,14 @@ final class PreviewController: NSViewController {
                 }
                 self?.showMetadata(request.entry, kind: "")
             }
-            let preview: FileTextPreview? = if let url { await readText(request.fileSystem, url) } else { nil }
+            let preview: FileTextPreview? = if let url { await readText(fileSystem, url) } else { nil }
             guard let self, !Task.isCancelled else { return }
             if let preview, let url {
                 await showPreview(preview, at: url, link: isLink ? request.entry.url : nil, file: target?.entry ?? request.entry)
             } else {
                 showQuickLook(request.entry, refresh: displayedLink != nil)
                 if let target, target.isRegularFile, targetType?.supportsImageDimensions == true {
-                    requestImageDimensions(at: target.entry.url, fileSystem: request.fileSystem)
+                    requestImageDimensions(at: target.entry.url, fileSystem: fileSystem)
                 }
                 self.displayedLink = isLink ? DisplayedLink(target: target?.entry) : nil
             }
@@ -414,7 +460,8 @@ final class PreviewController: NSViewController {
             discardWebPreview(web)
             if wasVisible, let entry = requested {
                 requested = nil
-                update(entry, immediately: true, folderSource: requestedFolderSource, grepOffset: grepOffset)
+                update(entry, immediately: true, folderSource: requestedFolderSource, grepOffset: grepOffset,
+                       resolvesCandidate: isCandidate)
             }
         }
         return web
@@ -574,7 +621,7 @@ final class PreviewController: NSViewController {
         guard let entry = requested, entry.url == url else { return }
         if displayedFile?.url == url { quickLook?.refreshPreviewItem() }
         requested = nil
-        update(entry, immediately: true, folderSource: requestedFolderSource)
+        update(entry, immediately: true, folderSource: requestedFolderSource, resolvesCandidate: isCandidate)
     }
 
     private func startFolderRead() {

@@ -102,10 +102,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         }
         guard shouldShow, titleBar.afterFirstDraw == nil else { return }
         startWebWarmUpIfNeeded()
-        let match = activePane.selectedGrepMatch
-        let entry = match.map { FileEntry(url: URL(filePath: $0.candidate.path), isDirectory: false, values: nil) }
-        preview.update(entry ?? activePane.previewEntry, immediately: immediately || !isVisible,
-                       folderSource: activePane.previewFolderSource, grepOffset: match?.offset)
+        let selection = activePane.selectedLocationPreview
+        preview.update(selection?.entry ?? activePane.previewEntry, immediately: immediately || !isVisible,
+                       folderSource: activePane.previewFolderSource, grepOffset: selection?.grepOffset,
+                       resolvesCandidate: selection?.resolvesCandidate == true)
     }
 
     private func startWebWarmUpIfNeeded() {

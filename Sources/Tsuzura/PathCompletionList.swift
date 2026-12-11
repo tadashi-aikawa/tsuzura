@@ -75,9 +75,10 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     var chooseRow: ((Int) -> Void)?
     var numberOfCandidates: Int { icons == nil ? words.count : candidates.count }
     var selectedRow: Int? { table.selectedRow >= 0 ? table.selectedRow : nil }
-    var selectedPath: String? {
+    var selectedPath: String? { selectedCandidate?.path }
+    var selectedCandidate: PathCandidate? {
         guard let selectedRow, candidates.indices.contains(selectedRow) else { return nil }
-        return candidates[selectedRow].path
+        return candidates[selectedRow]
     }
 
     init(icons: FileIconCache? = nil) {

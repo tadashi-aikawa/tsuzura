@@ -683,6 +683,34 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
     }
 }
 
+@Test func previewEntryKeepsThePathOfALinkToAFolder() throws {
+    try withFolder { root in
+        let folder = root.appending(component: "folder", directoryHint: .isDirectory)
+        let link = root.appending(component: "alias", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        let entry = try #require(LocalFileSystem().previewEntry(at: link))
+        #expect(entry.path == link.path && entry.isDirectory && entry.isSymbolicLink)
+    }
+}
+
+@Test func previewEntryTreatsAPackageAsAFile() throws {
+    try withFolder { root in
+        let package = root.appending(component: "Sample.app", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: false)
+        let entry = try #require(LocalFileSystem().previewEntry(at: package))
+        #expect(entry.path == package.path && !entry.isDirectory)
+        #expect(entry.contentType != nil && entry.modificationDate != nil)
+    }
+}
+
+@Test func previewEntryReturnsNilForAMissingPath() throws {
+    try withFolder { root in
+        let missing = root.appending(component: "missing.txt", directoryHint: .notDirectory)
+        #expect(LocalFileSystem().previewEntry(at: missing) == nil)
+    }
+}
+
 @Test func onlyNewestReadCanChangePane() throws {
     try withFolder { root in
         let child = root.appending(path: "child", directoryHint: .isDirectory)

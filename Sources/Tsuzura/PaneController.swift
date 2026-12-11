@@ -68,6 +68,21 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
               results.indices.contains(row) else { return nil }
         return results[row]
     }
+    var selectedLocationPreview: (entry: FileEntry, grepOffset: Int?, resolvesCandidate: Bool)? {
+        guard let kind = locationEntry?.kind else { return nil }
+        if kind == .grep {
+            guard let match = selectedGrepMatch else { return nil }
+            let entry = FileEntry(url: URL(filePath: match.candidate.path), isDirectory: false, values: nil)
+            return (entry, match.offset, false)
+        }
+        guard let candidate = pathCompletionList.selectedCandidate else { return nil }
+        let folderPicker = kind == .path || kind == .visited
+        let isDirectory = folderPicker || candidate.isDirectory == true
+        let url = URL(filePath: candidate.path, directoryHint: isDirectory ? .isDirectory : .notDirectory)
+        let entry = FileEntry(url: url, isDirectory: isDirectory, values: nil, fallbackModificationDate: candidate.modificationDate)
+        // フォルダだけを選ぶ入力では種類が分かる。応答の遅いフォルダも本文の読み込み枠を塞がない。
+        return (entry, nil, !folderPicker)
+    }
     private enum PathCompletionCommand { case tab, next, previous }
     private enum PathListing {
         case loading
@@ -567,7 +582,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if kind != .path {
                 cancelLocationSearch()
                 locationEntry = LocationEntry(kind: .path, directory: state.directory)
-                cursorDidChange?()
                 // 空欄でプレースホルダーを変えると、AppKit がフィールドエディタの編集を一度終了する。
                 replacePathText(pathWithTrailingSlash, in: editor)
                 pathField.placeholderString = nil
@@ -923,6 +937,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func showPathCompletions(_ completions: PathCompletions?) {
         pathCompletions = completions
         pathCompletionList.show(completions?.candidates ?? [])
+        cursorDidChange?()
     }
 
     private func startRecentFileSearch() {
@@ -1021,6 +1036,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 }
             }
             locationEntry?.filteredDescendantCount = snapshot.count
+            cursorDidChange?()
             // 同じ入力なら処理中の結果も表示し、列挙が進んでいれば最新の候補を続けて照合する。
             if locationEntry?.descendants?.id != snapshot.id { showDescendantCandidates(matching: query) }
         }
@@ -1049,6 +1065,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard let files = entry.recentFiles else {
                 setStatus("検索中…")
                 pathCompletionList.show([])
+                cursorDidChange?()
                 return
             }
             let candidates = RecentFile.candidates(matching: query, in: files, home: home.path)
@@ -1056,6 +1073,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             setStatus(files.isEmpty ? "最近のファイルが見つかりません" : "")
         }
         if pathCompletionList.numberOfCandidates > 0 { pathCompletionList.select(0) }
+        cursorDidChange?()
     }
 
     private func handleLocationCommand(_ command: Selector, in editor: NSTextView) -> Bool {
@@ -1114,7 +1132,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         else if locationEntry?.kind != .grep { setStatus("") }
         if let pathCompletions { replacePathText(pathCompletions.text(for: row), in: editor) }
         pathCompletionList.select(row)
-        if locationEntry?.kind == .grep { cursorDidChange?() }
+        cursorDidChange?()
     }
 
     private func replacePathText(_ text: String, in editor: NSTextView) {
@@ -1259,9 +1277,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func closeLocationEntry(restoringFocus: Bool = true) {
-        let wasGrep = locationEntry?.kind == .grep
         locationEntry = nil
-        if wasGrep { cursorDidChange?() }
         cancelLocationSubmit()
         cancelLocationSearch()
         state.inputMode = .navigation
