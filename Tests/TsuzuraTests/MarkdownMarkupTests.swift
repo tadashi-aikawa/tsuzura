@@ -3,6 +3,189 @@ import Testing
 import WebKit
 @testable import Tsuzura
 
+@Test @MainActor func markdownRendersOnlyAllowedHTMLAndSVG() async throws {
+    let server = try PreviewHTTPProbe()
+    defer { server.stop() }
+    let probe = try await server.url()
+    let (_, response) = try await URLSession.shared.data(from: probe)
+    try #require((response as? HTTPURLResponse)?.statusCode == 204 && server.requests == 1)
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let icon = root.appending(component: "図.svg")
+        try #"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"/>"#.write(to: icon, atomically: true, encoding: .utf8)
+        let file = root.appending(component: "raw.md")
+        let source = """
+        <details open><summary>補足</summary><div align="center"><kbd>K</kbd><br>H<sub>2</sub>O<sup>+</sup></div>
+        <table><tr><td colspan="2">表</td></tr></table>
+        <svg width="24" height="12" viewBox="0 0 24 12"><rect width="24" height="12" fill="red"/></svg>
+        <img src="図.svg" width="40" onerror="" srcset="\(probe) 2x">
+        <img src="\(probe)" alt="外部画像"><img src="data:image/png;base64,AA==" alt="data画像">
+        <a href="javascript:void(0)" id="page" name="renderMarkdown" ping="\(probe)" style="color:red">リンク</a>
+        <svg onload="" style="color:red"><script>discard</script><foreignObject>補足</foreignObject>
+        <use href="#local"/><animate/><set/><image href="\(probe)"/><a href="\(probe)"><text>svg-only</text></a>
+        <circle r="1" fill="url(\(probe))"/></svg>
+        <math><mtext>discard</mtext></math><noscript><style>/* <b>discard</b> */</style></noscript>
+        <template><style>/* discard */</style></template>
+        <div>&lt;b&gt;文字として残す&lt;/b&gt;</div>
+        <script>void 0</script><iframe></iframe><object></object><embed><form></form>
+        <meta name="example"><link rel="stylesheet" href="\(probe)">
+        <base href="\(probe)"><style>body { display:none }</style>
+        </details>
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let result = try await web.callAsyncJavaScript("""
+            const body = document.body;
+            const img = body.querySelector("img");
+            await img.decode();
+            const rect = body.querySelector("svg rect");
+            return [body.querySelector("details").open && body.querySelector("summary").textContent === "補足",
+                    ["div[align=center] kbd", "br", "sub", "sup", "td[colspan='2']"].every(s => body.querySelector(s)),
+                    rect.getBBox().width === 24 && getComputedStyle(rect).fill === "rgb(255, 0, 0)",
+                    body.textContent.includes("外部画像") && body.querySelector("a").textContent === "リンク",
+                    !body.querySelector("script,iframe,object,embed,form,meta,link,base,style,[onerror],[srcset],[href],[style],[id]"),
+                    !body.textContent.includes("svg-only") && body.textContent.includes("<script>void 0</script>")
+                        && body.textContent.includes("<foreignObject>補足</foreignObject>")
+                        && body.textContent.includes("data画像")
+                        && body.textContent.includes("<b>文字として残す</b>"),
+                    document.head.querySelectorAll("style").length === 1 && body.getBoundingClientRect().height > 0];
+            """, in: nil, contentWorld: .defaultClient)
+        #expect(result as? [Bool] == Array(repeating: true, count: 7))
+        let imageSize = try await web.evaluateJavaScript("[document.images[0].width, document.images[0].height, document.images.length]")
+        #expect(imageSize as? [Int] == [40, 30, 1])
+        // 入力した要素ごとに期待する最小の許可リスト。実装のリストをテストの正解に流用しない。
+        let unexpected = try await web.callAsyncJavaScript("""
+            const html = { details:["open"], summary:[], div:["align"], b:[], kbd:[], br:[], sub:[], sup:[],
+                table:[], tbody:[], tr:[], td:["colspan"], img:["src","width","alt"], a:["role","aria-disabled"] };
+            const svg = { svg:["width","height","viewBox"], rect:["width","height","fill"], circle:["r"] };
+            return [...document.body.querySelectorAll("*")].filter(node => {
+                const tags = node.namespaceURI === "http://www.w3.org/2000/svg" ? svg :
+                    node.namespaceURI === "http://www.w3.org/1999/xhtml" ? html : {};
+                return !Object.hasOwn(tags, node.localName) ||
+                    node.getAttributeNames().some(name => !tags[node.localName].includes(name));
+            }).map(node => node.outerHTML);
+            """, in: nil, contentWorld: .defaultClient)
+        #expect(unexpected as? [String] == [])
+        // DOMの絞り込みとは独立に、WebView自身が画像要求を完了させたあとで受信件数を読む。
+        _ = try await web.callAsyncJavaScript("""
+            const image = new Image();
+            image.src = url;
+            await image.decode().catch(() => {});
+            """, arguments: ["url": probe.absoluteString], in: nil, contentWorld: .defaultClient)
+        #expect(server.requests == 1)
+    }
+}
+
+@Test @MainActor func markdownKeepsTextAndChildrenOfUnsupportedMarkup() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let file = root.appending(component: "labels.md")
+        let source = """
+        使い方:
+
+        <command>
+
+        CSSは<style>要素に書く。入力は<textarea>要素。タイトルは<title>要素。
+
+        <div><STYLE media="all">CSS</STYLE>と<plaintext>の例。</div>
+
+        埋め込みは<svg>の<foreignObject>で行う。
+
+        <svg><desc>説明
+
+        SVGは<svg>要素で書く。同じ段落。
+
+        文中の<svg><![CDATA[終わらない例。
+
+        <div>ブロックの<svg><![CDATA[終わらない例。</div>
+
+        図<svg><text><DESC>図名</DESC></text></svg>と<svg>の例。コードは `</svg>`。
+
+        <div>図<svg><rect/></svg>と<svg>の例。<!-- </svg> --><span title="</svg>">続き。</span></div>
+
+        ## 後の節
+        Array<string> の値を返す。
+
+        <center><font>旧形式</font></center>
+
+        <ruby>漢字<rp>（</rp><rt>かんじ</rt><rp>）</rp></ruby>
+
+        <picture><source srcset="other.svg"><img src="logo.svg" alt="ロゴ"></picture>
+        """
+        try #"<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"/>"#.write(
+            to: root.appending(component: "logo.svg"), atomically: true, encoding: .utf8)
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let result = try await web.callAsyncJavaScript("""
+            const body = document.body;
+            const img = document.images[0];
+            await img.decode();
+            return [body.textContent.includes("<command>"), body.querySelector("h2").textContent === "後の節",
+                body.textContent.includes("Array<string> の値を返す。"), body.textContent.includes("旧形式"),
+                body.querySelector("ruby rt").textContent === "かんじ" && body.querySelectorAll("ruby rp").length === 2,
+                img.naturalWidth === 3 && img.alt === "ロゴ", !body.querySelector("command,string,picture,source,center,font"),
+                body.textContent.includes("CSSは<style>要素に書く。入力は<textarea>要素。タイトルは<title>要素。"),
+                body.querySelector("div").textContent === '<STYLE media="all">CSS</STYLE>と<plaintext>の例。'];
+            """, in: nil, contentWorld: .defaultClient)
+        #expect(result as? [Bool] == Array(repeating: true, count: 9))
+        let svgExamples = try await web.evaluateJavaScript("""
+            Array.from(document.querySelectorAll("p, div"), node => node.innerText)
+            """) as? [String] ?? []
+        for example in ["埋め込みは<svg>の<foreignObject>で行う。", "<svg><desc>説明",
+                        "SVGは<svg>要素で書く。同じ段落。", "文中の<svg><![CDATA[終わらない例。",
+                        "ブロックの<svg><![CDATA[終わらない例。"] {
+            #expect(svgExamples.contains(example))
+        }
+        let paired = try await web.evaluateJavaScript("""
+            document.querySelectorAll("svg").length === 2 &&
+            document.querySelector("p svg text").textContent === "<DESC>図名</DESC>" &&
+            document.querySelector("p svg").parentNode.textContent.endsWith("と<svg>の例。コードは </svg>。") &&
+            document.querySelector("div svg rect").parentNode.parentNode.textContent === "図と<svg>の例。続き。"
+            """)
+        #expect(paired as? Bool == true)
+    }
+}
+
+@Test @MainActor func markdownRendersSVGAcrossConsecutiveHTMLBlocks() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane
+        let file = URL(filePath: pane.directoryPath).appending(component: "drawing.md")
+        let source = """
+        <svg width="30">
+
+        この段落でHTMLブロックが途切れる。
+
+        </svg>
+
+        <svg width="20" height="10">
+          <rect width="10" height="10"/>
+
+          <circle r="3"/>
+        </svg>
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let rendered = try await web.evaluateJavaScript("""
+            document.querySelectorAll("svg").length === 1 &&
+            document.querySelector("svg > rect").getBBox().width === 10 &&
+            document.querySelector("svg > circle").getBBox().width === 6 &&
+            document.body.innerText.includes('<svg width="30">') &&
+            document.querySelector("body > p").innerText === "この段落でHTMLブロックが途切れる。"
+            """)
+        #expect(rendered as? Bool == true)
+    }
+}
+
 @Test @MainActor func wikiLinksAndImageEmbedsRenderInMarkdown() async throws {
     try await withBrowser { browser, _ in
         let pane = browser.activePane

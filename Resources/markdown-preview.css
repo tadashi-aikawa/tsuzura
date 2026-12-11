@@ -32,6 +32,8 @@ a { color: var(--link); }
 hr { border: 0; border-top: 1px solid var(--border); }
 img { max-width: 100%; -webkit-user-drag: none; }
 img:not([height]) { height: auto; }
+svg { max-width: 100%; }
+kbd { font: .9em ui-monospace, Menlo, monospace; border: 1px solid var(--border); border-radius: 3px; padding: 0 3px; }
 .source {
     padding: 0; margin: 0; border-radius: 0; background: transparent;
     font: 12px/1.45 ui-monospace, Menlo, monospace; tab-size: 8; white-space: normal;

@@ -1,4 +1,4 @@
-const markdown = markdownit({ html: false });
+const markdown = markdownit({ html: true });
 
 const wikiPattern = /(!?)\[\[([^\[\]\n|]+?)(?:\\?\|([^\[\]\n]*))?\]\]/y;
 markdown.inline.ruler.before("link", "wikilink", (state, silent) => {
@@ -25,33 +25,159 @@ markdown.inline.ruler.before("link", "wikilink", (state, silent) => {
     }
     return true;
 });
-markdown.renderer.rules.wikilink = (tokens, index, options, env) => {
+markdown.renderer.rules.wikilink = (tokens, index) => {
     const { content, meta, tag } = tokens[index];
     let body = markdown.utils.escapeHtml(content);
     if (meta) {
-        const url = new URL(meta.path.split("/").map(encodeURIComponent).join("/"), env.imageBase);
-        url.search = "wiki";
+        const path = meta.path.split("/").map(encodeURIComponent).join("/") + "?wiki";
         const width = meta.size ? ' width="' + meta.size[1] + '"' : "";
         const height = meta.size?.[2] ? ' height="' + meta.size[2] + '"' : "";
-        body = '<img src="' + markdown.utils.escapeHtml(url.href) + '" alt="' + body + '"' + width + height + '>';
+        body = '<img src="' + markdown.utils.escapeHtml(path) + '" alt="' + body + '"' + width + height + '>';
     }
     return tag === "span" ? "<span>" + body + "</span>" : '<a role="link" aria-disabled="true">' + body + '</a>';
 };
 
-const renderImage = markdown.renderer.rules.image;
-markdown.renderer.rules.image = (tokens, index, options, env, renderer) => {
-    const token = tokens[index];
-    const path = token.attrGet("src");
-    // 画像のURLにはローカルパスだけを使い、リモート画像は代替テキストを表示する。
-    if (!path || /^[a-z][a-z\d+.-]*:|^\/\/|\\/i.test(path)) {
-        return markdown.utils.escapeHtml(renderer.renderInlineAsText(token.children, options, env));
+const htmlNamespace = "http://www.w3.org/1999/xhtml";
+const svgNamespace = "http://www.w3.org/2000/svg";
+const htmlTags = new Set(("a abbr article aside b blockquote br caption code dd del details div dl dt em figcaption figure " +
+    "h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p pre rp rt ruby s samp section small span strong sub summary sup " +
+    "table tbody td tfoot th thead tr u ul var wbr").split(" "));
+const svgTags = new Set("svg g title path rect circle ellipse line polyline polygon text tspan".split(" "));
+const omitContents = new Set(("script style template textarea title xmp noscript noembed noframes iframe object " +
+    "embed select math plaintext").split(" "));
+// HTMLパーサーが後続の本文を要素の中へ取り込む前に、該当する開始・終了タグを文字に戻す。
+const filteredTagStart = new RegExp("<(?=/?(?:" + [...omitContents, "foreignobject", "desc"].join("|") + ")(?=[\\t\\n\\f\\r />]))", "gi");
+const svgAttributes = new Set(("viewBox preserveAspectRatio width height x y dx dy x1 x2 y1 y2 cx cy r rx ry d points " +
+    "transform fill-rule stroke-width stroke-linecap stroke-linejoin stroke-dasharray opacity fill-opacity " +
+    "stroke-opacity text-anchor font-size").split(" "));
+
+// コメント、CDATA、属性値の中に書かれた終了タグを数えない。
+const rawMarkup = /(<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<\/?[a-z](?:[^<>"']|"[^"]*"|'[^']*')*>)/gi;
+const svgOpening = /^<svg(?=[\t\n\f\r />])/i;
+
+function escapeUnclosedSVG(tokens) {
+    const openings = [];
+    const fragments = new Map();
+    for (const token of tokens) {
+        if (token.type !== "html_inline" && token.type !== "html_block") continue;
+        if (!openings.length && !/<svg(?=[\t\n\f\r />])/i.test(token.content)) continue;
+        const parts = token.content.split(rawMarkup);
+        for (let i = 1; i < parts.length; i += 2) {
+            const tag = parts[i];
+            if (svgOpening.test(tag) && !tag.endsWith("/>")) {
+                openings.push({ parts, i });
+                fragments.set(token, parts);
+            } else if (/^<\/svg[\t\n\f\r ]*>$/i.test(tag)) {
+                openings.pop();
+            } else if (openings.length && tag.startsWith("<![CDATA[") && !tag.endsWith("]]>")) {
+                parts[i] = "&lt;" + tag.slice(1);
+                fragments.set(token, parts);
+            }
+        }
     }
-    const url = new URL(path, env.imageBase);
-    token.attrSet("src", url.href);
-    return renderImage(tokens, index, options, env, renderer);
-};
-// リンクの文字は残し、遷移とコンテキストメニューの「リンクを開く」を無効にする。
-markdown.renderer.rules.link_open = () => '<a role="link" aria-disabled="true">';
+    for (const { parts, i } of openings) parts[i] = "&lt;" + parts[i].slice(1);
+    for (const [token, parts] of fragments) token.content = parts.join("");
+}
+
+markdown.core.ruler.after("inline", "unclosed_svg", state => {
+    const tokens = state.tokens;
+    for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        if (token.type === "inline") escapeUnclosedSVG(token.children);
+        if (token.type === "html_block") {
+            const start = i;
+            while (tokens[i + 1]?.type === "html_block") i++;
+            escapeUnclosedSVG(tokens.slice(start, i + 1));
+        }
+    }
+});
+
+// 単独のプレースホルダーや型引数は、元の大文字小文字と閉じタグも含めて文字として残す。
+function renderRawToken(tokens, index) {
+    const raw = tokens[index].content;
+    const name = /^\s*<\/?([a-z][a-z0-9]*)\s*\/?>\s*$/i.exec(raw)?.[1];
+    if (name) {
+        const tag = name.toLowerCase();
+        if (tag === "command" || (!omitContents.has(tag) && !htmlTags.has(tag) && !svgTags.has(tag)
+            && document.createElement(tag) instanceof HTMLUnknownElement
+            && document.createElementNS(svgNamespace, name).constructor === SVGElement)) {
+            return markdown.utils.escapeHtml(raw);
+        }
+    }
+    return raw.replace(filteredTagStart, "&lt;");
+}
+markdown.renderer.rules.html_inline = renderRawToken;
+markdown.renderer.rules.html_block = renderRawToken;
+
+function localImageURL(path, base) {
+    path = path?.trim();
+    if (!path || /^[a-z][a-z\d+.-]*:|^\/\/|[\\\x00-\x1f]/i.test(path)) return null;
+    const url = URL.parse(path, base);
+    return url?.protocol === "tsuzura-image:" && url.host === "local" ? url.href : null;
+}
+
+function copyMarkup(node, parent, imageBase) {
+    if (node.nodeType === Node.TEXT_NODE) {
+        parent.append(node.data);
+        return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const tag = node.localName;
+    const svg = node.namespaceURI === svgNamespace;
+    if (svg ? !svgTags.has(tag) : node.namespaceURI !== htmlNamespace || omitContents.has(tag)) return;
+    if (!svg && !htmlTags.has(tag)) {
+        for (const child of node.childNodes) copyMarkup(child, parent, imageBase);
+        return;
+    }
+
+    // templateと同じ不活性な文書内で組み立てる。元の要素や属性を表示用の文書へ移さない。
+    const clean = parent.ownerDocument.createElementNS(node.namespaceURI, tag);
+    if (svg) {
+        for (const { name, value } of node.attributes) {
+            if (svgAttributes.has(name)) clean.setAttribute(name, value);
+            if ((name === "fill" || name === "stroke") && /^(?:#[a-f\d]{3,8}|[a-z]+|rgba?\([\d.,%\s]+\))$/i.test(value)) {
+                clean.setAttribute(name, value);
+            }
+        }
+    } else {
+        if (tag === "img") {
+            const url = localImageURL(node.getAttribute("src"), imageBase);
+            if (!url) {
+                parent.append(node.alt);
+                return;
+            }
+            clean.setAttribute("src", url);
+            clean.setAttribute("alt", node.alt);
+        }
+        if (tag === "a") {
+            clean.setAttribute("role", "link");
+            clean.setAttribute("aria-disabled", "true");
+        }
+        if (tag === "details" && node.hasAttribute("open")) clean.setAttribute("open", "");
+        if (tag === "code" && /^language-[\w.+#-]+$/.test(node.className)) clean.className = node.className;
+        if (node.hasAttribute("title")) clean.setAttribute("title", node.getAttribute("title"));
+        const copyAttribute = (name, pattern) => {
+            const value = node.getAttribute(name);
+            if (value !== null && pattern.test(value)) clean.setAttribute(name, value);
+        };
+        if (tag === "img") {
+            copyAttribute("width", /^\d+%?$/);
+            copyAttribute("height", /^\d+%?$/);
+        }
+        if (tag === "td" || tag === "th") {
+            copyAttribute("colspan", /^\d+$/);
+            copyAttribute("rowspan", /^\d+$/);
+        }
+        if (tag === "ol") copyAttribute("start", /^-?\d+$/);
+        if (["div", "p", "th", "td"].includes(tag)) {
+            // markdown-itは表の列揃えをstyleで返す。方向だけを読み、style自体は引き継がない。
+            const align = node.getAttribute("align") || node.style.textAlign;
+            if (/^(left|right|center)$/i.test(align)) clean.setAttribute("align", align);
+        }
+    }
+    parent.append(clean);
+    for (const child of node.childNodes) copyMarkup(child, clean, imageBase);
+}
 
 let coloring = Promise.resolve();
 
@@ -139,11 +265,13 @@ function renderMarkdown(source, keepsScroll, imageBase) {
         source = source.slice(header[0].length);
     }
     const template = document.createElement("template");
-    template.innerHTML = markdown.render(source, { imageBase });
-    for (const image of template.content.querySelectorAll("a img")) {
+    template.innerHTML = markdown.render(source);
+    const body = template.content.ownerDocument.createDocumentFragment();
+    for (const node of template.content.childNodes) copyMarkup(node, body, imageBase);
+    for (const image of body.querySelectorAll("a img")) {
         image.addEventListener("error", () => image.replaceWith(image.alt), { once: true });
     }
-    for (const item of template.content.querySelectorAll("li")) {
+    for (const item of body.querySelectorAll("li")) {
         const paragraph = item.firstElementChild;
         const first = paragraph?.tagName === "P" ? paragraph.firstChild : item.firstChild;
         if (first?.nodeType !== Node.TEXT_NODE) continue;
@@ -157,7 +285,7 @@ function renderMarkdown(source, keepsScroll, imageBase) {
         first.before(checkbox);
         item.classList.add("task");
     }
-    fragment.append(template.content);
+    fragment.append(body);
     for (const image of fragment.querySelectorAll("img[width][height]")) {
         const width = image.getAttribute("width"), height = image.getAttribute("height");
         if (/^\d+$/.test(width) && /^\d+$/.test(height) && Number(width) > 0 && Number(height) > 0) {

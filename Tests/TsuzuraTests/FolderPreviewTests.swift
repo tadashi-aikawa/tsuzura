@@ -684,7 +684,8 @@ private final class DelayedTextRead {
                 && document.querySelector('h1').textContent === '見出し'
                 && ['ul ol li', 'li.task input:checked', 'table td', 'blockquote strong', 's', 'pre code',
                     'p > code', 'hr', 'a[aria-disabled=true]'].every(has)
-                && !has('a[href], script') && document.body.textContent.includes('<script>')
+                && !has('a[href], script') && document.body.textContent.includes('<script>window.fromMarkdown = true</script>')
+                && window.fromMarkdown === undefined
                 && document.images.length === 2 && Array.from(document.images).every(i => i.naturalWidth === 2);
             """, in: nil, contentWorld: .defaultClient)
         #expect(markup as? Bool == true)
