@@ -112,6 +112,95 @@ private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
     }
 }
 
+@Test @MainActor func gitStatusCentersTheRenderedMarksOnTheIconsInEveryRowState() async throws {
+    let records = "# branch.head fixture\0"
+        + "1 .M N... 100644 100644 100644 aa bb changed/file.txt\0"
+        + "1 .M N... 100644 100644 100644 aa bb 0.txt\0"
+        + "1 A. N... 000000 100644 100644 aa bb 1.txt\0"
+        + "? 2.txt\0u UU N... 100644 100644 100644 100644 aa bb cc 3.txt\0"
+    let fixtureStatus = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: ""))
+    let defaults = MemoryDefaults()
+    defaults.set(true, forKey: "previewHidden")
+    try await withBrowser(defaults: defaults, gitStatusLoader: GitStatusLoader(read: { _ in fixtureStatus })) { browser, window in
+        window.appearance = NSAppearance(named: .aqua)
+        let pane = browser.activePane
+        let table = pane.table
+        let directory = URL(filePath: pane.directoryPath).appending(component: "changed", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        pane.reload()
+        try await waitFor { table.numberOfRows == 36 }
+        await pane.gitStatusTask?.value
+        let frame = try #require(window.contentView?.superview)
+        frame.layoutSubtreeIfNeeded()
+
+        let rows = 0..<5
+        let symbols = ["•", "M", "A", "?", "U"]
+        let iconColumn = table.indexOfColumn("icon")
+        let markColumn = table.indexOfColumn(GitStatusField.columnID)
+
+        @MainActor func capture() throws -> NSBitmapImageRep {
+            let bitmap = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
+            frame.cacheDisplay(in: frame.bounds, to: bitmap)
+            return bitmap
+        }
+
+        @MainActor func centers(in state: String) throws -> [CGFloat] {
+            let marks = try rows.map { try #require(mark(in: table, row: $0)) }
+            try #require(marks.map(\.stringValue) == symbols)
+            let drawn = try capture()
+            marks.forEach { $0.stringValue = "" }
+            defer { for (mark, symbol) in zip(marks, symbols) { mark.stringValue = symbol } }
+            let blank = try capture()
+            let scale = CGFloat(drawn.pixelsHigh) / frame.bounds.height
+            let scaleX = CGFloat(drawn.pixelsWide) / frame.bounds.width
+            return try rows.map { row in
+                let markRect = table.convert(table.frameOfCell(atColumn: markColumn, row: row), to: frame)
+                let iconRect = table.convert(table.frameOfCell(atColumn: iconColumn, row: row), to: frame)
+                let top = frame.isFlipped ? markRect.minY : frame.bounds.maxY - markRect.maxY
+                let iconCenter = frame.isFlipped ? iconRect.midY : frame.bounds.maxY - iconRect.midY
+                let pixelsX = Int((markRect.minX * scaleX).rounded())..<Int((markRect.maxX * scaleX).rounded())
+                // 同じ行で印だけを消した画像との差から、背景や透明度に関係なく字形の上下端を測る。
+                let ink = (Int((top * scale).rounded())..<Int(((top + markRect.height) * scale).rounded())).filter { y in
+                    pixelsX.contains { x in drawn.colorAt(x: x, y: y) != blank.colorAt(x: x, y: y) }
+                }
+                let first = try #require(ink.first, "\(state) \(symbols[row])")
+                let last = try #require(ink.last, "\(state) \(symbols[row])")
+                let center = CGFloat(first + last + 1) / (2 * scale)
+                #expect(abs(center - iconCenter) <= 1, "\(state) \(symbols[row])")
+                return center
+            }
+        }
+
+        @MainActor func expectSameCenters(as normal: [CGFloat], in state: String) throws {
+            for (center, original) in zip(try centers(in: state), normal) {
+                #expect(abs(center - original) <= 0.5, "\(state)")
+            }
+        }
+
+        pane.jump(to: 5)
+        let normal = try centers(in: "通常")
+        pane.jump(to: 1)
+        try #require(table.selectedRow == 1)
+        try expectSameCenters(as: normal, in: "カーソル行")
+        try send("v", code: 9, to: window)
+        try send("j", code: 38, to: window)
+        let selected = try #require(table.rowView(atRow: 1, makeIfNecessary: false))
+        try #require(selected.backgroundColor == PaneStyle.selection)
+        try expectSameCenters(as: normal, in: "選択行")
+        try send("x", code: 7, to: window)
+        try await waitFor {
+            !pane.isOperating && !pane.isLoading
+                && table.rowView(atRow: 1, makeIfNecessary: true)?.alphaValue == PaneStyle.cutOpacity
+        }
+        try expectSameCenters(as: normal, in: "切り取り")
+        try send("s", code: 1, to: window)
+        try send("2", code: 19, to: window)
+        try #require(try status(pane) == "s2")
+        try #require(table.rowView(atRow: 1, makeIfNecessary: false)?.alphaValue == 0.25)
+        try expectSameCenters(as: normal, in: "ジャンプ中")
+    }
+}
+
 @Test @MainActor func gitStatusKeepsTheEmptyColumnOutsideARepository() async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane

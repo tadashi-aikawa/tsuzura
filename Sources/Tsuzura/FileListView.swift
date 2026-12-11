@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import TsuzuraCore
 import UniformTypeIdentifiers
 
@@ -118,6 +119,31 @@ final class GitStatusField: NSTextField {
 
     func updateTextColor(cursorColor: NSColor?) {
         textColor = cursorColor ?? normalColor
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !stringValue.isEmpty, let font, let textColor, let context = NSGraphicsContext.current?.cgContext else { return }
+        let mark = NSAttributedString(string: stringValue, attributes: [
+            .font: font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): textColor.cgColor,
+        ])
+        let line = CTLineCreateWithAttributedString(mark)
+        let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+
+        // 横はラベルと同じく文字送りで中央にそろえ、原点を整数 pt に丸める。
+        // 字形を行の中央へ置くベースラインを、ディスプレイの画素にそろえる。
+        let direction: CGFloat = isFlipped ? -1 : 1
+        var baseline = convertToBacking(NSPoint(x: 0, y: bounds.midY - direction * glyphBounds.midY))
+        baseline.y.round()
+        let textMatrix = context.textMatrix
+        context.saveGState()
+        context.translateBy(x: 0, y: convertFromBacking(baseline).y)
+        context.scaleBy(x: 1, y: direction)
+        context.textMatrix = .identity
+        context.textPosition = CGPoint(x: (bounds.midX - width / 2).rounded(), y: 0)
+        CTLineDraw(line, context)
+        context.restoreGState()
+        context.textMatrix = textMatrix
     }
 }
 
