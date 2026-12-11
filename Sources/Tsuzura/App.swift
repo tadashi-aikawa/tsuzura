@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var globalHotKey: GlobalHotKeyController?
     private var visitedFolders: VisitedFolderStore?
     /// ウィンドウを作る前に届いたパス。作ったあとに操作中のペインで開く。
-    private var pendingOpenPath: String?
+    private var pendingOpen: ExternalOpenRequest?
     var runQuitAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
 
     init(browser: BrowserWindowController? = nil, globalHotKey: GlobalHotKeyController? = nil) {
@@ -84,9 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.globalHotKey = globalHotKey
             browser.showWindow(nil)
             NSApp.activate()
-            if let path = pendingOpenPath {
-                pendingOpenPath = nil
-                browser.activePane.open(path: path)
+            if let request = pendingOpen {
+                pendingOpen = nil
+                open(request, in: browser)
             }
 
             let config = await FileIO.run {
@@ -107,17 +107,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// `open -a TSUZURA <パス>` などで渡されたパスを、操作中のペインで開く。複数なら先頭の1件だけを使う。
+    /// `open -a TSUZURA <パス>` や `tsuzura://edit?path=<絶対パス>` で渡されたパスを、操作中のペインで開く。
+    /// 複数なら読める先頭の1件だけを使う。
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard let url = urls.first(where: \.isFileURL) else { return }
-        let path = url.path(percentEncoded: false)
+        guard let request = urls.lazy.compactMap(ExternalOpenRequest.init(url:)).first else { return }
         guard let browser else {
-            pendingOpenPath = path
+            pendingOpen = request
             return
         }
-        browser.activePane.open(path: path)
+        open(request, in: browser)
         globalHotKey?.showWindowIfNeeded()
         NSApp.activate()
+    }
+
+    private func open(_ request: ExternalOpenRequest, in browser: BrowserWindowController) {
+        // 前の依頼を確かめている間にペインを移っていても、後の依頼だけを開く。
+        browser.panes.forEach { $0.cancelExternalOpen() }
+        switch request {
+        case .reveal(let path): browser.activePane.open(path: path)
+        case .edit(let path): browser.activePane.open(path: path, edit: true)
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

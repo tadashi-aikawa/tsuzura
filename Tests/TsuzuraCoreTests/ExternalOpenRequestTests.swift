@@ -1,0 +1,45 @@
+import Foundation
+import Testing
+@testable import TsuzuraCore
+
+@Test func fileURLsRevealThePath() {
+    let url = URL(filePath: "/Users/me/a b/メモ.md")
+    #expect(ExternalOpenRequest(url: url) == .reveal("/Users/me/a b/メモ.md"))
+}
+
+@Test func editURLsOpenTheDecodedAbsolutePath() throws {
+    let encoded = try #require(URL(string: "tsuzura://edit?path=%2FUsers%2Fme%2Fa%20b%2B%25%2F%E3%83%A1%E3%83%A2.md"))
+    #expect(ExternalOpenRequest(url: encoded) == .edit("/Users/me/a b+%/メモ.md"))
+    // 点で始まる名前は `.` `..` そのものではないので受ける。
+    let dotted = try #require(URL(string: "tsuzura://edit?path=%2Ftmp%2F.config%2F..x%2F...md"))
+    #expect(ExternalOpenRequest(url: dotted) == .edit("/tmp/.config/..x/...md"))
+    // 根の直下の名前が結合文字で始まっても、先頭の `/` はバイトで見るので絶対パスとして受ける。
+    let combining = try #require(URL(string: "tsuzura://edit?path=%2F%CC%81x.txt"))
+    #expect(ExternalOpenRequest(url: combining) == .edit("/\u{301}x.txt"))
+    let raw = try #require(URL(string: "TSUZURA://edit?path=/tmp/x.txt"))
+    #expect(ExternalOpenRequest(url: raw) == .edit("/tmp/x.txt"))
+}
+
+@Test func malformedEditURLsAreIgnored() throws {
+    for text in [
+        "tsuzura://reveal?path=/tmp/x.txt",
+        "tsuzura://edit/extra?path=/tmp/x.txt",
+        "tsuzura://edit?path=tmp/x.txt",
+        "tsuzura://edit?path=~/x.txt",
+        "tsuzura://edit?path=",
+        "tsuzura://edit",
+        "tsuzura://edit?path=/tmp/a&path=/tmp/b",
+        "tsuzura://edit?path=/tmp/a&line=3",
+        "tsuzura://edit?path=/tmp/a%00b",
+        "tsuzura://edit?path=/tmp/a#frag",
+        "tsuzura://edit?path=/tmp/link/../x.txt",
+        "tsuzura://edit?path=/tmp/./x.txt",
+        "tsuzura://edit?path=/tmp/x/..",
+        // `..` の次の名前が結合文字で始まっても、バイトの区切りで `..` を見つける。
+        "tsuzura://edit?path=/tmp/link/..%2F%CC%81x.txt",
+        "https://edit?path=/tmp/x.txt",
+    ] {
+        let url = try #require(URL(string: text))
+        #expect(ExternalOpenRequest(url: url) == nil, "\(text)")
+    }
+}

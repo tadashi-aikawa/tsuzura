@@ -159,6 +159,8 @@ final class PaneWorkspace: NSView {
 
     private func updateFocus(from original: PaneController) {
         original.cancelPendingKeys()
+        // 外から渡されたパスを確かめている間に別のペインへ移ったら、移った先の操作を優先して元のペインを動かさない。
+        if original !== activePane { original.cancelExternalOpen() }
         original.isActivePane = false
         activePane.isActivePane = true
         addSubview(activePane.view, positioned: .above, relativeTo: nil)

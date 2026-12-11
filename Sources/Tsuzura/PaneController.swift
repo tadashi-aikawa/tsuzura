@@ -91,6 +91,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var locationSubmitTask: Task<Void, Never>?
     /// 渡されたパスを確かめている処理。テストは完了を待つためだけに読む。
     private(set) var externalOpenTask: Task<Void, Never>?
+    /// `open(path:edit:)` で移ったあと、読み込みを待って編集画面を開く処理。利用者の操作で `externalOpenTask` と一緒に取り消す。
+    private var externalEditTask: Task<Void, Never>?
     private var recentFileSearchTask: Task<Void, Never>?
     private var descendantSearchTask: Task<Void, Never>?
     private var descendantFilterTask: Task<Void, Never>?
@@ -187,14 +189,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         cancelExternalOpen()
     }
 
-    private func cancelExternalOpen() {
+    /// 外から渡されたパスへの移動と、そのあと編集画面を開く処理を取り消す。後から別の依頼が届いたときは、ほかのペインの分も取り消す。
+    func cancelExternalOpen() {
         externalOpenTask?.cancel()
         externalOpenTask = nil
+        externalEditTask?.cancel()
+        externalEditTask = nil
     }
 
     /// 外のアプリから渡されたパスへ移る。ファイルなら親フォルダへ移り、そのファイルにカーソルを合わせる。
     /// 確かめている間に利用者がキー・行のクリック・パスの入力で操作したら、渡されたパスへは移らない。
-    func open(path: String) {
+    /// `edit` なら続けて、編集できるファイルを編集画面で開く。編集できないファイルは既定のアプリで開かず、カーソルを合わせたままにする。
+    func open(path: String, edit: Bool = false) {
         guard !isClosed else { return }
         cancelInput()
         cancelExternalOpen()
@@ -215,6 +221,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 return
             }
             let editor = fileEditor
+            // 同じファイルをもう編集画面で開いていれば、未保存でも閉じずにそのまま使う。
+            // 正規化の違う別名を同じとみなさないよう、分割ペインの照合と同じくUTF-8のバイトで比べる。
+            if edit, case .file(let url) = destination, let editor,
+               editor.file.url.path.utf8.elementsEqual(url.path.utf8) { return }
             if let editor {
                 guard !editorDirty, !savingEditor else {
                     setStatus("編集中のファイルを先に保存してください")
@@ -227,6 +237,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             render()
             if editor != nil, isActivePane { view.window?.makeFirstResponder(table) }
             load(request)
+            guard edit, case .file(let url) = destination else { return }
+            fileRead?.cancel()
+            fileRead = Task { [weak self, readTask] in
+                await readTask?.value
+                guard let self, !Task.isCancelled, isActivePane, !isClosed, state.inputMode == .navigation,
+                      state.cursorPath == url.path else { return }
+                openEditor(url, openingExternally: false)
+                // ファイルの読み込みも、利用者の操作で取り消せるようにする。
+                externalEditTask = fileRead
+            }
+            externalEditTask = fileRead
         }
     }
 
@@ -605,7 +626,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         updateStatus()
     }
 
-    private func openEditor(_ url: URL, grepOffset: Int? = nil) {
+    /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
+    private func openEditor(_ url: URL, grepOffset: Int? = nil, openingExternally: Bool = true) {
         func position(_ editor: FileEditorView?) {
             guard let grepOffset, let editor, !editor.model.dirty else { return }
             editor.model.placeCursor(editor.file.editorOffset(forFileOffset: grepOffset))
@@ -622,7 +644,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard let self, !Task.isCancelled, !isClosed, isActivePane, fileEditor == nil,
                   state.cursorPath == url.path, state.inputMode == .navigation, !state.isSelecting else { return }
             guard let file else {
-                if grepOffset == nil { openExternally(url) }
+                if grepOffset == nil && openingExternally { openExternally(url) }
                 return
             }
             if focusOpenEditor?(url, file) == true {

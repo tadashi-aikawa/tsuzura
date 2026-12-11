@@ -1325,3 +1325,90 @@ func fileEditorRedoShortcutsHonorCountsAndCancelTheLayoutPrefix(_ modifiers: NSE
         #expect(editor.textView.string == editor.model.text)
     }
 }
+
+@Test @MainActor func editURLOpensTheFileInTheEditorAndFileURLOnlyMovesTheCursor() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        var opened: [URL] = []
+        pane.openExternally = { opened.append($0) }
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "fixture", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let text = folder.appending(component: "a b.txt")
+        let binary = folder.appending(component: "b.bin")
+        let other = folder.appending(component: "c.txt")
+        try Data("text".utf8).write(to: text)
+        try Data([0xff, 0]).write(to: binary)
+        try Data("other".utf8).write(to: other)
+        let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+        let delegate = AppDelegate(browser: browser)
+        func editURL(_ url: URL) throws -> URL {
+            var components = URLComponents()
+            components.scheme = "tsuzura"
+            components.host = "edit"
+            components.queryItems = [URLQueryItem(name: "path", value: url.path)]
+            return try #require(components.url)
+        }
+
+        // ファイルのURLは今までどおり、カーソルを合わせるだけで編集画面は開かない。
+        delegate.application(NSApp, open: [other])
+        try await waitFor { pane.directoryPath == folder.path && pane.previewEntry?.path == other.path && !pane.isLoading }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(pane.fileEditor == nil)
+
+        delegate.application(NSApp, open: [try editURL(text)])
+        try await waitFor { pane.fileEditor?.file.url.path == text.path }
+        let editor = try #require(pane.fileEditor)
+        #expect(window.firstResponder === editor.textView)
+
+        // 同じファイルをもう一度渡しても、未保存の編集画面をそのまま使う。
+        try sendEditorKeys("ix\u{1b}", in: window)
+        #expect(pane.editorDirty)
+        delegate.application(NSApp, open: [try editURL(text)])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(pane.fileEditor === editor)
+        #expect(pane.externalOpenTask == nil)
+
+        // 未保存の別のファイルがあれば移らない。
+        delegate.application(NSApp, open: [try editURL(other)])
+        try await waitFor { status.stringValue.contains("編集中のファイルを先に保存してください") }
+        #expect(pane.fileEditor === editor)
+        try sendEditorKeys("u", in: window)
+        #expect(!pane.editorDirty)
+
+        // 編集できないファイルは既定のアプリで開かず、カーソルを合わせたままにする。
+        delegate.application(NSApp, open: [try editURL(binary)])
+        try await waitFor { pane.fileEditor == nil && pane.previewEntry?.path == binary.path && !pane.isLoading }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(pane.fileEditor == nil)
+        #expect(opened.isEmpty)
+    }
+}
+
+@Test @MainActor func movingToAnotherPaneCancelsTheExternalRequestStillPending() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, _ in
+        let root = URL(filePath: browser.activePane.directoryPath, directoryHint: .isDirectory)
+        let first = root.appending(component: "first", directoryHint: .isDirectory)
+        let second = root.appending(component: "second", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+        let delegate = AppDelegate(browser: browser)
+        browser.activePane.layoutCommand?(.split(.columns))
+        try #require(browser.panes.count == 2)
+        let right = browser.activePane
+        right.layoutCommand?(.move(.left))
+        let left = browser.activePane
+        try #require(right !== left)
+        // パスを確かめ終える前に右のペインへ移り、次の依頼を受ける。
+        delegate.application(NSApp, open: [first])
+        left.layoutCommand?(.move(.right))
+        try #require(browser.activePane === right)
+        #expect(left.externalOpenTask == nil)
+        delegate.application(NSApp, open: [second])
+        try await waitFor { right.directoryPath == second.path && !right.isLoading }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(left.directoryPath == root.path)
+        #expect(left.externalOpenTask == nil)
+    }
+}
