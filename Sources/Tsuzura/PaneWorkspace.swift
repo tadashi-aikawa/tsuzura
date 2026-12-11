@@ -48,6 +48,7 @@ final class PaneWorkspace: NSView {
     var activeDirectoryDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
     var didChangeLayout: (() -> Void)?
+    var widthForSplitting: ((CGFloat) -> CGFloat)?
     var hideApplication: (() -> Void)?
     var panes: [PaneController] { arrangement.panes.compactMap { controllers[$0] } }
     var activePane: PaneController { controllers[arrangement.active]! }
@@ -97,7 +98,9 @@ final class PaneWorkspace: NSView {
         switch command {
         case .split(let axis):
             let id = UUID()
-            guard arrangement.split(axis, new: id, in: bounds) else {
+            var splitBounds = bounds
+            splitBounds.size.width = widthForSplitting?(bounds.width) ?? bounds.width
+            guard arrangement.split(axis, new: id, in: splitBounds) else {
                 original.setStatus(axis == .columns ? "左右に分割する幅が足りません" : "上下に分割する高さが足りません")
                 return
             }

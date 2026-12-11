@@ -15,6 +15,7 @@ final class MemoryDefaults: UserDefaults, @unchecked Sendable {
     private var values: [String: Any] = [:]
     override func bool(forKey key: String) -> Bool { flags[key] ?? false }
     override func set(_ value: Bool, forKey key: String) { flags[key] = value }
+    func storedFlag(forKey key: String) -> Bool? { flags[key] }
     override func data(forKey key: String) -> Data? { dataLock.withLock { values[key] as? Data } }
     override func set(_ value: Any?, forKey key: String) { dataLock.withLock { values[key] = value } }
 }
@@ -627,6 +628,78 @@ func panePathRowsKeepTheirInsetsWhenSplitInFullScreenOrWithoutPreview(axis: Spli
     }
 }
 
+@Test @MainActor func previewFollowsSplitPaneFocusAndKeepsTheEditorScrollPosition() async throws {
+    let window = RecordingBrowserWindow()
+    var previewTarget: URL?
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, resolveContentType: { entry in
+        previewTarget = entry.url
+        return entry.contentType
+    }, makeQuickLook: { nil })
+    try await withBrowser(preview: preview, window: window, startupVisibleFrame: roomyVisibleFrame) { browser, _ in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data(String(repeating: "long line ", count: 200).utf8).write(to: file)
+        let width = preview.view.frame.width
+        try command("v", code: 9, in: window)
+        let list = browser.activePane
+        try #require(list !== pane)
+        try await waitFor { !list.isLoading }
+        try sendEditorKey("j", code: 38, in: window)
+        let listFile = try #require(list.previewEntry?.url)
+        try #require(listFile != file)
+        try command("h", code: 4, in: window)
+        try sendEditorKey("\r", code: 36, in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let content = try #require(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        _ = pane.handle(key: KeyStroke("$"))
+        let origin = editor.scrollView.contentView.bounds.origin
+        let cursor = editor.model.cursor
+        try #require(origin.x > 0 && cursor > 0)
+
+        try command("l", code: 37, in: window)
+        #expect(browser.activePane === list && window.firstResponder === list.table)
+        #expect(preview.view.superview != nil && preview.view.frame.width == width)
+        #expect(previewTarget == listFile)
+        try command("h", code: 4, in: window)
+        #expect(browser.activePane === pane && window.firstResponder === editor.textView)
+        #expect(preview.view.superview == nil)
+        content.layoutSubtreeIfNeeded()
+        #expect(editor.scrollView.contentView.bounds.origin == origin && editor.model.cursor == cursor)
+
+        @MainActor func click(in view: NSView, xFraction: CGFloat, expectedPane: PaneController) throws {
+            let point = view.convert(NSPoint(x: view.bounds.width * xFraction, y: view.bounds.midY), to: nil)
+            var hit: NSView?
+            window.recordAppKitEvent = { event in
+                hit = content.superview?.hitTest(event.locationInWindow)
+                #expect(browser.activePane === expectedPane)
+            }
+            defer { window.recordAppKitEvent = nil }
+            try window.sendMouse(.leftMouseDown, at: point)
+            #expect(hit?.isDescendant(of: expectedPane.view) == true)
+        }
+        try click(in: list.view, xFraction: 0.85, expectedPane: list)
+        #expect(preview.view.superview != nil && preview.view.frame.width == width)
+        #expect(previewTarget == listFile)
+        content.layoutSubtreeIfNeeded()
+        try click(in: editor, xFraction: 0.25, expectedPane: pane)
+        #expect(preview.view.superview == nil)
+        content.layoutSubtreeIfNeeded()
+        #expect(window.firstResponder === editor.textView)
+        #expect(editor.scrollView.contentView.bounds.origin == origin && editor.model.cursor == cursor)
+
+        let path = try #require(list.view.subviews.compactMap { $0 as? PathField }.first)
+        let pathPoint = path.convert(NSPoint(x: path.bounds.midX, y: path.bounds.midY), to: nil)
+        try window.sendMouse(.leftMouseDown, at: pathPoint)
+        #expect(browser.activePane === list && preview.view.superview != nil)
+        content.layoutSubtreeIfNeeded()
+        #expect(!path.bounds.contains(path.convert(pathPoint, from: nil)))
+        try window.sendMouse(.leftMouseUp, at: pathPoint)
+        #expect(path.isEditable && path.currentEditor() === window.firstResponder)
+    }
+}
+
 @Test(arguments: [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]) @MainActor
 func titleBarPassesClicksToWindowButtons(type: NSWindow.ButtonType) async throws {
     let window = RecordingBrowserWindow()
@@ -1050,9 +1123,11 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
         if largeFile {
             #expect(pane.fileEditor == nil)
             #expect(window.firstResponder === pane.table)
+            #expect(browser.preview.view.superview != nil)
         } else {
             try await waitFor { pane.fileEditor != nil }
             let editor = try #require(pane.fileEditor)
+            #expect(browser.preview.view.superview == nil)
             #expect(editor.model.row == 2000 && editor.model.column == 4)
             #expect(editor.scrollView.contentView.bounds.minY > 0)
 
@@ -1071,6 +1146,7 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
             picker.doCommand(by: #selector(NSResponder.moveDown(_:)))
             picker.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             try await waitFor { browser.activePane === pane }
+            #expect(browser.preview.view.superview == nil)
             #expect(editor.model.cursor == savedCursor && pane.editorDirty)
         }
     }

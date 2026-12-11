@@ -78,6 +78,166 @@ import TsuzuraCore
     }
 }
 
+@Test(arguments: [":q\r", "ZZ", "ZQ", ":wq\r"]) @MainActor
+func fileEditorHidesPreviewAndRestoresItsWidthOnQuit(_ keys: String) async throws {
+    let defaults = MemoryDefaults()
+    var previewTargets: [URL] = []
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, resolveContentType: { entry in
+        previewTargets.append(entry.url)
+        return entry.contentType
+    }, makeQuickLook: { nil })
+    let visibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
+    try await withBrowser(preview: preview, defaults: defaults, startupVisibleFrame: visibleFrame) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let split = try #require(preview.view.superview as? NSSplitView)
+        split.setPosition(split.bounds.width - split.dividerThickness - 300, ofDividerAt: 0)
+        split.layoutSubtreeIfNeeded()
+        let width = preview.view.frame.width
+        try await waitFor { !preview.isUpdating }
+        let previewCount = previewTargets.count
+        try #require(abs(width - 300) <= 1 && previewTargets.last == file)
+
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil && !preview.isUpdating }
+        split.layoutSubtreeIfNeeded()
+        #expect(preview.view.superview == nil)
+        #expect(split.arrangedSubviews.count == 1)
+        #expect(pane.view.frame.width == split.bounds.width)
+        pane.reload()
+        try await waitFor { !pane.isLoading && !preview.isUpdating }
+        #expect(previewTargets.count == previewCount)
+        browser.saveWindowState()
+        #expect(defaults.storedFlag(forKey: "previewHidden") == nil)
+
+        let writes = keys == ":wq\r"
+        if writes {
+            try sendEditorKeys("ix\u{1b}", in: window)
+            try #require(pane.editorDirty)
+        }
+        try sendEditorKeys(keys, in: window)
+        if !writes { #expect(!preview.isUpdating) }
+        try await waitFor { pane.fileEditor == nil && !preview.isUpdating }
+        if writes { #expect(try String(contentsOf: file, encoding: .utf8) == "xtext") }
+        #expect(window.firstResponder === pane.table)
+        #expect(preview.view.superview === split)
+        #expect(preview.view.frame.width == width)
+        let restoredTargets = previewTargets.dropFirst(previewCount)
+        #expect(!restoredTargets.isEmpty && restoredTargets.allSatisfy { $0 == file })
+        #expect(defaults.storedFlag(forKey: "previewHidden") == nil)
+    }
+}
+
+@Test @MainActor func fileEditorRestoresThePreviewRatioAfterWindowResize() async throws {
+    let preview = PreviewController { nil }
+    let visibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
+    try await withBrowser(preview: preview, startupVisibleFrame: visibleFrame) { browser, window in
+        let pane = browser.activePane
+        let split = try #require(preview.view.superview as? NSSplitView)
+        try command("v", code: 9, in: window)
+        let list = browser.activePane
+        try #require(list !== pane)
+        try await waitFor { !list.isLoading }
+        let minimum = window.contentMinSize
+        split.setPosition(650, ofDividerAt: 0)
+        let fraction = preview.view.frame.width / (split.bounds.width - split.dividerThickness)
+        try command("h", code: 4, in: window)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        #expect(preview.view.superview == nil)
+        #expect(window.contentMinSize == minimum)
+
+        let height = try #require(window.contentView?.bounds.height)
+        window.setContentSize(NSSize(width: 820, height: height))
+        let resizedFrame = window.frame
+        let available = split.bounds.width - split.dividerThickness
+        try command("l", code: 37, in: window)
+        #expect(browser.activePane === list && preview.view.superview === split)
+        #expect(preview.view.frame.width == (available * fraction).rounded())
+        #expect(window.frame == resizedFrame)
+
+        try command("h", code: 4, in: window)
+        window.setContentSize(NSSize(width: minimum.width, height: height))
+        let minimumFrame = window.frame
+        try command("l", code: 37, in: window)
+        #expect(browser.activePane === list && preview.view.superview === split)
+        #expect(window.frame == minimumFrame && window.contentMinSize == minimum)
+        #expect(preview.view.frame.width == 140)
+    }
+}
+
+@Test(arguments: ["c", "o"]) @MainActor
+func splittingShowsPreviewAndRemovingPeersLeavesTheEditorWithPreviewHidden(_ removalKey: String) async throws {
+    let preview = PreviewController { nil }
+    try await withBrowser(preview: preview) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        #expect(preview.view.superview == nil)
+
+        try command("v", code: 9, in: window)
+        let list = browser.activePane
+        try #require(list !== pane && browser.panes.count == 2)
+        #expect(preview.view.superview != nil)
+        #expect(window.firstResponder === list.table)
+
+        if removalKey == "o" { try command("h", code: 4, in: window) }
+        try command(removalKey, code: removalKey == "c" ? 8 : 31, in: window)
+        #expect(browser.panes.count == 1 && browser.activePane === pane)
+        #expect(preview.view.superview == nil)
+        #expect(window.firstResponder === editor.textView && pane.fileEditor === editor)
+        try sendEditorKeys(":q\r", in: window)
+        #expect(preview.view.superview != nil && window.firstResponder === pane.table)
+    }
+}
+
+@Test(arguments: [CGFloat(550), 650]) @MainActor
+func splittingFromTheEditorUsesTheSameWidthAsTheListWithPreview(_ width: CGFloat) async throws {
+    let preview = PreviewController { nil }
+    let visibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
+    try await withBrowser(preview: preview, startupVisibleFrame: visibleFrame) { browser, window in
+        let pane = browser.activePane
+        window.setContentSize(NSSize(width: width, height: 500))
+        let frame = window.frame
+        try command("v", code: 9, in: window)
+        try #require(browser.panes.count == 1 && preview.view.superview != nil)
+        try #require(status(pane).contains("左右に分割する幅が足りません"))
+
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        try command("v", code: 9, in: window)
+        #expect(browser.panes.count == 1 && browser.activePane === pane)
+        #expect(try status(pane).contains("左右に分割する幅が足りません"))
+        #expect(window.frame == frame && preview.view.superview == nil)
+
+        try command("s", code: 1, in: window)
+        #expect(browser.panes.count == 2 && browser.activePane !== pane)
+        #expect(window.frame == frame && preview.view.superview != nil)
+    }
+}
+
+@Test @MainActor func fileEditorKeepsTheSavedHiddenPreviewSetting() async throws {
+    let defaults = MemoryDefaults()
+    defaults.set(true, forKey: "previewHidden")
+    let preview = PreviewController { nil }
+    try await withBrowser(preview: preview, defaults: defaults) { browser, window in
+        let pane = browser.activePane
+        #expect(!preview.isViewLoaded)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        browser.saveWindowState()
+        #expect(defaults.storedFlag(forKey: "previewHidden") == true)
+        try sendEditorKeys(":q\r", in: window)
+        #expect(pane.fileEditor == nil && !preview.isViewLoaded)
+        #expect(defaults.storedFlag(forKey: "previewHidden") == true)
+        try sendEditorKeys("P", in: window)
+        #expect(preview.view.superview != nil && !defaults.bool(forKey: "previewHidden"))
+        try sendEditorKeys("P", in: window)
+        #expect(preview.view.superview == nil && defaults.bool(forKey: "previewHidden"))
+    }
+}
+
 @Test @MainActor func fileEditorClipsScrolledTextAboveTheStatusLineAfterWindowResize() async throws {
     let visibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
     let defaults = MemoryDefaults()
@@ -124,11 +284,14 @@ import TsuzuraCore
         let bar = try #require(content.subviews.compactMap { $0 as? WindowTitleBar }.first)
         let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
         content.layoutSubtreeIfNeeded()
-        let originalFrame = path.ring.frame
+        let originalHeight = path.ring.frame.height
+        let previewWidth = browser.preview.view.frame.width
         try sendEditorKeys("l", in: window)
         try await waitFor { pane.fileEditor != nil }
         content.layoutSubtreeIfNeeded()
-        #expect(path.ring.frame == originalFrame && path.ring.frame.minX == 18 && path.ring.frame.height == 28)
+        #expect(path.ring.frame.minX == 18 && path.ring.frame.height == originalHeight && originalHeight == 28)
+        #expect(pane.view.bounds.maxX - path.ring.frame.maxX == 18)
+        #expect(browser.preview.view.superview == nil)
         #expect(path.toolTip == file.path)
         #expect(bar.label.stringValue == "~" && window.title == "~")
 
@@ -136,9 +299,12 @@ import TsuzuraCore
         pane.open(path: child.path)
         await pane.externalOpenTask?.value
         #expect(pane.editorDirty && pane.directoryPath == file.deletingLastPathComponent().path)
+        #expect(browser.preview.view.superview == nil)
         try sendEditorKeys("u", in: window)
         pane.open(path: child.path)
         try await waitFor { pane.fileEditor == nil && pane.directoryPath == child.path && !pane.isLoading }
+        #expect(browser.preview.view.superview != nil && browser.preview.view.frame.width == previewWidth)
+        #expect(window.firstResponder === pane.table)
         #expect(bar.label.stringValue == "原稿" && window.title == "原稿")
     }
 }
@@ -331,7 +497,7 @@ func fileEditorOpensLongLinesAtTheLeftEdge(_ scrollerStyle: NSScroller.Style) as
     try await withBrowser(preview: PreviewController { nil }, defaults: defaults, startupVisibleFrame: visibleFrame) { browser, window in
         let pane = browser.activePane
         let file = try #require(pane.previewEntry?.url)
-        let longLine = String(repeating: "長い行を表示する。", count: 10)
+        let longLine = String(repeating: "長い行を表示する。", count: 20)
         let body = "# TSUZURA\n\n" + String(repeating: longLine + "\n\n", count: 130)
         try Data(body.utf8).write(to: file)
         try sendEditorKeys("\r", in: window)

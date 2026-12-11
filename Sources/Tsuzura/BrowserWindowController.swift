@@ -17,7 +17,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private let split = NSSplitView()
     fileprivate let titleBar = WindowTitleBar()
     private var previewFraction: CGFloat = 0.4
+    private var isDispatchingPaneClick = false
+    private var isPreviewEnabled: Bool { !defaults.bool(forKey: hiddenKey) }
+    private var shouldShowPreview: Bool { isPreviewEnabled && activePane.fileEditor == nil }
+    private var isPreviewVisible: Bool { split.arrangedSubviews.count == 2 }
     private var availableSplitWidth: CGFloat { split.bounds.width - split.dividerThickness }
+    private var minimumWorkspaceWidth: CGFloat { max(220, workspace.arrangement.minimum.width) }
+    private let minimumPreviewWidth: CGFloat = 140
     private var userWindowSize: NSSize?
     private var liveResizeStartSize: NSSize?
 
@@ -51,8 +57,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         workspace.updatePreview = { [weak self] immediately in self?.updatePreview(immediately: immediately) }
         workspace.togglePreview = { [weak self] in self?.togglePreview() }
         workspace.didChangeLayout = { [weak self] in self?.updateMinimumSize() }
+        workspace.widthForSplitting = { [weak self] width in
+            guard let self, isPreviewEnabled, !isPreviewVisible else { return width }
+            return workspaceWidth(at: 1 - previewFraction)
+        }
         workspace.hideApplication = { [weak self] in self?.hideApplication?() }
-        if !defaults.bool(forKey: hiddenKey) { showPreview() }
+        if shouldShowPreview { showPreview() }
         let minimum = minimumFrameSize(of: window)
         if let data = defaults.data(forKey: Self.windowSizeKey),
            let saved = try? JSONDecoder().decode(NSSize.self, from: data),
@@ -74,11 +84,33 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     }
 
     private func updatePreview(immediately: Bool = false) {
-        let visible = split.arrangedSubviews.count == 2
-        let match = visible ? activePane.selectedGrepMatch : nil
+        let shouldShow = shouldShowPreview
+        let isVisible = isPreviewVisible
+        if shouldShow != isVisible {
+            guard !isDispatchingPaneClick else { return }
+            if shouldShow {
+                showPreview()
+            } else {
+                hidePreview()
+            }
+        }
+        guard shouldShow else { return }
+        let match = activePane.selectedGrepMatch
         let entry = match.map { FileEntry(url: URL(filePath: $0.candidate.path), isDirectory: false, values: nil) }
-        preview.update(visible ? entry ?? activePane.previewEntry : nil, immediately: immediately,
+        preview.update(entry ?? activePane.previewEntry, immediately: immediately || !isVisible,
                        folderSource: activePane.previewFolderSource, grepOffset: match?.offset)
+    }
+
+    fileprivate func dispatchPaneClick(_ dispatch: () -> Void) {
+        // 分割の幅を変える前に、マウスダウンを元の位置にあるビューへ渡す。
+        // NSTextView と NSTableView がマウスボタンを離すまで追跡する間も、レイアウトを保つ。
+        let wasDispatching = isDispatchingPaneClick
+        isDispatchingPaneClick = true
+        defer {
+            isDispatchingPaneClick = wasDispatching
+            if !wasDispatching, shouldShowPreview != isPreviewVisible { updatePreview(immediately: true) }
+        }
+        dispatch()
     }
 
     func focusActivePaneTable() {
@@ -114,52 +146,56 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         preview.view.frame = split.bounds
         split.addArrangedSubview(preview.view)
         updateMinimumSize()
-        let position = (availableSplitWidth * (1 - previewFraction)).rounded()
-        split.setPosition(max(workspace.arrangement.minimum.width, position), ofDividerAt: 0)
+        split.setPosition(workspaceWidth(at: 1 - previewFraction), ofDividerAt: 0)
+    }
+
+    private func hidePreview() {
+        previewFraction = preview.view.frame.width / max(1, availableSplitWidth)
+        preview.view.removeFromSuperview()
+        split.adjustSubviews()
+        updateMinimumSize()
+        preview.update(nil)
     }
 
     private func togglePreview() {
-        let hide = split.arrangedSubviews.count == 2
-        if hide {
-            previewFraction = preview.view.frame.width / max(1, availableSplitWidth)
-            preview.view.removeFromSuperview()
-            split.adjustSubviews()
-            updateMinimumSize()
-        } else {
-            showPreview()
-        }
-        defaults.set(hide, forKey: hiddenKey)
+        defaults.set(isPreviewEnabled, forKey: hiddenKey)
         updatePreview()
     }
 
     private func updateMinimumSize() {
         guard let window else { return }
         let panes = workspace.arrangement.minimum
-        let previewWidth: CGFloat = split.arrangedSubviews.count == 2 ? 140 + split.dividerThickness : 0
-        let minimum = NSSize(width: max(420, panes.width + previewWidth), height: max(200, panes.height + titleBar.frame.height))
+        let previewWidth = isPreviewEnabled ? minimumPreviewWidth + split.dividerThickness : 0
+        let minimum = NSSize(width: max(420, minimumWorkspaceWidth + previewWidth),
+                             height: max(200, panes.height + titleBar.frame.height))
         window.contentMinSize = minimum
         if let size = window.contentView?.bounds.size, size.width < minimum.width || size.height < minimum.height {
             window.setContentSize(NSSize(width: max(minimum.width, size.width), height: max(minimum.height, size.height)))
         }
     }
 
-    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
-        max(220, workspace.arrangement.minimum.width)
+    private func workspaceWidth(at fraction: CGFloat) -> CGFloat {
+        max(minimumWorkspaceWidth, min(availableSplitWidth - minimumPreviewWidth, (availableSplitWidth * fraction).rounded()))
     }
-    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { splitView.bounds.width - 140 }
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        minimumWorkspaceWidth
+    }
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        availableSplitWidth - minimumPreviewWidth
+    }
 
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
-        guard splitView.arrangedSubviews.count == 2 else {
+        guard isPreviewVisible else {
             workspace.frame = splitView.bounds
             return
         }
-        let available = splitView.bounds.width - splitView.dividerThickness
         let oldAvailable = oldSize.width - splitView.dividerThickness
         let fraction = oldAvailable > 0 ? workspace.frame.width / oldAvailable : 1 - previewFraction
-        let width = max(workspace.arrangement.minimum.width, min(available - 140, round(available * fraction)))
+        let width = workspaceWidth(at: fraction)
         workspace.frame = NSRect(x: 0, y: 0, width: width, height: splitView.bounds.height)
         preview.view.frame = NSRect(x: width + splitView.dividerThickness, y: 0,
-                                    width: max(0, available - width), height: splitView.bounds.height)
+                                    width: max(0, availableSplitWidth - width), height: splitView.bounds.height)
     }
 
     func windowDidBecomeKey(_ notification: Notification) { titleBar.isWindowKey = true }
@@ -273,7 +309,7 @@ class BrowserWindow: NSWindow {
     static let defaultFrameSize = NSSize(width: 1120, height: 700)
     private enum MousePress {
         case titleBar(NSEvent)
-        case path(PathField)
+        case path(PathField, boundsInWindow: NSRect)
     }
     private var mousePress: MousePress?
     private var heldJumpKeys: Set<UInt16> = []
@@ -349,7 +385,7 @@ class BrowserWindow: NSWindow {
         }
         if event.type == .leftMouseUp, let mousePress {
             self.mousePress = nil
-            if case .path(let path) = mousePress, path.bounds.contains(path.convert(event.locationInWindow, from: nil)) {
+            if case .path(let path, let bounds) = mousePress, bounds.contains(event.locationInWindow) {
                 path.beginEditing?()
             }
             return
@@ -366,11 +402,15 @@ class BrowserWindow: NSWindow {
             }
             // ペインの外に出た候補は、hitTestで入力中のペインを維持しても通常のクリック配送では行が選択されない。
             if browser.activePane.chooseOverlappingCandidate(at: event.locationInWindow) { return }
-            browser.workspace.focusPane(at: event.locationInWindow)
-            if let path = contentView?.superview?.hitTest(event.locationInWindow) as? PathField, !path.isEditable {
-                mousePress = .path(path)
-                return
+            browser.dispatchPaneClick {
+                browser.workspace.focusPane(at: event.locationInWindow)
+                if let path = contentView?.superview?.hitTest(event.locationInWindow) as? PathField, !path.isEditable {
+                    mousePress = .path(path, boundsInWindow: path.convert(path.bounds, to: nil))
+                } else {
+                    sendAppKitEvent(event)
+                }
             }
+            return
         }
         guard event.type == .keyDown, let browser = windowController as? BrowserWindowController else {
             sendAppKitEvent(event)

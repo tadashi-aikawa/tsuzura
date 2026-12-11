@@ -214,16 +214,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("パスが見つかりません")
                 return
             }
-            if fileEditor != nil {
+            let editor = fileEditor
+            if let editor {
                 guard !editorDirty, !savingEditor else {
                     setStatus("編集中のファイルを先に保存してください")
                     return
                 }
-                leaveEditor(force: false)
+                removeFileEditor(editor)
             }
             setStatus("")
             let request = state.navigate(to: destination)
             render()
+            if editor != nil, isActivePane { view.window?.makeFirstResponder(table) }
             load(request)
         }
     }
@@ -647,13 +649,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func leaveEditor(force: Bool) {
         guard let editor = fileEditor else { return }
         guard force || !editorDirty else { setStatus("未保存の変更があります。:q! で破棄できます"); return }
+        removeFileEditor(editor)
+        setStatus("")
+        render()
+        if isActivePane { view.window?.makeFirstResponder(table) }
+    }
+
+    private func removeFileEditor(_ editor: FileEditorView) {
         fileRead?.cancel()
         fileEditor = nil
         editor.removeFromSuperview()
         if let index = state.entries.firstIndex(where: { $0.path == editor.file.url.path }) { state.placeCursor(at: index) }
-        setStatus("")
-        render()
-        if isActivePane { view.window?.makeFirstResponder(table) }
     }
 
     func saveBeforeQuit() async -> Bool {
