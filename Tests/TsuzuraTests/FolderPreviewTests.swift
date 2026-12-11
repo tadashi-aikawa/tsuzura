@@ -1268,7 +1268,7 @@ private func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection(types: Prev
         for (name, kind) in [("source.ts", "TypeScript"), ("config.toml", "TOML"), ("card.vue", "Vue"),
                              ("Dockerfile", "Dockerfile"), (".gitignore", "Gitの無視設定"), (".env.local", "環境変数の設定"),
                              ("settings.unknown-extension", "テキスト"), ("settings", "テキスト"),
-                             ("sample.html", "HTML"), ("sample.xml", "XML"), ("sample.txt", "テキスト"),
+                             ("sample.xml", "XML"), ("sample.txt", "テキスト"),
                              ("sample.swift", "Swift"), ("sample.json", "JSON")] {
             try await select(name, Data(("\u{feff}" + name + "\r\n本文").utf8))
             #expect(try await previewSource(preview) == name + "\n本文")
@@ -1277,6 +1277,8 @@ private func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection(types: Prev
             #expect(!body.acceptsFirstResponder && !window.makeFirstResponder(body))
         }
         let knownFiles = [("video.ts", Data([0x47, 0x40, 0, 0x10])),
+                          ("sample.html", Data("<h1>HTML</h1>".utf8)), ("sample.HTM", Data("<p>HTM</p>".utf8)),
+                          ("sample.svg", Data(#"<svg xmlns="http://www.w3.org/2000/svg"/>"#.utf8)),
                           ("binary.toml", Data([0, 1, 2])),
                           ("binary.md", Data([0x23, 0, 0xff])),
                           ("sample.png", Data([0x89, 0x50, 0x4e, 0x47])),
@@ -1294,6 +1296,15 @@ private func textPreviewShowsSourceAndKindAndKeepsTheLatestSelection(types: Prev
             let type = try #require(pane.previewEntry.flatMap(types.resolve))
             #expect(metadata().first == (type.localizedDescription ?? "ファイル"))
             #expect(reader.starts.contains(name) == ["video.ts", "binary.toml", "binary.md"].contains(name))
+            if ["html", "htm", "svg"].contains(URL(filePath: name).pathExtension.lowercased()) {
+                try await finishTextPreview(browser, grepOffset: 1)
+                let source = String(decoding: data, as: UTF8.self)
+                #expect(try await previewSource(preview) == source)
+                let web = try #require(text())
+                let match = try await web.callAsyncJavaScript("await coloring; return document.querySelector('.match:has([style])')?.textContent",
+                                                              in: nil, contentWorld: .defaultClient)
+                #expect(match as? String == source)
+            }
         }
         let before = reader.starts.count
         try await select("slow.ts", Data("古い対象".utf8))

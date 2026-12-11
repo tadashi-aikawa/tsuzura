@@ -6,7 +6,8 @@ import Testing
 @MainActor
 final class PreviewHTTPProbe {
     private let listener: NWListener
-    private(set) var requests = 0
+    private(set) var requestLines: [String] = []
+    var requests: Int { requestLines.count }
 
     init() throws {
         let parameters = NWParameters.tcp
@@ -15,8 +16,9 @@ final class PreviewHTTPProbe {
         listener.newConnectionHandler = { [weak self] connection in
             connection.start(queue: .main)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { bytes, _, _, _ in
-                guard bytes?.isEmpty == false else { connection.cancel(); return }
-                MainActor.assumeIsolated { self?.requests += 1 }
+                guard let bytes, !bytes.isEmpty else { connection.cancel(); return }
+                let line = String(decoding: bytes, as: UTF8.self).components(separatedBy: "\r\n")[0]
+                MainActor.assumeIsolated { self?.requestLines.append(line) }
                 let response = Data("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".utf8)
                 connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
             }

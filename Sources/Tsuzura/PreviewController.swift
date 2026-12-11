@@ -317,6 +317,8 @@ final class PreviewController: NSViewController {
     ]
 
     private static func needsTextCheck(_ type: UTType?, at url: URL) -> Bool {
+        // 一覧ではQuick Lookで描画する。全文検索はこの判定を通らず、一致行のソースを読む。
+        if ["html", "htm", "svg"].contains(url.pathExtension.lowercased()) { return false }
         if let type, type.isDynamic || type == .data || misidentifiedTypes.contains(type.identifier) { return true }
         if url.pathExtension.isEmpty && type == .unixExecutable { return true }
         return PreviewLanguage.file(url) != nil || type?.conforms(to: .plainText) == true

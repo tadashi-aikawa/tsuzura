@@ -178,7 +178,8 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 - macOSの種類がプレーンテキスト（`public.plain-text`）に準拠するファイル、動的な種類、汎用データ、既知のMPEG-2トランスポートストリームは、先頭16 KiBがNULを含まないUTF-8ならテキストプレビューを表示します。
   - YAML、NDJSON、WebVTTなど、ファイル名か拡張子が `PreviewLanguage` の対応表にあれば、macOSの種類にかかわらず同じ判定を使います。
   - 拡張子のないUNIX実行ファイルも先頭を検証し、シェバンから言語を判定します。
-  - 画像、PDF、RTFのプレビューにはQuick Lookを使います。HTMLとXMLはソースを表示します。
+  - HTML（html・htm）、SVGなどの画像、PDF、RTFのプレビューにはQuick Lookを使います。XMLは色付きのソースを表示します。
+    - SVGでは「寸法」の行を隠します。全文検索の候補ではHTMLとSVGも一致行を強調したソースを表示します。
   - プレビューにはファイルサイズの上限を設けません。Enterでは1 MiB以下の全文を同じ関数で検証します。
   - 種類名はファイル名と拡張子から引き、対応表にない場合は「テキスト」と表示します。本文は等幅でタブ幅は空白8文字分です。先頭で打ち切った場合はサイズ欄に明記します。
   - ファイルへのシンボリックリンクは、バックグラウンドでリンク先の種類を取得して判定します。リンク先の確認とテキストの読み込みは合わせて同時に1件とし、待機中は最後に選んだ対象だけを保持します。
@@ -364,6 +365,7 @@ open .build/TSUZURA.app
 
 - CIはビルド、CoreとAppKitのテスト、アプリバンドルの組み立てを検証します。
 - テストは `swift test --no-parallel` で直列に実行します。
+  - 非表示ウィンドウでQuick LookのHTML描画時のHTTP要求を計測するには `TSUZURA_QUICK_LOOK_HTTP_TEST=1 swift test --no-parallel --filter quickLookHTMLDrawsWithoutRemoteRequests` を実行します。サムネイル生成は `python3 scripts/check-quick-look-html.py` で計測します。
   - 色付け時間の計測は `TSUZURA_PREVIEW_BENCHMARK=1 swift test --no-parallel --filter syntaxPreviewMeasures16KiBInWebKit` で実行します。
   - エディターの初回描画・1文字の入力・再解析の計測は `TSUZURA_EDITOR_BENCHMARK=1 swift test --no-parallel --filter editorSyntaxMeasuresOpenAndInsert` で実行します。
   - CIでは成功を示す集計行 `Test run with … passed` が出なければ失敗にします。

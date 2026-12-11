@@ -17,7 +17,7 @@ package struct PreviewLanguage: Equatable, Sendable {
             ("Kotlin", "kotlin", "kt kts"), ("Java", "java", "java"), ("C", "c", "c h"),
             ("C++", "cpp", "cpp cxx cc c++ hpp hh hxx"), ("Objective-C", "objective-c", "m"),
             ("Objective-C++", "objective-cpp", "mm"), ("SQL", "sql", "sql"), ("HTML", "html", "html htm"),
-            ("XML", "xml", "xml xsd xsl"), ("CSS", "css", "css"), ("SCSS", "scss", "scss"),
+            ("XML", "xml", "xml xsd xsl"), ("SVG", "xml", "svg"), ("CSS", "css", "css"), ("SCSS", "scss", "scss"),
             ("Vue", "vue", "vue"), ("Svelte", "svelte", "svelte"), ("diff", "diff", "diff patch"),
             ("INI", "ini", "ini"), ("GraphQL", "graphql", "graphql gql"),
             ("Protocol Buffers", "proto", "proto"), ("Dart", "dart", "dart"),
