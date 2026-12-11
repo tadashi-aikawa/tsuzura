@@ -14,8 +14,8 @@ private final class GitStatusFixture {
         return await withCheckedContinuation { pending[index] = $0 }
     }
 
-    func complete(_ index: Int, displaying records: String) throws {
-        let status = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: ""))
+    func complete(_ index: Int, displaying records: String, relativeDirectory: String = "") throws {
+        let status = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: relativeDirectory))
         let pendingResult = pending.removeValue(forKey: index)
         let continuation = try #require(pendingResult)
         continuation.resume(returning: status)
@@ -59,7 +59,8 @@ private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
         #expect(modifiedMark.textColor == PaneStyle.gitModified)
         #expect(table.frameOfCell(atColumn: iconColumn, row: 0) == iconFrame)
         #expect(table.frameOfCell(atColumn: nameColumn, row: 0) == nameFrame)
-        #expect(mark(in: table, row: 2)?.stringValue == "")
+        #expect(mark(in: table, row: 2)?.stringValue == "I")
+        #expect(mark(in: table, row: 2)?.textColor == PaneStyle.gitIgnoredMark)
         #expect(ignored.textColor == PaneStyle.gitIgnored)
         #expect(ignored.superview?.alphaValue == 1)
         #expect(try status(pane) == "fixture")
@@ -112,12 +113,55 @@ private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
     }
 }
 
+@Test @MainActor func gitStatusMarksAnIgnoredFolderAndItsContents() async throws {
+    let fixture = GitStatusFixture()
+    defer { fixture.completeRemaining() }
+    try await withBrowser(gitStatusLoader: GitStatusLoader(read: fixture.load(in:))) { browser, window in
+        let pane = browser.activePane
+        let table = pane.table
+        let ignored = URL(filePath: pane.directoryPath).appending(component: "ignored", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: ignored.appending(component: "folder"), withIntermediateDirectories: true)
+        try Data().write(to: ignored.appending(component: "file.txt"))
+
+        let records = "# branch.head fixture\0! ignored/\0"
+        try await waitFor { fixture.requests.count == 1 }
+        try fixture.complete(0, displaying: records)
+        await pane.gitStatusTask?.value
+        pane.reload()
+        try await waitFor { fixture.requests.count == 2 }
+        try fixture.complete(1, displaying: records)
+        await pane.gitStatusTask?.value
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        @MainActor func expectIgnored(_ row: Int, name: String, onCursor: Bool) throws {
+            let field = try #require(table.view(atColumn: table.indexOfColumn("name"), row: row, makeIfNecessary: true) as? FileNameField)
+            #expect(field.stringValue == name)
+            #expect(field.textColor == (onCursor ? PaneStyle.gitIgnoredOnCursor : PaneStyle.gitIgnored))
+            let ignoredMark = try #require(mark(in: table, row: row))
+            #expect(ignoredMark.stringValue == "I")
+            #expect(ignoredMark.textColor == (onCursor ? PaneStyle.gitIgnoredMarkOnCursor : PaneStyle.gitIgnoredMark))
+        }
+
+        pane.jump(to: 0)
+        try expectIgnored(0, name: "ignored", onCursor: true)
+        try send("l", code: 37, to: window)
+        try await waitFor { fixture.requests.count == 3 }
+        #expect(fixture.requests[2] == ignored)
+        try fixture.complete(2, displaying: records, relativeDirectory: "ignored")
+        await pane.gitStatusTask?.value
+        try #require(table.numberOfRows == 2)
+        pane.jump(to: 1)
+        try expectIgnored(0, name: "folder", onCursor: false)
+        try expectIgnored(1, name: "file.txt", onCursor: true)
+    }
+}
+
 @Test @MainActor func gitStatusCentersTheRenderedMarksOnTheIconsInEveryRowState() async throws {
     let records = "# branch.head fixture\0"
         + "1 .M N... 100644 100644 100644 aa bb changed/file.txt\0"
         + "1 .M N... 100644 100644 100644 aa bb 0.txt\0"
         + "1 A. N... 000000 100644 100644 aa bb 1.txt\0"
-        + "? 2.txt\0u UU N... 100644 100644 100644 100644 aa bb cc 3.txt\0"
+        + "? 2.txt\0u UU N... 100644 100644 100644 100644 aa bb cc 3.txt\0! 4.txt\0"
     let fixtureStatus = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: ""))
     let defaults = MemoryDefaults()
     defaults.set(true, forKey: "previewHidden")
@@ -133,8 +177,8 @@ private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
         let frame = try #require(window.contentView?.superview)
         frame.layoutSubtreeIfNeeded()
 
-        let rows = 0..<5
-        let symbols = ["•", "M", "A", "?", "U"]
+        let symbols = ["•", "M", "A", "?", "U", "I"]
+        let rows = symbols.indices
         let iconColumn = table.indexOfColumn("icon")
         let markColumn = table.indexOfColumn(GitStatusField.columnID)
 
@@ -177,7 +221,7 @@ private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
             }
         }
 
-        pane.jump(to: 5)
+        pane.jump(to: rows.endIndex)
         let normal = try centers(in: "通常")
         pane.jump(to: 1)
         try #require(table.selectedRow == 1)

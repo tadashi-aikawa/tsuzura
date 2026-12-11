@@ -96,29 +96,37 @@ final class GitStatusField: NSTextField {
     static let width: CGFloat = 14
     static let columnWidth = leadingInset + width
 
+    private var isIgnored = false
+    private var normalColor = NSColor.labelColor
+
     func showStatus(_ status: GitItemStatus?) {
+        isIgnored = status == .ignored
         stringValue = switch status {
         case .modified: "M"
         case .added: "A"
         case .untracked: "?"
         case .conflict: "U"
         case .descendantChanged: "•"
-        case .ignored, nil: ""
+        case .ignored: "I"
+        case nil: ""
         }
         normalColor = switch status {
         case .modified, .descendantChanged: PaneStyle.gitModified
         case .added: PaneStyle.gitAdded
         case .untracked: PaneStyle.gitUntracked
         case .conflict: PaneStyle.gitConflict
-        case .ignored, nil: .labelColor
+        case .ignored: PaneStyle.gitIgnoredMark
+        case nil: .labelColor
         }
         updateTextColor(cursorColor: nil)
     }
 
-    private var normalColor = NSColor.labelColor
-
     func updateTextColor(cursorColor: NSColor?) {
-        textColor = cursorColor ?? normalColor
+        if isIgnored {
+            textColor = cursorColor == .white ? PaneStyle.gitIgnoredMarkOnCursor : normalColor
+        } else {
+            textColor = cursorColor ?? normalColor
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
