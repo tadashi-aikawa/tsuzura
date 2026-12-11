@@ -37,7 +37,7 @@ private class HotKeyWindow: BrowserWindow {
 private func withHotKeyBrowser(window: HotKeyWindow = HotKeyWindow(), defaults: UserDefaults? = nil,
                                _ test: @MainActor (BrowserWindowController, HotKeyWindow) async throws -> Void) async throws {
     let visibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
-    try await withBrowser(window: window, defaults: defaults, startupVisibleFrame: visibleFrame,
+    try await withBrowser(fixtureExtension: "txt", window: window, defaults: defaults, startupVisibleFrame: visibleFrame,
                           keyWindowCheck: { _ in true }) { browser, _ in
         defer { window.simulatedVisible = false }
         try await test(browser, window)

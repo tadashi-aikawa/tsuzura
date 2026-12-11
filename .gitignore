@@ -2,4 +2,5 @@
 .swiftpm/
 /dist/
 /.github/release/node_modules/
+/scripts/shiki/node_modules/
 .DS_Store

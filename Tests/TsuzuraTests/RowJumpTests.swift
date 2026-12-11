@@ -48,7 +48,7 @@ import TsuzuraCore
 
 @Test(arguments: [false, true]) @MainActor
 func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsSelection: Bool) async throws {
-    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+    try await withBrowser(preview: PreviewController { nil }, fixtureExtension: "txt") { browser, window in
         let left = browser.activePane
         try send("v", code: 9, to: window)
         if retainsSelection { try send("v", code: 9, to: window) }
@@ -103,7 +103,7 @@ func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsS
 }
 
 @Test @MainActor func rowJumpMovesToALabeledRowInAnotherPaneAndIgnoresOffscreenRows() async throws {
-    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+    try await withBrowser(preview: PreviewController { nil }, fixtureExtension: "txt") { browser, window in
         let left = browser.activePane
         try command("v", code: 9, in: window)
         let right = browser.activePane
@@ -139,7 +139,7 @@ func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsS
 }
 
 @Test @MainActor func rowJumpRespectsTextSelectionEditorAndLayoutKeys() async throws {
-    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+    try await withBrowser(preview: PreviewController { nil }, fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         for (key, code): (String, UInt16) in [("i", 34), ("/", 44), ("r", 15)] {
             try send(key, code: code, to: window)
@@ -178,7 +178,7 @@ func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsS
 }
 
 @Test @MainActor func rowJumpIncludesPartiallyVisibleRowsAndKeepsTheTargetThroughReload() async throws {
-    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+    try await withBrowser(preview: PreviewController { nil }, fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         let table = pane.table
         let clip = try #require(table.enclosingScrollView?.contentView)

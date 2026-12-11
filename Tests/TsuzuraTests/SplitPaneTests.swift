@@ -49,7 +49,7 @@ func status(_ pane: PaneController) throws -> String {
 }
 
 @Test @MainActor func quitKeyCancelsPendingListAndLayoutKeys() async throws {
-    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+    try await withBrowser(preview: PreviewController { nil }, fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         try send("j", code: 38, to: window)
         try #require(pane.previewEntry?.name == "1.txt")
@@ -111,7 +111,7 @@ func status(_ pane: PaneController) throws -> String {
 
 @Test @MainActor func repeatedQuitKeyIsConsumedWithoutClosingPanesOrChangingPendingCommands() async throws {
     var hides = 0
-    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true },
+    try await withBrowser(preview: PreviewController { nil }, fixtureExtension: "txt", keyWindowCheck: { _ in true },
                           hide: { hides += 1 }) { browser, window in
         let original = browser.activePane
         let repeatedQuit = try keyEvent("q", code: 12, isARepeat: true, in: window)
@@ -169,7 +169,7 @@ func status(_ pane: PaneController) throws -> String {
 }
 
 @Test @MainActor func cancelledColonCommandDoesNotReplayTheCancellingKey() async throws {
-    try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in
+    try await withBrowser(preview: PreviewController { nil }, fixtureExtension: "txt", keyWindowCheck: { _ in true }) { browser, window in
         let pane = browser.activePane
         let commandL = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "l",
@@ -238,8 +238,11 @@ func status(_ pane: PaneController) throws -> String {
 }
 
 @Test @MainActor func splitFocusRoutesNavigationAndPreviewAndClosePreservesSelection() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let left = browser.activePane
+        for name in ["1.txt", "2.txt"] {
+            try Data(name.utf8).write(to: URL(filePath: left.directoryPath).appending(component: name))
+        }
         try send("v", code: 9, to: window)
         try send("j", code: 38, to: window)
         try #require(left.previewEntry?.name == "1.txt")
@@ -255,12 +258,9 @@ func status(_ pane: PaneController) throws -> String {
         #expect(window.firstResponder === right.table)
         try send("j", code: 38, to: window)
         #expect(right.previewEntry?.name == "2.txt" && left.previewEntry?.name == "1.txt")
-        @MainActor func previewName() -> String? {
-            browser.preview.view.subviews.compactMap { $0 as? QLPreviewView }.first?.previewItem?.previewItemURL?.lastPathComponent
-        }
-        try await waitFor { previewName() == "2.txt" }
+        #expect(try await previewSource(browser.preview) == "2.txt")
         try command("h", code: 4, in: window)
-        #expect(previewName() == "1.txt")
+        #expect(try await previewSource(browser.preview) == "1.txt")
         #expect(window.firstResponder === left.table)
         try command("l", code: 37, in: window)
         try command("c", code: 8, in: window)
@@ -273,7 +273,7 @@ func status(_ pane: PaneController) throws -> String {
 }
 
 @Test @MainActor func splitDuringReloadKeepsScrollAndStartsWithIndependentHistory() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let original = browser.activePane
         let child = URL(filePath: original.directoryPath).appending(component: "child", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
@@ -391,7 +391,7 @@ func status(_ pane: PaneController) throws -> String {
 }
 
 @Test @MainActor func copyPastesIntoAnotherSplitAndCutRefreshesBothLists() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let source = browser.activePane
         let root = URL(filePath: source.directoryPath, directoryHint: .isDirectory)
         let folder = root.appending(component: "dest", directoryHint: .isDirectory)
@@ -452,7 +452,7 @@ private func withTrashBrowser(pasteboard: NSPasteboard = .withUniqueName(), rena
         try FileManager.default.moveItem(at: source, to: destination)
         return destination
     })
-    try await withBrowser(pasteboard: pasteboard, keyWindowCheck: keyWindowCheck, fileSystem: fs,
+    try await withBrowser(fixtureExtension: "txt", pasteboard: pasteboard, keyWindowCheck: keyWindowCheck, fileSystem: fs,
                           hide: hide) { browser, window in
         try await test(browser, window, trash)
     }

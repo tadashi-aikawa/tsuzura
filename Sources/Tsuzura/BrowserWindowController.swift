@@ -17,6 +17,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private let split = NSSplitView()
     fileprivate let titleBar = WindowTitleBar()
     private var previewFraction: CGFloat = 0.4
+    private var needsWebWarmUp = false
+    private(set) var warmUpTask: Task<Void, Never>?
     private var isDispatchingPaneClick = false
     private var isPreviewEnabled: Bool { !defaults.bool(forKey: hiddenKey) }
     private var shouldShowPreview: Bool { isPreviewEnabled && activePane.fileEditor == nil }
@@ -29,12 +31,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     init(pane: PaneController, defaults: UserDefaults = .standard, preview: PreviewController = PreviewController(),
          keyWindowCheck: ((NSWindow) -> Bool)? = nil, window: BrowserWindow = BrowserWindow(),
-         startupVisibleFrame: NSRect? = nil) {
+         startupVisibleFrame: NSRect? = nil, warmUpPreviewOnFirstDraw: Bool = false) {
         self.preview = preview
         self.defaults = defaults
         self.keyWindowCheck = keyWindowCheck
         workspace = PaneWorkspace(pane: pane)
         super.init(window: window)
+        if warmUpPreviewOnFirstDraw {
+            needsWebWarmUp = true
+            titleBar.afterFirstDraw = { [weak self] in self?.updatePreview() }
+        }
         window.delegate = self
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -94,11 +100,23 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
                 hidePreview()
             }
         }
-        guard shouldShow else { return }
+        guard shouldShow, titleBar.afterFirstDraw == nil else { return }
+        startWebWarmUpIfNeeded()
         let match = activePane.selectedGrepMatch
         let entry = match.map { FileEntry(url: URL(filePath: $0.candidate.path), isDirectory: false, values: nil) }
         preview.update(entry ?? activePane.previewEntry, immediately: immediately || !isVisible,
                        folderSource: activePane.previewFolderSource, grepOffset: match?.offset)
+    }
+
+    private func startWebWarmUpIfNeeded() {
+        guard needsWebWarmUp, warmUpTask == nil else { return }
+        warmUpTask = Task(priority: .background) { [weak self] in
+            guard let self else { return }
+            if !Task.isCancelled { try? await preview.warmUpAfterWindowDisplay() }
+            warmUpTask = nil
+            needsWebWarmUp = Task.isCancelled
+            if needsWebWarmUp && shouldShowPreview { startWebWarmUpIfNeeded() }
+        }
     }
 
     fileprivate func dispatchPaneClick(_ dispatch: () -> Void) {
@@ -150,6 +168,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     }
 
     private func hidePreview() {
+        warmUpTask?.cancel()
         previewFraction = preview.view.frame.width / max(1, availableSplitWidth)
         preview.view.removeFromSuperview()
         split.adjustSubviews()
@@ -230,6 +249,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 }
 
 final class WindowTitleBar: NSView {
+    var afterFirstDraw: (() -> Void)?
     let label = NSTextField(labelWithString: "")
     var isWindowKey = false { didSet { updateTitleOpacity() } }
 
@@ -274,6 +294,10 @@ final class WindowTitleBar: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.setFill()
         dirtyRect.intersection(bounds).fill()
+        if let afterFirstDraw {
+            self.afterFirstDraw = nil
+            DispatchQueue.main.async { afterFirstDraw() }
+        }
     }
 }
 

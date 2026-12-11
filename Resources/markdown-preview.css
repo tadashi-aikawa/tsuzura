@@ -31,3 +31,19 @@ blockquote { margin-inline: 0; padding-inline-start: 9px; border-inline-start: 3
 a { color: var(--link); }
 hr { border: 0; border-top: 1px solid var(--border); }
 img { max-width: 100%; height: auto; -webkit-user-drag: none; }
+.source {
+    padding: 0; margin: 0; border-radius: 0; background: transparent;
+    font: 12px/1.45 ui-monospace, Menlo, monospace; tab-size: 8; white-space: normal;
+}
+.source .line { display: block; min-height: 1lh; white-space: pre-wrap; overflow-wrap: anywhere; }
+.source .match { background: var(--match); }
+.line > span { color: var(--light); }
+@media (prefers-color-scheme: light) {
+    .light-italic { font-style: italic; }
+    .light-bold { font-weight: bold; }
+}
+@media (prefers-color-scheme: dark) {
+    .line > span { color: var(--dark); }
+    .dark-italic { font-style: italic; }
+    .dark-bold { font-weight: bold; }
+}

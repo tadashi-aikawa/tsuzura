@@ -31,7 +31,17 @@ final class PreviewController: NSViewController {
         }
     }
 
-    private var pending: Task<Void, Never>?
+    private struct WebRender {
+        let preview: FileTextPreview
+        let url: URL
+        let file: FileEntry?
+        let link: DisplayedLink?
+        let markdown: Bool
+        let grammar: String?
+        let keepsScroll: Bool
+    }
+
+    private(set) var pending: Task<Void, Never>?
     private var requested: FileEntry?
     private var grepOffset: Int?
     private var requestedFolderSource: FolderSource?
@@ -39,6 +49,8 @@ final class PreviewController: NSViewController {
     private var folderRead: Task<Void, Never>?
     private(set) var textRead: Task<Void, Never>?
     private var queuedTextRead: (entry: FileEntry, fileSystem: any FileSystem, grepOffset: Int?)?
+    private var warmingWeb = false
+    private var deferredWebRender: WebRender?
     private var imageRead: Task<Void, Never>?
     private var queuedImageRead: (url: URL, fileSystem: any FileSystem)?
     var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil || imageRead != nil }
@@ -46,7 +58,9 @@ final class PreviewController: NSViewController {
     private(set) var webPreview: WebPreview?
     private var displayedMarkdown: FileEntry?
     private var consecutiveWebFailures = 0
-    private var retryWebAfter: ContinuousClock.Instant?
+    private(set) var webRetry: Task<Void, Never>?
+    private let waitForWebRetry: @MainActor () async -> Void
+    private let makeWebPreview: () -> WebPreview
     private var folderList: FolderPreviewList?
     private var listedFolderModificationDate: Date?
     private var quickLook: QLPreviewView?
@@ -78,7 +92,11 @@ final class PreviewController: NSViewController {
     }, readImageDimensions: @escaping ReadImageDimensions = { fs, url in
         await FileIO.run { fs.readImageDimensions(url) }
     }, resolveContentType: @escaping (FileEntry) -> UTType? = { $0.contentType },
+         waitForWebRetry: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(30)) },
+         makeWebPreview: @escaping () -> WebPreview = { WebPreview() },
          makeQuickLook: @escaping () -> QLPreviewView?) {
+        self.waitForWebRetry = waitForWebRetry
+        self.makeWebPreview = makeWebPreview
         self.makeQuickLook = makeQuickLook
         self.readFolder = readFolder
         self.readText = readText
@@ -90,6 +108,7 @@ final class PreviewController: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     isolated deinit {
+        webRetry?.cancel()
         pending?.cancel()
         folderRead?.cancel()
         textRead?.cancel()
@@ -175,6 +194,7 @@ final class PreviewController: NSViewController {
         queuedFolderRead = nil
         folderRead?.cancel()
         queuedTextRead = nil
+        deferredWebRender = nil
         textRead?.cancel()
         if !retainsLink {
             webPreview?.isHidden = true
@@ -261,25 +281,30 @@ final class PreviewController: NSViewController {
     ]
 
     private static func needsTextCheck(_ type: UTType?, at url: URL) -> Bool {
-        if FileTextPreview.isMarkdown(url) { return true }
         if let type, type.isDynamic || type == .data || misidentifiedTypes.contains(type.identifier) { return true }
-        return textKind(for: url) != nil
+        if url.pathExtension.isEmpty && type == .unixExecutable { return true }
+        return PreviewLanguage.file(url) != nil || type?.conforms(to: .plainText) == true
     }
 
     private func startTextRead() {
-        guard textRead == nil, let request = queuedTextRead else { return }
+        guard textRead == nil else { return }
+        if !warmingWeb, webRetry == nil, let render = deferredWebRender {
+            deferredWebRender = nil
+            textRead = Task { [weak self] in
+                await self?.renderWebPreview(render)
+                self?.finishTextRead()
+            }
+            return
+        }
+        guard let request = queuedTextRead else { return }
         queuedTextRead = nil
         textRead = Task { [weak self, readText, displayedLink] in
-            defer {
-                self?.textRead = nil
-                self?.startTextRead()
-            }
+            defer { self?.finishTextRead() }
             if let offset = request.grepOffset {
                 let preview = await FileIO.run { try? request.fileSystem.readGrepPreview(request.entry.url, offset: offset) }
                 guard let self, !Task.isCancelled else { return }
                 if let preview {
-                    kindValue.stringValue = Self.textKind(for: request.entry.url) ?? "テキスト"
-                    showText(preview)
+                    await showPreview(preview, at: request.entry.url)
                 } else { kindValue.stringValue = "読み込めません" }
                 return
             }
@@ -306,21 +331,14 @@ final class PreviewController: NSViewController {
             let preview: FileTextPreview? = if let url { await readText(request.fileSystem, url) } else { nil }
             guard let self, !Task.isCancelled else { return }
             if let preview, let url {
-                if FileTextPreview.isMarkdown(url) {
-                    await showMarkdown(preview, at: url, file: target?.entry ?? request.entry)
-                    guard !Task.isCancelled else { return }
-                } else {
-                    kindValue.stringValue = Self.textKind(for: url) ?? Self.textKind(for: request.entry.url) ?? "テキスト"
-                    showText(preview)
-                    if preview.truncated { sizeValue.stringValue += "（先頭\(FileTextPreview.byteLimit / 1024) KiBを表示）" }
-                }
+                await showPreview(preview, at: url, link: isLink ? request.entry.url : nil, file: target?.entry ?? request.entry)
             } else {
                 showQuickLook(request.entry, refresh: displayedLink != nil)
                 if let target, target.isRegularFile, targetType?.supportsImageDimensions == true {
                     requestImageDimensions(at: target.entry.url, fileSystem: request.fileSystem)
                 }
+                self.displayedLink = isLink ? DisplayedLink(target: target?.entry) : nil
             }
-            self.displayedLink = isLink ? DisplayedLink(target: target?.entry) : nil
         }
     }
 
@@ -356,9 +374,38 @@ final class PreviewController: NSViewController {
         }
     }
 
+    private func finishTextRead() {
+        textRead = nil
+        startTextRead()
+    }
+
+    func warmUpAfterWindowDisplay() async throws {
+        let web = sharedWebPreview()
+        warmingWeb = true
+        defer {
+            warmingWeb = false
+            startTextRead()
+        }
+        try await web.prepareIfNeeded()
+        for (language, sample) in WebPreview.frequentSources {
+            // 色付けの準備は1言語ずつ行い、一覧で選んだ対象の読み込みを先に通す。
+            warmingWeb = false
+            startTextRead()
+            await Task.yield()
+            while let selection = pending ?? textRead {
+                try Task.checkCancellation()
+                await selection.value
+            }
+            try Task.checkCancellation()
+            guard webPreview === web else { return }
+            warmingWeb = true
+            try await web.warmUp(language: language, sample: sample)
+        }
+    }
+
     private func sharedWebPreview() -> WebPreview {
         if let webPreview { return webPreview }
-        let web = WebPreview()
+        let web = makeWebPreview()
         installMedia(web)
         webPreview = web
         web.processTerminated = { [weak self, weak web] in
@@ -381,31 +428,43 @@ final class PreviewController: NSViewController {
         displayedMarkdown = nil
     }
 
-    private func showMarkdown(_ preview: FileTextPreview, at url: URL, file: FileEntry) async {
-        kindValue.stringValue = "Markdown"
-        let keepsScroll = displayedMarkdown.map { previous in
+    private func showPreview(_ preview: FileTextPreview, at url: URL, link: URL? = nil, file: FileEntry? = nil) async {
+        let language = PreviewLanguage.file(url) ?? PreviewLanguage.shebang(in: preview.text)
+        kindValue.stringValue = language?.kind ?? link.flatMap(PreviewLanguage.file)?.kind ?? "テキスト"
+        let markdown = preview.matchPosition == nil && FileTextPreview.isMarkdown(url)
+        let keepsScroll = if let file, let previous = displayedMarkdown {
             file.path.utf8.elementsEqual(previous.path.utf8)
                 && (file.modificationDate != previous.modificationDate || file.itemSize != previous.itemSize)
-        } ?? false
-        if let retryWebAfter, ContinuousClock.now < retryWebAfter {
-            showText(preview)
+        } else { false }
+        let render = WebRender(preview: preview, url: url, file: file, link: link.map { _ in DisplayedLink(target: file) },
+                               markdown: markdown, grammar: language?.grammar, keepsScroll: keepsScroll)
+        if warmingWeb || webRetry != nil {
+            if !markdown || webRetry != nil { showPlainTextFallback(preview) }
+            deferredWebRender = render
         } else {
-            await renderMarkdown(preview, at: url, file: file, keepsScroll: keepsScroll)
+            await renderWebPreview(render)
         }
         guard !Task.isCancelled else { return }
-        if preview.truncated { sizeValue.stringValue += "（先頭1 MiBを表示）" }
+        if preview.matchPosition != nil {
+            sizeValue.stringValue = preview.size.map(FileListSize.string) ?? "—"
+            modifiedValue.stringValue = preview.modificationDate.map(FileListDate.string) ?? "—"
+            if preview.truncated { sizeValue.stringValue += "（一致箇所の前後を表示）" }
+        } else if preview.truncated {
+            let limit = markdown ? "\(FileTextPreview.markdownByteLimit / (1024 * 1024)) MiB" : "\(FileTextPreview.byteLimit / 1024) KiB"
+            sizeValue.stringValue += "（先頭\(limit)を表示）"
+        }
     }
 
-    private func renderMarkdown(_ preview: FileTextPreview, at url: URL, file: FileEntry, keepsScroll: Bool) async {
+    private func renderWebPreview(_ render: WebRender) async {
         let web = sharedWebPreview()
         do {
-            try await web.render(preview.text, at: url, keepsScroll: keepsScroll)
+            try await web.render(render.preview, at: render.url, markdown: render.markdown,
+                                 language: render.grammar, keepsScroll: render.keepsScroll)
             guard !Task.isCancelled, webPreview === web else { return }
             consecutiveWebFailures = 0
-            retryWebAfter = nil
             textScroll?.isHidden = true
             web.isHidden = false
-            displayedMarkdown = file
+            displayedMarkdown = render.markdown ? render.file : nil
         } catch is CancellationError { return }
         catch {
             if (error as? WKError)?.code == .javaScriptExceptionOccurred {
@@ -414,43 +473,27 @@ final class PreviewController: NSViewController {
                 consecutiveWebFailures = 0
             } else {
                 discardWebPreview(web)
+                guard !Task.isCancelled else { return }
                 consecutiveWebFailures += 1
-                if consecutiveWebFailures >= 2 { retryWebAfter = .now.advanced(by: .seconds(30)) }
+                if consecutiveWebFailures >= 2 {
+                    deferredWebRender = render
+                    webRetry = Task { [weak self, waitForWebRetry] in
+                        await waitForWebRetry()
+                        guard !Task.isCancelled, let self else { return }
+                        consecutiveWebFailures = 0
+                        webRetry = nil
+                        startTextRead()
+                    }
+                }
             }
             guard !Task.isCancelled else { return }
-            showText(preview)
+            showPlainTextFallback(render.preview)
         }
+        // 一覧の再読み込みでリンク先を再利用できるのは、後回しにした描画まで済んだときだけ。
+        if deferredWebRender == nil { displayedLink = render.link }
     }
 
-    private static let textKinds = [
-        "ts": "TypeScript", "mts": "TypeScript", "cts": "TypeScript", "tsx": "TypeScript JSX",
-        "jsx": "JavaScript JSX", "cjs": "JavaScript", "toml": "TOML", "jsonc": "JSONC",
-        "ini": "INI", "sql": "SQL", "vue": "Vue", "svelte": "Svelte", "scss": "SCSS",
-        "rs": "Rust", "go": "Go", "lua": "Lua", "kt": "Kotlin", "graphql": "GraphQL",
-        "proto": "Protocol Buffers", "conf": "設定ファイル", "cfg": "設定ファイル",
-        "lock": "ロックファイル", "mdx": "MDX", "dart": "Dart", "tf": "Terraform",
-        "xcstrings": "文字列カタログ", "entitlements": "エンタイトルメント",
-        "properties": "プロパティファイル", "srt": "SubRip字幕",
-        // macOSに種類が登録されていても、Quick Lookで本文を表示できない形式を含める。
-        "yaml": "YAML", "yml": "YAML", "css": "CSS", "ndjson": "NDJSON",
-        "vtt": "WebVTT字幕", "scc": "Scenarist字幕", "pls": "PLSプレイリスト",
-        "vcal": "vCalendar", "vcs": "vCalendar",
-    ]
-
-    private static func textKind(for url: URL) -> String? {
-        let name = url.lastPathComponent.lowercased()
-        switch name {
-        case "dockerfile": return "Dockerfile"
-        case ".gitignore": return "Gitの無視設定"
-        case ".gitattributes": return "Git属性"
-        case ".editorconfig": return "EditorConfig"
-        default:
-            if name == ".env" || name.hasPrefix(".env.") { return "環境変数の設定" }
-            return textKinds[url.pathExtension.lowercased()]
-        }
-    }
-
-    private func showText(_ preview: FileTextPreview) {
+    private func showPlainTextFallback(_ preview: FileTextPreview) {
         let scroll = textScroll ?? NSScrollView()
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         if textScroll == nil {
@@ -480,9 +523,6 @@ final class PreviewController: NSViewController {
             text?.textStorage?.addAttribute(.backgroundColor, value: PaneStyle.selection, range: line)
             view.layoutSubtreeIfNeeded()
             text?.scrollRangeToVisible(NSRange(location: position, length: 0))
-            sizeValue.stringValue = preview.size.map(FileListSize.string) ?? "—"
-            modifiedValue.stringValue = preview.modificationDate.map(FileListDate.string) ?? "—"
-            if preview.truncated { sizeValue.stringValue += "（一致箇所の前後を表示）" }
         }
     }
 

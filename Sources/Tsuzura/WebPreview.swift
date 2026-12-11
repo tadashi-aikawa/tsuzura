@@ -40,16 +40,22 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     override func menu(for event: NSEvent) -> NSMenu? { nil }
 
     // 読み込みと描画はPreviewControllerで直列化し、最新の要求だけがビューを表示する。
-    func render(_ source: String, at url: URL, keepsScroll: Bool) async throws {
+    func render(_ preview: FileTextPreview, at url: URL, markdown: Bool, language: String?, keepsScroll: Bool) async throws {
         try await prepareIfNeeded()
         try Task.checkCancellation()
-        var base = URLComponents()
-        base.scheme = "tsuzura-image"
-        base.host = "local"
-        base.path = url.path
-        guard let imageBase = base.string else { throw URLError(.badURL) }
-        try await runScript("return renderMarkdown(source, keepsScroll, imageBase)",
-                            arguments: ["source": source, "keepsScroll": keepsScroll, "imageBase": imageBase])
+        if markdown {
+            var base = URLComponents()
+            base.scheme = "tsuzura-image"
+            base.host = "local"
+            base.path = url.path
+            guard let imageBase = base.string else { throw URLError(.badURL) }
+            try await runScript("return renderMarkdown(source, keepsScroll, imageBase)",
+                                arguments: ["source": preview.text, "keepsScroll": keepsScroll, "imageBase": imageBase])
+        } else {
+            try await runScript("return renderSource(source, language, position)",
+                                arguments: ["source": preview.text, "language": language ?? "",
+                                            "position": preview.matchPosition as Any? ?? NSNull()])
+        }
     }
 
     // WebKitが完了通知を返さなくても、次の選択の読み込みを解放する。遅れて届いた通知は破棄する。
@@ -77,6 +83,31 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
                 finish(result.map { _ in () })
             }
         }
+    }
+
+    // Shikiは文法を登録した後、構文に初めて当たったときに正規表現をコンパイルする。
+    static let frequentSources = [
+        ("tsx", #"import type { ReactNode } from "react";"#),
+        ("tsx", "type CardProps = { children: ReactNode; active?: boolean };"),
+        ("tsx", #"const Card = ({ children }: CardProps) => <section className="card">{children}</section>;"#),
+        ("swift", """
+            @MainActor struct Page {
+                let title: String
+                func label(_ index: Int) -> String { return title + String(index) }
+            }
+            """),
+        ("typescript", "export interface Page { title: string; id: number }"),
+        ("javascript", "export const title = (page) => page.title;"),
+        ("json", #"{"pages": [1, true, null]}"#),
+        ("yaml", "pages:\n  - title: Preview"),
+        ("toml", "[page]\ntitle = \"Preview\""),
+        ("markdown", "# **Preview**\n- [link](file)"),
+        ("shellscript", #"if test -n "$title"; then echo "$title"; fi"#),
+    ]
+
+    func warmUp(language: String, sample: String) async throws {
+        // 固定の短いサンプルだけは、初回の正規表現コンパイルで行の解析を打ち切らない。
+        try await runScript("await previewSyntax.tokens(source, language, 0)", arguments: ["language": language, "source": sample])
     }
 
     func prepareIfNeeded() async throws {
@@ -109,7 +140,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         try Task.checkCancellation()
         let (sources, stylesheet) = try await FileIO.run {
             Result {
-                let names = ["markdown-it.min.js", "markdown-preview.js"]
+                let names = ["markdown-it.min.js", "shiki.min.js", "markdown-preview.js"]
                 return (try names.map(Self.resource), try Self.resource("markdown-preview.css"))
             }
         }.get()
@@ -141,6 +172,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         let colors: [(String, NSColor)] = [
             ("background", PaneStyle.preview), ("text", .labelColor), ("secondary", .secondaryLabelColor),
             ("inset", PaneStyle.inactiveCursor), ("border", PaneStyle.divider), ("link", .linkColor),
+            ("match", PaneStyle.selection),
         ]
         var properties = ""
         NSAppearance(named: name)?.performAsCurrentDrawingAppearance {

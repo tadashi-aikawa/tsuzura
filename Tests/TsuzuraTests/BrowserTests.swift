@@ -51,9 +51,11 @@ func recordUnexpectedHide() {
 }
 
 @MainActor
-func withBrowser(preview: PreviewController = PreviewController(),
+func withBrowser(preview: PreviewController = PreviewController { nil },
+                         fixtureExtension: String = "rtf",
                          window testWindow: BrowserWindow? = nil, defaults: UserDefaults? = nil,
                          startupVisibleFrame: NSRect? = nil,
+                         deferTitleBarDrawing: Bool = false,
                          pasteboard board: NSPasteboard = .withUniqueName(),
                          visitedFolders: VisitedFolderStore = VisitedFolderStore(),
                          keyWindowCheck: ((NSWindow) -> Bool)? = nil,
@@ -70,7 +72,7 @@ func withBrowser(preview: PreviewController = PreviewController(),
     let root = manager.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
     try manager.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? manager.removeItem(at: root) }
-    for number in 0..<35 { try Data("text".utf8).write(to: root.appending(component: "\(number).txt")) }
+    for number in 0..<35 { try Data("text".utf8).write(to: root.appending(component: "\(number).\(fixtureExtension)")) }
     defer { board.releaseGlobally() }
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fileSystem), pasteboard: board,
                               operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
@@ -79,9 +81,15 @@ func withBrowser(preview: PreviewController = PreviewController(),
     pane.openExternally = { _ in Issue.record("テスト中に既定のアプリで開く操作が呼ばれました") }
     let browser = BrowserWindowController(pane: pane, defaults: defaults ?? MemoryDefaults(), preview: preview,
                                           keyWindowCheck: keyWindowCheck, window: testWindow ?? BrowserWindow(),
-                                          startupVisibleFrame: startupVisibleFrame)
+                                          startupVisibleFrame: startupVisibleFrame, warmUpPreviewOnFirstDraw: deferTitleBarDrawing)
     browser.hideApplication = hide
     let window = try #require(browser.window)
+    if deferTitleBarDrawing {
+        // 一覧を待つ間のAppKitの自動描画を止め、テストがdisplay()する時点を最初の描画にする。
+        let content = try #require(window.contentView)
+        let titleBar = try #require(content.subviews.compactMap { $0 as? WindowTitleBar }.first)
+        titleBar.isHidden = true
+    }
     try await waitFor { pane.table.numberOfRows == 35 }
     try await test(browser, window)
     #expect(!window.isVisible)
@@ -231,7 +239,7 @@ private func startupFitsTheWindowSizeToTheVisibleFrame(_ scenario: StartupWindow
 @Test(arguments: [false, true]) @MainActor
 func cutPasteMovesOnceAndFocusesFirstSuccessfulItem(allConflicting: Bool) async throws {
     let board = NSPasteboard.withUniqueName()
-    try await withBrowser(pasteboard: board) { browser, _ in
+    try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, _ in
         let source = browser.activePane
         let root = URL(filePath: source.directoryPath)
         let destination = root.appending(component: "dest", directoryHint: .isDirectory)
@@ -387,7 +395,7 @@ private func runFileCommand(_ keys: String, in pane: PaneController) async throw
 @Test(arguments: [false, true]) @MainActor
 func overwrittenOrRestoredCutPastesAsCopy(restoreHistory: Bool) async throws {
     let board = NSPasteboard.withUniqueName()
-    try await withBrowser(pasteboard: board) { browser, _ in
+    try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, _ in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath)
         try await runFileCommand("x", in: pane)
@@ -418,7 +426,7 @@ func overwrittenOrRestoredCutPastesAsCopy(restoreHistory: Bool) async throws {
 @Test(arguments: ["yy", "x", "dd"], [false, true]) @MainActor
 func emptyOrUnverifiableTransferClearsPreviousCut(keys: String, replaceTarget: Bool) async throws {
     let board = NSPasteboard.withUniqueName()
-    try await withBrowser(pasteboard: board) { browser, _ in
+    try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, _ in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath)
         let folder = root.appending(component: "child", directoryHint: .isDirectory)
@@ -443,7 +451,7 @@ func emptyOrUnverifiableTransferClearsPreviousCut(keys: String, replaceTarget: B
 @Test(arguments: ["yy", "x", "dd", "p"]) @MainActor
 func emptyFolderCommandPreservesExternalClipboardText(keys: String) async throws {
     let board = NSPasteboard.withUniqueName()
-    try await withBrowser(pasteboard: board) { browser, _ in
+    try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, _ in
         let pane = browser.activePane
         let folder = URL(filePath: pane.directoryPath).appending(component: "empty", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -849,7 +857,7 @@ func pathClickImmediatelySendsTypingToEditor(lowerPane: Bool) async throws {
 func previewDoesNotConsumeKeyEquivalents(command: String, split: Bool) async throws {
     try await withBrowser(preview: PreviewController {
         KeyConsumingPreviewView(frame: .zero, style: .compact)
-    }, keyWindowCheck: { _ in true }) { browser, window in
+    }, fixtureExtension: "rtf", keyWindowCheck: { _ in true }) { browser, window in
         if split {
             _ = browser.activePane.handle(key: KeyStroke("w", modifiers: .control))
             _ = browser.activePane.handle(key: KeyStroke("s"))
@@ -928,7 +936,7 @@ private func checkPreviewWithMissingFileID(_ controller: PreviewController, view
 
 @Test @MainActor func reloadRefreshesChangedPreviewAndClickAllowsNavigation() async throws {
     let controller = PreviewController { RecordingPreviewView(frame: .zero, style: .compact) }
-    try await withBrowser(preview: controller) { browser, window in
+    try await withBrowser(preview: controller, fixtureExtension: "rtf") { browser, window in
         let pane = browser.activePane
         let preview = browser.preview.view
         @MainActor func quickLook() -> RecordingPreviewView? { preview.subviews.compactMap { $0 as? RecordingPreviewView }.first }
@@ -1181,17 +1189,15 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
             #expect((input.delegate as? NSTextField)?.placeholderString == "このフォルダの配下を全文検索")
             return input
         }
-        @MainActor func previewText() -> NSTextView? {
-            browser.preview.view.subviews.compactMap { $0 as? NSScrollView }.first { !$0.isHidden }?.documentView as? NSTextView
-        }
         let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
         let input = try openPicker()
         #expect(list.numberOfCandidates == 0)
         input.insertText("match", replacementRange: input.selectedRange())
-        try await waitFor { previewText()?.string == "first match\n" }
+        try await waitFor { list.numberOfCandidates == 2 }
+        #expect(try await previewSource(browser.preview) == "first match\n")
         input.doCommand(by: #selector(NSResponder.moveDown(_:)))
-        try await waitFor { previewText()?.string.contains("日本語 match") == true }
-        let preview = try #require(previewText())
+        #expect(try await previewSource(browser.preview)?.contains("日本語 match") == true)
+        let preview = try #require(browser.preview.webPreview)
         let stack = try #require(browser.preview.view.subviews.compactMap { $0 as? NSStackView }.first)
         let grid = try #require(stack.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
         let size = try #require(grid.cell(atColumnIndex: 1, rowIndex: 1).contentView as? NSTextField)
@@ -1199,12 +1205,11 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
         #expect(size.stringValue == FileListSize.string(body.utf8.count) + "（一致箇所の前後を表示）")
         let date = try #require(second.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
         #expect(modified.stringValue == FileListDate.string(date))
-        let hit = (preview.string as NSString).range(of: "日本語 match")
-        #expect(preview.textStorage?.attribute(.backgroundColor, at: hit.location, effectiveRange: nil) != nil)
+        #expect(try await preview.evaluateJavaScript("document.querySelector('.match').textContent") as? String == "日本語 match")
         #expect(window.firstResponder === input)
         input.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
         try await waitFor { pane.inputMode == .navigation && !pane.isLoading && !browser.preview.isUpdating }
-        #expect(previewText()?.string.contains("日本語 match") != true)
+        #expect(try await previewSource(browser.preview)?.contains("日本語 match") != true)
 
         let reopened = try openPicker()
         reopened.insertText("match", replacementRange: reopened.selectedRange())
@@ -1249,7 +1254,7 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
 func grepPickerStopsTheRunningProcess(_ action: String) async throws {
     let defaults = MemoryDefaults()
     defaults.set(true, forKey: "previewHidden")
-    try await withBrowser(defaults: defaults) { browser, window in
+    try await withBrowser(fixtureExtension: "txt", defaults: defaults) { browser, window in
         if action == "closePane" { browser.activePane.layoutCommand?(.split(.columns)) }
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath)
@@ -1311,7 +1316,7 @@ func grepPickerStopsTheRunningProcess(_ action: String) async throws {
 }
 
 @Test @MainActor func renameRightArrowMovesFromTheSelectionAndAppendsToTheName() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         #expect(pane.handle(key: KeyStroke("r")))
         let editor = try #require(window.firstResponder as? NSTextView)
@@ -1388,7 +1393,7 @@ func renameFieldSelectsTheNameUpToTheLastExtension(name: String, isDirectory: Bo
 }
 
 @Test(arguments: ["r", "o"]) @MainActor func nameInputDefersToIMEAndCancelsWhenFocusLeaves(command: String) async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         #expect(pane.handle(key: KeyStroke(command)))
         let editor = try #require(window.firstResponder as? NSTextView)
@@ -1454,7 +1459,7 @@ func locationAndSearchInputUseTheSameTextMovement(command: String) async throws 
 }
 
 @Test @MainActor func questionMarkStartsReverseSearchAndReachesTheFieldEditor() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         let layout = try #require(ASCIIKeyboardLayout())
         let directKey = layout.keyCode(for: "?")
@@ -1503,7 +1508,7 @@ private func statusField(of pane: PaneController) throws -> NSTextField {
     ("prjsrcs 手引", "Project sources/deep", "手引.rtfd"),
 ]) @MainActor
 func descendantInputUsesRelativePathsAndWaitsForMatchingOnEnter(query: String, destinationPath: String, focusedName: String) async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
         let folder = root.appending(path: "Project sources/deep", directoryHint: .isDirectory)
@@ -1554,7 +1559,7 @@ func descendantEnterWithNoMatchExpiresBeforeLaterCandidatesArrive(whileMatching:
         return .finished
     })
     defer { resumeListing.signal() }
-    try await withBrowser(descendantSearch: search) { browser, window in
+    try await withBrowser(fixtureExtension: "txt", descendantSearch: search) { browser, window in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
         let folder = root.appending(component: "Project", directoryHint: .isDirectory)
@@ -1585,7 +1590,7 @@ func descendantEnterWithNoMatchExpiresBeforeLaterCandidatesArrive(whileMatching:
 }
 
 @Test @MainActor func descendantInputRescansAfterEscapeAndClosesWhenFocusLeaves() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         let status = try statusField(of: pane)
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
@@ -2266,7 +2271,7 @@ private final class IconReadClock {
 }
 
 @Test @MainActor func commandLSelectsCurrentPathAndEnterNavigatesAndRecordsHistory() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
         let child = root.appending(component: "別 フォルダ", directoryHint: .isDirectory)
@@ -2355,7 +2360,7 @@ func pathEditingFromListSupportsTypingHistoryAndEscape(key: String) async throws
 }
 
 @Test @MainActor func pathEntryTurnsOnHiddenFilesAndKeepsFocusAfterReload() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
         let folder = root.appending(component: "child", directoryHint: .isDirectory)
@@ -2382,7 +2387,7 @@ func pathEditingFromListSupportsTypingHistoryAndEscape(key: String) async throws
 }
 
 @Test @MainActor func pathEntryMissingPathStaysOpenAndEscapeOrFocusLossCancels() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         let root = pane.directoryPath
         let file = URL(filePath: root).appending(component: "0.txt")
@@ -2588,7 +2593,7 @@ func pathEntryNavigatesToSubstringMatchesAfterTabOrSelection(usesTab: Bool) asyn
 }
 
 @Test @MainActor func enteringFilePathClearsRangeSelectionWithinSameFolder() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         _ = pane.handle(key: KeyStroke("v"))
         _ = pane.handle(key: KeyStroke("j"))
@@ -2704,7 +2709,7 @@ func longPathScrollsDuringEditingAndTruncatesAfterClosing(trigger: PathEntryTrig
 }
 
 @Test @MainActor func searchEmphasizesCursorAndDarkRangeTextIsLegible() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         window.appearance = NSAppearance(named: .darkAqua)
         _ = pane.handle(key: KeyStroke("v"))
