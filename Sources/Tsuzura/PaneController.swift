@@ -16,7 +16,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var previewEntry: FileEntry? { state.previewEntry }
     var previewFolderSource: PreviewController.FolderSource {
         .init(fileSystem: state.fileSystem, showsHiddenFiles: state.showsHiddenFiles,
-              pane: ObjectIdentifier(self), revision: previewRevision)
+              pane: ObjectIdentifier(self), revision: previewRevision,
+              loadGitMarks: { [weak self, directory = state.directory] entry in
+                  await self?.previewGitMarks(for: entry, in: directory)
+              })
     }
     private var previewRevision: UInt64 = 0
     var cursorDidChange: (() -> Void)?
@@ -51,6 +54,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var gitStatus: GitFolderStatus?
     private var gitStatusGeneration: UInt64 = 0
     private(set) var gitStatusTask: Task<Void, Never>?
+    private var gitStatusWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    var hasGitStatusWaiters: Bool { !gitStatusWaiters.isEmpty }
     let table = FileTableView()
     private let pathField = PathField(labelWithString: "")
     private var displayedDirectory: String?
@@ -373,6 +378,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func applicationDidBecomeActive() {
+        gitStatusLoader.invalidatePreviewCache()
         if let editor = fileEditor, !editorDirty, !savingEditor {
             fileRead?.cancel()
             let previous = editor.file
@@ -402,6 +408,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard !isClosed else { return }
         refreshCutRows()
         guard !isOperating, !state.isLoading, state.inputMode == .navigation else { return }
+        gitStatusLoader.invalidatePreviewCache()
         if let pending = pendingOperationReload {
             pendingOperationReload = nil
             if let request = state.beginReload(preferredPath: pending.focus?.path, afterRemoving: pending.removed) { load(request) }
@@ -409,6 +416,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func reloadAfterOperation(focus: URL?, removed: [FileReference]) {
+        gitStatusLoader.invalidatePreviewCache()
         pendingOperationReload = (focus, (pendingOperationReload?.removed ?? []) + removed)
         reload()
     }
@@ -488,6 +496,26 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         gitStatusGeneration &+= 1
         gitStatusTask?.cancel()
         gitStatusTask = nil
+        resumeGitStatusWaiters()
+    }
+
+    private func resumeGitStatusWaiters() {
+        let waiters = gitStatusWaiters.values
+        gitStatusWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func waitForGitStatus() async {
+        guard gitStatusTask != nil else { return }
+        let listener = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || gitStatusTask == nil { continuation.resume() }
+                else { gitStatusWaiters[listener] = continuation }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.gitStatusWaiters.removeValue(forKey: listener)?.resume() }
+        }
     }
 
     private func refreshGitStatus(after listingStarted: ContinuousClock.Instant) {
@@ -504,11 +532,26 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let result = await gitStatusLoader.load(in: directory, after: listingStarted)
             guard let self, gitStatusGeneration == generation else { return }
             gitStatusTask = nil
+            defer { resumeGitStatusWaiters() }
             if gitStatus == nil && result == nil { return }
             gitStatus = result
             updateRowColors()
             updateStatus()
         }
+    }
+
+    private func previewGitMarks(for entry: FileEntry, in directory: URL) async -> GitDirectoryMarks? {
+        guard !Task.isCancelled, state.directory.path.utf8.elementsEqual(directory.path.utf8) else { return nil }
+        if gitStatus != nil || gitStatusTask != nil, let child = await GitStatusReader.previewChild(entry, of: directory) {
+            // ペインの結果が使える場合に限り、プレビューからの取り消しが利く形で待つ。
+            await waitForGitStatus()
+            guard !Task.isCancelled else { return nil }
+            let path = directory.appending(component: child).path
+            if let marks = await gitStatus?.previewMarks(in: child, allowsPrecomposedName: !state.hasAmbiguousPath(path)) {
+                return marks
+            }
+        }
+        return await gitStatusLoader.loadPreview(in: entry.url)
     }
 
     private func handle(_ key: KeyStroke?, in editor: FileEditorView) -> Bool {
@@ -685,6 +728,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .open(let file):
                 if command == .open && !state.isSelecting { openEditor(file) } else { openExternally(file) }
             case .read(let request):
+                if command == .toggleHidden { gitStatusLoader.invalidatePreviewCache() }
                 updateStatus()
                 load(request)
             case .none:
@@ -1692,12 +1736,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let index = if let edit, edit.insertsRow, row > edit.row { row - 1 } else { row }
         let entry = state.entries[index]
         if id.rawValue == GitStatusField.columnID {
-            let mark = table.makeView(withIdentifier: id, owner: self) as? GitStatusField ?? GitStatusField(labelWithString: "")
-            mark.identifier = id
-            mark.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
-            mark.alignment = .center
-            mark.showStatus(gitStatus(for: entry))
-            return mark
+            return table.gitStatusCell(gitStatus(for: entry), owner: self)
         }
         if id.rawValue == "icon" {
             return table.iconCell(path: entry.path, isDirectory: entry.isDirectory, contentType: entry.contentType,

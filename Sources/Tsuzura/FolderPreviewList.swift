@@ -8,11 +8,15 @@ final class FolderPreviewList: NSObject, @MainActor NSTableViewDataSource, NSTab
     private let icons = FileIconCache(isLowPriority: true)
     private var directory: URL?
     private var items: [FolderPreviewListing.Item] = []
+    private var ambiguousNames: Set<String> = []
+    private var marks: GitDirectoryMarks?
     private var message: String?
+    var hasItems: Bool { !items.isEmpty }
 
     override init() {
         super.init()
         table.configureList()
+        table.addColumn(GitStatusField.columnID, title: "")
         table.addColumn("icon", title: "")
         table.addColumn("name", title: "名前")
         table.selectionHighlightStyle = .none
@@ -24,6 +28,8 @@ final class FolderPreviewList: NSObject, @MainActor NSTableViewDataSource, NSTab
     func clear() {
         directory = nil
         items = []
+        ambiguousNames = []
+        marks = nil
         message = nil
         table.reloadData()
         scroll.contentView.scroll(to: .zero)
@@ -41,8 +47,36 @@ final class FolderPreviewList: NSObject, @MainActor NSTableViewDataSource, NSTab
             let reason = error.detail.components(separatedBy: .newlines).joined(separator: " ")
             message = "フォルダを読めません。\(reason)"
         }
+        var seen: Set<String> = []
+        ambiguousNames = Set(items.compactMap { seen.insert($0.name).inserted ? nil : $0.name })
         icons.invalidate()
         table.reloadData()
+    }
+
+    func updateGitMarks(_ marks: GitDirectoryMarks?) {
+        let marks = marks.flatMap { $0.isEmpty ? nil : $0 }
+        guard self.marks != nil || marks != nil else { return }
+        self.marks = marks
+        let markColumn = table.indexOfColumn(GitStatusField.columnID)
+        let nameColumn = table.indexOfColumn("name")
+        table.enumerateAvailableRowViews { rowView, row in
+            guard self.items.indices.contains(row) else { return }
+            let status = self.status(for: self.items[row])
+            (rowView.view(atColumn: markColumn) as? GitStatusField)?.showStatus(status)
+            if let name = rowView.view(atColumn: nameColumn) as? FileNameField {
+                self.color(name, for: status)
+            }
+        }
+    }
+
+    private func status(for item: FolderPreviewListing.Item) -> GitItemStatus? {
+        marks?.status(of: item.name, isDirectory: item.isDirectory && !item.isSymbolicLink,
+                      allowsPrecomposedName: !ambiguousNames.contains(item.name))
+    }
+
+    private func color(_ name: FileNameField, for status: GitItemStatus?) {
+        name.isGitIgnored = status == .ignored
+        name.textColor = name.isGitIgnored ? PaneStyle.gitIgnored : .labelColor
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -54,18 +88,22 @@ final class FolderPreviewList: NSObject, @MainActor NSTableViewDataSource, NSTab
         if row == items.count, let message {
             guard column == "name" else { return nil }
             let label = table.nameCell(message, owner: self)
+            label.isGitIgnored = false
             label.textColor = .secondaryLabelColor
             label.toolTip = message
             return label
         }
         let item = items[row]
+        if column == GitStatusField.columnID {
+            return table.gitStatusCell(status(for: item), owner: self)
+        }
         if column == "icon", let directory {
             let path = directory.appending(component: item.name,
                                            directoryHint: item.isDirectory ? .isDirectory : .notDirectory).path
             return table.iconCell(path: path, isDirectory: item.isDirectory, cache: icons, owner: self)
         }
         let label = table.nameCell(item.name, owner: self)
-        label.textColor = .labelColor
+        color(label, for: status(for: item))
         label.toolTip = nil
         return label
     }

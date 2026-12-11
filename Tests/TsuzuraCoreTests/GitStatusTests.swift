@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
-@Test func gitStatusParsesPorcelainRecordsAndAggregatesOnlyTheCurrentFolder() throws {
+@Test func gitStatusParsesPorcelainRecordsAndAggregatesOnlyTheCurrentFolder() async throws {
     let output = [
         "# branch.oid (initial)",
         "# branch.head feature/preview",
@@ -19,6 +19,8 @@ import Testing
         "? target/mixed/deep/item",
         "1 .D N... 100644 100644 000000 ab cd target/replaced/old",
         "? target/replaced",
+        "1 .D N... 100644 100644 000000 ab cd target/replaced-folder/old",
+        "? target/replaced-folder/",
         "1 .D N... 100644 100644 000000 ab cd target/deleted/old",
         "! target/ignored/",
         "! target/partially-ignored/deep/cache",
@@ -41,6 +43,8 @@ import Testing
     #expect(status.status(of: "new-folder", isDirectory: true) == .untracked)
     #expect(status.status(of: "mixed", isDirectory: true) == .descendantChanged)
     #expect(status.status(of: "replaced", isDirectory: false) == .untracked)
+    #expect(status.status(of: "replaced-folder", isDirectory: true) == .descendantChanged)
+    #expect(await status.previewMarks(in: "replaced-folder", allowsPrecomposedName: true) == nil)
     #expect(status.status(of: "deleted", isDirectory: false) == nil)
     #expect(status.status(of: "deleted", isDirectory: true) == .descendantChanged)
     #expect(status.status(of: "ignored", isDirectory: true) == .ignored)
@@ -72,11 +76,13 @@ func realGitStatusUsesTheDisplayedFolderAndPreservesTheIndex() async throws {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(contents.utf8).write(to: url)
         }
-        try write(".gitignore", "ignored/\n*.tmp\n")
+        try write(".gitignore", "ignored/\ntracked-in-ignored/\n*.tmp\n")
         try write("target [files]/mixed/clean.txt", "clean")
         try write("target [files]/tracked.txt", "original")
         try write("target [files]/deleted/file.txt")
+        try write("target [files]/tracked-in-ignored/keep.txt", "original")
         try runFixtureGit(git, in: root, arguments: ["add", "--", "."])
+        try runFixtureGit(git, in: root, arguments: ["add", "-f", "--", "target [files]/tracked-in-ignored/keep.txt"])
         try runFixtureGit(git, in: root, arguments: [
             "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture",
         ])
@@ -85,9 +91,14 @@ func realGitStatusUsesTheDisplayedFolderAndPreservesTheIndex() async throws {
         try write("target [files]/tracked.txt", "changed contents")
         try write("target [files]/added.txt")
         try write("target [files]/mixed/untracked.txt")
+        try write("target [files]/mixed/skip.tmp")
+        try write("target [files]/mixed/clean.txt", "changed")
         try write("target [files]/untracked/inner/file with space.txt")
         try write("target [files]/untracked/inner/skip.tmp")
         try write("target [files]/ignored/deep/file.txt")
+        try write("target [files]/ignored/plain.txt")
+        try write("target [files]/tracked-in-ignored/keep.txt", "modified")
+        try write("target [files]/tracked-in-ignored/skip.txt")
         try write("target [files]/only-ignored/file.tmp")
         try write("target [files]/file.tmp")
         try write("target [files]/cafe\u{301}/te\u{301}.txt")
@@ -110,6 +121,25 @@ func realGitStatusUsesTheDisplayedFolderAndPreservesTheIndex() async throws {
         #expect(status.status(of: "only-ignored", isDirectory: true) == nil)
         #expect(status.status(of: "file.tmp", isDirectory: false) == .ignored)
         #expect(status.status(of: "target-other", isDirectory: true) == nil)
+        let mixed = try #require(await status.previewMarks(in: "mixed", allowsPrecomposedName: true))
+        #expect(mixed.status(of: "clean.txt", isDirectory: false) == .modified)
+        #expect(mixed.status(of: "untracked.txt", isDirectory: false) == .untracked)
+        #expect(mixed.status(of: "skip.tmp", isDirectory: false) == .ignored)
+        let onlyIgnored = try #require(await status.previewMarks(in: "only-ignored", allowsPrecomposedName: true))
+        #expect(onlyIgnored.status(of: "file.tmp", isDirectory: false) == .ignored)
+        #expect(await status.previewMarks(in: "untracked", allowsPrecomposedName: true) == nil)
+        let collapsed = try #require(await status.previewMarks(in: "ignored", allowsPrecomposedName: true))
+        let direct = try #require(await reader.load(in: directory.appending(component: "ignored")))
+        #expect(collapsed.status(of: "plain.txt", isDirectory: false) == .ignored)
+        #expect(collapsed.status(of: "deep", isDirectory: true) == .ignored)
+        #expect(direct.status(of: "plain.txt", isDirectory: false) == .ignored)
+        #expect(direct.status(of: "deep", isDirectory: true) == .ignored)
+        #expect(status.status(of: "tracked-in-ignored", isDirectory: true) == .descendantChanged)
+        let trackedInside = try #require(await status.previewMarks(in: "tracked-in-ignored", allowsPrecomposedName: true))
+        #expect(trackedInside.status(of: "keep.txt", isDirectory: false) == .modified)
+        #expect(trackedInside.status(of: "skip.txt", isDirectory: false) == .ignored)
+        let mixedEntry = FileEntry(url: directory.appending(component: "mixed"), isDirectory: true, values: nil)
+        #expect(await GitStatusReader.previewChild(mixedEntry, of: directory) == "mixed")
 
         let untracked = try #require(await reader.load(in: directory.appending(path: "untracked/inner")))
         #expect(untracked.status(of: "file with space.txt", isDirectory: false) == .untracked)
@@ -124,11 +154,51 @@ func realGitStatusUsesTheDisplayedFolderAndPreservesTheIndex() async throws {
         #expect(dateAfter == modificationDate)
 
         try runFixtureGit(git, in: directory, arguments: ["init", "-q", "-b", "nested"])
+        let nestedEntry = FileEntry(url: directory, isDirectory: true, values: nil)
+        #expect(await GitStatusReader.previewChild(nestedEntry, of: root) == nil)
         let nested = try #require(await reader.load(in: directory))
         #expect(nested.branch == "nested")
         #expect(nested.status(of: "tracked.txt", isDirectory: false) == .untracked)
         #expect(await reader.load(in: directory.appending(component: ".git")) == nil)
         #expect(await reader.load(in: configurationHome) == nil)
+    }
+}
+
+@Test(.enabled(if: GitWorktree.executable() != nil))
+func gitWorktreeCancelsAndReapsGitBeforeReturning() async throws {
+    try await withWorkspace { root, _, configurationHome in
+        let git = try #require(GitWorktree.executable())
+        try runFixtureGit(git, in: root, arguments: ["init", "-q", "-b", "fixture"])
+        let config = root.appending(path: ".git/config")
+        try FileManager.default.removeItem(at: config)
+        try #require(mkfifo(config.path, 0o600) == 0)
+        let worktree = try #require(GitWorktree(containing: root, isCancelled: { false }))
+        var pid: pid_t?
+        defer { if let pid, kill(pid, 0) == 0 { _ = kill(pid, SIGKILL) } }
+        var remainingBytes = 1024
+        let end = worktree.read(["status", "--porcelain=v2", "-z"], executable: git,
+                                configurationHome: configurationHome, mode: .status,
+                                deadline: ContinuousClock.now.advanced(by: .seconds(1)),
+                                isCancelled: { pid != nil }, remainingBytes: &remainingBytes,
+                                didStart: { started in
+            #expect(kill(started, 0) == 0)
+            pid = started
+        }, visit: { _ in true })
+        let started = try #require(pid)
+        #expect(end == .stopped)
+        #expect(kill(started, 0) == -1 && errno == ESRCH)
+    }
+}
+
+@Test func previewChildResolvesADirectoryLinkWithoutEntryAttributes() async throws {
+    try await withWorkspace { root, _, _ in
+        let target = root.appending(component: "target")
+        let link = root.appending(component: "link")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let entry = FileEntry(url: link, isDirectory: true, values: nil)
+        #expect(!entry.isSymbolicLink)
+        #expect(await GitStatusReader.previewChild(entry, of: root) == "target")
     }
 }
 

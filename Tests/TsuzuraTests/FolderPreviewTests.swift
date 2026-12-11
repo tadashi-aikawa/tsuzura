@@ -38,15 +38,20 @@ func folderPickerPreviewsTheSelectedFolderAndReturnsAfterFocusLeaves(key: String
     let reader = DelayedTextRead()
     defer { reader.release?.resume() }
     let preview = PreviewController(readFolder: FolderPreviewRead.load, readText: reader.read, makeQuickLook: { nil })
-    try await withBrowser(preview: preview, visitedFolders: visits) { browser, window in
+    let records = "# branch.head fixture\0? Project Alpha/alpha.txt\0! Target/bravo.txt\0"
+    let marks = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: ""))
+    let loader = GitStatusLoader(read: { _ in marks })
+    try await withBrowser(preview: preview, visitedFolders: visits, gitStatusLoader: loader) { browser, window in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath)
-        let fixtures = [("Current", "cursor.txt"), ("Project Alpha", "alpha.txt"), ("Project Bravo", "bravo.txt")]
+        let fixtures = [("Current", "cursor.txt"), ("Project Alpha", "alpha.txt"), ("Target", "bravo.txt")]
         for (folder, name) in fixtures {
             let url = root.appending(component: folder, directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
             try Data().write(to: url.appending(component: name))
         }
+        try FileManager.default.createSymbolicLink(at: root.appending(component: "Project Bravo"),
+                                                   withDestinationURL: root.appending(component: "Target"))
         visits.record(root.appending(component: "Project Bravo").path)
         let alpha = root.appending(component: "Project Alpha").path
         visits.record(alpha)
@@ -57,9 +62,9 @@ func folderPickerPreviewsTheSelectedFolderAndReturnsAfterFocusLeaves(key: String
         try await waitFor { reader.release != nil }
 
         try await reloadAndSelectFirstFolder(in: pane)
-        @MainActor func hasPreview(_ name: String) -> Bool {
+        @MainActor func hasPreview(_ name: String, mark: String = "") -> Bool {
             guard let table = folderTable(in: preview) else { return false }
-            return names(in: table) == [name]
+            return names(in: table) == [name] && previewMark(in: table, row: 0)?.stringValue == mark
         }
         try await waitFor { hasPreview("cursor.txt") }
 
@@ -73,12 +78,49 @@ func folderPickerPreviewsTheSelectedFolderAndReturnsAfterFocusLeaves(key: String
             #expect(hasPreview("cursor.txt"))
             input.doCommand(by: #selector(NSResponder.moveDown(_:)))
         }
-        try await waitFor { hasPreview("alpha.txt") }
+        try await waitFor { hasPreview("alpha.txt", mark: "?") }
         input.doCommand(by: #selector(NSResponder.moveDown(_:)))
-        try await waitFor { hasPreview("bravo.txt") }
+        try await waitFor { hasPreview("bravo.txt", mark: "I") }
 
         #expect(window.makeFirstResponder(pane.table))
         try await waitFor { pane.inputMode == .navigation && !pane.isLoading && hasPreview("cursor.txt") }
+    }
+}
+
+@Test @MainActor func descendantPickerReplacesAPreviewWaitingForThePaneGitStatus() async throws {
+    let status = try #require(GitFolderStatus(Data("# branch.head fixture\0? only.txt\0".utf8), relativeDirectory: ""))
+    var waitsForPane = false
+    var paneRead: CheckedContinuation<GitFolderStatus?, Never>?
+    defer { paneRead?.resume(returning: nil) }
+    let loader = GitStatusLoader(read: { _ in
+        guard waitsForPane else { return nil }
+        return await withCheckedContinuation { paneRead = $0 }
+    }, readPreview: { directory in
+        directory.lastPathComponent == "lookup-folder" ? status : nil
+    })
+    try await withBrowser(gitStatusLoader: loader) { browser, window in
+        let pane = browser.activePane
+        await pane.gitStatusTask?.value
+        let root = URL(filePath: pane.directoryPath)
+        let current = root.appending(component: "Current")
+        try FileManager.default.createDirectory(at: current, withIntermediateDirectories: false)
+        try Data().write(to: current.appending(component: "cursor.txt"))
+        let folder = root.appending(path: "Parent/lookup-folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appending(component: "only.txt"))
+        waitsForPane = true
+        try await reloadAndSelectFirstFolder(in: pane)
+        try await waitFor { paneRead != nil && pane.hasGitStatusWaiters }
+
+        try #require(pane.handle(key: KeyStroke("f")))
+        let input = try #require(window.firstResponder as? NSTextView)
+        input.insertText("lookup-folder", replacementRange: input.selectedRange())
+        try await waitFor {
+            guard let table = folderTable(in: browser.preview), names(in: table) == ["only.txt"] else { return false }
+            return previewMark(in: table, row: 0)?.stringValue == "?"
+        }
+        #expect(pane.gitStatusTask != nil && !pane.hasGitStatusWaiters)
+        #expect(window.firstResponder === input)
     }
 }
 
@@ -110,6 +152,12 @@ func folderPickerPreviewsTheSelectedFolderAndReturnsAfterFocusLeaves(key: String
     }
 }
 
+@MainActor
+private func previewMark(in table: NSTableView, row: Int) -> GitStatusField? {
+    let column = table.column(withIdentifier: NSUserInterfaceItemIdentifier(GitStatusField.columnID))
+    return table.view(atColumn: column, row: row, makeIfNecessary: true) as? GitStatusField
+}
+
 @Test @MainActor func folderPreviewUsesPaneOrderAndHiddenSettingThroughADirectoryLink() async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane
@@ -130,10 +178,12 @@ func folderPickerPreviewsTheSelectedFolderAndReturnsAfterFocusLeaves(key: String
         try await waitFor { folderTable(in: preview)?.numberOfRows == 5 }
         let table = try #require(folderTable(in: preview))
         #expect(table.rowHeight == pane.table.rowHeight)
-        #expect(table.tableColumns.map(\.identifier.rawValue) == ["icon", "name"])
+        #expect(table.tableColumns.map(\.identifier.rawValue) == [GitStatusField.columnID, "icon", "name"])
+        #expect(table.tableColumns.first?.width == GitStatusField.columnWidth)
+        #expect(previewMark(in: table, row: 0)?.stringValue == "")
         #expect(names(in: table) == ["Zed", ".hidden", "file2", "file10", "Sample.app"])
         window.contentView?.layoutSubtreeIfNeeded()
-        let icon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        let icon = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSImageView)
         #expect(icon.image != nil)
         #expect(!window.makeFirstResponder(table))
         let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
@@ -155,6 +205,226 @@ func folderPickerPreviewsTheSelectedFolderAndReturnsAfterFocusLeaves(key: String
         _ = pane.handle(key: KeyStroke("l"))
         try await waitFor { !pane.isLoading && pane.directoryPath == link.path }
         #expect(shown == names(in: pane.table))
+    }
+}
+
+@Test @MainActor func folderPreviewReusesPaneGitMarksAndRefreshesAnUnchangedListing() async throws {
+    var requests: [URL] = []
+    func snapshot(_ records: String) throws -> GitFolderStatus {
+        try #require(GitFolderStatus(Data(("# branch.head fixture\0" + records).utf8), relativeDirectory: ""))
+    }
+    var result = try snapshot("1 .M N... 100644 100644 100644 aa bb folder/sub/file.txt\0"
+        + "1 A. N... 100644 100644 100644 aa bb folder/added.txt\0"
+        + "u UU N... 100644 100644 100644 100644 aa bb cc folder/conflict.txt\0"
+        + "! folder/ignored.txt\0? folder/new.txt\0"
+        + "1 .M N... 100644 100644 100644 aa bb folder/updated.txt\0")
+    let statusLoader = GitStatusLoader { directory in requests.append(directory); return result }
+    try await withBrowser(gitStatusLoader: statusLoader) { browser, window in
+        let pane = browser.activePane
+        await pane.gitStatusTask?.value
+        let root = URL(filePath: pane.directoryPath)
+        let folder = root.appending(component: "folder")
+        try FileManager.default.createDirectory(at: folder.appending(component: "sub"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: root.appending(component: "folder-link"), withDestinationURL: folder)
+        for name in ["added.txt", "conflict.txt", "ignored.txt", "new.txt", "updated.txt"] {
+            try Data().write(to: folder.appending(component: name))
+        }
+        try await reloadAndSelectFirstFolder(in: pane)
+        try await waitFor {
+            guard let table = folderTable(in: browser.preview), table.numberOfRows == 6 else { return false }
+            return previewMark(in: table, row: 5)?.stringValue == "M"
+        }
+        let table = try #require(folderTable(in: browser.preview))
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(names(in: table) == ["sub", "added.txt", "conflict.txt", "ignored.txt", "new.txt", "updated.txt"])
+        #expect((0..<6).map { previewMark(in: table, row: $0)?.stringValue } == ["•", "A", "U", "I", "?", "M"])
+        #expect(previewMark(in: table, row: 3)?.textColor == PaneStyle.gitIgnoredMark)
+        let name = try #require(table.view(atColumn: 2, row: 3, makeIfNecessary: true) as? FileNameField)
+        #expect(name.textColor == PaneStyle.gitIgnored)
+        #expect(requests.count == 2 && requests.allSatisfy { $0.path == root.path })
+
+        result = try snapshot("? folder/updated.txt\0")
+        pane.reload()
+        try await waitFor { previewMark(in: table, row: 5)?.stringValue == "?" }
+        #expect(previewMark(in: table, row: 3)?.stringValue == "")
+        #expect(name.textColor == .labelColor)
+        #expect(requests.count == 3 && requests.allSatisfy { $0.path == root.path })
+
+        #expect(pane.handle(key: KeyStroke("j")))
+        try #require(pane.previewEntry?.name == "folder-link")
+        try await waitFor {
+            guard let preview = folderTable(in: browser.preview), preview.numberOfRows == 6 else { return false }
+            return previewMark(in: preview, row: 5)?.stringValue == "?"
+        }
+        #expect(requests.count == 3 && requests.allSatisfy { $0.path == root.path })
+    }
+}
+
+@MainActor
+private final class PreviewGitReadFixture {
+    private var pending: [String: CheckedContinuation<GitFolderStatus?, Never>] = [:]
+    private(set) var starts: [String] = []
+    private(set) var cancelled: [String] = []
+
+    func read(_ directory: URL) async -> GitFolderStatus? {
+        let name = directory.lastPathComponent
+        guard name.hasPrefix("preview-") else { return nil }
+        starts.append(name)
+        let status = await withCheckedContinuation { pending[name] = $0 }
+        if Task.isCancelled { cancelled.append(name) }
+        return status
+    }
+
+    func finish(_ name: String, status: GitFolderStatus? = nil) {
+        pending.removeValue(forKey: name)?.resume(returning: status)
+    }
+
+    func finishRemaining() { for name in pending.keys { finish(name) } }
+}
+
+@Test @MainActor func folderPreviewShowsItemsBeforeGitAndWaitsForCancellationBeforeStartingTheLatestGitRead() async throws {
+    let reader = PreviewGitReadFixture()
+    defer { reader.finishRemaining() }
+    try await withBrowser(gitStatusLoader: GitStatusLoader(read: reader.read)) { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        for index in 0..<7 {
+            let folder = root.appending(component: "preview-\(index)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data().write(to: folder.appending(component: "file-\(index).txt"))
+        }
+        try await reloadAndSelectFirstFolder(in: pane)
+        try await waitFor { reader.starts == ["preview-0"] }
+        let table = try #require(folderTable(in: browser.preview))
+        #expect(names(in: table) == ["file-0.txt"])
+        #expect(previewMark(in: table, row: 0)?.stringValue == "")
+
+        for index in 1..<7 {
+            #expect(pane.handle(key: KeyStroke("j")))
+            try await waitFor { folderTable(in: browser.preview) != nil && names(in: table) == ["file-\(index).txt"] }
+            #expect(reader.starts == ["preview-0"])
+        }
+        let stale = GitFolderStatus(Data("# branch.head fixture\0? file-6.txt\0".utf8), relativeDirectory: "")
+        reader.finish("preview-0", status: stale)
+        try await waitFor { reader.starts == ["preview-0", "preview-6"] }
+        #expect(reader.cancelled == ["preview-0"])
+        #expect(previewMark(in: table, row: 0)?.stringValue == "")
+
+        let current = GitFolderStatus(Data("# branch.head fixture\0! file-6.txt\0".utf8), relativeDirectory: "")
+        reader.finish("preview-6", status: current)
+        try await waitFor { previewMark(in: table, row: 0)?.stringValue == "I" }
+        #expect(names(in: table) == ["file-6.txt"])
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func folderPreviewCancelsGitWhenHiddenOrWhenAnEditorOpens(opensEditor: Bool) async throws {
+    let reader = PreviewGitReadFixture()
+    defer { reader.finishRemaining() }
+    try await withBrowser(fixtureExtension: "txt", gitStatusLoader: GitStatusLoader(read: reader.read)) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let folder = root.appending(component: "preview-0")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data().write(to: folder.appending(component: "file.txt"))
+        try await reloadAndSelectFirstFolder(in: pane)
+        try await waitFor { reader.starts == ["preview-0"] }
+
+        if opensEditor {
+            pane.open(path: root.appending(component: "0.txt").path, edit: true)
+            try await waitFor { pane.fileEditor != nil }
+        } else {
+            try send("P", code: 35, modifiers: .shift, to: window)
+        }
+        #expect(folderTable(in: browser.preview) == nil)
+        reader.finish("preview-0")
+        try await waitFor { reader.cancelled == ["preview-0"] }
+        #expect(reader.starts == ["preview-0"])
+    }
+}
+
+@Test @MainActor func folderPreviewRevisitsUseTheCacheUntilReloadActivationOrFileOperation() async throws {
+    var reads: [String] = []
+    let status = try #require(GitFolderStatus(Data("# branch.head fixture\0? file.txt\0".utf8), relativeDirectory: ""))
+    let loader = GitStatusLoader(read: { _ in nil }, readPreview: { directory in
+        reads.append(directory.lastPathComponent)
+        return status
+    })
+    try await withBrowser(gitStatusLoader: loader) { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        for index in 0..<2 {
+            let folder = root.appending(component: "preview-\(index)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data().write(to: folder.appending(component: "file.txt"))
+        }
+        try await reloadAndSelectFirstFolder(in: pane)
+        @MainActor func select(_ row: Int) async throws {
+            pane.jump(to: row)
+            try await waitFor {
+                guard let table = folderTable(in: browser.preview) else { return false }
+                return previewMark(in: table, row: 0)?.stringValue == "?"
+            }
+        }
+        try await select(0)
+        try await select(1)
+        try await select(0)
+        #expect(reads == ["preview-0", "preview-1"])
+
+        pane.reload()
+        try await waitFor { reads.count == 3 && !pane.isLoading }
+        pane.applicationDidBecomeActive()
+        try await waitFor { reads.count == 4 && !pane.isLoading }
+        pane.reloadAfterOperation(focus: nil, removed: [])
+        try await waitFor { reads.count == 5 }
+        #expect(Array(reads.suffix(3)) == Array(repeating: "preview-0", count: 3))
+    }
+}
+
+@Test @MainActor func folderPreviewCacheEvictsTheLeastRecentlyUsedPathIncludingEmptyResults() async {
+    var reads: [Int] = []
+    let loader = GitStatusLoader(read: { _ in nil }, readPreview: { directory in
+        if let index = Int(directory.lastPathComponent) { reads.append(index) }
+        return nil
+    })
+    @MainActor func load(_ index: Int) async {
+        _ = await loader.loadPreview(in: URL(filePath: "/preview-cache/\(index)"))
+    }
+    for index in 0..<32 { await load(index) }
+    await load(0)
+    await load(32)
+    await load(0)
+    await load(1)
+    #expect(reads == Array(0...32) + [1])
+}
+
+@Test(arguments: [false, true]) @MainActor
+func folderPreviewKeepsGitCacheWhenEnteringARepositoryAndReturning(usesHistory: Bool) async throws {
+    let status = try #require(GitFolderStatus(Data("# branch.head fixture\0? file.txt\0".utf8), relativeDirectory: ""))
+    var previewReads: [URL] = []
+    let loader = GitStatusLoader(read: { $0.lastPathComponent == "repo" ? status : nil }, readPreview: { directory in
+        previewReads.append(directory)
+        return status
+    })
+    try await withBrowser(gitStatusLoader: loader) { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let repo = root.appending(component: "repo")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: false)
+        try Data().write(to: repo.appending(component: "file.txt"))
+        try await reloadAndSelectFirstFolder(in: pane)
+        @MainActor func showsRepoMark() -> Bool {
+            guard pane.directoryPath == root.path, !pane.isLoading, pane.previewEntry?.url.path == repo.path,
+                  let table = folderTable(in: browser.preview), names(in: table) == ["file.txt"] else { return false }
+            return previewMark(in: table, row: 0)?.stringValue == "?"
+        }
+        try await waitFor { showsRepoMark() }
+        try #require(pane.handle(key: KeyStroke("l")))
+        try await waitFor { pane.directoryPath == repo.path && !pane.isLoading }
+        await pane.gitStatusTask?.value
+        try #require(pane.handle(key: usesHistory ? KeyStroke("o", modifiers: .control) : KeyStroke("h")))
+        try await waitFor { showsRepoMark() }
+        #expect(previewReads.map(\.path) == [repo.path])
     }
 }
 

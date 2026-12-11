@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 
@@ -5,21 +6,25 @@ package enum GitItemStatus: Equatable, Sendable {
     case modified, added, untracked, conflict, descendantChanged, ignored
 }
 
-package struct GitFolderStatus: Sendable {
-    package let branch: String
-    package let isDetachedHead: Bool
-    private struct Item: Sendable {
+package struct GitDirectoryMarks: Sendable {
+    fileprivate struct Item: Sendable {
         var ownStatus: GitItemStatus?
         var hasChangedDescendants = false
+        var ignoresContents = false
     }
 
-    private let items: [Data: Item]
-    private let isIgnored: Bool
+    fileprivate var items: [Data: Item] = [:]
+    fileprivate var isIgnored = false
+    package var isEmpty: Bool { items.isEmpty && !isIgnored }
+
+    fileprivate static func lookup<Value>(_ entries: [Data: Value], name: String, allowsPrecomposedName: Bool) -> Value? {
+        // macOS の Git は core.precomposeUnicode が有効だと、ファイルシステムの名前を合成して返す。
+        entries[Data(name.utf8)]
+            ?? (allowsPrecomposedName ? entries[Data(name.precomposedStringWithCanonicalMapping.utf8)] : nil)
+    }
 
     package func status(of name: String, isDirectory: Bool, allowsPrecomposedName: Bool = true) -> GitItemStatus? {
-        // macOS の Git は core.precomposeUnicode が有効だと、ファイルシステムの名前を合成して返す。
-        let item = items[Data(name.utf8)]
-            ?? (allowsPrecomposedName ? items[Data(name.precomposedStringWithCanonicalMapping.utf8)] : nil)
+        let item = Self.lookup(items, name: name, allowsPrecomposedName: allowsPrecomposedName)
         let ownStatus = item?.ownStatus ?? (isIgnored ? .ignored : nil)
         if isDirectory {
             switch ownStatus {
@@ -34,13 +39,75 @@ package struct GitFolderStatus: Sendable {
         return ownStatus
     }
 
+    fileprivate mutating func add(_ status: GitItemStatus, at path: Data, slash: Data.Index?,
+                                  isFolder: Bool, renameSource: Bool) {
+        if let slash {
+            if status != .ignored { items[Data(path[..<slash]), default: Item()].hasChangedDescendants = true }
+        } else if !renameSource, (status != .untracked && status != .ignored) || items[path]?.ownStatus == nil {
+            // 追跡中の状態を、同じ名前の未追跡・無視のレコードで上書きしない。
+            items[path, default: Item()].ownStatus = status
+            items[path, default: Item()].ignoresContents = status == .ignored && isFolder
+        }
+    }
+}
+
+package struct GitFolderStatus: Sendable {
+    private struct Descendant: Sendable {
+        let path: Data
+        let slash: Data.Index
+        let status: GitItemStatus
+        let isFolder: Bool
+        let renameSource: Bool
+    }
+
+    private enum PreviewIndex: Sendable {
+        case records([Descendant])
+        case marks([Data: GitDirectoryMarks])
+    }
+
+    package let branch: String
+    package let isDetachedHead: Bool
+    package let marks: GitDirectoryMarks
+    private let previewIndex: OSAllocatedUnfairLock<PreviewIndex>
+
+    package func status(of name: String, isDirectory: Bool, allowsPrecomposedName: Bool = true) -> GitItemStatus? {
+        marks.status(of: name, isDirectory: isDirectory, allowsPrecomposedName: allowsPrecomposedName)
+    }
+
+    package func previewMarks(in name: String, allowsPrecomposedName: Bool) async -> GitDirectoryMarks? {
+        let item = GitDirectoryMarks.lookup(marks.items, name: name, allowsPrecomposedName: allowsPrecomposedName)
+        // Git が無視されたフォルダを「! X/」にまとめた場合は、その中にも無視が及ぶ。
+        if marks.isIgnored || item?.ignoresContents == true { return GitDirectoryMarks(isIgnored: true) }
+        guard item?.ownStatus != .ignored, item?.ownStatus != .untracked else { return nil }
+        return await FileIO.run {
+            previewIndex.withLock { index in
+                let children: [Data: GitDirectoryMarks]
+                switch index {
+                case .marks(let cached): children = cached
+                case .records(let records):
+                    var built: [Data: GitDirectoryMarks] = [:]
+                    for record in records {
+                        let child = record.path.dropFirst(record.slash - record.path.startIndex + 1)
+                        built[Data(record.path[..<record.slash]), default: GitDirectoryMarks()]
+                            .add(record.status, at: child, slash: child.firstIndex(of: 0x2F),
+                                 isFolder: record.isFolder, renameSource: record.renameSource)
+                    }
+                    index = .marks(built)
+                    children = built
+                }
+                return GitDirectoryMarks.lookup(children, name: name, allowsPrecomposedName: allowsPrecomposedName)
+                    ?? GitDirectoryMarks()
+            }
+        }
+    }
+
     package init?(_ output: Data, relativeDirectory: String) {
         let prefixPath = relativeDirectory.isEmpty ? "" : relativeDirectory + "/"
         let prefix = Data(prefixPath.utf8)
         let precomposedPrefix = Data(prefixPath.precomposedStringWithCanonicalMapping.utf8)
         let prefixes = prefix == precomposedPrefix ? [prefix] : [prefix, precomposedPrefix]
-        var items: [Data: Item] = [:]
-        var isIgnored = false
+        var marks = GitDirectoryMarks()
+        var descendants: [Descendant] = []
         var head: String?
         var oid: String?
 
@@ -52,19 +119,16 @@ package struct GitFolderStatus: Sendable {
                 $0.starts(with: path) && $0.dropFirst(path.count).first == 0x2F
             }) {
                 // Git が無視された祖先を返した場合は、表示中のフォルダにも無視ルールが及ぶ。
-                isIgnored = true
+                marks.isIgnored = true
             }
             guard let prefix = prefixes.first(where: { path.starts(with: $0) }) else { return }
             let relative = path.dropFirst(prefix.count)
             guard !relative.isEmpty else { return }
-            if let slash = relative.firstIndex(of: 0x2F) {
-                if status != .ignored { items[Data(relative[..<slash]), default: Item()].hasChangedDescendants = true }
-                return
-            }
-            // 改名元のフォルダにも変更を伝える。改名元と同名で作り直された行の状態は上書きしない。
-            guard !renameSource else { return }
-            if (status != .untracked && status != .ignored) || items[relative]?.ownStatus == nil {
-                items[relative, default: Item()].ownStatus = status
+            let slash = relative.firstIndex(of: 0x2F)
+            marks.add(status, at: relative, slash: slash, isFolder: isFolder, renameSource: renameSource)
+            if let slash {
+                descendants.append(Descendant(path: relative, slash: slash, status: status,
+                                              isFolder: isFolder, renameSource: renameSource))
             }
         }
 
@@ -114,8 +178,8 @@ package struct GitFolderStatus: Sendable {
         } else {
             branch = head
         }
-        self.items = items
-        self.isIgnored = isIgnored
+        self.marks = marks
+        previewIndex = OSAllocatedUnfairLock(initialState: .records(descendants))
     }
 }
 
@@ -128,7 +192,26 @@ package struct GitStatusReader: Sendable {
     private let configurationHome: URL?
     private let timeLimit: Duration
 
-    package init() { self.init(configurationHome: nil) }
+    package init(timeLimit: Duration = .seconds(3)) { self.init(configurationHome: nil, timeLimit: timeLimit) }
+
+    package static func previewChild(_ entry: FileEntry, of directory: URL) async -> String? {
+        await FileIO.run {
+            var child = stat()
+            guard lstat(entry.path, &child) == 0 else { return nil }
+            // 候補がリンクかどうかは、取得済みの属性に頼らず確かめる。
+            let isLink = child.st_mode & S_IFMT == S_IFLNK
+            let target = isLink ? entry.url.resolvingSymlinksInPath() : entry.url
+            let parentDirectory = isLink ? directory.resolvingSymlinksInPath() : directory
+            var parent = stat()
+            // ペインの結果が直接参照できる子フォルダかを、作業ツリーの境界と合わせて確認する。
+            guard target.lastPathComponent.lowercased() != ".git",
+                  target.deletingLastPathComponent().path.utf8.elementsEqual(parentDirectory.path.utf8),
+                  stat(parentDirectory.path, &parent) == 0, !isLink || stat(target.path, &child) == 0,
+                  child.st_mode & S_IFMT == S_IFDIR, child.st_dev == parent.st_dev,
+                  !GitWorktree.hasWorktreeMarker(target) else { return nil }
+            return target.lastPathComponent
+        }
+    }
 
     init(configurationHome: URL?, timeLimit: Duration = .seconds(3)) {
         self.configurationHome = configurationHome

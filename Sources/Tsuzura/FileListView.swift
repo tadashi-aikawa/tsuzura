@@ -62,6 +62,16 @@ class FileTableView: NSTableView {
         return label
     }
 
+    func gitStatusCell(_ status: GitItemStatus?, owner: AnyObject) -> GitStatusField {
+        let id = NSUserInterfaceItemIdentifier(GitStatusField.columnID)
+        let mark = makeView(withIdentifier: id, owner: owner) as? GitStatusField ?? GitStatusField(labelWithString: "")
+        mark.identifier = id
+        mark.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        mark.alignment = .center
+        mark.showStatus(status)
+        return mark
+    }
+
     func iconCell(path: String, isDirectory: Bool, contentType: UTType? = nil, cache: FileIconCache,
                   owner: AnyObject) -> FileIconView {
         let id = NSUserInterfaceItemIdentifier("icon")
@@ -206,8 +216,9 @@ final class FileListScrollView: NSScrollView {
         super.tile()
         guard let table = documentView as? FileTableView else { return }
         let available = floor(contentView.bounds.width)
-        if table.numberOfColumns == 2 {
-            let widths: [CGFloat] = [34, max(0, available - 34)]
+        if table.numberOfColumns == 3 {
+            let names = max(0, available - GitStatusField.columnWidth - 24)
+            let widths: [CGFloat] = [GitStatusField.columnWidth, 24, names]
             for (column, width) in zip(table.tableColumns, widths) where column.width != width { column.width = width }
             return
         }

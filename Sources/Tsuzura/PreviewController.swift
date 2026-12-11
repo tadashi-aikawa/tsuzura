@@ -6,11 +6,12 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class PreviewController: NSViewController {
-    struct FolderSource {
+    struct FolderSource: Sendable {
         let fileSystem: any FileSystem
         let showsHiddenFiles: Bool
         let pane: ObjectIdentifier
         let revision: UInt64
+        var loadGitMarks: (@MainActor @Sendable (FileEntry) async -> GitDirectoryMarks?)? = nil
     }
 
     typealias ReadFolder = @Sendable (any FileSystem, URL, Bool, Date?) async -> FolderPreviewRead?
@@ -18,8 +19,9 @@ final class PreviewController: NSViewController {
     typealias ReadImageDimensions = @Sendable (any FileSystem, URL) async -> (width: Int, height: Int)?
 
     private struct FolderRequest {
-        let directory: URL
+        let entry: FileEntry
         let source: FolderSource
+        var directory: URL { entry.url }
     }
 
     private struct DisplayedLink {
@@ -48,6 +50,8 @@ final class PreviewController: NSViewController {
     private var requestedFolderSource: FolderSource?
     private var queuedFolderRead: FolderRequest?
     private var folderRead: Task<Void, Never>?
+    private var queuedFolderGitRead: FolderRequest?
+    private var folderGitRead: Task<Void, Never>?
     private(set) var textRead: Task<Void, Never>?
     private var queuedTextRead: (entry: FileEntry, source: FolderSource, grepOffset: Int?, resolvesCandidate: Bool)?
     private var warmingWeb = false
@@ -197,6 +201,8 @@ final class PreviewController: NSViewController {
         pending = nil
         queuedFolderRead = nil
         folderRead?.cancel()
+        queuedFolderGitRead = nil
+        folderGitRead?.cancel()
         queuedTextRead = nil
         deferredWebRender = nil
         textRead?.cancel()
@@ -290,7 +296,7 @@ final class PreviewController: NSViewController {
         }
         if entry.isDirectory {
             if let folderSource {
-                queuedFolderRead = FolderRequest(directory: entry.url, source: folderSource)
+                queuedFolderRead = FolderRequest(entry: entry, source: folderSource)
                 startFolderRead()
             }
             return
@@ -643,8 +649,26 @@ final class PreviewController: NSViewController {
                     self.listedFolderModificationDate = nil
                     self.showFolder(.failure(error), at: request.directory)
                 }
+                if self.folderList?.hasItems == true {
+                    self.queuedFolderGitRead = request
+                    self.startFolderGitRead()
+                }
             }
             self.startFolderRead()
+        }
+    }
+
+    private func startFolderGitRead() {
+        // キャンセルした問い合わせが終了するまで、最後に選んだフォルダだけを待たせる。
+        guard folderGitRead == nil, let request = queuedFolderGitRead else { return }
+        queuedFolderGitRead = nil
+        guard let loadGitMarks = request.source.loadGitMarks else { return }
+        folderGitRead = Task { [weak self] in
+            let marks = await loadGitMarks(request.entry)
+            guard let self else { return }
+            self.folderGitRead = nil
+            if !Task.isCancelled { self.folderList?.updateGitMarks(marks) }
+            self.startFolderGitRead()
         }
     }
 

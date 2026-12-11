@@ -91,6 +91,7 @@ public struct FolderPreviewListing: Sendable {
     public struct Item: Sendable {
         package let name: String
         package let isDirectory: Bool
+        package let isSymbolicLink: Bool
 
         static func listedBefore(_ lhs: Self, _ rhs: Self) -> Bool {
             directoryItemListedBefore(lhs.name, lhs.isDirectory, rhs.name, rhs.isDirectory)
@@ -283,7 +284,8 @@ public struct LocalFileSystem: FileSystem {
         try enumerateContents(of: directory, showsHiddenFiles: showsHiddenFiles, keys: Self.kindKeys,
                               isCancelled: isCancelled) { url, name in
             let values = try? url.resourceValues(forKeys: Self.kindKeys)
-            let item = FolderPreviewListing.Item(name: name, isDirectory: Self.isBrowsableFolder(url, values: values))
+            let item = FolderPreviewListing.Item(name: name, isDirectory: Self.isBrowsableFolder(url, values: values),
+                                                 isSymbolicLink: values?.isSymbolicLink == true)
             totalCount += 1
             if best.count == limit, let last = best.last {
                 guard FolderPreviewListing.Item.listedBefore(item, last) else { return }

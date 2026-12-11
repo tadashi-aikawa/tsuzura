@@ -90,6 +90,7 @@ struct GitWorktree {
     func read(_ arguments: [String], executable: URL, configurationHome: URL?, mode: ReadMode,
               deadline: ContinuousClock.Instant, isCancelled: () -> Bool,
               remainingBytes: inout Int, receiveError: ((ArraySlice<UInt8>) -> Void)? = nil,
+              didStart: ((pid_t) -> Void)? = nil,
               visit: (Data) -> Bool) -> End {
         guard remainingBytes > 0 else { return .outputLimit }
         guard !isCancelled() else { return .stopped }
@@ -133,10 +134,15 @@ struct GitWorktree {
         process.standardOutput = pipe
         do { try process.run() } catch { return .unavailable }
         defer {
-            if process.isRunning { process.terminate() }
+            if process.isRunning {
+                // キャンセルから戻る前に、次の読み込みへこのプロセスを持ち越さない。
+                _ = kill(process.processIdentifier, SIGKILL)
+                process.waitUntilExit()
+            }
             try? output.close()
             try? errorOutput?.close()
         }
+        didStart?(process.processIdentifier)
 
         var readDeadline = deadline
         var pending = Data()

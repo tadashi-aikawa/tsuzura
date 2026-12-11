@@ -165,7 +165,8 @@ private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
     let fixtureStatus = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: ""))
     let defaults = MemoryDefaults()
     defaults.set(true, forKey: "previewHidden")
-    try await withBrowser(defaults: defaults, gitStatusLoader: GitStatusLoader(read: { _ in fixtureStatus })) { browser, window in
+    try await withBrowser(fixtureExtension: "txt", defaults: defaults,
+                          gitStatusLoader: GitStatusLoader(read: { _ in fixtureStatus })) { browser, window in
         window.appearance = NSAppearance(named: .aqua)
         let pane = browser.activePane
         let table = pane.table
