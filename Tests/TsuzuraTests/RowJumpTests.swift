@@ -61,7 +61,7 @@ func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsS
         window.contentView?.layoutSubtreeIfNeeded()
         try send("s", code: 1, to: window)
         try send("1", code: 18, to: window)
-        let target = try #require(left.table.view(atColumn: 1, row: 10, makeIfNecessary: true) as? FileNameField)
+        let target = try #require(left.table.view(atColumn: left.table.indexOfColumn("name"), row: 10, makeIfNecessary: true) as? FileNameField)
         let label = String(try #require(target.jumpMatch?.label))
         try send(label, code: #require(ASCIIKeyboardLayout()?.keyCode(for: label)), to: window)
         try #require(browser.activePane === left && left.previewEntry?.name == "10.txt")
@@ -128,7 +128,7 @@ func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsS
         try send("s", code: 1, to: window)
         try send("1", code: 18, to: window)
         try #require(try status(right) == "s1")
-        let field = try #require(left.table.view(atColumn: 1, row: 1, makeIfNecessary: true) as? FileNameField)
+        let field = try #require(left.table.view(atColumn: left.table.indexOfColumn("name"), row: 1, makeIfNecessary: true) as? FileNameField)
         let label = try #require(field.jumpMatch?.label)
         let code = try #require(ASCIIKeyboardLayout()?.keyCode(for: String(label)))
         try send(String(label), code: code, to: window)
@@ -167,7 +167,7 @@ func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsS
         // 高さを半分にした一覧で「3」は1件。エディター側の一覧は候補に含まれない。
         #expect(try status(split) == "s3")
         #expect(split.previewEntry?.name == "0.txt")
-        let target = try #require(split.table.view(atColumn: 1, row: 3, makeIfNecessary: true) as? FileNameField)
+        let target = try #require(split.table.view(atColumn: split.table.indexOfColumn("name"), row: 3, makeIfNecessary: true) as? FileNameField)
         #expect(target.jumpMatch?.isEnterTarget == true)
         let label = String(try #require(target.jumpMatch?.label))
         try send(label, code: #require(ASCIIKeyboardLayout()?.keyCode(for: label)), to: window)
@@ -285,11 +285,11 @@ func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool, onCurso
             try send("s", code: 1, to: window)
             let before = try captureWindow(frame)
             let longRow = try #require((0..<left.table.numberOfRows).first {
-                (left.table.view(atColumn: 1, row: $0, makeIfNecessary: true) as? NSTextField)?.stringValue == longName
+                (left.table.view(atColumn: left.table.indexOfColumn("name"), row: $0, makeIfNecessary: true) as? NSTextField)?.stringValue == longName
             })
-            let longRect = left.table.convert(left.table.frameOfCell(atColumn: 1, row: longRow), to: frame)
-            let dimRect = left.table.convert(left.table.frameOfCell(atColumn: 1, row: 0), to: frame)
-            let enterRect = right.table.convert(right.table.frameOfCell(atColumn: 1, row: enterRow), to: frame)
+            let longRect = left.table.convert(left.table.frameOfCell(atColumn: left.table.indexOfColumn("name"), row: longRow), to: frame)
+            let dimRect = left.table.convert(left.table.frameOfCell(atColumn: left.table.indexOfColumn("name"), row: 0), to: frame)
+            let enterRect = right.table.convert(right.table.frameOfCell(atColumn: right.table.indexOfColumn("name"), row: enterRow), to: frame)
             try send("p", code: 35, to: window)
             try send("a", code: 0, to: window)
             try #require(try status(right) == "spa")

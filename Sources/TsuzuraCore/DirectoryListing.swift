@@ -36,6 +36,7 @@ public struct FileEntry: Sendable {
     public let reference: FileReference
     public var url: URL { reference.url }
     public let isDirectory: Bool
+    package let isSymbolicLink: Bool
     public let modificationDate: Date?
     public var size: Int? { isDirectory ? nil : itemSize }
     public let itemSize: Int?
@@ -54,6 +55,7 @@ public struct FileEntry: Sendable {
     public init(url: URL, isDirectory: Bool, values: URLResourceValues?) {
         reference = FileReference(url: url, values: values)
         self.isDirectory = isDirectory
+        isSymbolicLink = values?.isSymbolicLink == true
         modificationDate = values?.contentModificationDate
         itemSize = values?.fileSize
         contentType = values?.contentType
@@ -68,7 +70,7 @@ public struct FileEntry: Sendable {
     package func hasSameListEntry(as other: Self) -> Bool {
         path.utf8.elementsEqual(other.path.utf8) && reference.matchesFileIdentity(of: other.reference) != false
             && modificationDate == other.modificationDate && itemSize == other.itemSize
-            && isDirectory == other.isDirectory && contentType == other.contentType
+            && isDirectory == other.isDirectory && isSymbolicLink == other.isSymbolicLink && contentType == other.contentType
     }
 
     static func listedBefore(_ lhs: Self, _ rhs: Self) -> Bool {

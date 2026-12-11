@@ -46,6 +46,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     private var readTask: Task<Void, Never>?
     private var historyReadTask: Task<Void, Never>?
+    private let gitStatusLoader: GitStatusLoader
+    private var gitStatus: GitFolderStatus?
+    private var gitStatusGeneration: UInt64 = 0
+    private(set) var gitStatusTask: Task<Void, Never>?
     let table = FileTableView()
     private let pathField = PathField(labelWithString: "")
     private var displayedDirectory: String?
@@ -128,13 +132,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     init(state: PaneState, pasteboard: NSPasteboard = .general, operations: PaneOperations = .shared,
          home: URL = FileManager.default.homeDirectoryForCurrentUser, visitedFolders: VisitedFolderStore = VisitedFolderStore(),
          recentFileSearch: any RecentFileSearching = SpotlightRecentFiles(), descendantSearch: DescendantSearch = DescendantSearch(),
-         iconLoader: FileIconLoader = .shared) {
+         iconLoader: FileIconLoader = .shared, gitStatusLoader: GitStatusLoader = .shared) {
         self.state = state
         self.operations = operations
         self.home = home
         self.visitedFolders = visitedFolders
         self.recentFileSearch = recentFileSearch
         self.descendantSearch = descendantSearch
+        self.gitStatusLoader = gitStatusLoader
         fileIcons = FileIconCache(loader: iconLoader)
         actions = FileActions(fileSystem: state.fileSystem)
         clipboard = FilePasteboard(board: pasteboard)
@@ -147,7 +152,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func splitCopy() -> PaneController {
         let copy = PaneController(state: state.splitCopy(), pasteboard: clipboard.board, operations: operations,
                        home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch,
-                       descendantSearch: descendantSearch, iconLoader: fileIcons.loader)
+                       descendantSearch: descendantSearch, iconLoader: fileIcons.loader, gitStatusLoader: gitStatusLoader)
         copy.grepCommand = grepCommand
         copy.openExternally = openExternally
         return copy
@@ -182,6 +187,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         readTask = nil
         historyReadTask?.cancel()
         historyReadTask = nil
+        invalidateGitStatusRead()
         for task in pathReadsInFlight.values { task.cancel() }
         pathReadsInFlight.removeAll()
         cancelLocationSubmit()
@@ -326,6 +332,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         pathField.setEditing(false)
 
         table.configureList()
+        table.addColumn(GitStatusField.columnID, title: "")
         table.addColumn("icon", title: "")
         table.addColumn("name", title: "名前")
         table.addColumn("modified", title: "更新日時")
@@ -396,8 +403,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         historyReadTask?.cancel()
         historyReadTask = nil
         readTask?.cancel()
+        invalidateGitStatusRead()
+        let started = ContinuousClock.now
         // 再読込では表示中の行を保ち、フォルダ移動では直前の行をすぐに消す。
-        if locationEntry == nil, displayedDirectory != directoryPath { render() }
+        if locationEntry == nil, displayedDirectory?.utf8.elementsEqual(directoryPath.utf8) != true { render() }
         readTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let snapshot = await request.loadInBackground()
@@ -408,12 +417,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             previewRevision &+= 1
             fileIcons.invalidate()
             render(keepingJump: keepJump)
+            refreshGitStatus(after: started)
             readTask = nil
             if pendingOperationReload != nil { reload() }
         }
     }
 
     private func loadHistory(_ request: DirectoryHistoryRead) {
+        let started = ContinuousClock.now
         historyReadTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let snapshot = await request.loadInBackground()
@@ -423,11 +434,39 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             historyReadTask = nil
             fileIcons.invalidate()
             render()
+            if snapshot.hasDestination { refreshGitStatus(after: started) }
             switch effect {
             case .readHistory(let next): loadHistory(next)
             default: showHistoryBoundary(effect)
             }
             if pendingOperationReload != nil { reload() }
+        }
+    }
+
+    private func invalidateGitStatusRead() {
+        gitStatusGeneration &+= 1
+        gitStatusTask?.cancel()
+        gitStatusTask = nil
+    }
+
+    private func refreshGitStatus(after listingStarted: ContinuousClock.Instant) {
+        invalidateGitStatusRead()
+        guard state.readError == nil else {
+            gitStatus = nil
+            updateStatus()
+            return
+        }
+        let directory = state.directory
+        let generation = gitStatusGeneration
+        gitStatusTask = Task { [weak self, gitStatusLoader] in
+            guard !Task.isCancelled else { return }
+            let result = await gitStatusLoader.load(in: directory, after: listingStarted)
+            guard let self, gitStatusGeneration == generation else { return }
+            gitStatusTask = nil
+            if gitStatus == nil && result == nil { return }
+            gitStatus = result
+            updateRowColors()
+            updateStatus()
         }
     }
 
@@ -731,7 +770,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         } else {
             prefixKeys.commandLine
         }
-        let text = commandLine ?? [mode, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
+        let stateText = mode.isEmpty && statusMessage.isEmpty ? gitStatus?.branch ?? "" : mode
+        let text = commandLine ?? [stateText, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
         let message = NSMutableAttributedString(string: text.components(separatedBy: .newlines).joined(separator: " "))
         if commandLine == nil && !mode.isEmpty {
             message.addAttributes([.foregroundColor: PaneStyle.mode, .font: NSFont.systemFont(ofSize: 11, weight: .semibold)],
@@ -1122,6 +1162,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             return
         }
         let request = state.readVisitedFolder(at: path)
+        let started = ContinuousClock.now
         locationSubmitTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let listing = await request.loadIfPresentInBackground()
@@ -1139,6 +1180,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             recordVisit()
             fileIcons.invalidate()
             render()
+            refreshGitStatus(after: started)
             if pendingOperationReload != nil { reload() }
         }
     }
@@ -1472,7 +1514,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func updatePath() {
         guard locationEntry == nil else { return }
-        let directoryChanged = displayedDirectory != directoryPath
+        let directoryChanged = displayedDirectory?.utf8.elementsEqual(directoryPath.utf8) != true
+        if directoryChanged {
+            invalidateGitStatusRead()
+            gitStatus = nil
+        }
         displayedDirectory = directoryPath
         let path = fileEditor?.file.url.path ?? directoryPath
         pathField.setAccessibilityLabel(fileEditor == nil ? "現在のフォルダ" : "編集中のファイル")
@@ -1568,7 +1614,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileRow.isCut = cut
         let match = jumpMatches[row]
         fileRow.setJump(matching: match != nil, dimmed: jumpQuery?.isEmpty == false && match == nil)
-        (fileRow.view(atColumn: 1) as? FileNameField)?.jumpMatch = match
+        let status = entry.flatMap { gitStatus(for: $0) }
+        if let mark = fileRow.view(atColumn: table.indexOfColumn(GitStatusField.columnID)) as? GitStatusField {
+            mark.showStatus(status)
+            fileRow.updateTextColor(of: mark)
+        }
+        if let name = fileRow.view(atColumn: table.indexOfColumn("name")) as? FileNameField {
+            name.jumpMatch = match
+            name.isGitIgnored = status == .ignored
+            fileRow.updateTextColor(of: name)
+        }
         func inRange(_ index: Int) -> Bool {
             state.entries.indices.contains(index) && state.selectedPaths.contains(state.entries[index].path)
         }
@@ -1585,6 +1640,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         let index = if let edit, edit.insertsRow, row > edit.row { row - 1 } else { row }
         let entry = state.entries[index]
+        if id.rawValue == GitStatusField.columnID {
+            let mark = table.makeView(withIdentifier: id, owner: self) as? GitStatusField ?? GitStatusField(labelWithString: "")
+            mark.identifier = id
+            mark.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+            mark.alignment = .center
+            mark.showStatus(gitStatus(for: entry))
+            return mark
+        }
         if id.rawValue == "icon" {
             return table.iconCell(path: entry.path, isDirectory: entry.isDirectory, contentType: entry.contentType,
                                   cache: fileIcons, owner: self)
@@ -1592,6 +1655,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if id.rawValue == "name" {
             let name = table.nameCell(entry.name, owner: self)
             name.jumpMatch = jumpMatches[row]
+            name.isGitIgnored = gitStatus(for: entry) == .ignored
             return name
         }
         let reused = tableView.makeView(withIdentifier: id, owner: self)
@@ -1606,6 +1670,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         label.alignment = .right
         return label
+    }
+
+    private func gitStatus(for entry: FileEntry) -> GitItemStatus? {
+        gitStatus?.status(of: entry.name, isDirectory: entry.isDirectory && !entry.isSymbolicLink,
+                          allowsPrecomposedName: !state.hasAmbiguousPath(entry.path))
     }
 }
 

@@ -14,7 +14,10 @@ private func folderTable(in preview: PreviewController) -> NSTableView? {
 
 @MainActor
 private func names(in table: NSTableView) -> [String] {
-    let column = table.tableColumns[1]
+    guard let column = table.tableColumns.first(where: { $0.identifier.rawValue == "name" }) else {
+        Issue.record("名前の列が見つかりません")
+        return []
+    }
     return (0..<table.numberOfRows).compactMap { row in
         (table.delegate?.tableView?(table, viewFor: column, row: row) as? NSTextField)?.stringValue
     }

@@ -1,0 +1,181 @@
+import Darwin
+import Foundation
+
+struct GitWorktree {
+    enum End: Equatable {
+        case finished, failed, unavailable, timedOut, outputLimit, stopped
+    }
+
+    enum ReadMode {
+        case descendants, status
+    }
+
+    let directory: URL
+    let root: URL
+
+    // sandbox-exec は最初の Git に exec で置き換わる。子プロセスは Git 自身も含めて作らせない。
+    private static let statusSandbox = """
+        (version 1)
+        (allow default)
+        (deny process-fork)
+        (deny process-exec)
+        (allow process-exec (literal (param "GIT_EXECUTABLE")))
+        (deny network*)
+        (deny file-write*)
+        (allow file-write* (literal "/dev/null"))
+        """
+
+    init?(containing directory: URL, onlyRoot: Bool = false, isCancelled: () -> Bool) {
+        let directory = directory.resolvingSymlinksInPath()
+        guard let root = Self.findRoot(containing: directory, onlyRoot: onlyRoot, isCancelled: isCancelled) else { return nil }
+        self.directory = directory
+        self.root = root
+    }
+
+    static func executable() -> URL? {
+        for path in [
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
+            "/Library/Developer/CommandLineTools/usr/bin/git",
+            "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+        ] {
+            // /usr/bin/git は開発ツールが無いとインストールのダイアログを開く。
+            let url = URL(filePath: path).resolvingSymlinksInPath()
+            if url.path != "/usr/bin/git", FileManager.default.isExecutableFile(atPath: url.path),
+               (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                return url
+            }
+        }
+        return nil
+    }
+
+    func read(_ arguments: [String], executable: URL, configurationHome: URL?, mode: ReadMode,
+              deadline: ContinuousClock.Instant, isCancelled: () -> Bool,
+              remainingBytes: inout Int, receiveError: ((ArraySlice<UInt8>) -> Void)? = nil,
+              visit: (Data) -> Bool) -> End {
+        guard remainingBytes > 0 else { return .outputLimit }
+        guard !isCancelled() else { return .stopped }
+        let clock = ContinuousClock()
+        guard clock.now < deadline else { return .timedOut }
+        let process = Process()
+        let pipe = Pipe()
+        let output = pipe.fileHandleForReading
+        let errorPipe = receiveError.map { _ in Pipe() }
+        let errorOutput = errorPipe?.fileHandleForReading
+        process.currentDirectoryURL = mode == .status ? root : directory
+        var options = [
+            "--no-pager", "--no-optional-locks",
+            "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false",
+        ]
+        if mode == .status {
+            options += ["-c", "core.worktree=\(root.path)", "-c", "status.submoduleSummary=false"]
+            process.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
+            process.arguments = ["-D", "GIT_EXECUTABLE=\(executable.path)", "-p", Self.statusSandbox,
+                                 executable.path] + options + arguments
+        } else {
+            process.executableURL = executable
+            process.arguments = options + arguments
+        }
+        // リポジトリや外部コマンドの検索先を環境から差し替えさせない。部分クローンの追加取得も止める。
+        var environment = ProcessInfo.processInfo.environment.filter { ["HOME", "XDG_CONFIG_HOME", "TMPDIR"].contains($0.key) }
+        if let configurationHome {
+            environment["HOME"] = configurationHome.path
+            environment["XDG_CONFIG_HOME"] = configurationHome.appending(component: ".config").path
+            environment["GIT_CONFIG_NOSYSTEM"] = "1"
+            environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        }
+        environment["PATH"] = "/usr/bin:/bin"
+        environment["GIT_TERMINAL_PROMPT"] = "0"
+        environment["GIT_NO_LAZY_FETCH"] = "1"
+        environment["GIT_ALLOW_PROTOCOL"] = ""
+        // worktreeを現在のフォルダの祖先に固定し、core.worktreeによる別の場所の列挙を防ぐ。
+        environment["GIT_DIR"] = root.appending(component: ".git").path
+        if mode == .descendants { environment["GIT_WORK_TREE"] = root.path }
+        if receiveError != nil { environment["LC_ALL"] = "C" }
+        process.environment = environment
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = (errorPipe as Any?) ?? FileHandle.nullDevice
+        process.standardOutput = pipe
+        do { try process.run() } catch { return .unavailable }
+        defer {
+            if process.isRunning { process.terminate() }
+            try? output.close()
+            try? errorOutput?.close()
+        }
+
+        var readDeadline = deadline
+        var pending = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        var descriptors = [output.fileDescriptor, errorOutput?.fileDescriptor].compactMap { $0 }.map {
+            pollfd(fd: $0, events: Int16(POLLIN), revents: 0)
+        }
+        var openPipes = descriptors.count
+        while openPipes > 0, !isCancelled(), clock.now < readDeadline {
+            // 両方のパイプを並行に読み、stderr が満杯でも標準出力の待ちで止まらないようにする。
+            let ready = descriptors.withUnsafeMutableBufferPointer { poll($0.baseAddress, nfds_t($0.count), 50) }
+            if ready < 0 {
+                if errno == EINTR { continue }
+                return .unavailable
+            }
+            if ready == 0 { continue }
+            for index in descriptors.indices where descriptors[index].revents != 0 {
+                let count = buffer.withUnsafeMutableBytes {
+                    Darwin.read(descriptors[index].fd, $0.baseAddress,
+                                index == 0 ? min($0.count, remainingBytes) : $0.count)
+                }
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    return .unavailable
+                }
+                if count == 0 {
+                    descriptors[index].fd = -1
+                    openPipes -= 1
+                    continue
+                }
+                let bytes = buffer.prefix(count)
+                if index != 0 {
+                    receiveError?(bytes)
+                    continue
+                }
+                remainingBytes -= count
+                pending.append(contentsOf: bytes)
+                if let end = bytes.lastIndex(of: 0) {
+                    let next = pending.endIndex - (count - end - 1)
+                    let beforeVisit = clock.now
+                    guard visit(pending[..<next]) else { return .stopped }
+                    // 受け取ったパスの種類を読む時間は、Gitの応答待ちと分ける。
+                    readDeadline = readDeadline.advanced(by: beforeVisit.duration(to: clock.now))
+                    pending = Data(pending[next...])
+                }
+                if remainingBytes == 0 { return .outputLimit }
+            }
+        }
+        while openPipes == 0, process.isRunning, !isCancelled(), clock.now < readDeadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        guard !isCancelled() else { return .stopped }
+        guard openPipes == 0, !process.isRunning else { return .timedOut }
+        guard process.terminationReason == .exit else { return .unavailable }
+        if process.terminationStatus != 0 { return receiveError == nil ? .unavailable : .failed }
+        return pending.isEmpty ? .finished : .unavailable
+    }
+
+    static func hasWorktreeMarker(_ directory: URL) -> Bool {
+        FileManager.default.fileExists(atPath: directory.appending(component: ".git").path)
+    }
+
+    private static func findRoot(containing directory: URL, onlyRoot: Bool, isCancelled: () -> Bool) -> URL? {
+        var ancestor = directory
+        if onlyRoot { return hasWorktreeMarker(ancestor) ? ancestor : nil }
+        var info = stat()
+        guard !isCancelled(), stat(ancestor.path, &info) == 0 else { return nil }
+        let device = info.st_dev
+        while !isCancelled() {
+            if hasWorktreeMarker(ancestor) { return ancestor }
+            if ancestor.path == "/" { return nil }
+            ancestor.deleteLastPathComponent()
+            guard stat(ancestor.path, &info) == 0, info.st_dev == device else { return nil }
+        }
+        return nil
+    }
+}

@@ -60,6 +60,7 @@ func withBrowser(preview: PreviewController = PreviewController(),
                          recentFileSearch: any RecentFileSearching = RecentFileSearchFixture(),
                          descendantSearch: DescendantSearch = DescendantSearch(),
                          iconLoader: FileIconLoader = .shared,
+                         gitStatusLoader: GitStatusLoader = .shared,
                          fileSystem: LocalFileSystem = LocalFileSystem(trashDirectory: { _ in throw CocoaError(.featureUnsupported) },
                                                                       recycle: { _ in throw CocoaError(.featureUnsupported) }),
                          hide: @escaping @MainActor () -> Void = recordUnexpectedHide,
@@ -73,7 +74,8 @@ func withBrowser(preview: PreviewController = PreviewController(),
     defer { board.releaseGlobally() }
     let pane = PaneController(state: PaneState(directory: root, fileSystem: fileSystem), pasteboard: board,
                               operations: PaneOperations(), home: root, visitedFolders: visitedFolders,
-                              recentFileSearch: recentFileSearch, descendantSearch: descendantSearch, iconLoader: iconLoader)
+                              recentFileSearch: recentFileSearch, descendantSearch: descendantSearch,
+                              iconLoader: iconLoader, gitStatusLoader: gitStatusLoader)
     pane.openExternally = { _ in Issue.record("テスト中に既定のアプリで開く操作が呼ばれました") }
     let browser = BrowserWindowController(pane: pane, defaults: defaults ?? MemoryDefaults(), preview: preview,
                                           keyWindowCheck: keyWindowCheck, window: testWindow ?? BrowserWindow(),
@@ -474,9 +476,9 @@ func emptyFolderCommandPreservesExternalClipboardText(keys: String) async throws
             let width = scroll.contentView.bounds.width
             let narrow = pane.view.bounds.width < 380
             #expect(table.headerView == nil && table.rowHeight == 26)
-            #expect(table.tableColumns[3].isHidden == narrow)
-            #expect(abs(table.rect(ofColumn: narrow ? 2 : 3).maxX - width) <= 1)
-            #expect(table.frameOfCell(atColumn: 0, row: 0).size == NSSize(width: 16, height: 16))
+            #expect(table.tableColumns[table.indexOfColumn("size")].isHidden == narrow)
+            #expect(abs(table.rect(ofColumn: table.indexOfColumn(narrow ? "modified" : "size")).maxX - width) <= 1)
+            #expect(table.frameOfCell(atColumn: table.indexOfColumn("icon"), row: 0).size == NSSize(width: 16, height: 16))
             #expect(!scroll.hasHorizontalScroller)
         }
         checkColumns()
@@ -815,8 +817,8 @@ func pathClickImmediatelySendsTypingToEditor(lowerPane: Bool) async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane
         window.contentView?.layoutSubtreeIfNeeded()
-        let old = try #require(pane.table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
-        let next = try #require(pane.table.view(atColumn: 1, row: 1, makeIfNecessary: true) as? NSTextField)
+        let old = try #require(pane.table.view(atColumn: pane.table.indexOfColumn("name"), row: 0, makeIfNecessary: true) as? NSTextField)
+        let next = try #require(pane.table.view(atColumn: pane.table.indexOfColumn("name"), row: 1, makeIfNecessary: true) as? NSTextField)
         #expect(old.textColor == .white)
         _ = pane.handle(key: KeyStroke("j"))
         #expect(old.textColor == .labelColor && next.textColor == .white)
@@ -1283,7 +1285,7 @@ func renameFieldSelectsTheNameUpToTheLastExtension(name: String, isDirectory: Bo
         pane.reload()
         try await waitFor { pane.table.numberOfRows == 36 }
         let row = try #require((0..<pane.table.numberOfRows).first { row in
-            (pane.table.view(atColumn: 1, row: row, makeIfNecessary: true) as? NSTextField)?.stringValue == name
+            (pane.table.view(atColumn: pane.table.indexOfColumn("name"), row: row, makeIfNecessary: true) as? NSTextField)?.stringValue == name
         })
         pane.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         #expect(pane.handle(key: KeyStroke("r")))
@@ -1848,7 +1850,7 @@ func folderCandidatesUseThePaneIconInBothAppearances(dark: Bool) async throws {
         visits.record(folder.path)
         pane.reload()
         try await waitFor { pane.table.numberOfRows == 36 }
-        let paneIcon = try #require(pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        let paneIcon = try #require(pane.table.view(atColumn: pane.table.indexOfColumn("icon"), row: 0, makeIfNecessary: true) as? NSImageView)
         try await waitFor { paneIcon.image === folderIcon }
 
         let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
@@ -1905,14 +1907,14 @@ func folderCandidatesUseThePaneIconInBothAppearances(dark: Bool) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         pane.reload()
         try await waitFor { pane.table.numberOfRows == 36 }
-        let cell = try #require(pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        let cell = try #require(pane.table.view(atColumn: pane.table.indexOfColumn("icon"), row: 0, makeIfNecessary: true) as? NSImageView)
         try await waitFor { fixture.reads == [folder.path] }
         fixture.complete(folder.path, with: oldImage)
         try await waitFor { cell.image === oldImage }
 
         pane.applicationDidBecomeActive()
         try await waitFor { !pane.isLoading }
-        let refreshed = try #require(pane.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
+        let refreshed = try #require(pane.table.view(atColumn: pane.table.indexOfColumn("icon"), row: 0, makeIfNecessary: true) as? NSImageView)
         try await waitFor { fixture.reads == [folder.path, folder.path] }
         #expect(refreshed.image === oldImage)
         fixture.complete(folder.path, with: replacement)
@@ -2617,7 +2619,7 @@ func longPathScrollsDuringEditingAndTruncatesAfterClosing(trigger: PathEntryTrig
         _ = pane.handle(key: KeyStroke("v"))
         _ = pane.handle(key: KeyStroke("j"))
         let row = try #require(pane.table.rowView(atRow: 0, makeIfNecessary: true))
-        let label = try #require(pane.table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        let label = try #require(pane.table.view(atColumn: pane.table.indexOfColumn("name"), row: 0, makeIfNecessary: true) as? NSTextField)
         let textColor = try #require(label.textColor)
         #expect(!row.isSelected)
         var colors: [NSColor] = []

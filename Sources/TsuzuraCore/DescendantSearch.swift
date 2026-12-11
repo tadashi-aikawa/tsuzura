@@ -186,7 +186,7 @@ package struct DescendantSearch: Sendable {
                 if !prefix.isEmpty {
                     // 待機中に別の項目へ置き換わっていたら、その配下には降りない。
                     guard (try? fileSystem.descendantKind(at: folder).canDescend) == true else { continue }
-                    if canReadWorktrees, GitDescendantListing.hasWorktreeMarker(folder) {
+                    if canReadWorktrees, GitWorktree.hasWorktreeMarker(folder) {
                         let (end, output) = readWorktree(folder)
                         if end == .outputLimit || end == .timedOut { canReadWorktrees = false }
                         if end == .finished || end == .outputLimit {

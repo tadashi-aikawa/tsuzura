@@ -32,6 +32,12 @@ enum PaneStyle {
     static let mode = color("Mode", 0x3d7a35, 0x8cc27a)
     static let divider = NSColor.separatorColor
     static let cutOpacity: CGFloat = 0.45
+    static let gitModified = color("GitModified", 0x8b5b13, 0xd2ab64)
+    static let gitAdded = color("GitAdded", 0x306a28, 0x8dc580)
+    static let gitUntracked = color("GitUntracked", 0x1d5caa, 0x86baf8)
+    static let gitConflict = color("GitConflict", 0xa32c32, 0xf89291)
+    static let gitIgnored = color("GitIgnored", 0x646464, 0xa4a4a4)
+    static let gitIgnoredOnCursor = color("GitIgnoredOnCursor", 0xf1f1f1, 0xf1f1f1)
     static let jumpLabel = color("JumpLabel", 0xffcf54, 0xffcf54)
     static let jumpEnterBackground = color("JumpEnterBackground", 0x4e340c, 0xc5ffff)
     static let jumpEnterForeground = color("JumpEnterForeground", 0xffcf54, 0x000000)

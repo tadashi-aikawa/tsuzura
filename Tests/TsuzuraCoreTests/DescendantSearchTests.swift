@@ -74,10 +74,10 @@ import Testing
     }
 }
 
-@Test(.enabled(if: GitDescendantListing.executable() != nil))
+@Test(.enabled(if: GitWorktree.executable() != nil))
 func realGitListsExistingTrackedAndUnignoredPathsOnlyUnderTheCurrentFolder() async throws {
     try await withWorkspace { root, fileSystem, configurationHome in
-        let git = try #require(GitDescendantListing.executable())
+        let git = try #require(GitWorktree.executable())
         try runFixtureGit(git, in: root, arguments: ["init", "-q"])
         let subfolder = try makeDescendantFolder("target [files]", in: root)
         let ignored = try makeDescendantFolder("target [files]/ignored", in: root)
@@ -109,10 +109,10 @@ func realGitListsExistingTrackedAndUnignoredPathsOnlyUnderTheCurrentFolder() asy
     }
 }
 
-@Test(.enabled(if: GitDescendantListing.executable() != nil))
+@Test(.enabled(if: GitWorktree.executable() != nil))
 func localTraversalUsesGitInEachWorktreeAndFallsBackOnlyWhereGitFails() async throws {
     try await withWorkspace { root, fileSystem, configurationHome in
-        let git = try #require(GitDescendantListing.executable())
+        let git = try #require(GitWorktree.executable())
         let repository = try makeDescendantFolder("a-repo", in: root)
         try runFixtureGit(git, in: repository, arguments: ["init", "-q"])
         try Data("*.tmp\n".utf8).write(to: repository.appending(component: ".gitignore"))
@@ -356,7 +356,7 @@ private func makeDescendantFolder(_ path: String, in root: URL) throws -> URL {
     return folder
 }
 
-private func runFixtureGit(_ git: URL, in directory: URL, arguments: [String]) throws {
+func runFixtureGit(_ git: URL, in directory: URL, arguments: [String]) throws {
     let process = Process()
     process.executableURL = git
     process.currentDirectoryURL = directory

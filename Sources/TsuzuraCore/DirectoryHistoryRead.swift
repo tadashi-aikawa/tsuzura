@@ -19,6 +19,7 @@ public struct DirectoryHistoryRead: Sendable {
     public struct Snapshot: Sendable {
         let requestID: UUID
         let destination: (index: Int, read: DirectoryRead, listing: DirectoryRead.Snapshot)?
+        package var hasDestination: Bool { destination != nil }
     }
 
     public func loadInBackground() async -> Snapshot {

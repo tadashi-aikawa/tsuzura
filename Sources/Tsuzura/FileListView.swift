@@ -49,6 +49,8 @@ class FileTableView: NSTableView {
         addTableColumn(column)
     }
 
+    func indexOfColumn(_ id: String) -> Int { column(withIdentifier: NSUserInterfaceItemIdentifier(id)) }
+
     func nameCell(_ name: String, owner: AnyObject) -> FileNameField {
         let id = NSUserInterfaceItemIdentifier("name")
         let label = makeView(withIdentifier: id, owner: owner) as? FileNameField ?? FileNameField(labelWithString: "")
@@ -71,15 +73,57 @@ class FileTableView: NSTableView {
     override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
         var rect = super.frameOfCell(atColumn: column, row: row)
         guard !rect.isEmpty else { return rect }
-        if column == 0 {
-            return NSRect(x: rect.minX + 10, y: floor(rect.midY - 8), width: 16, height: 16)
+        switch tableColumns[column].identifier.rawValue {
+        case "icon":
+            let inset: CGFloat = column == 0 ? 10 : 2
+            return NSRect(x: rect.minX + inset, y: floor(rect.midY - 8), width: 16, height: 16)
+        case GitStatusField.columnID:
+            rect.origin.x += GitStatusField.leadingInset
+            rect.size.width = GitStatusField.width
+            return rect.insetBy(dx: 0, dy: 3)
+        default:
+            break
         }
         if tableColumns[column] === tableColumns.last(where: { !$0.isHidden }) { rect.size.width = max(0, rect.width - 10) }
         return rect.insetBy(dx: 0, dy: 3)
     }
 }
 
+final class GitStatusField: NSTextField {
+    static let columnID = "gitStatusMark"
+    static let leadingInset: CGFloat = 4
+    static let width: CGFloat = 14
+    static let columnWidth = leadingInset + width
+
+    func showStatus(_ status: GitItemStatus?) {
+        stringValue = switch status {
+        case .modified: "M"
+        case .added: "A"
+        case .untracked: "?"
+        case .conflict: "U"
+        case .descendantChanged: "•"
+        case .ignored, nil: ""
+        }
+        normalColor = switch status {
+        case .modified, .descendantChanged: PaneStyle.gitModified
+        case .added: PaneStyle.gitAdded
+        case .untracked: PaneStyle.gitUntracked
+        case .conflict: PaneStyle.gitConflict
+        case .ignored, nil: .labelColor
+        }
+        updateTextColor(cursorColor: nil)
+    }
+
+    private var normalColor = NSColor.labelColor
+
+    func updateTextColor(cursorColor: NSColor?) {
+        textColor = cursorColor ?? normalColor
+    }
+}
+
 final class FileNameField: NSTextField {
+    var isGitIgnored = false
+
     var jumpMatch: RowJump.Match? {
         didSet { if oldValue != nil || jumpMatch != nil { needsDisplay = true } }
     }
@@ -133,12 +177,18 @@ final class FileListScrollView: NSScrollView {
             for (column, width) in zip(table.tableColumns, widths) where column.width != width { column.width = width }
             return
         }
-        guard table.numberOfColumns == 4 else { return }
+        guard table.numberOfColumns == 5 else { return }
         let hideSize = (superview?.bounds.width ?? 0) < 380
-        let sizeColumn = table.tableColumns[3]
+        let sizeColumn = table.tableColumns[table.indexOfColumn("size")]
         if sizeColumn.isHidden != hideSize { sizeColumn.isHidden = hideSize }
         let size: CGFloat = hideSize ? 0 : 62
-        let widths: [CGFloat] = [34, max(0, available - 34 - 92 - size - 10), hideSize ? 102 : 92, size + 10]
+        let mark = GitStatusField.columnWidth
+        let icon: CGFloat = 24
+        // 左の余白に収まらなかった印の幅は、最小幅付近では更新日時から取る。
+        let dateReduction = hideSize ? min(mark + icon - 34, max(0, 214 - available)) : 0
+        let date = 92 - dateReduction
+        let widths: [CGFloat] = [mark, icon, max(0, available - mark - icon - date - size - 10),
+                                 hideSize ? date + 10 : date, size + 10]
         for (column, width) in zip(table.tableColumns, widths) where !column.isHidden && column.width != width {
             column.width = width
         }
@@ -426,9 +476,16 @@ class FileRowView: NSTableRowView {
         needsDisplay = true
     }
 
-    private func updateTextColor(of view: NSView) {
+    func updateTextColor(of view: NSView) {
         guard let label = view as? NSTextField, !label.isEditable else { return }
-        label.textColor = usesWhiteText ? .white : (label.identifier?.rawValue == "name" ? .labelColor : .secondaryLabelColor)
+        if let mark = label as? GitStatusField {
+            let rowColor: NSColor = usesWhiteText ? .white : .labelColor
+            mark.updateTextColor(cursorColor: isSelected ? rowColor : nil)
+        } else if let name = label as? FileNameField, name.isGitIgnored {
+            name.textColor = usesWhiteText ? PaneStyle.gitIgnoredOnCursor : PaneStyle.gitIgnored
+        } else {
+            label.textColor = usesWhiteText ? .white : (label.identifier?.rawValue == "name" ? .labelColor : .secondaryLabelColor)
+        }
     }
     var isCut = false {
         didSet { if oldValue != isCut { updateCutAppearance() } }
@@ -458,10 +515,10 @@ class FileRowView: NSTableRowView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         // 高コントラストでは文字の不透明度を保ち、アイコンの下の破線で切り取りを区別する。
-        if isCut && (alphaValue == 1 || jumpDimmed) {
+        if isCut && (alphaValue == 1 || jumpDimmed), let icon = subviews.first(where: { $0 is FileIconView }) {
             let line = NSBezierPath()
-            line.move(to: NSPoint(x: 10, y: bounds.midY + (isFlipped ? 10 : -10)))
-            line.relativeLine(to: NSPoint(x: 16, y: 0))
+            line.move(to: NSPoint(x: icon.frame.minX, y: bounds.midY + (isFlipped ? 10 : -10)))
+            line.relativeLine(to: NSPoint(x: icon.frame.width, y: 0))
             line.setLineDash([2, 2], count: 2, phase: 0)
             (usesWhiteText ? NSColor.white : .labelColor).setStroke()
             line.stroke()
