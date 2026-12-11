@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import Quartz
 import Testing
 import UniformTypeIdentifiers
@@ -279,7 +280,10 @@ private enum PreviewFixtureTypes: CaseIterable {
 }
 
 @Test @MainActor func symbolicLinkPreviewKeepsQuickLookUntilItsTargetChanges() async throws {
-    let preview = PreviewController { FolderTestQuickLook(frame: .zero, style: .compact) }
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, readImageDimensions: { _, url in
+        Issue.record("画像以外の項目で寸法の取得が始まりました \(url.lastPathComponent)")
+        return nil
+    }, makeQuickLook: { FolderTestQuickLook(frame: .zero, style: .compact) })
     try await withBrowser(preview: preview) { browser, _ in
         let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
         let manager = FileManager.default
@@ -371,6 +375,109 @@ private enum PreviewFixtureTypes: CaseIterable {
     func quickLook() -> FolderTestQuickLook? { preview.view.subviews.compactMap { $0 as? FolderTestQuickLook }.first }
     try await waitFor { quickLook()?.previewItem?.previewItemURL == url }
     return try #require(quickLook())
+}
+
+@MainActor private func dimensionsRow(in preview: PreviewController) throws -> (row: NSGridRow, value: NSTextField) {
+    let stack = try #require(preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+    let grid = try #require(stack.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
+    let index = try #require((0..<grid.numberOfRows).first {
+        (grid.cell(atColumnIndex: 0, rowIndex: $0).contentView as? NSTextField)?.stringValue == "寸法"
+    })
+    let value = try #require(grid.cell(atColumnIndex: 1, rowIndex: index).contentView as? NSTextField)
+    return (grid.row(at: index), value)
+}
+
+private func writeJPEG(at url: URL, width: Int, height: Int, orientation: CGImagePropertyOrientation) throws {
+    let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                        bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let image = try #require(context.makeImage())
+    let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, [kCGImagePropertyOrientation: orientation.rawValue] as CFDictionary)
+    try #require(CGImageDestinationFinalize(destination))
+}
+
+@Test(arguments: [false, true]) @MainActor
+func imagePreviewShowsOrientedDimensionsAndReloadsChangedImages(throughLink: Bool) async throws {
+    let preview = PreviewController { FolderTestQuickLook(frame: .zero, style: .compact) }
+    try await withBrowser(preview: preview) { browser, _ in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let image = root.appending(component: "target.jpg")
+        let selected = throughLink ? root.appending(component: "alias") : image
+        try writeJPEG(at: image, width: 32, height: 16, orientation: .right)
+        if throughLink { try FileManager.default.createSymbolicLink(at: selected, withDestinationURL: image) }
+        pane.open(path: selected.path)
+        let quickLook = try await requireQuickLook(in: preview, for: selected)
+        let (row, value) = try dimensionsRow(in: preview)
+        try await waitFor { !row.isHidden && value.stringValue == "16 × 32" }
+
+        let replacement = root.appending(component: "replacement.jpg")
+        try writeJPEG(at: replacement, width: 40, height: 24, orientation: .up)
+        _ = try FileManager.default.replaceItemAt(image, withItemAt: replacement)
+        pane.reload()
+        try await waitFor { !row.isHidden && value.stringValue == "40 × 24" }
+        #expect(quickLook.refreshCount == 1)
+
+        pane.open(path: root.appending(component: "0.txt").path)
+        try await waitFor { pane.previewEntry?.name == "0.txt" && !preview.isUpdating }
+        #expect(row.isHidden && value.stringValue.isEmpty)
+
+        let invalid = root.appending(component: "invalid.jpg")
+        try Data("invalid image".utf8).write(to: invalid)
+        pane.open(path: invalid.path)
+        try await waitFor { pane.previewEntry?.url == invalid && !preview.isUpdating }
+        #expect(row.isHidden && value.stringValue.isEmpty)
+    }
+}
+
+@MainActor private final class DelayedImageRead {
+    private(set) var starts: [String] = []
+    private var pending: [String: CheckedContinuation<Void, Never>] = [:]
+
+    func read(_ fs: any FileSystem, _ url: URL) async -> (width: Int, height: Int)? {
+        let name = url.lastPathComponent
+        starts.append(name)
+        await withCheckedContinuation { pending[name] = $0 }
+        return name == "first.png" ? (32, 16) : (40, 24)
+    }
+
+    func finish(_ name: String) { pending.removeValue(forKey: name)?.resume() }
+}
+
+@Test @MainActor func imagePreviewKeepsDimensionsRowVisibleAndOnlyReadsTheLastWaitingImage() async throws {
+    let reader = DelayedImageRead()
+    let preview = PreviewController(readFolder: FolderPreviewRead.load, readImageDimensions: reader.read,
+                                    resolveContentType: { $0.url.pathExtension == "png" ? .png : .plainText },
+                                    makeQuickLook: { nil })
+    let source = PreviewController.FolderSource(fileSystem: LocalFileSystem(recycle: { $0 }), showsHiddenFiles: false,
+                                                pane: ObjectIdentifier(preview), revision: 0)
+    func select(_ name: String) {
+        let entry = FileEntry(url: URL(filePath: "/\(name)"), isDirectory: false, values: nil)
+        preview.update(entry, immediately: true, folderSource: source)
+    }
+    let names = ["shown.png", "first.png", "middle.png", "last.png", "0.txt"]
+    defer { for name in names { reader.finish(name) } }
+    select("shown.png")
+    try await waitFor { reader.starts == ["shown.png"] }
+    let (row, value) = try dimensionsRow(in: preview)
+    reader.finish("shown.png")
+    try await waitFor { !row.isHidden && value.stringValue == "40 × 24" }
+
+    select("first.png")
+    #expect(!row.isHidden && value.stringValue.isEmpty)
+    try await waitFor { reader.starts == ["shown.png", "first.png"] }
+    select("middle.png")
+    select("last.png")
+    reader.finish("first.png")
+    try await waitFor { reader.starts.count >= 3 }
+    #expect(reader.starts == ["shown.png", "first.png", "last.png"])
+    #expect(!row.isHidden && value.stringValue.isEmpty)
+    reader.finish("last.png")
+    try await waitFor { !preview.isUpdating }
+    #expect(!row.isHidden && value.stringValue == "40 × 24")
+
+    select("0.txt")
+    #expect(row.isHidden && value.stringValue.isEmpty && !preview.isUpdating)
 }
 
 @Test @MainActor func markdownPreviewKeepsPreviousQuickLookUntilTheNextItemIsAssigned() async throws {

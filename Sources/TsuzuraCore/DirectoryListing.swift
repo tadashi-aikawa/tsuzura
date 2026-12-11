@@ -113,6 +113,7 @@ public struct DescendantKind: Sendable {
 
 public protocol FileSystem: DirectoryReading {
     func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)?
+    func readImageDimensions(_ url: URL) -> (width: Int, height: Int)?
     func readTextPreview(_ url: URL) throws -> FileTextPreview
     func readGrepPreview(_ url: URL, offset: Int) throws -> FileTextPreview
     func readEditorFile(_ url: URL) throws -> EditorFile
@@ -133,6 +134,7 @@ public protocol FileSystem: DirectoryReading {
 
 public extension FileSystem {
     func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)? { nil }
+    func readImageDimensions(_ url: URL) -> (width: Int, height: Int)? { nil }
 }
 
 public struct LocalFileSystem: FileSystem {

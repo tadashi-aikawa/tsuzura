@@ -14,6 +14,7 @@ final class PreviewController: NSViewController {
 
     typealias ReadFolder = @Sendable (any FileSystem, URL, Bool, Date?) async -> FolderPreviewRead?
     typealias ReadText = @Sendable (any FileSystem, URL) async -> FileTextPreview?
+    typealias ReadImageDimensions = @Sendable (any FileSystem, URL) async -> (width: Int, height: Int)?
 
     private struct FolderRequest {
         let directory: URL
@@ -37,7 +38,9 @@ final class PreviewController: NSViewController {
     private var folderRead: Task<Void, Never>?
     private var textRead: Task<Void, Never>?
     private var queuedTextRead: (entry: FileEntry, fileSystem: any FileSystem, grepOffset: Int?)?
-    var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil }
+    private var imageRead: Task<Void, Never>?
+    private var queuedImageRead: (url: URL, fileSystem: any FileSystem)?
+    var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil || imageRead != nil }
     private var textScroll: NSScrollView?
     private var folderList: FolderPreviewList?
     private var listedFolderModificationDate: Date?
@@ -47,12 +50,15 @@ final class PreviewController: NSViewController {
     private let makeQuickLook: () -> QLPreviewView?
     private let readFolder: ReadFolder
     private let readText: ReadText
+    private let readImageDimensions: ReadImageDimensions
     private let resolveContentType: (FileEntry) -> UTType?
     private let heading = NSTextField(labelWithString: "")
     private let kindValue = NSTextField(labelWithString: "")
     private let sizeValue = NSTextField(labelWithString: "")
     private let modifiedValue = NSTextField(labelWithString: "")
+    private let dimensionsValue = NSTextField(labelWithString: "")
     private let grid = NSGridView()
+    private var dimensionsRow: NSGridRow { grid.row(at: 3) }
     private let metadata = NSStackView()
     private let media = NSLayoutGuide()
     private var emptyBottom: NSLayoutConstraint!
@@ -64,11 +70,14 @@ final class PreviewController: NSViewController {
 
     init(readFolder: @escaping ReadFolder, readText: @escaping ReadText = { fs, url in
         await FileIO.run { try? fs.readTextPreview(url) }
+    }, readImageDimensions: @escaping ReadImageDimensions = { fs, url in
+        await FileIO.run { fs.readImageDimensions(url) }
     }, resolveContentType: @escaping (FileEntry) -> UTType? = { $0.contentType },
          makeQuickLook: @escaping () -> QLPreviewView?) {
         self.makeQuickLook = makeQuickLook
         self.readFolder = readFolder
         self.readText = readText
+        self.readImageDimensions = readImageDimensions
         self.resolveContentType = resolveContentType
         super.init(nibName: nil, bundle: nil)
     }
@@ -79,6 +88,7 @@ final class PreviewController: NSViewController {
         pending?.cancel()
         folderRead?.cancel()
         textRead?.cancel()
+        imageRead?.cancel()
     }
 
     override func loadView() {
@@ -92,7 +102,7 @@ final class PreviewController: NSViewController {
         grid.columnSpacing = 12
         grid.rowSpacing = 3
         grid.xPlacement = .leading
-        for (title, value) in [("種類", kindValue), ("サイズ", sizeValue), ("更新日時", modifiedValue)] {
+        for (title, value) in [("種類", kindValue), ("サイズ", sizeValue), ("更新日時", modifiedValue), ("寸法", dimensionsValue)] {
             let label = NSTextField(labelWithString: title)
             label.font = .systemFont(ofSize: 11)
             label.textColor = .tertiaryLabelColor
@@ -102,6 +112,7 @@ final class PreviewController: NSViewController {
             value.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             grid.addRow(with: [label, value])
         }
+        dimensionsRow.isHidden = true
         grid.column(at: 0).width = 44
         metadata.addArrangedSubview(grid)
         metadata.translatesAutoresizingMaskIntoConstraints = false
@@ -169,6 +180,7 @@ final class PreviewController: NSViewController {
             textScroll?.isHidden = true
             clearQuickLook()
             if isViewLoaded {
+                clearImageDimensions()
                 metadataBottom.isActive = false
                 emptyBottom.isActive = true
                 metadata.isHidden = true
@@ -177,27 +189,31 @@ final class PreviewController: NSViewController {
         }
         let type = resolveContentType(entry) ?? (entry.isDirectory ? UTType.folder : .data)
         let checkText = !entry.isDirectory && folderSource != nil && (grepOffset != nil || isLink || Self.needsTextCheck(type, at: entry.url))
+        let readsImageDimensions = folderSource != nil && !entry.isDirectory && !isLink && grepOffset == nil
+            && type.supportsImageDimensions
         if !retainsLink {
             if entry.isDirectory || checkText {
                 textScroll?.isHidden = true
                 clearQuickLook()
             }
-            showMetadata(entry, kind: checkText ? "" : type.localizedDescription ?? "ファイル")
+            showMetadata(entry, kind: checkText ? "" : type.localizedDescription ?? "ファイル",
+                         expectsImageDimensions: readsImageDimensions)
         }
         if immediately {
-            display(entry, checkText: checkText, folderSource: folderSource)
+            display(entry, checkText: checkText, readsImageDimensions: readsImageDimensions, folderSource: folderSource)
             return
         }
         pending = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, let self else { return }
             self.pending = nil
-            self.display(entry, checkText: checkText, folderSource: folderSource)
+            self.display(entry, checkText: checkText, readsImageDimensions: readsImageDimensions, folderSource: folderSource)
         }
     }
 
-    private func showMetadata(_ entry: FileEntry, kind: String) {
+    private func showMetadata(_ entry: FileEntry, kind: String, expectsImageDimensions: Bool = false) {
         _ = view
+        clearImageDimensions(keepsRowVisible: expectsImageDimensions)
         heading.stringValue = entry.name
         heading.toolTip = entry.name
         kindValue.stringValue = kind
@@ -210,7 +226,7 @@ final class PreviewController: NSViewController {
         metadataBottom.isActive = true
     }
 
-    private func display(_ entry: FileEntry, checkText: Bool, folderSource: FolderSource?) {
+    private func display(_ entry: FileEntry, checkText: Bool, readsImageDimensions: Bool, folderSource: FolderSource?) {
         if entry.isDirectory {
             if let folderSource {
                 queuedFolderRead = FolderRequest(directory: entry.url, source: folderSource)
@@ -221,7 +237,12 @@ final class PreviewController: NSViewController {
         if let folderSource, checkText {
             queuedTextRead = (entry, folderSource.fileSystem, grepOffset)
             startTextRead()
-        } else { showQuickLook(entry) }
+        } else {
+            showQuickLook(entry)
+        }
+        if readsImageDimensions, let folderSource {
+            requestImageDimensions(at: entry.url, fileSystem: folderSource.fileSystem)
+        }
     }
 
     private nonisolated static let misidentifiedTypes: Set<String> = [
@@ -255,10 +276,10 @@ final class PreviewController: NSViewController {
                 await FileIO.run { request.fileSystem.previewTarget(ofSymbolicLink: request.entry.url) }
             } else { nil }
             guard !Task.isCancelled, displayedLink?.matches(target?.entry) != true else { return }
+            let targetType = target.flatMap { self?.resolveContentType($0.entry) }
             let url: URL? = if !isLink {
                 request.entry.url
-            } else if let self, let target, target.isRegularFile,
-                      Self.needsTextCheck(resolveContentType(target.entry), at: target.entry.url) {
+            } else if let target, target.isRegularFile, Self.needsTextCheck(targetType, at: target.entry.url) {
                 target.entry.url
             } else { nil }
             if displayedLink != nil {
@@ -277,7 +298,42 @@ final class PreviewController: NSViewController {
                 showText(preview)
             } else {
                 showQuickLook(request.entry, refresh: displayedLink != nil)
+                if let target, target.isRegularFile, targetType?.supportsImageDimensions == true {
+                    requestImageDimensions(at: target.entry.url, fileSystem: request.fileSystem)
+                }
             }
+        }
+    }
+
+    private func clearImageDimensions(keepsRowVisible: Bool = false) {
+        queuedImageRead = nil
+        imageRead?.cancel()
+        dimensionsRow.isHidden = !keepsRowVisible
+        dimensionsValue.stringValue = ""
+    }
+
+    private func requestImageDimensions(at url: URL, fileSystem: any FileSystem) {
+        dimensionsRow.isHidden = false
+        queuedImageRead = (url, fileSystem)
+        startImageRead()
+    }
+
+    private func startImageRead() {
+        // 同期I/Oの完了を待ち、待機中は最後に要求された画像だけを残す。
+        guard imageRead == nil, let request = queuedImageRead else { return }
+        queuedImageRead = nil
+        imageRead = Task { [weak self, readImageDimensions] in
+            let dimensions = await readImageDimensions(request.fileSystem, request.url)
+            guard let self else { return }
+            self.imageRead = nil
+            if !Task.isCancelled {
+                if let dimensions {
+                    self.dimensionsValue.stringValue = "\(dimensions.width) × \(dimensions.height)"
+                } else {
+                    self.dimensionsRow.isHidden = true
+                }
+            }
+            self.startImageRead()
         }
     }
 
