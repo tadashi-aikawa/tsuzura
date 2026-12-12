@@ -135,6 +135,122 @@ private func candidate(_ path: String, in directory: URL, folder: Bool = false) 
 }
 
 @Test(.enabled(if: GitWorktree.executable() != nil))
+func gitChangesUsesTheSameWorktreeAsTheListingThroughASymlink() async throws {
+    try await withWorkspace { root, _, home in
+        let git = try #require(GitWorktree.executable())
+        try runFixtureGit(git, in: root, arguments: ["init", "-q", "-b", "vault"])
+        try Data().write(to: root.appending(component: "target.txt"))
+        let sub = root.appending(component: "sub", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+        let alias = home.appending(component: "link", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: sub)
+        let reader = GitStatusReader(configurationHome: home)
+        let target = root.resolvingSymlinksInPath().appending(component: "target.txt").path
+        let changes = try await reader.changes(in: alias).get()
+        #expect(await changes.candidates(matching: "").map(\.path) == [target])
+
+        // リンク元に別の作業ツリーがあっても、一覧と gs はリンク先の作業ツリーを見る。
+        try runFixtureGit(git, in: home, arguments: ["init", "-q", "-b", "home"])
+        try Data().write(to: home.appending(component: "logical.txt"))
+        #expect(await reader.load(in: alias)?.branch == "vault")
+        let nested = try await reader.changes(in: alias).get()
+        #expect(await nested.candidates(matching: "").map(\.path) == [target])
+
+        let linkedRoot = home.appending(component: "vault", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: linkedRoot, withDestinationURL: root)
+        let linked = try await reader.changes(in: linkedRoot).get()
+        #expect(await linked.candidates(matching: "").map(\.path) == [linkedRoot.appending(component: "target.txt").path])
+    }
+}
+
+@Test(.enabled(if: GitWorktree.executable() != nil))
+func gitChangesKeepsCompleteFilesWhenGitOutputReachesTheLimit() async throws {
+    try await withWorkspace { root, _, home in
+        let git = try #require(GitWorktree.executable())
+        try runFixtureGit(git, in: root, arguments: ["init", "-q"])
+        for name in ["a.txt", "b.txt", "c.txt"] { try Data().write(to: root.appending(component: name)) }
+        let limit = "? a.txt\0? b.txt\0? c".utf8.count
+        let reader = GitStatusReader(configurationHome: home, outputLimit: limit)
+        let changes = try await reader.changes(in: root).get()
+        #expect(changes.status == .capacityLimit)
+        #expect(await changes.candidates(matching: "").map(\.displayPath) == ["a.txt", "b.txt"])
+        #expect(await reader.load(in: root) == nil)
+        let short = GitStatusReader(configurationHome: home, outputLimit: 3)
+        guard case .failure(.outputLimit) = await short.changes(in: root) else {
+            Issue.record("完全なレコードがない場合に出力上限を通知しませんでした")
+            return
+        }
+    }
+}
+
+@Test(arguments: [GitWorktree.End.outputLimit, .timedOut])
+func gitChangesDiscardsAnIncompleteRenameButKeepsEarlierRecords(_ end: GitWorktree.End) async throws {
+    let root = URL(filePath: "/repo", directoryHint: .isDirectory)
+    let rename = "2 R. N... 100644 100644 100644 ab cd R100 new.txt\0"
+    let output = Data(("? first.txt\0" + rename).utf8)
+    let snapshot = try GitStatusReader.parseChanges(output, in: root, end: end).get()
+    #expect(snapshot.status == (end == .timedOut ? .timeLimit : .capacityLimit))
+    #expect(await snapshot.candidates(matching: "").map(\.displayPath) == ["first.txt"])
+    let empty = GitStatusReader.parseChanges(Data(rename.utf8), in: root, end: end)
+    guard case .failure(let failure) = empty else {
+        Issue.record("改名元のパスが届いていない候補を表示しました")
+        return
+    }
+    #expect(failure == (end == .timedOut ? .timedOut : .outputLimit))
+}
+
+@Test(.enabled(if: GitWorktree.executable() != nil))
+func gitChangesListsOnlyFilesAcrossTheWholeWorktree() async throws {
+    try await withWorkspace { root, _, configurationHome in
+        let git = try #require(GitWorktree.executable())
+        func run(_ arguments: String...) throws { try runFixtureGit(git, in: root, arguments: arguments) }
+        func write(_ path: String, _ contents: String) throws {
+            let url = root.appending(path: path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(contents.utf8).write(to: url)
+        }
+        try run("init", "-q", "-b", "fixture")
+        try write(".gitignore", "*.tmp\n")
+        try write("src/clean", "unchanged")
+        try write("tracked", "before")
+        try write("old name", "rename me")
+        try write("removed", "deleted")
+        try write("staged deletion", "deleted")
+        for version in ["base", "theirs", "ours"] {
+            try write("conflict", version)
+            try run("add", ".")
+            try run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", version)
+        }
+        // 同じファイルの異なる3版をインデックスに載せ、マージ中の競合を作る。
+        try run("read-tree", "-m", "HEAD~2", "HEAD", "HEAD~1")
+        try run("mv", "old name", "new name")
+        try run("rm", "-q", "staged deletion")
+        try FileManager.default.removeItem(at: root.appending(component: "removed"))
+        try write("tracked", "after")
+        try write("src/added", "new")
+        try run("add", "src/added")
+        try write("docs/new/first.txt", "first")
+        try write("docs/new/second.txt", "second")
+        try write("docs/new/ignored.tmp", "ignored")
+        let reader = GitStatusReader(configurationHome: configurationHome)
+        let snapshot = try await reader.changes(in: root.appending(component: "src")).get()
+        let rows = await snapshot.candidates(matching: "")
+        #expect(rows.map(\.displayPath) == ["conflict", "docs/new/first.txt", "docs/new/second.txt",
+                                          "new name", "src/added", "tracked"])
+        #expect(rows.map(\.gitStatus) == [.conflict, .untracked, .untracked, .modified, .added, .modified])
+        #expect(rows.allSatisfy { $0.isDirectory == false })
+        for i in 0..<55 { try write("more/\(i)", "") }
+        let many = try await reader.changes(in: root).get()
+        #expect(many.count == 61)
+        #expect(await many.candidates(matching: "").count == 50)
+        let filtered = await many.candidates(matching: "src add")
+        #expect(filtered.map(\.displayPath) == ["src/added"])
+        #expect(filtered.first?.matches.count == 2)
+        #expect(filtered.first?.gitStatus == .added)
+    }
+}
+
+@Test(.enabled(if: GitWorktree.executable() != nil))
 func realGitStatusUsesTheDisplayedFolderAndPreservesTheIndex() async throws {
     try await withWorkspace { root, _, configurationHome in
         let git = try #require(GitWorktree.executable())
@@ -316,6 +432,10 @@ func realGitStatusUsesLinkedWorktreesAndSubmodulesAndSkipsBareRepositories() asy
         try runFixtureGit(git, in: module, arguments: commit + ["--allow-empty"])
         let afterModuleCommit = try #require(await reader.load(in: linked))
         #expect(afterModuleCommit.status(of: "deps", isDirectory: true) == .descendantChanged)
+        let changes = try await reader.changes(in: linked).get()
+        #expect(changes.count == 0)
+        let nested = try await reader.changes(in: module).get()
+        #expect(await nested.candidates(matching: "").map(\.displayPath) == ["untracked.txt"])
 
         let bare = root.appending(component: "bare")
         try FileManager.default.createDirectory(at: bare, withIntermediateDirectories: false)
@@ -338,6 +458,10 @@ func gitStatusTimesOutWhenGitCannotReadTheConfiguration() async throws {
         let elapsed = start.duration(to: .now)
         #expect(elapsed >= .milliseconds(150))
         #expect(elapsed < .seconds(3))
+        guard case .failure(.timedOut) = await reader.changes(in: root) else {
+            Issue.record("変更の取得が時間上限で打ち切られませんでした")
+            return
+        }
     }
 }
 
@@ -385,6 +509,8 @@ func gitStatusAndDescendantListingDoNotRunRepositoryCommands() async throws {
         let requiredStatus = try #require(await reader.load(in: root))
         #expect(requiredStatus.branch == "fixture")
         #expect(requiredStatus.status(of: "tracked.txt", isDirectory: false) == .modified)
+        let changes = try await reader.changes(in: root).get()
+        #expect(await changes.candidates(matching: "tracked.txt").first?.gitStatus == .modified)
 
         let listing = GitDescendantListing(configurationHome: configurationHome)
         let request = GitDescendantListing.Request(directory: root, deadline: ContinuousClock.now + .seconds(3))

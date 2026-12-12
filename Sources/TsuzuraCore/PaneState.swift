@@ -14,7 +14,7 @@ public enum PaneEffect {
     case none
     case open(URL)
     case read(DirectoryRead)
-    case findGitRoot
+    case findGitRoot, gitChanges
     case readHistory(DirectoryHistoryRead), noPreviousDirectory, noNextDirectory
     case copy([FileReference])
     case cut([FileReference])
@@ -48,7 +48,7 @@ public struct PaneState {
     private var searchInput: (origin: String?, direction: SearchDirection)?
     public private(set) var readError: DirectoryReadError?
     public private(set) var pendingKeys: [KeyStroke] = []
-    private var pendingGitRootWhileLoading = false
+    private var pendingGitPrefixWhileLoading = false
     public var showsHiddenFiles = true
     public var inputMode: InputMode = .navigation {
         didSet { cancelPendingKeys() }
@@ -115,7 +115,7 @@ public struct PaneState {
 
     package mutating func cancelPendingKeys() {
         pendingKeys = []
-        pendingGitRootWhileLoading = false
+        pendingGitPrefixWhileLoading = false
     }
 
     public mutating func placeCursor(at index: Int) {
@@ -159,13 +159,14 @@ public struct PaneState {
 
     public mutating func interpret(_ key: KeyStroke?) -> KeyResult {
         let usesSelectionKeys = isSelecting || lostSelection?.wasSelecting == true
-        let gitRootPrefix = [KeyStroke("g")]
-        // 読み込み中の g は gr にだけ使う。一覧が2打の間に届いても、行を操作するキー列には引き継がない。
-        let pending = pendingGitRootWhileLoading && key == KeyStroke("r") ? gitRootPrefix : pendingKeys
+        let gitPrefix = [KeyStroke("g")]
+        // 一覧が2打の間に届いても、読み込み中の g を行の操作には引き継がない。
+        let completesGitCommand = key == KeyStroke("r") || key == KeyStroke("s")
+        let pending = pendingGitPrefixWhileLoading && completesGitCommand ? gitPrefix : pendingKeys
         let result = PaneKeys.interpret(key, after: pending, mode: inputMode, isSelecting: usesSelectionKeys)
         cancelPendingKeys()
         if case .pending(let prefix) = result {
-            if isLoading { pendingGitRootWhileLoading = prefix == gitRootPrefix }
+            if isLoading { pendingGitPrefixWhileLoading = prefix == gitPrefix }
             else { pendingKeys = prefix }
         }
         return result
@@ -218,7 +219,7 @@ public struct PaneState {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // フォルダを遡る操作と履歴は一覧に頼らない。
         guard inputMode == .navigation,
-              !isLoading || [.parent, .gitRoot, .back, .forward, .undo, .redo, .togglePreview,
+              !isLoading || [.parent, .gitRoot, .gitChanges, .back, .forward, .undo, .redo, .togglePreview,
                              .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants, .grep,
                              .closeOrHide, .jump, .cancelSelection].contains(command) else { return .none }
         switch command {
@@ -288,6 +289,7 @@ public struct PaneState {
             let child = directory.path
             return .read(navigate(to: directory.deletingLastPathComponent(), preferredPath: child))
         case .gitRoot: return .findGitRoot
+        case .gitChanges: return isSelecting ? .none : .gitChanges
         case .open:
             guard let index = cursorIndex else { break }
             let entry = entries[index]

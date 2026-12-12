@@ -16,6 +16,8 @@ final class GitStatusLoader {
 
     private let read: (URL) async -> GitFolderStatus?
     private let readPreview: (URL) async -> GitFolderStatus?
+    typealias Changes = Result<DescendantSearch.Snapshot, GitStatusReader.Failure>
+    let readChanges: (URL) async -> Changes
     private var pending: [Data: Request] = [:]
     private var previewCache: [Data: GitDirectoryMarks?] = [:]
     private var previewAccessOrder: [Data] = []
@@ -26,9 +28,11 @@ final class GitStatusLoader {
                   readPreview: { await GitStatusReader(timeLimit: .seconds(1)).load(in: $0) })
     }
 
-    init(read: @escaping (URL) async -> GitFolderStatus?, readPreview: ((URL) async -> GitFolderStatus?)? = nil) {
+    init(read: @escaping (URL) async -> GitFolderStatus?, readPreview: ((URL) async -> GitFolderStatus?)? = nil,
+         readChanges: @escaping (URL) async -> Changes = { await GitStatusReader().changes(in: $0) }) {
         self.read = read
         self.readPreview = readPreview ?? read
+        self.readChanges = readChanges
     }
 
     func loadPreview(in directory: URL) async -> GitDirectoryMarks? {

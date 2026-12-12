@@ -6,13 +6,16 @@ package struct PathCandidate: Sendable {
     package let matches: [NSRange]
     package let modificationDate: Date?
     package let isDirectory: Bool?
+    package let gitStatus: GitItemStatus?
 
-    package init(path: String, displayPath: String, matches: [NSRange], modificationDate: Date?, isDirectory: Bool? = nil) {
+    package init(path: String, displayPath: String, matches: [NSRange], modificationDate: Date?,
+                 isDirectory: Bool? = nil, gitStatus: GitItemStatus? = nil) {
         self.path = path
         self.displayPath = displayPath
         self.matches = matches
         self.modificationDate = modificationDate
         self.isDirectory = isDirectory
+        self.gitStatus = gitStatus
     }
 }
 

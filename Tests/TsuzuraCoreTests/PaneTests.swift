@@ -76,6 +76,28 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     #expect(PaneKeys.interpret(g, after: [g], mode: .textEntry) == .unhandled)
 }
 
+@Test func gitChangesKeyIsSeparateFromJumpAndSurvivesLoading() throws {
+    let g = KeyStroke("g")
+    let s = KeyStroke("s")
+    #expect(PaneKeys.interpret(s, after: [], mode: .navigation) == .command(.jump))
+    #expect(PaneKeys.interpret(s, after: [g], mode: .navigation) == .command(.gitChanges))
+    #expect(PaneKeys.interpret(s, after: [g], mode: .navigation, isSelecting: true) == .unhandled)
+    #expect(PaneKeys.interpret(s, after: [g], mode: .textEntry) == .unhandled)
+    try withFolder { root in
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        let loading = try pane.requireReload()
+        #expect(pane.interpret(g) == .pending([g]))
+        #expect(pane.interpret(s) == .command(.gitChanges))
+        guard case .gitChanges = pane.handle(.gitChanges) else {
+            Issue.record("読み込み中にGitの変更を取得できない")
+            return
+        }
+        #expect(pane.interpret(g) == .pending([g]))
+        pane.apply(loading.load())
+        #expect(pane.interpret(s) == .command(.gitChanges))
+    }
+}
+
 @Test func gitRootKeyWorksDuringLoadingAndWhenTheListingArrivesBetweenKeys() throws {
     try withFolder { root in
         var pane = PaneState(directory: root, fileSystem: LocalFileSystem())

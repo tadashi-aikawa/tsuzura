@@ -193,10 +193,8 @@ package struct GitFolderStatus: Sendable {
         let precomposedPrefix = Data(prefixPath.precomposedStringWithCanonicalMapping.utf8)
         let prefixes = prefix == precomposedPrefix ? [prefix] : [prefix, precomposedPrefix]
         var root = DirectoryIndex()
-        var head: String?
-        var oid: String?
 
-        func add(_ status: GitItemStatus, path: Data, renameSource: Bool = false) {
+        let header = GitStatusRecords(output) { status, path, renameSource in
             guard !path.isEmpty else { return }
             let isFolder = path.last == 0x2F
             let path = isFolder ? path.dropLast() : path
@@ -211,9 +209,28 @@ package struct GitFolderStatus: Sendable {
             guard !relative.isEmpty else { return }
             root.add(status, at: relative, isFolder: isFolder, renameSource: renameSource)
         }
+        guard let head = header?.head, !head.isEmpty else { return nil }
+        isDetachedHead = head == "(detached)"
+        if isDetachedHead {
+            guard let oid = header?.oid, !oid.isEmpty, oid != "(initial)" else { return nil }
+            branch = String(oid.prefix(12))
+        } else {
+            branch = head
+        }
+        self.marks = root.marks
+        index = OSAllocatedUnfairLock(initialState: root)
+    }
+}
 
+private struct GitStatusRecords {
+    var head: String?
+    var oid: String?
+
+    init?(_ output: Data, filesOnly: Bool = false, truncated: Bool = false, isCancelled: () -> Bool = { false },
+          add: (GitItemStatus, Data, _ renameSource: Bool) -> Void) {
         var start = output.startIndex
         while start < output.endIndex, let end = output[start...].firstIndex(of: 0) {
+            guard !isCancelled() else { return nil }
             let record = output[start..<end]
             start = end + 1
             switch record.first {
@@ -230,43 +247,44 @@ package struct GitFolderStatus: Sendable {
                 // 改名とコピーには NUL で区切られたもう1つのパスが続く。
                 var original: Data?
                 if recordType == 0x32 {
-                    guard let originalEnd = output[start...].firstIndex(of: 0) else { return nil }
+                    guard let originalEnd = output[start...].firstIndex(of: 0) else {
+                        // GitWorktree は最後の NUL まで返す。旧パスの途中で打ち切られた改名は丸ごと除く。
+                        if truncated { return }
+                        return nil
+                    }
                     original = output[start..<originalEnd]
                     start = originalEnd + 1
                 }
                 guard fields.count == fieldCount + 1, fields[1].count == 2 else { continue }
+                // 競合の UD・DU にも移動できるファイルがある。XY の D ではなく作業ツリーのモード mW で判定する。
+                if filesOnly {
+                    let mode = fields[recordType == 0x75 ? 6 : 5]
+                    guard mode.starts(with: "100".utf8) || mode.elementsEqual("120000".utf8) else { continue }
+                }
                 let status: GitItemStatus
                 switch recordType {
                 case 0x75: status = .conflict
                 case 0x31 where fields[1].first == 0x41: status = .added
                 default: status = .modified
                 }
-                add(status, path: fields[fieldCount])
-                if let original, fields[8].first == 0x52 { add(.modified, path: original, renameSource: true) }
+                add(status, fields[fieldCount], false)
+                if !filesOnly, let original, fields[8].first == 0x52 { add(.modified, original, true) }
             case 0x3F, 0x21: // ?, !
                 guard record.dropFirst().first == 0x20 else { continue }
-                add(record.first == 0x3F ? .untracked : .ignored, path: record.dropFirst(2))
+                if filesOnly, record.first == 0x21 || record.last == 0x2F { continue }
+                add(record.first == 0x3F ? .untracked : .ignored, record.dropFirst(2), false)
             default:
                 continue
             }
         }
-        guard start == output.endIndex, let head, !head.isEmpty else { return nil }
-        isDetachedHead = head == "(detached)"
-        if isDetachedHead {
-            guard let oid, !oid.isEmpty, oid != "(initial)" else { return nil }
-            branch = String(oid.prefix(12))
-        } else {
-            branch = head
-        }
-        self.marks = root.marks
-        index = OSAllocatedUnfairLock(initialState: root)
+        guard truncated || start == output.endIndex else { return nil }
     }
 }
 
 package struct GitStatusReader: Sendable {
     private static let queue = DispatchQueue(label: "com.tadashi-aikawa.tsuzura.git-status",
                                              qos: .utility, attributes: .concurrent)
-    private static let outputLimit = 8 * 1024 * 1024
+    private let outputLimit: Int
     private static let errorTailLimit = 8 * 1024
     private static let maximumFilterRetries = 4
     private let configurationHome: URL?
@@ -293,17 +311,60 @@ package struct GitStatusReader: Sendable {
         }
     }
 
-    init(configurationHome: URL?, timeLimit: Duration = .seconds(3)) {
+    init(configurationHome: URL?, timeLimit: Duration = .seconds(3), outputLimit: Int = 8 * 1024 * 1024) {
         self.configurationHome = configurationHome
         self.timeLimit = timeLimit
+        self.outputLimit = outputLimit
     }
 
     package func load(in directory: URL) async -> GitFolderStatus? {
+        await onQueue { isCancelled in
+            guard case .success(let response) = read(in: directory, wholeWorktree: false, isCancelled: isCancelled),
+                  response.end == .finished else {
+                return nil
+            }
+            return GitFolderStatus(response.output, relativeDirectory: response.relative)
+        }
+    }
+
+    package enum Failure: Error { case noWorktree, unavailable, timedOut, outputLimit }
+
+    package func changes(in directory: URL) async -> Result<DescendantSearch.Snapshot, Failure> {
+        await onQueue { isCancelled in
+            read(in: directory, wholeWorktree: true, isCancelled: isCancelled).flatMap { response in
+                Self.parseChanges(response.output, in: response.root, end: response.end, isCancelled: isCancelled)
+            }
+        }
+    }
+
+    static func parseChanges(_ output: Data, in root: URL, end: GitWorktree.End, isCancelled: () -> Bool = { false })
+        -> Result<DescendantSearch.Snapshot, Failure> {
+        let status: DescendantSearch.Status
+        switch end {
+        case .finished: status = .finished
+        case .outputLimit: status = .capacityLimit
+        case .timedOut: status = .timeLimit
+        default: return .failure(.unavailable)
+        }
+        var files: [(path: String, status: GitItemStatus)] = []
+        let records = GitStatusRecords(output, filesOnly: true, truncated: end != .finished,
+                                       isCancelled: isCancelled) { status, path, _ in
+            guard !path.isEmpty, let name = String(bytes: path, encoding: .utf8) else { return }
+            files.append((name, status))
+        }
+        guard records != nil else { return .failure(.unavailable) }
+        if files.isEmpty, end != .finished { return .failure(end == .timedOut ? .timedOut : .outputLimit) }
+        files.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
+        guard !isCancelled() else { return .failure(.unavailable) }
+        return .success(.gitChanges(in: root, files: files, status: status))
+    }
+
+    private func onQueue<Value: Sendable>(_ work: @escaping @Sendable (_ isCancelled: () -> Bool) -> Value) async -> Value {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 Self.queue.async {
-                    continuation.resume(returning: read(in: directory, isCancelled: { cancelled.withLock { $0 } }))
+                    continuation.resume(returning: work { cancelled.withLock { $0 } })
                 }
             }
         } onCancel: {
@@ -311,21 +372,24 @@ package struct GitStatusReader: Sendable {
         }
     }
 
-    func read(in directory: URL, isCancelled: () -> Bool = { false }) -> GitFolderStatus? {
+    private func read(in directory: URL, wholeWorktree: Bool, isCancelled: () -> Bool)
+        -> Result<(output: Data, root: URL, relative: String, end: GitWorktree.End), Failure> {
         let deadline = ContinuousClock.now + timeLimit
-        guard let worktree = GitWorktree(containing: directory, isCancelled: isCancelled),
-              let executable = GitWorktree.executable() else { return nil }
+        guard let worktree = GitWorktree(containing: directory, isCancelled: isCancelled) else { return .failure(.noWorktree) }
         let relative = worktree.directory.pathComponents.dropFirst(worktree.root.pathComponents.count)
-        guard !relative.contains(where: { $0.lowercased() == ".git" }) else { return nil }
+        guard !relative.contains(where: { $0.lowercased() == ".git" }) else { return .failure(.noWorktree) }
+        guard let executable = GitWorktree.executable() else { return .failure(.unavailable) }
         let relativeDirectory = relative.joined(separator: "/")
-        // 「.」では未追跡のフォルダを開いたときにそのフォルダ自体へ結果がまとめられる。
-        // 1文字以上の名前を指定し、現在のフォルダと直下の項目を区別する。
-        let arguments = [
-            "status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "--find-renames",
-            "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=dirty", "--",
-            Self.pathspec(for: relativeDirectory),
-        ]
-        var remainingBytes = Self.outputLimit
+        var arguments = ["status", "--porcelain=v2", "-z", "--find-renames"]
+        if wholeWorktree {
+            arguments += ["--untracked-files=all", "--ignore-submodules=all"]
+        } else {
+            // 「.」では未追跡のフォルダを開いたときにそのフォルダ自体へ結果がまとめられる。
+            // 1文字以上の名前を指定し、現在のフォルダと直下の項目を区別する。
+            arguments += ["--branch", "--no-ahead-behind", "--untracked-files=normal", "--ignored=matching",
+                          "--ignore-submodules=dirty", "--", Self.pathspec(for: relativeDirectory)]
+        }
+        var remainingBytes = outputLimit
         var overrides: [String] = []
         for attempt in 0...Self.maximumFilterRetries {
             var output = Data()
@@ -343,15 +407,18 @@ package struct GitStatusReader: Sendable {
                 output.append(bytes)
                 return true
             })
-            guard !isCancelled() else { return nil }
-            if end == .finished { return GitFolderStatus(output, relativeDirectory: relativeDirectory) }
+            guard !isCancelled() else { return .failure(.unavailable) }
+            if end == .finished || end == .timedOut || end == .outputLimit {
+                let root = wholeWorktree ? worktree.rootForNavigation(from: directory, isCancelled: isCancelled) : worktree.root
+                return .success((output, root, relativeDirectory, end))
+            }
             guard end == .failed, attempt < Self.maximumFilterRetries,
-                  let name = Self.failedCleanFilter(in: errorTail) else { return nil }
+                  let name = Self.failedCleanFilter(in: errorTail) else { return .failure(.unavailable) }
             let setting = "filter.\(name).required=false"
-            guard !overrides.contains(where: { $0.utf8.elementsEqual(setting.utf8) }) else { return nil }
+            guard !overrides.contains(where: { $0.utf8.elementsEqual(setting.utf8) }) else { return .failure(.unavailable) }
             overrides += ["-c", setting]
         }
-        return nil
+        return .failure(.unavailable)
     }
 
     private static func failedCleanFilter(in diagnostics: [UInt8]) -> Substring? {

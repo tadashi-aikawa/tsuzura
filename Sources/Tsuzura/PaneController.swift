@@ -55,6 +55,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var readTask: Task<Void, Never>?
     private var historyReadTask: Task<Void, Never>?
     private var gitRootTask: Task<Void, Never>?
+    private(set) var gitChangesTask: Task<Void, Never>? {
+        didSet { if isViewLoaded { updateStatus() } }
+    }
     private let gitStatusLoader: GitStatusLoader
     private var gitStatus: GitFolderStatus? {
         didSet { pathCompletionList.setGitStatus(gitStatus, ambiguousPaths: state.ambiguousPaths) }
@@ -74,7 +77,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let descendantSearch: DescendantSearch
     var grepCommand: String?
     private var grepTask: Task<Void, Never>?
-    private enum LocationEntryKind { case path, visited, recent, descendants, grep }
+    private enum LocationEntryKind {
+        case path, visited, recent, descendants, gitChanges, grep
+
+        var usesDescendantSnapshot: Bool { self == .descendants || self == .gitChanges }
+    }
     var selectedGrepMatch: GrepMatch? {
         guard let results = locationEntry?.grepResult?.matches, let row = pathCompletionList.selectedRow,
               results.indices.contains(row) else { return nil }
@@ -187,7 +194,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func cancelPendingKeys() {
-        cancelGitRootSearch()
+        cancelGitNavigation()
         workspace?.cancelJump()
         if fileEditor != nil, searchField != nil { finishSearch(committing: nil) }
         fileEditor?.model.cancelPending()
@@ -216,7 +223,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         readTask = nil
         historyReadTask?.cancel()
         historyReadTask = nil
-        cancelGitRootSearch()
+        cancelGitNavigation()
         invalidateGitStatusRead()
         for task in pathReadsInFlight.values { task.cancel() }
         pathReadsInFlight.removeAll()
@@ -495,9 +502,31 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
-    private func cancelGitRootSearch() {
+    private func findGitChanges() {
+        gitChangesTask = Task { [weak self, directory = state.directory, gitStatusLoader] in
+            let result = await gitStatusLoader.readChanges(directory)
+            guard let self, !Task.isCancelled else { return }
+            gitChangesTask = nil
+            guard state.directory.path.utf8.elementsEqual(directory.path.utf8), isActivePane,
+                  state.inputMode == .navigation, !state.isSelecting, fileEditor == nil else { return }
+            switch result {
+            case .success(let snapshot) where snapshot.count == 0: setStatus("変更なし")
+            case .success(let snapshot): beginLocationEntry(.gitChanges, changes: snapshot)
+            case .failure(.noWorktree): setStatus("Gitの作業ツリーが見つかりません")
+            case .failure(.timedOut): setStatus("Gitの変更の取得を時間上限で打ち切りました")
+            case .failure(.outputLimit): setStatus("Gitの変更の取得を出力上限で打ち切りました")
+            case .failure(.unavailable): setStatus("Gitの変更を取得できません")
+            }
+        }
+    }
+
+    private func cancelGitNavigation() {
         gitRootTask?.cancel()
         gitRootTask = nil
+        if let gitChangesTask {
+            gitChangesTask.cancel()
+            self.gitChangesTask = nil
+        }
     }
 
     private func invalidateGitStatusRead() {
@@ -606,7 +635,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func handle(key: KeyStroke?) -> Bool {
         // 渡されたパスを確かめている間にキーを打ったら、利用者の操作を優先して渡されたパスへは移らない。
         cancelExternalOpen()
-        cancelGitRootSearch()
+        cancelGitNavigation()
         if let editor = fileEditor { return handle(key, in: editor) }
         if workspace?.isJumping == true {
             workspace?.handleJump(key)
@@ -661,6 +690,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .noPreviousDirectory, .noNextDirectory: showHistoryBoundary(effect)
             case .readHistory(let request): loadHistory(request)
             case .findGitRoot: findGitRoot()
+            case .gitChanges: findGitChanges()
             case .enterPath(let start): beginLocationEntry(.path, pathStart: start)
             case .visitFolder: beginLocationEntry(.visited)
             case .recentFiles: beginLocationEntry(.recent)
@@ -863,10 +893,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         } else {
             prefixKeys.commandLine
         }
-        let branch = mode.isEmpty && statusMessage.isEmpty && commandLine == nil ? gitStatus : nil
+        let messageText = gitChangesTask == nil ? statusMessage : "Gitの変更を取得中…"
+        let branch = mode.isEmpty && messageText.isEmpty && commandLine == nil ? gitStatus : nil
         let showsBranchIcon = branch?.isDetachedHead == false
         statusLabel.showBranchIcon(showsBranchIcon)
-        let text = commandLine ?? [branch?.branch ?? mode, hidden, statusMessage].filter { !$0.isEmpty }.joined(separator: "　")
+        let text = commandLine ?? [branch?.branch ?? mode, hidden, messageText].filter { !$0.isEmpty }.joined(separator: "　")
         let message = NSMutableAttributedString(string: text.components(separatedBy: .newlines).joined(separator: " "))
         if let branch, showsBranchIcon {
             message.addAttribute(.foregroundColor, value: PaneStyle.gitBranch, range: NSRange(location: 0, length: branch.branch.utf16.count))
@@ -885,7 +916,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private var pathWithTrailingSlash: String { directoryPath.hasSuffix("/") ? directoryPath : directoryPath + "/" }
 
-    private func beginLocationEntry(_ kind: LocationEntryKind, pathStart: PathEntryStart = .selectCurrentPath) {
+    private func beginLocationEntry(_ kind: LocationEntryKind, pathStart: PathEntryStart = .selectCurrentPath,
+                                    changes: DescendantSearch.Snapshot? = nil) {
         cancelExternalOpen()
         guard fileEditor == nil, state.inputMode == .navigation, !isOperating, !operations.isReplayingHistory,
               let window = view.window else { return }
@@ -898,7 +930,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         state.beginLocationEntry()
         historyReadTask?.cancel()
         historyReadTask = nil
-        locationEntry = LocationEntry(kind: kind, directory: state.directory, grepExecutable: executable)
+        locationEntry = LocationEntry(kind: kind, directory: state.directory, descendants: changes, grepExecutable: executable)
         let appendsToCurrentPath = pathStart == .appendToCurrentPath
         pathField.setEditing(true)
         updateRowColors()
@@ -915,6 +947,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .descendants:
             pathField.stringValue = ""
             pathField.placeholderString = "このフォルダの配下を絞り込む"
+        case .gitChanges:
+            pathField.stringValue = ""
+            pathField.placeholderString = "Gitの変更を絞り込む"
         case .path:
             pathField.stringValue = pathStart == .empty ? "" : pathWithTrailingSlash
         }
@@ -939,7 +974,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard let kind = locationEntry?.kind else { return }
         cancelLocationSubmit()
         if kind == .grep { searchContents(text); return }
-        if kind == .descendants {
+        if kind.usesDescendantSnapshot {
             descendantFilterTask?.cancel()
             descendantFilterTask = nil
             locationEntry?.filteredDescendantCount = nil
@@ -1077,12 +1112,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func showDescendantCandidates(matching query: String) {
         updateDescendantStatus()
         guard descendantFilterTask == nil, let entry = locationEntry, let snapshot = entry.descendants else { return }
-        descendantFilterTask = Task { [weak self, id = entry.id, directory = entry.directory] in
+        // gs の印は作業ツリー全体から取得済み。ペインの配下だけの印で上書きしない。
+        let gitDirectory = entry.kind == .descendants ? entry.directory : nil
+        descendantFilterTask = Task { [weak self, id = entry.id] in
             let candidates = await snapshot.candidates(matching: query)
             guard let self, !Task.isCancelled, locationEntry?.id == id else { return }
             descendantFilterTask = nil
             let selected = locationEntry?.filteredDescendantCount != nil ? pathCompletionList.selectedPath : nil
-            pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead, gitDirectory: directory)
+            pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead, gitDirectory: gitDirectory)
             if !candidates.isEmpty {
                 let row = selected.flatMap { path in candidates.firstIndex { $0.path.utf8.elementsEqual(path.utf8) } }
                 pathCompletionList.select(row ?? 0)
@@ -1113,7 +1150,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func showListedCandidates(matching query: String) {
         guard let entry = locationEntry else { return }
         switch entry.kind {
-        case .path, .descendants, .grep: return
+        case .path, .descendants, .gitChanges, .grep: return
         case .visited:
             let candidates = visitedFolders.candidates(matching: query, excluding: directoryPath, home: home.path)
             pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead)
@@ -1181,7 +1218,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func selectLocationCandidate(_ row: Int, in editor: NSTextView) {
         cancelLocationSubmit()
-        if locationEntry?.kind == .descendants {
+        if locationEntry?.kind.usesDescendantSnapshot == true {
             locationEntry?.descendantSubmitMessage = nil
             updateDescendantStatus()
         }
@@ -1249,7 +1286,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             submitPath(text, selectedPath: match.candidate.path, requiresFile: true, grepOffset: match.offset)
             return
         }
-        if entry.kind == .descendants {
+        if entry.kind.usesDescendantSnapshot {
             submitDescendantLocation(matching: text, in: entry)
             return
         }
@@ -1287,7 +1324,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func submitDescendantLocation(matching text: String, in entry: LocationEntry) {
-        guard let captured = entry.descendantEnumeration?.snapshot() else { return }
+        guard let captured = entry.descendantEnumeration?.snapshot() ?? entry.descendants else { return }
         if entry.descendants?.generation == captured.generation, let count = entry.filteredDescendantCount {
             if let path = pathCompletionList.selectedPath {
                 submitPath(text, selectedPath: path)
@@ -1615,7 +1652,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard locationEntry == nil else { return }
         let directoryChanged = displayedDirectory?.utf8.elementsEqual(directoryPath.utf8) != true
         if directoryChanged {
-            cancelGitRootSearch()
+            cancelGitNavigation()
             invalidateGitStatusRead()
             gitStatus = nil
         }
@@ -1636,7 +1673,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     @objc private func chooseClickedRow() {
         cancelExternalOpen()
-        cancelGitRootSearch()
+        cancelGitNavigation()
         // 同じ行の再クリックではselectionDidChangeが来ないが、対象を選び直したことは伝える。
         guard state.inputMode == .navigation, !isOperating else { return }
         state.placeCursor(at: table.clickedRow)

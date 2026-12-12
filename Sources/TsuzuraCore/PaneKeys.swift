@@ -1,5 +1,5 @@
 public enum PaneCommand: Equatable, Sendable {
-    case down, up, first, last, parent, gitRoot, open, back, forward
+    case down, up, first, last, parent, gitRoot, gitChanges, open, back, forward
     case copy, cut, paste, trash, rename, create, undo, redo
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
     case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, findDescendants
@@ -45,6 +45,7 @@ public enum PaneKeys {
         [KeyStroke("g"), KeyStroke("g")]: .first, [KeyStroke("g", modifiers: .shift)]: .last,
         [KeyStroke("h")]: .parent, [KeyStroke("-")]: .parent,
         [KeyStroke("g"), KeyStroke("r")]: .gitRoot,
+        [KeyStroke("g"), KeyStroke("s")]: .gitChanges,
         [KeyStroke("l")]: .open, [KeyStroke("\r")]: .open,
         [KeyStroke("g"), KeyStroke("x")]: .openExternally,
         [KeyStroke("o", modifiers: .command)]: .back, [KeyStroke("o", modifiers: .control)]: .back,

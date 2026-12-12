@@ -79,6 +79,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     private let nameColumn = NSTableColumn(identifier: .init("name"))
     private let modifiedColumn = NSTableColumn(identifier: .init("modified"))
     private let gitColumn = NSTableColumn(identifier: .init(GitStatusField.columnID))
+    private var showsGitMarks = false
     private var gitDirectory: URL?
     private var gitTask: Task<Void, Never>?
     private var statuses: [Data: GitItemStatus] = [:]
@@ -155,8 +156,8 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         scroll.frame = NSRect(x: 5, y: 5, width: max(0, bounds.width - 10), height: max(0, bounds.height - 10))
         let width = floor(scroll.contentView.bounds.width)
         let dateWidth = modifiedColumn.isHidden ? 0 : min(102, floor(width * 0.45))
-        let iconWidth: CGFloat = iconColumn.isHidden ? 0 : (gitDirectory == nil ? 34 : 24)
-        let markWidth = gitDirectory == nil ? 0 : GitStatusField.columnWidth
+        let iconWidth: CGFloat = iconColumn.isHidden ? 0 : (showsGitMarks ? 24 : 34)
+        let markWidth = showsGitMarks ? GitStatusField.columnWidth : 0
         let nameWidth = max(0, width - markWidth - iconWidth - dateWidth)
         if iconColumn.width != iconWidth { iconColumn.width = iconWidth }
         if !modifiedColumn.isHidden, modifiedColumn.width != dateWidth { modifiedColumn.width = dateWidth }
@@ -170,14 +171,16 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
            gitDirectory?.path.utf8.elementsEqual(previous.path.utf8) != true || candidates.isEmpty {
             statuses = [:]
         }
-        if self.gitDirectory == nil, gitDirectory != nil {
+        let needsGitMarks = gitDirectory != nil || candidates.contains { $0.gitStatus != nil }
+        if !showsGitMarks, needsGitMarks {
             gitColumn.width = GitStatusField.columnWidth
             gitColumn.resizingMask = []
             table.addTableColumn(gitColumn)
             table.moveColumn(table.numberOfColumns - 1, toColumn: 0)
-        } else if self.gitDirectory != nil, gitDirectory == nil {
+        } else if showsGitMarks, !needsGitMarks {
             table.removeTableColumn(gitColumn)
         }
+        showsGitMarks = needsGitMarks
         self.gitDirectory = gitDirectory
         self.candidates = candidates
         self.areDirectories = areDirectories
@@ -217,7 +220,9 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     }
 
     private func status(at row: Int) -> GitItemStatus? {
-        guard !statuses.isEmpty, candidates.indices.contains(row) else { return nil }
+        guard candidates.indices.contains(row) else { return nil }
+        if let status = candidates[row].gitStatus { return status }
+        guard !statuses.isEmpty else { return nil }
         return statuses[Data(candidates[row].path.utf8)]
     }
 

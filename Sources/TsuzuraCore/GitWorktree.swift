@@ -64,10 +64,23 @@ struct GitWorktree {
         """
 
     init?(containing directory: URL, onlyRoot: Bool = false, isCancelled: () -> Bool) {
-        let directory = directory.resolvingSymlinksInPath()
-        guard let root = Self.findRoot(containing: directory, onlyRoot: onlyRoot, isCancelled: isCancelled) else { return nil }
-        self.directory = directory
+        guard !isCancelled() else { return nil }
+        let resolved = directory.resolvingSymlinksInPath()
+        guard let root = Self.findRoot(containing: resolved, onlyRoot: onlyRoot, isCancelled: isCancelled) else { return nil }
+        self.directory = resolved
         self.root = root
+    }
+
+    func rootForNavigation(from logicalDirectory: URL, isCancelled: () -> Bool) -> URL {
+        // リンク元は別の作業ツリーかもしれない。リンク先で決めたルートを指す場合だけ元のパスを使う。
+        if logicalDirectory.path.utf8.elementsEqual(directory.path.utf8) { return root }
+        if directory == root { return logicalDirectory }
+        var ancestor = logicalDirectory
+        while ancestor.path != "/", !isCancelled() {
+            ancestor.deleteLastPathComponent()
+            if ancestor.resolvingSymlinksInPath().path.utf8.elementsEqual(root.path.utf8) { return ancestor }
+        }
+        return root
     }
 
     static func executable() -> URL? {

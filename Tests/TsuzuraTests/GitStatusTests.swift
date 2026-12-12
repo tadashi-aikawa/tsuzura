@@ -86,6 +86,186 @@ func mark(in table: FileTableView, row: Int) -> GitStatusField? {
     }
 }
 
+@Test(.enabled(if: GitWorktree.executable() != nil)) @MainActor
+func gitChangesPickerShowsTheWholeWorktreeAndNavigatesToAHiddenFile() async throws {
+    let visits = VisitedFolderStore()
+    try await withBrowser(visitedFolders: visits) { browser, window in
+        let pane = browser.activePane
+        let home = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let target = home.appending(component: "target", directoryHint: .isDirectory)
+        let root = home.appending(component: "repo", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: root, withDestinationURL: target)
+        let sources = root.appending(component: "Sources", directoryHint: .isDirectory)
+        let docs = root.appending(component: "docs", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        let git = try #require(GitWorktree.executable())
+        func run(_ arguments: String...) throws {
+            let process = Process()
+            process.executableURL = git
+            process.currentDirectoryURL = root
+            process.environment = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"]
+            process.arguments = ["-c", "core.hooksPath=/dev/null"] + arguments
+            try process.run()
+            process.waitUntilExit()
+            try #require(process.terminationStatus == 0)
+        }
+        @MainActor func start() throws {
+            try send("g", code: 5, to: window)
+            try send("s", code: 1, to: window)
+        }
+        try start()
+        try await waitFor { (try? status(pane)) == "Gitの作業ツリーが見つかりません" }
+        #expect(window.firstResponder === pane.table && pane.inputMode == .navigation)
+
+        try run("init", "-q", "-b", "fixture")
+        try Data("Before".utf8).write(to: root.appending(component: "README.txt"))
+        try Data().write(to: sources.appending(component: "App.swift"))
+        for version in ["base", "theirs", "ours"] {
+            try Data(version.utf8).write(to: docs.appending(component: "guide.txt"))
+            try run("add", ".")
+            try run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", version)
+        }
+        pane.open(path: sources.path)
+        try await waitFor { pane.directoryPath == sources.path && !pane.isLoading }
+        try start()
+        try await waitFor { (try? status(pane)) == "変更なし" }
+        #expect(window.firstResponder === pane.table && pane.inputMode == .navigation)
+
+        try run("read-tree", "-m", "HEAD~2", "HEAD", "HEAD~1")
+        try Data("After".utf8).write(to: root.appending(component: "README.txt"))
+        try Data().write(to: sources.appending(component: "GitStatus.swift"))
+        try run("add", "Sources/GitStatus.swift")
+        try Data().write(to: docs.appending(component: ".notes.txt"))
+        try send(".", code: 47, to: window)
+        try #require(pane.isLoading)
+        try start()
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? FileTableView)
+        try await waitFor { list.numberOfCandidates == 4 && list.selectedRow == 0 }
+        let editor = try #require(window.firstResponder as? NSTextView)
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(try status(pane) == "隠しファイルを非表示　4 件")
+        #expect(list.selectedCandidate?.displayPath == "README.txt")
+        try #require(table.indexOfColumn(GitStatusField.columnID) == 0)
+        #expect((0..<4).map { mark(in: table, row: $0)?.stringValue } == ["M", "A", "?", "U"])
+        editor.insertText("docs nt", replacementRange: editor.selectedRange())
+        let stack = try #require(browser.preview.view.subviews.compactMap { $0 as? NSStackView }.first)
+        let heading = try #require(stack.arrangedSubviews.first as? NSTextField)
+        try await waitFor { list.numberOfCandidates == 1 && heading.stringValue == ".notes.txt" }
+        #expect(list.selectedCandidate?.displayPath == "docs/.notes.txt")
+        #expect(list.selectedPath == docs.appending(component: ".notes.txt").path)
+        #expect(pane.selectedLocationPreview?.entry.path == list.selectedPath)
+        #expect(mark(in: table, row: 0)?.stringValue == "?")
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == docs.path && pane.previewEntry?.name == ".notes.txt" }
+        let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+        #expect(path.stringValue == "~/repo/docs")
+        #expect(window.firstResponder === pane.table)
+        try send("o", code: 31, modifiers: .command, to: window)
+        try await waitFor { pane.directoryPath == sources.path && !pane.isLoading }
+        #expect(visits.candidates(matching: "docs", excluding: sources.path, home: home.path).map(\.path) == [docs.path])
+        try send("i", code: 34, modifiers: .command, to: window)
+        try await waitFor { pane.directoryPath == docs.path && pane.previewEntry?.name == ".notes.txt" }
+
+        try start()
+        try await waitFor { list.numberOfCandidates == 4 }
+        try send("\u{1b}", code: 53, to: window)
+        try await waitFor { list.isHidden && pane.inputMode == .navigation && !pane.isLoading }
+        try start()
+        try await waitFor { list.numberOfCandidates == 4 }
+        try #require(window.makeFirstResponder(pane.table))
+        try await waitFor { list.isHidden && pane.inputMode == .navigation }
+        #expect(pane.directoryPath == docs.path)
+    }
+}
+
+private enum GitChangesInterruption: CaseIterable { case key, navigation, switchPane }
+
+@Test(arguments: GitChangesInterruption.allCases) @MainActor
+private func gitChangesIgnoresLateResultsAfterCancellation(_ action: GitChangesInterruption) async throws {
+    var pending: CheckedContinuation<GitStatusLoader.Changes, Never>?
+    let loader = GitStatusLoader(read: { _ in nil }, readChanges: { _ in
+        await withCheckedContinuation { pending = $0 }
+    })
+    defer { pending?.resume(returning: .failure(.unavailable)) }
+    try await withBrowser(gitStatusLoader: loader) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        if action == .switchPane {
+            pane.layoutCommand?(.split(.columns))
+            try #require(browser.activePane !== pane)
+            browser.activePane.layoutCommand?(.next)
+            try #require(browser.activePane === pane)
+        }
+        try send("g", code: 5, to: window)
+        try send("s", code: 1, to: window)
+        try await waitFor { pending != nil }
+        let task = try #require(pane.gitChangesTask)
+        switch action {
+        case .key:
+            try send("j", code: 38, to: window)
+            #expect(pane.cursorIndex == 1)
+        case .navigation:
+            let child = root.appending(component: "child", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+            pane.open(path: child.path)
+            try await waitFor { pane.directoryPath == child.path && !pane.isLoading }
+        case .switchPane:
+            pane.layoutCommand?(.next)
+            try #require(browser.activePane !== pane)
+            // 応答が届く前に戻っても、取り消した検索を復活させない。
+            browser.activePane.layoutCommand?(.next)
+            try #require(browser.activePane === pane)
+        }
+        #expect(task.isCancelled)
+        pending?.resume(returning: .success(.gitChanges(in: root, files: [("0.rtf", .modified)], status: .finished)))
+        pending = nil
+        await task.value
+        #expect(pane.inputMode == .navigation && window.firstResponder === pane.table)
+        #expect(try status(pane) == "")
+    }
+}
+
+@Test(arguments: [GitWorktree.End.outputLimit, .timedOut]) @MainActor
+func gitChangesReportsTheLimitWithoutOpeningAnEmptyPicker(_ end: GitWorktree.End) async throws {
+    let loader = GitStatusLoader(read: { _ in nil }, readChanges: { directory in
+        GitStatusReader.parseChanges(Data(), in: directory, end: end)
+    })
+    try await withBrowser(gitStatusLoader: loader) { browser, window in
+        let pane = browser.activePane
+        try send("g", code: 5, to: window)
+        try send("s", code: 1, to: window)
+        await pane.gitChangesTask?.value
+        let limit = end == .timedOut ? "時間上限" : "出力上限"
+        #expect(try status(pane) == "Gitの変更の取得を\(limit)で打ち切りました")
+        #expect(window.firstResponder === pane.table && pane.inputMode == .navigation)
+    }
+}
+
+@Test(arguments: [GitWorktree.End.outputLimit, .timedOut]) @MainActor
+func gitChangesShowsPartialResultsAndTheLimitInTheStatusLine(_ end: GitWorktree.End) async throws {
+    let loader = GitStatusLoader(read: { _ in nil }, readChanges: { directory in
+        GitStatusReader.parseChanges(Data("? 0.rtf\0? 1.rtf\0? 2".utf8), in: directory, end: end)
+    })
+    try await withBrowser(gitStatusLoader: loader) { browser, window in
+        let pane = browser.activePane
+        try send("g", code: 5, to: window)
+        try send("s", code: 1, to: window)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        try await waitFor { list.numberOfCandidates == 2 && list.selectedRow == 0 }
+        let expected = end == .timedOut ? "時間上限で打ち切り　2 件" : "上限で打ち切り　2 件"
+        #expect(try status(pane) == expected)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("1", replacementRange: editor.selectedRange())
+        try await waitFor { list.selectedCandidate?.displayPath == "1.rtf" }
+        #expect(try status(pane) == expected)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.inputMode == .navigation && pane.previewEntry?.name == "1.rtf" }
+    }
+}
+
 @Test @MainActor func descendantGitMarksArriveWithoutMovingSelectionOrScrollPosition() async throws {
     let fixture = GitStatusFixture()
     defer { fixture.completeRemaining() }

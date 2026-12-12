@@ -10,10 +10,12 @@ package struct DescendantSearch: Sendable {
         let path: String
         let isDirectory: Bool
         let depth: Int
+        let gitStatus: GitItemStatus?
 
-        init(path: String, isDirectory: Bool) {
+        init(path: String, isDirectory: Bool, gitStatus: GitItemStatus? = nil) {
             self.path = path
             self.isDirectory = isDirectory
+            self.gitStatus = gitStatus
             depth = path.utf8.reduce(1) { $1 == 0x2F ? $0 + 1 : $0 }
         }
 
@@ -32,6 +34,11 @@ package struct DescendantSearch: Sendable {
         fileprivate let entries: [Entry]
         fileprivate var isRanked = true
 
+        static func gitChanges(in root: URL, files: [(path: String, status: GitItemStatus)], status: Status) -> Self {
+            let entries = files.map { Entry(path: $0.path, isDirectory: false, gitStatus: $0.status) }
+            return Self(generation: 0, status: status, directory: root, entries: entries)
+        }
+
         package func candidates(matching query: String) async -> [PathCandidate] {
             let cancelled = OSAllocatedUnfairLock(initialState: false)
             return await withTaskCancellationHandler {
@@ -42,7 +49,7 @@ package struct DescendantSearch: Sendable {
                     return PathListFilter(query).candidates(in: activeEntries, display: \.path) { entry, display, matches in
                         let url = directory.appending(path: entry.path, directoryHint: .notDirectory)
                         return PathCandidate(path: url.path, displayPath: display, matches: matches,
-                                             modificationDate: nil, isDirectory: entry.isDirectory)
+                                             modificationDate: nil, isDirectory: entry.isDirectory, gitStatus: entry.gitStatus)
                     }
                 }
             } onCancel: {
