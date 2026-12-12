@@ -3,6 +3,48 @@ import Testing
 import WebKit
 @testable import Tsuzura
 
+@Test @MainActor func siteImagesRenderInMarkdownAndHTML() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let media = root.appending(path: "site/public/diagrams")
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        try Data().write(to: root.appending(component: ".git"))
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"/>"#
+        try svg.write(to: media.appending(component: "図.svg"), atomically: true, encoding: .utf8)
+        try svg.replacingOccurrences(of: "width=\"8\"", with: "width=\"3\"")
+            .write(to: root.appending(component: "図.svg"), atomically: true, encoding: .utf8)
+        let file = root.appending(component: "site.md")
+        let source = """
+        ![図1](/base/diagrams/図.svg)
+
+        <img src="/base/diagrams/図.svg?version=1" alt="図2">
+
+        ![[/base/diagrams/図.svg]]
+
+        ![相対](diagrams/図.svg) ![不明](/base/missing.svg) ![外部](//example.invalid/図.svg)
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let result = try await web.callAsyncJavaScript("""
+            const [first, second, wiki] = document.images;
+            await Promise.all([first.decode(), second.decode(), wiki.decode()]);
+            if (document.images.length > 3) await new Promise((resolve, reject) => {
+                const observer = new MutationObserver(() => {
+                    if (document.images.length === 3) { clearTimeout(timeout); observer.disconnect(); resolve(); }
+                });
+                const timeout = setTimeout(() => { observer.disconnect(); reject(Error("image fallback")); }, 5000);
+                observer.observe(document.body, { childList: true, subtree: true });
+            });
+            return [first.naturalWidth, second.naturalWidth, wiki.naturalWidth, new URL(wiki.src).search === "?wiki",
+                    document.body.innerText.includes("相対 不明 外部")];
+            """, in: nil, contentWorld: .defaultClient)
+        #expect(result as? [NSNumber] == [8, 8, 3, true, true])
+    }
+}
+
 @Test @MainActor func markdownRendersOnlyAllowedHTMLAndSVG() async throws {
     let server = try PreviewHTTPProbe()
     defer { server.stop() }

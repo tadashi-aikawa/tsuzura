@@ -50,7 +50,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             base.host = "local"
             base.path = url.path
             guard let imageBase = base.string else { throw URLError(.badURL) }
-            images.wikiLookup = WikiImageLookup(directory: url.deletingLastPathComponent())
+            images.lookup = MarkdownImageLookup(directory: url.deletingLastPathComponent())
             try await runScript("return renderMarkdown(source, keepsScroll, imageBase)",
                                 arguments: ["source": preview.text, "keepsScroll": keepsScroll, "imageBase": imageBase])
         } else {
@@ -224,7 +224,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
 @MainActor
 private final class PreviewImageHandler: NSObject, WKURLSchemeHandler {
     private var reads: [ObjectIdentifier: Task<Void, Never>] = [:]
-    var wikiLookup: WikiImageLookup?
+    var lookup: MarkdownImageLookup?
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url, url.host == "local",
@@ -234,10 +234,17 @@ private final class PreviewImageHandler: NSObject, WKURLSchemeHandler {
             return
         }
         let id = ObjectIdentifier(task)
-        reads[id] = Task { [wikiLookup] in
+        reads[id] = Task { [lookup] in
             defer { reads[id] = nil }
             let file = URL(filePath: url.path, directoryHint: .notDirectory)
-            let resolved = url.query == "wiki" ? await wikiLookup?.resolve(file) ?? file : file
+            let resolved: URL
+            if let lookup, url.query == "wiki" {
+                resolved = await lookup.resolve(file, as: .wiki)
+            } else if let lookup, url.query?.hasPrefix("site=") == true {
+                resolved = await lookup.resolve(file, as: .site)
+            } else {
+                resolved = file
+            }
             guard !Task.isCancelled else { return }
             let image = await FileIO.run { () -> (FileHandle, Int)? in
                 let fd = open(resolved.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)

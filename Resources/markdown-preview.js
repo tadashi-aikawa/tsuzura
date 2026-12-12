@@ -29,10 +29,10 @@ markdown.renderer.rules.wikilink = (tokens, index) => {
     const { content, meta, tag } = tokens[index];
     let body = markdown.utils.escapeHtml(content);
     if (meta) {
-        const path = meta.path.split("/").map(encodeURIComponent).join("/") + "?wiki";
+        const path = meta.path.split("/").map(encodeURIComponent).join("/");
         const width = meta.size ? ' width="' + meta.size[1] + '"' : "";
         const height = meta.size?.[2] ? ' height="' + meta.size[2] + '"' : "";
-        body = '<img src="' + markdown.utils.escapeHtml(path) + '" alt="' + body + '"' + width + height + '>';
+        body = '<img data-wiki src="' + markdown.utils.escapeHtml(path) + '" alt="' + body + '"' + width + height + '>';
     }
     return tag === "span" ? "<span>" + body + "</span>" : '<a role="link" aria-disabled="true">' + body + '</a>';
 };
@@ -109,11 +109,16 @@ function renderRawToken(tokens, index) {
 markdown.renderer.rules.html_inline = renderRawToken;
 markdown.renderer.rules.html_block = renderRawToken;
 
-function localImageURL(path, base) {
+function localImageURL(path, base, wiki) {
     path = path?.trim();
     if (!path || /^[a-z][a-z\d+.-]*:|^\/\/|[\\\x00-\x1f]/i.test(path)) return null;
     const url = URL.parse(path, base);
-    return url?.protocol === "tsuzura-image:" && url.host === "local" ? url.href : null;
+    if (url?.protocol !== "tsuzura-image:" || url.host !== "local") return null;
+    // 同じサイトパスでも、文書ごとに探索ルートと最寄りの画像が異なる。
+    if (wiki) url.search = "?wiki";
+    else if (path.startsWith("/")) url.search = new URLSearchParams({ site: base, query: url.search });
+    else if (url.search.startsWith("?site=")) url.searchParams.delete("site");
+    return url.href;
 }
 
 function copyMarkup(node, parent, imageBase) {
@@ -141,7 +146,7 @@ function copyMarkup(node, parent, imageBase) {
         }
     } else {
         if (tag === "img") {
-            const url = localImageURL(node.getAttribute("src"), imageBase);
+            const url = localImageURL(node.getAttribute("src"), imageBase, node.hasAttribute("data-wiki"));
             if (!url) {
                 parent.append(node.alt);
                 return;
@@ -268,7 +273,7 @@ function renderMarkdown(source, keepsScroll, imageBase) {
     template.innerHTML = markdown.render(source);
     const body = template.content.ownerDocument.createDocumentFragment();
     for (const node of template.content.childNodes) copyMarkup(node, body, imageBase);
-    for (const image of body.querySelectorAll("a img")) {
+    for (const image of body.querySelectorAll("img")) {
         image.addEventListener("error", () => image.replaceWith(image.alt), { once: true });
     }
     for (const item of body.querySelectorAll("li")) {
