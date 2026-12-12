@@ -1998,6 +1998,60 @@ private func visitFixtureFolder(_ folder: URL, from pane: PaneController) async 
     #expect(visits.candidates(matching: "", excluding: "/", home: "/saved").isEmpty)
 }
 
+@Test @MainActor func longPathsDrawEllipsesAtTheRequestedEnd() async throws {
+    try await withBrowser { browser, window in
+        window.setContentSize(NSSize(width: 470, height: 420))
+        let pane = browser.activePane
+        let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? NSTableView)
+        // 途中で切れても「…」と区別できるように、背の高い文字を並べる。
+        let text = String(repeating: "H", count: 150) + "/END"
+        let candidate = PathCandidate(path: pane.directoryPath, displayPath: text,
+                                      matches: [(text as NSString).range(of: "END")], modificationDate: nil)
+        path.show(path: text, active: true)
+        pane.setStatus(text)
+        list.show([candidate], lineBreakMode: .byTruncatingHead)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try expectTruncation(path, atHead: true)
+        try expectTruncation(statusField(of: pane), atHead: false)
+        let head = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        try expectTruncation(head, atHead: true)
+
+        list.show([candidate])
+        window.contentView?.layoutSubtreeIfNeeded()
+        let tail = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        try expectTruncation(tail, atHead: false)
+    }
+}
+
+@MainActor
+private func expectTruncation(_ field: NSTextField, atHead: Bool, sourceLocation: SourceLocation = #_sourceLocation) throws {
+    let bitmap = try #require(field.bitmapImageRepForCachingDisplay(in: field.bounds))
+    field.cacheDisplay(in: field.bounds, to: bitmap)
+    let scale = CGFloat(bitmap.pixelsWide) / field.bounds.width
+    try #require(field.bounds.width >= 64, sourceLocation: sourceLocation)
+    // 左右の余白を飛ばし、最初の文字の端から「…」の幅に収まる6 ptを調べる。
+    func inkHeight(fromRight: Bool) throws -> CGFloat {
+        func hasInk(_ offset: Int, _ y: Int) -> Bool {
+            let x = fromRight ? bitmap.pixelsWide - 1 - offset : offset
+            return (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.1
+        }
+        let rows = 0..<bitmap.pixelsHigh
+        let edge = try #require((0..<Int(24 * scale)).first { offset in
+            rows.contains { hasInk(offset, $0) }
+        }, sourceLocation: sourceLocation)
+        let columns = edge..<(edge + Int(6 * scale))
+        return CGFloat(rows.filter { y in columns.contains { hasInk($0, y) } }.count) / scale
+    }
+    let ellipsis = try inkHeight(fromRight: !atHead)
+    let name = try inkHeight(fromRight: atHead)
+    // 11 ptのステータス行と13 ptのパスで、どちらも「…」と英大文字の中間に境界を置く。
+    let halfFontSize = try #require(field.font, sourceLocation: sourceLocation).pointSize / 2
+    #expect(ellipsis < halfFontSize, sourceLocation: sourceLocation)
+    #expect(name >= halfFontSize, sourceLocation: sourceLocation)
+}
+
 @Test @MainActor func commandLSwitchesVisitedInputAndRestoresPathCompletionAppearance() async throws {
     let visits = VisitedFolderStore()
     try await withBrowser(visitedFolders: visits) { browser, window in
@@ -2743,6 +2797,8 @@ func longPathScrollsDuringEditingAndTruncatesAfterClosing(trigger: PathEntryTrig
             try sendEditorKey(key, code: try #require(layout.keyCode(for: key)), in: window)
         }
         let reopened = try #require(window.firstResponder as? NSTextView)
+        #expect(field.lineBreakMode == .byClipping)
+        #expect(field.cell?.isScrollable == true)
         if trigger == .commandL || trigger == .click {
             #expect(reopened.string == folder.path + "/")
             #expect(reopened.selectedRange() == NSRange(location: 0, length: reopened.string.utf16.count))
@@ -2751,6 +2807,10 @@ func longPathScrollsDuringEditingAndTruncatesAfterClosing(trigger: PathEntryTrig
         let longText = String(repeating: "幅", count: 75) + "/end"
         reopened.insertText(longText, replacementRange: reopened.selectedRange())
         #expect(reopened.string.hasSuffix(longText))
+        let value = field.attributedStringValue
+        try #require(value.length > 0)
+        let paragraph = try #require(value.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(paragraph.lineBreakMode == .byClipping)
         let selection = reopened.selectedRange()
         #expect(selection == NSRange(location: reopened.string.utf16.count, length: 0))
         let caretOnScreen = reopened.firstRect(forCharacterRange: selection, actualRange: nil)

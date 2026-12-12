@@ -1,6 +1,17 @@
 import AppKit
 import TsuzuraCore
 
+extension NSTextField {
+    /// 呼び出し時の lineBreakMode を段落スタイルに写すため、先にフィールドの lineBreakMode を設定する。
+    func setSingleLineText(_ text: NSMutableAttributedString) {
+        // 属性付き文字列では、フィールドだけに省略位置を指定しても描画に反映されない。
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = lineBreakMode
+        text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+        attributedStringValue = text
+    }
+}
+
 final class PathField: NSTextField {
     var beginEditing: (() -> Void)?
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
@@ -44,7 +55,7 @@ final class PathField: NSTextField {
         value.addAttributes([.font: NSFont.systemFont(ofSize: 13, weight: active ? .semibold : .regular),
                              .foregroundColor: active ? NSColor.labelColor : .secondaryLabelColor],
                             range: NSRange(location: start, length: ns.length - start))
-        attributedStringValue = value
+        setSingleLineText(value)
     }
 
 }
@@ -230,7 +241,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
             for range in candidate.matches {
                 text.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 13), range: range)
             }
-            label.attributedStringValue = text
+            label.setSingleLineText(text)
         }
         return label
     }

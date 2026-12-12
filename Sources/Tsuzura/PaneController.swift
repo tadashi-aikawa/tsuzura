@@ -868,7 +868,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             message.addAttributes([.foregroundColor: PaneStyle.mode, .font: NSFont.systemFont(ofSize: 11, weight: .semibold)],
                                   range: NSRange(location: 0, length: mode.utf16.count))
         }
-        statusLabel.attributedStringValue = message
+        statusLabel.setSingleLineText(message)
         positionLabel.stringValue = "\(state.cursorIndex.map { $0 + 1 } ?? 0) / \(state.entries.count)"
         statusLabel.toolTip = text.isEmpty ? nil : text
     }
