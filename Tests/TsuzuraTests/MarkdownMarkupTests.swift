@@ -145,6 +145,8 @@ import WebKit
             await img.decode();
             const folded = note.querySelector("details.note"), expanded = body.querySelector("details.tip");
             const initiallyClosed = !folded.open;
+            const icon = heading => heading.firstElementChild;
+            const noteDrawing = icon(note.firstElementChild).querySelector("path").getAttribute("d");
             folded.querySelector("summary").click();
             const tip = body.querySelector("aside.tip");
             return [img.naturalWidth === 4 && note.querySelector("li a").textContent === "別名",
@@ -156,9 +158,76 @@ import WebKit
                 tip.lastElementChild.textContent === "本文の続き",
                 !!body.querySelector("aside.warning") &&
                     !!body.querySelector("aside.danger > img[alt='危険']:not([onclick])"),
-                body.querySelector("body > h2").previousElementSibling.textContent === ":::note[未完]"];
+                body.querySelector("body > h2").previousElementSibling.textContent === ":::note[未完]",
+                icon(folded.querySelector("summary")).querySelector("path").getAttribute("d") === noteDrawing,
+                icon(tip.querySelector("aside.note > p")).querySelector("path").getAttribute("d") === noteDrawing,
+                icon(expanded.querySelector("summary")).querySelector("path").getAttribute("d")
+                    === icon(tip.firstElementChild).querySelector("path").getAttribute("d")];
             """, in: nil, contentWorld: .defaultClient)
-        #expect(result as? [Bool] == Array(repeating: true, count: 9))
+        #expect(result as? [Bool] == Array(repeating: true, count: 12))
+    }
+}
+
+@Test @MainActor func markdownCalloutIconsUseOnlyFixedDrawings() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane
+        let file = URL(filePath: pane.directoryPath).appending(component: "icons.md")
+        let source = """
+        > [!note]
+
+        > [!tip]
+
+        > [!important]
+
+        > [!warning]
+
+        > [!danger]
+
+        > [!hint] ヒント
+
+        > [!example] 例
+
+        > [!faq] 質問
+
+        > [!caution] 注意
+
+        > [!constructor] <svg class="callout-icon" aria-hidden="false" onclick="void 0" viewBox="0 0 42 42"><path d="M0 0h42"/></svg>独自の見出し
+
+        :::caution
+        本文
+        :::
+
+        :::danger
+        本文
+        :::
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let result = try await web.evaluateJavaScript("""
+            (() => {
+                const headings = [...document.querySelectorAll("aside.callout > p:first-child")];
+                const icons = headings.map(heading => heading.firstElementChild);
+                const drawings = icons.map(icon => icon.querySelector("path").getAttribute("d"));
+                const accentMatches = icons.every((icon, index) =>
+                    getComputedStyle(icon).stroke === getComputedStyle(headings[index]).color);
+                const fixedMarkup = icons.every((icon, index) =>
+                    headings[index].querySelectorAll(".callout-icon").length === 1 &&
+                    icon.namespaceURI === "http://www.w3.org/2000/svg" &&
+                    icon.getAttributeNames().sort().join(" ") === "aria-hidden class viewBox" &&
+                    icon.getAttribute("aria-hidden") === "true" && icon.getAttribute("viewBox") === "0 0 16 16" &&
+                    icon.childNodes.length === 1 && icon.firstChild.getAttributeNames().join(" ") === "d" &&
+                    icon.textContent === "" && getComputedStyle(icon).webkitUserSelect === "none");
+                return [headings.length === 12, new Set(drawings.slice(0, 5)).size === 5 && drawings.every(Boolean),
+                    drawings.slice(5).every((d, i) => d === drawings[[1, 2, 3, 4, 0, 3, 4][i]]),
+                    accentMatches, fixedMarkup,
+                    headings[9].textContent === "独自の見出し" &&
+                        headings[9].querySelector("svg:not(.callout-icon)").getAttribute("viewBox") === "0 0 42 42"];
+            })()
+            """)
+        #expect(result as? [Bool] == Array(repeating: true, count: 6))
     }
 }
 

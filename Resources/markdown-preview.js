@@ -192,6 +192,32 @@ const filteredTagStart = new RegExp("<(?=/?(?:" + [...omitContents, "foreignobje
 const svgAttributes = new Set(("viewBox preserveAspectRatio width height x y dx dy x1 x2 y1 y2 cx cy r rx ry d points " +
     "transform fill-rule stroke-width stroke-linecap stroke-linejoin stroke-dasharray opacity fill-opacity " +
     "stroke-opacity text-anchor font-size").split(" "));
+const calloutIcons = new Map([
+    ["note", "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 1 0 0-13Z M8 7.4v3.7 M8 4.8v.1"],
+    ["tip", "M6 11c0-2-2.5-2.7-2.5-5.2a4.5 4.5 0 0 1 9 0c0 2.5-2.5 3.2-2.5 5.2Z M6.5 13.3h3 M7.5 15h1"],
+    ["important", "M4 2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7l-3 2.5V12a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z M8 4.6v2.7 M8 9.4v.1"],
+    ["warning", "M8 1.8 14.8 13.6H1.2Z M8 6.4v2.65 M8 11.3v.1"],
+    ["danger", "M5.3 1.5h5.4l3.8 3.8v5.4l-3.8 3.8H5.3l-3.8-3.8V5.3Z M8 4.6v4.2 M8 11.2v.1"],
+]);
+
+function decorateCallout(callout, color) {
+    const drawing = calloutIcons.get(color);
+    if (!drawing) return;
+    callout.className = "callout " + color;
+    const heading = callout.firstElementChild;
+    if (heading?.localName !== (callout.localName === "details" ? "summary" : "p")) return;
+
+    // 本文のSVGと区別し、許可済みの種類に対応する図形だけを見出しに足す。
+    const doc = callout.ownerDocument;
+    const icon = doc.createElementNS(svgNamespace, "svg");
+    icon.setAttribute("class", "callout-icon");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("viewBox", "0 0 16 16");
+    const path = doc.createElementNS(svgNamespace, "path");
+    path.setAttribute("d", drawing);
+    icon.append(path);
+    heading.prepend(icon);
+}
 
 // コメント、CDATA、属性値の中に書かれた終了タグを数えない。
 const rawMarkup = /(<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<\/?[a-z](?:[^<>"']|"[^"]*"|'[^']*')*>)/gi;
@@ -301,10 +327,6 @@ function copyMarkup(node, parent, imageBase) {
             clean.setAttribute("aria-disabled", "true");
         }
         if (tag === "details" && node.hasAttribute("open")) clean.setAttribute("open", "");
-        if (tag === "aside" || tag === "details") {
-            const color = node.getAttribute("data-callout");
-            if (["note", "tip", "important", "warning", "danger"].includes(color)) clean.className = "callout " + color;
-        }
         if (tag === "code" && /^language-[\w.+#-]+$/.test(node.className)) clean.className = node.className;
         if (node.hasAttribute("title")) clean.setAttribute("title", node.getAttribute("title"));
         const copyAttribute = (name, pattern) => {
@@ -328,6 +350,7 @@ function copyMarkup(node, parent, imageBase) {
     }
     parent.append(clean);
     for (const child of node.childNodes) copyMarkup(child, clean, imageBase);
+    if (tag === "aside" || tag === "details") decorateCallout(clean, node.getAttribute("data-callout"));
 }
 
 let coloring = Promise.resolve();
