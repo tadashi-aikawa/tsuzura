@@ -558,7 +558,7 @@ final class PreviewController: NSViewController {
 
     private func showPlainTextFallback(_ preview: FileTextPreview) {
         let scroll = textScroll ?? NSScrollView()
-        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let font = PaneFont.preview
         if textScroll == nil {
             let text = PreviewTextView()
             text.isEditable = false

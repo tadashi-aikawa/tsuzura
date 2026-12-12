@@ -66,7 +66,7 @@ class FileTableView: NSTableView {
         let id = NSUserInterfaceItemIdentifier(GitStatusField.columnID)
         let mark = makeView(withIdentifier: id, owner: owner) as? GitStatusField ?? GitStatusField(labelWithString: "")
         mark.identifier = id
-        mark.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        mark.font = PaneFont.gitStatus
         mark.alignment = .center
         mark.showStatus(status)
         return mark
@@ -195,7 +195,7 @@ final class FileNameField: NSTextField {
         labelBackground.setFill()
         NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
         let key = NSAttributedString(string: String(label), attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold), .foregroundColor: labelForeground,
+            .font: PaneFont.jumpLabel, .foregroundColor: labelForeground,
         ])
         key.draw(at: NSPoint(x: floor(rect.midX - key.size().width / 2), y: floor(rect.midY - key.size().height / 2)))
     }

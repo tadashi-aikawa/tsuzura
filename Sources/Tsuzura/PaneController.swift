@@ -313,7 +313,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.configureBranchIcon()
-        positionLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        positionLabel.font = PaneFont.lineNumber
         positionLabel.textColor = .secondaryLabelColor
         positionLabel.alignment = .right
         positionLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -1761,7 +1761,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case "size": label.stringValue = entry.size.map(FileListSize.string) ?? ""
         default: return nil
         }
-        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        label.font = PaneFont.fileMetadata
         label.alignment = .right
         return label
     }

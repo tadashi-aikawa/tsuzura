@@ -293,6 +293,18 @@ func rowJumpDrawsLabelsAndDimsNonmatchesAcrossTheWholeWindow(dark: Bool, onCurso
             try send("p", code: 35, to: window)
             try send("a", code: 0, to: window)
             try #require(try status(right) == "spa")
+            // 繰り返し描画には色の比較に使うsRGB変換済みの画像を流用しない。
+            if ProcessInfo.processInfo.environment["TSUZURA_ROW_JUMP_STRESS"] == "1" {
+                let repeated = try captureWindow(frame)
+                let elapsed = ContinuousClock().measure {
+                    for _ in 0..<1500 {
+                        autoreleasepool {
+                            frame.cacheDisplay(in: frame.bounds, to: repeated)
+                        }
+                    }
+                }
+                print("1500 redraws", elapsed)
+            }
             let after = try captureWindow(frame)
             func isEnterFill(_ color: NSColor) -> Bool {
                 if dark { return color.greenComponent > 0.9 && color.blueComponent - color.redComponent > 0.14 }

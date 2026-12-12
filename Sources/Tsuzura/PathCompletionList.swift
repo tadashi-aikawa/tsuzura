@@ -233,7 +233,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         if tableColumn === modifiedColumn {
             label.alignment = .right
             label.lineBreakMode = .byTruncatingMiddle
-            label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            label.font = PaneFont.fileMetadata
             label.stringValue = candidate.modificationDate.map(FileListDate.string) ?? ""
         } else {
             label.lineBreakMode = lineBreakMode

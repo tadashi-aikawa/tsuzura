@@ -106,7 +106,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
-        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let font = PaneFont.editor
         textView.font = font
         let paragraph = NSParagraphStyle.editorTabs(for: font)
         textView.defaultParagraphStyle = paragraph
@@ -636,7 +636,7 @@ private final class EditorLineNumbers: NSView {
         let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
         let chars = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let first = editor.model.line(at: chars.location), last = editor.model.line(at: NSMaxRange(chars))
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
+        let attrs: [NSAttributedString.Key: Any] = [.font: PaneFont.lineNumber,
                                                      .foregroundColor: NSColor.secondaryLabelColor]
         for row in first...last {
             guard let fragment = view.lineFragment(at: editor.model.start(of: row)) else { continue }
