@@ -28,7 +28,7 @@ private final class GitStatusFixture {
 }
 
 @MainActor
-private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
+func mark(in table: FileTableView, row: Int) -> GitStatusField? {
     table.view(atColumn: table.indexOfColumn(GitStatusField.columnID), row: row, makeIfNecessary: true) as? GitStatusField
 }
 
@@ -83,6 +83,107 @@ private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
         await pane.gitStatusTask?.value
         #expect(try status(pane) == "next")
         #expect(mark(in: table, row: 0)?.stringValue == "")
+    }
+}
+
+@Test @MainActor func descendantGitMarksArriveWithoutMovingSelectionOrScrollPosition() async throws {
+    let fixture = GitStatusFixture()
+    defer { fixture.completeRemaining() }
+    let defaults = MemoryDefaults()
+    defaults.set(true, forKey: "previewHidden")
+    try await withBrowser(defaults: defaults, gitStatusLoader: GitStatusLoader(read: fixture.load(in:))) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let docs = root.appending(component: "docs", directoryHint: .isDirectory)
+        for path in ["cache/repo", "new", "src"] {
+            try FileManager.default.createDirectory(at: docs.appending(path: path), withIntermediateDirectories: true)
+        }
+        for path in ["added.txt", "changed.txt", "conflict.txt", "cache/ignored.txt", "cache/repo/file.txt",
+                     "new/plain.txt", "src/deep.txt"] {
+            try Data().write(to: docs.appending(path: path))
+        }
+        try await waitFor { fixture.requests.count == 1 }
+        try send("f", code: 3, to: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("docs", replacementRange: editor.selectedRange())
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? FileTableView)
+        try await waitFor { list.numberOfCandidates == 12 }
+        window.contentView?.layoutSubtreeIfNeeded()
+        try #require(table.indexOfColumn(GitStatusField.columnID) == 0)
+        #expect(table.rect(ofColumn: 0).width == 18)
+        for id in [GitStatusField.columnID, "icon", "name"] {
+            let frame = table.frameOfCell(atColumn: table.indexOfColumn(id), row: 0)
+            let reference = pane.table.frameOfCell(atColumn: pane.table.indexOfColumn(id), row: 0)
+            #expect(frame.minX == reference.minX)
+            #expect(frame.midY == reference.midY)
+        }
+        list.select(7)
+        table.layoutSubtreeIfNeeded()
+        try #require(list.selectedCandidate?.displayPath == "docs/cache/ignored.txt")
+        let before = table.visibleRect
+        try #require(before.minY > 0)
+        let ignored = try #require(mark(in: table, row: 7))
+        #expect(ignored.stringValue.isEmpty)
+        let name = try #require(table.view(atColumn: table.indexOfColumn("name"), row: 7, makeIfNecessary: true) as? FileNameField)
+        // 検索結果を変えずに、無視されたフォルダ内の別の作業ツリーを再現する。
+        try Data().write(to: docs.appending(path: "cache/repo/.git"))
+        try fixture.complete(0, displaying: "# branch.head fixture\0"
+            + "1 A. N... 000000 100644 100644 aa bb docs/added.txt\0"
+            + "! docs/cache/\0"
+            + "1 .M N... 100644 100644 100644 aa bb docs/changed.txt\0"
+            + "u UU N... 100644 100644 100644 100644 aa bb cc docs/conflict.txt\0"
+            + "? docs/new/\0? docs/src/deep.txt\0")
+        try await waitFor { ignored.stringValue == "I" }
+        #expect(list.selectedRow == 7)
+        #expect(table.visibleRect == before)
+        #expect(window.firstResponder === editor)
+        #expect(ignored.textColor == PaneStyle.gitIgnoredMarkOnCursor)
+        #expect(name.textColor == PaneStyle.gitIgnoredOnCursor)
+        list.select(3)
+        #expect(ignored.textColor == PaneStyle.gitIgnoredMark)
+        #expect(name.textColor == PaneStyle.gitIgnored)
+        #expect(mark(in: table, row: 3)?.textColor == .white)
+        #expect(mark(in: table, row: 4)?.textColor == PaneStyle.gitConflict)
+        for (row, symbol) in ["•", "A", "I", "M", "U", "?", "•", "I", "I", "?", "?", ""].enumerated() {
+            #expect(mark(in: table, row: row)?.stringValue == symbol, "row \(row)")
+        }
+        #expect(fixture.requests.count == 1)
+        try send("l", code: 37, modifiers: .command, to: window)
+        try await waitFor { list.numberOfCandidates == 1 }
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(table.indexOfColumn(GitStatusField.columnID) == -1)
+        #expect(table.indexOfColumn("icon") == 0)
+        #expect(table.rect(ofColumn: 0).width == 34)
+    }
+}
+
+@Test @MainActor func candidateGitMarksStayWithTheirPathsWhileFilteringAndReceivingMoreRows() async throws {
+    let records = "# branch.head test\0? new/\0! new/skip.tmp\0"
+    let status = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: ""))
+    try await withBrowser(gitStatusLoader: GitStatusLoader(read: { _ in status })) { browser, window in
+        let pane = browser.activePane
+        await pane.gitStatusTask?.value
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? FileTableView)
+        func candidate(_ path: String) -> PathCandidate {
+            PathCandidate(path: root.appending(path: path).path, displayPath: path,
+                          matches: [], modificationDate: nil, isDirectory: false)
+        }
+        let added = candidate("new/a.txt"), ignored = candidate("new/skip.tmp")
+        list.show([added, ignored], gitDirectory: root)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await waitFor { mark(in: table, row: 0)?.stringValue == "?" && mark(in: table, row: 1)?.stringValue == "I" }
+        // 次の非同期処理に制御を渡す前に、絞り込み直後と途中経過のセルを確認する。
+        list.show([ignored], gitDirectory: root)
+        #expect(mark(in: table, row: 0)?.stringValue == "I")
+        list.show([candidate("clean.txt"), ignored, ignored], gitDirectory: root)
+        #expect(mark(in: table, row: 0)?.stringValue == "")
+        #expect(mark(in: table, row: 1)?.stringValue == "I")
+        #expect(mark(in: table, row: 2)?.stringValue == "I")
+        list.setGitStatus(nil, ambiguousPaths: [])
+        #expect(mark(in: table, row: 1)?.stringValue == "")
     }
 }
 
@@ -398,6 +499,14 @@ private func mark(in table: FileTableView, row: Int) -> GitStatusField? {
         #expect(pane.previewEntry?.name == "link")
         #expect(pane.previewEntry?.isDirectory == true)
         #expect(mark(in: pane.table, row: 0)?.stringValue == "M")
+        try send("f", code: 3, to: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("link", replacementRange: editor.selectedRange())
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? FileTableView)
+        try await waitFor { list.selectedCandidate?.displayPath == "link" }
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await waitFor { mark(in: table, row: 0)?.stringValue == "M" }
     }
 }
 

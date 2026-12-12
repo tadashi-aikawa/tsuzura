@@ -78,6 +78,12 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     private let iconColumn = NSTableColumn(identifier: .init("icon"))
     private let nameColumn = NSTableColumn(identifier: .init("name"))
     private let modifiedColumn = NSTableColumn(identifier: .init("modified"))
+    private let gitColumn = NSTableColumn(identifier: .init(GitStatusField.columnID))
+    private var gitDirectory: URL?
+    private var gitTask: Task<Void, Never>?
+    private var statuses: [Data: GitItemStatus] = [:]
+    private var gitStatus: GitFolderStatus?
+    private var ambiguousPaths: Set<String> = []
     private var candidates: [PathCandidate] = []
     private(set) var words: [String] = []
     private var areDirectories = true
@@ -149,20 +155,70 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         scroll.frame = NSRect(x: 5, y: 5, width: max(0, bounds.width - 10), height: max(0, bounds.height - 10))
         let width = floor(scroll.contentView.bounds.width)
         let dateWidth = modifiedColumn.isHidden ? 0 : min(102, floor(width * 0.45))
-        let iconWidth: CGFloat = iconColumn.isHidden ? 0 : 34
-        let nameWidth = max(0, width - iconWidth - dateWidth)
+        let iconWidth: CGFloat = iconColumn.isHidden ? 0 : (gitDirectory == nil ? 34 : 24)
+        let markWidth = gitDirectory == nil ? 0 : GitStatusField.columnWidth
+        let nameWidth = max(0, width - markWidth - iconWidth - dateWidth)
         if iconColumn.width != iconWidth { iconColumn.width = iconWidth }
         if !modifiedColumn.isHidden, modifiedColumn.width != dateWidth { modifiedColumn.width = dateWidth }
         if nameColumn.width != nameWidth { nameColumn.width = nameWidth }
     }
 
     func show(_ candidates: [PathCandidate], areDirectories: Bool = true,
-              lineBreakMode: NSLineBreakMode = .byTruncatingTail) {
+              lineBreakMode: NSLineBreakMode = .byTruncatingTail, gitDirectory: URL? = nil) {
+        // 絞り込みや途中経過で行が入れ替わっても、同じパスの印は次の結果が届くまで保つ。
+        if let previous = self.gitDirectory,
+           gitDirectory?.path.utf8.elementsEqual(previous.path.utf8) != true || candidates.isEmpty {
+            statuses = [:]
+        }
+        if self.gitDirectory == nil, gitDirectory != nil {
+            gitColumn.width = GitStatusField.columnWidth
+            gitColumn.resizingMask = []
+            table.addTableColumn(gitColumn)
+            table.moveColumn(table.numberOfColumns - 1, toColumn: 0)
+        } else if self.gitDirectory != nil, gitDirectory == nil {
+            table.removeTableColumn(gitColumn)
+        }
+        self.gitDirectory = gitDirectory
         self.candidates = candidates
         self.areDirectories = areDirectories
         self.lineBreakMode = lineBreakMode
         modifiedColumn.isHidden = !candidates.contains { $0.modificationDate != nil }
         reload(maxRows: 6)
+        updateGitMarks()
+    }
+
+    func setGitStatus(_ status: GitFolderStatus?, ambiguousPaths: Set<String>) {
+        gitStatus = status
+        self.ambiguousPaths = ambiguousPaths
+        updateGitMarks()
+    }
+
+    private func updateGitMarks() {
+        gitTask?.cancel()
+        guard let gitDirectory, !candidates.isEmpty else { return }
+        guard let gitStatus else {
+            if !statuses.isEmpty { applyGitMarks([:]) }
+            return
+        }
+        gitTask = Task { [weak self, candidates, ambiguousPaths] in
+            guard !Task.isCancelled else { return }
+            let statuses = await gitStatus.candidateStatuses(candidates, in: gitDirectory, ambiguousPaths: ambiguousPaths)
+            guard !Task.isCancelled else { return }
+            self?.applyGitMarks(statuses)
+        }
+    }
+
+    private func applyGitMarks(_ statuses: [Data: GitItemStatus]) {
+        self.statuses = statuses
+        // 候補を読み直すと選択とスクロール位置が戻るので、表示中のセルだけを更新する。
+        table.enumerateAvailableRowViews { rowView, row in
+            (rowView as? FileRowView)?.updateGitStatus(self.status(at: row), in: self.table)
+        }
+    }
+
+    private func status(at row: Int) -> GitItemStatus? {
+        guard !statuses.isEmpty, candidates.indices.contains(row) else { return nil }
+        return statuses[Data(candidates[row].path.utf8)]
     }
 
     func show(words: [String], maxRows: Int) {
@@ -210,6 +266,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let id = tableColumn?.identifier else { return nil }
+        if tableColumn === gitColumn { return table.gitStatusCell(status(at: row), owner: self) }
         let reused = tableView.makeView(withIdentifier: id, owner: self)
         if icons == nil {
             guard words.indices.contains(row), tableColumn === nameColumn else { return nil }
@@ -228,21 +285,25 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
             icon.show(path: candidate.path, isDirectory: candidate.isDirectory ?? areDirectories)
             return icon
         }
-        let label = reused as? NSTextField ?? NSTextField(labelWithString: "")
-        label.identifier = id
         if tableColumn === modifiedColumn {
+            let label = reused as? NSTextField ?? NSTextField(labelWithString: "")
+            label.identifier = id
             label.alignment = .right
             label.lineBreakMode = .byTruncatingMiddle
             label.font = PaneFont.fileMetadata
             label.stringValue = candidate.modificationDate.map(FileListDate.string) ?? ""
+            return label
         } else {
+            let label = reused as? FileNameField ?? FileNameField(labelWithString: "")
+            label.identifier = id
+            label.isGitIgnored = status(at: row) == .ignored
             label.lineBreakMode = lineBreakMode
             let text = NSMutableAttributedString(string: candidate.displayPath, attributes: [.font: NSFont.systemFont(ofSize: 13)])
             for range in candidate.matches {
                 text.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 13), range: range)
             }
             label.setSingleLineText(text)
+            return label
         }
-        return label
     }
 }

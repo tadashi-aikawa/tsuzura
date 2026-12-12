@@ -521,6 +521,17 @@ class FileRowView: NSTableRowView {
         needsDisplay = true
     }
 
+    func updateGitStatus(_ status: GitItemStatus?, in table: FileTableView) {
+        if let mark = view(atColumn: table.indexOfColumn(GitStatusField.columnID)) as? GitStatusField {
+            mark.showStatus(status)
+            updateTextColor(of: mark)
+        }
+        if let name = view(atColumn: table.indexOfColumn("name")) as? FileNameField {
+            name.isGitIgnored = status == .ignored
+            updateTextColor(of: name)
+        }
+    }
+
     func updateTextColor(of view: NSView) {
         guard let label = view as? NSTextField, !label.isEditable else { return }
         if let mark = label as? GitStatusField {

@@ -1237,7 +1237,9 @@ private func sendEditorKey(_ characters: String, code: UInt16, modifiers: NSEven
 
 @Test(arguments: [false, true]) @MainActor
 func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async throws {
-    try await withBrowser { browser, window in
+    let records = "# branch.head test\0? docs/added/\0" + "1 .M N... 100644 100644 100644 aa bb docs/b.md\0"
+    let git = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: ""))
+    try await withBrowser(gitStatusLoader: GitStatusLoader(read: { _ in git })) { browser, window in
         let pane = browser.activePane
         let root = URL(filePath: pane.directoryPath)
         let folder = root.appending(component: "docs")
@@ -1246,12 +1248,13 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
         let second = folder.appending(component: "b.md")
         let body = prefix + "日本語 match\r\n" + (largeFile ? String(repeating: "x", count: 1024 * 1024) : "end")
         try Data(body.utf8).write(to: second)
-        try Data("first match\n".utf8).write(to: folder.appending(component: "a.md"))
+        try FileManager.default.createDirectory(at: folder.appending(component: "added"), withIntermediateDirectories: false)
+        try Data("first match\n".utf8).write(to: folder.appending(path: "added/a.md"))
         let tool = root.appending(component: "rg-fixture")
         let script = #"""
         #!/bin/sh
         /bin/cat <<'JSON'
-        {"type":"match","data":{"path":{"text":"./docs/a.md"},"lines":{"text":"first match\n"},"line_number":1,"absolute_offset":0,"submatches":[{"start":6,"end":11}]}}
+        {"type":"match","data":{"path":{"text":"./docs/added/a.md"},"lines":{"text":"first match\n"},"line_number":1,"absolute_offset":0,"submatches":[{"start":6,"end":11}]}}
         {"type":"match","data":{"path":{"text":"./docs/b.md"},"lines":{"text":"日本語 match\r\n"},"line_number":2001,"absolute_offset":24000,"submatches":[{"start":10,"end":15}]}}
         JSON
         """#
@@ -1270,9 +1273,17 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
         #expect(list.numberOfCandidates == 0)
         input.insertText("match", replacementRange: input.selectedRange())
         try await waitFor { list.numberOfCandidates == 2 }
+        let table = try #require(list.documentView as? FileTableView)
+        try #require(table.indexOfColumn(GitStatusField.columnID) == 0)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await waitFor { mark(in: table, row: 0)?.stringValue == "?" && mark(in: table, row: 1)?.stringValue == "M" }
+        #expect(mark(in: table, row: 0)?.textColor == .white)
+        #expect(mark(in: table, row: 1)?.textColor == PaneStyle.gitModified)
         #expect(try await previewSource(browser.preview) == "first match\n")
         input.doCommand(by: #selector(NSResponder.moveDown(_:)))
         #expect(try await previewSource(browser.preview)?.contains("日本語 match") == true)
+        #expect(mark(in: table, row: 0)?.textColor == PaneStyle.gitUntracked)
+        #expect(mark(in: table, row: 1)?.textColor == .white)
         let preview = try #require(browser.preview.webPreview)
         let stack = try #require(browser.preview.view.subviews.compactMap { $0 as? NSStackView }.first)
         let grid = try #require(stack.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
@@ -1704,8 +1715,10 @@ func descendantInputUsesRelativePathsAndWaitsForMatchingOnEnter(query: String, d
             status.stringValue.hasSuffix(" 件") && Int(status.stringValue.dropLast(2)) == list.numberOfCandidates
         }
         try #require(list.numberOfCandidates == 39)
-        let table = try #require(list.documentView as? NSTableView)
-        let first = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        let table = try #require(list.documentView as? FileTableView)
+        #expect(table.indexOfColumn(GitStatusField.columnID) == 0)
+        #expect(table.rect(ofColumn: 0).width == 18)
+        let first = try #require(table.view(atColumn: table.indexOfColumn("name"), row: 0, makeIfNecessary: true) as? NSTextField)
         #expect(first.stringValue == "0.txt")
         let selectionBeforeTyping = try #require(list.selectedPath)
 
@@ -1832,6 +1845,8 @@ func descendantEnterWithNoMatchExpiresBeforeLaterCandidatesArrive(whileMatching:
         try await waitFor { table.numberOfRows == 2 }
         #expect(list.selectedRow == 0)
         window.contentView?.layoutSubtreeIfNeeded()
+        #expect(table.tableColumns.first?.identifier.rawValue == "icon")
+        #expect(table.rect(ofColumn: 0).width == 34)
         let icon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
         let first = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
         let modified = try #require(table.view(atColumn: 2, row: 0, makeIfNecessary: true) as? NSTextField)
@@ -2147,6 +2162,7 @@ private func expectTruncation(_ field: NSTextField, atHead: Bool, sourceLocation
         editor.insertText("End", replacementRange: editor.selectedRange())
         let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
         let table = try #require(list.documentView as? NSTableView)
+        #expect(table.tableColumns.first?.identifier.rawValue == "icon")
         let visited = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
         #expect(visited.stringValue.hasSuffix("/EndFolder"))
         #expect(visited.lineBreakMode == .byTruncatingHead)
@@ -2158,6 +2174,7 @@ private func expectTruncation(_ field: NSTextField, atHead: Bool, sourceLocation
         let field = try #require(editor.delegate as? NSTextField)
         #expect(field.placeholderString == nil)
         try await waitFor { !list.isHidden }
+        #expect(table.tableColumns.first?.identifier.rawValue == "icon")
         let completion = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
         #expect(completion.stringValue == parentName)
         #expect(completion.lineBreakMode == .byTruncatingTail)

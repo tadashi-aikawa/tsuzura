@@ -40,7 +40,7 @@ public struct PaneState {
         var retainedPaths: Set<String>
     }
     private var selectionRange: SelectionRange?
-    private var ambiguousPaths: Set<String> = []
+    package private(set) var ambiguousPaths: Set<String> = []
     package func hasAmbiguousPath(_ path: String) -> Bool { ambiguousPaths.contains(path) }
     public var isSelecting: Bool { selectionRange != nil || !selectedPaths.isEmpty }
     private var lastSearch = (term: "", direction: SearchDirection.forward)

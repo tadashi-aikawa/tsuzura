@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Testing
 @testable import TsuzuraCore
 
@@ -66,6 +67,73 @@ import Testing
     #expect(GitFolderStatus(Data(output.dropLast().utf8), relativeDirectory: "") == nil)
 }
 
+private func candidate(_ path: String, in directory: URL, folder: Bool = false) -> PathCandidate {
+    // URL.appending が合成形の名前を分解する環境でも、テスト対象のバイト列を保つ。
+    PathCandidate(path: directory.path + "/" + path,
+                  displayPath: path, matches: [], modificationDate: nil, isDirectory: folder)
+}
+
+@Test func gitCandidateMarksRespectAmbiguousNamesInThePaneEvenWhenFiltered() async throws {
+    try await withWorkspace { directory, fileSystem, _ in
+        let records = "# branch.head test\0? café.txt\0? café/résumé.txt\0"
+        let git = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: ""))
+        let file = candidate("cafe\u{301}.txt", in: directory)
+        let child = candidate("cafe\u{301}/re\u{301}sume\u{301}.txt", in: directory)
+        let unique = await git.candidateStatuses([file, child], in: directory, ambiguousPaths: [])
+        #expect(unique[Data(file.path.utf8)] == .untracked)
+        #expect(unique[Data(child.path.utf8)] == .untracked)
+
+        // APFS では共存しないため、合成形と分解形が別の項目として並ぶ一覧を渡す。
+        var pane = PaneState(directory: directory, fileSystem: fileSystem)
+        let rows = try ["café.txt", "cafe\u{301}.txt", "café", "cafe\u{301}"].map { name in
+            let url = try #require(URL(string: directory.absoluteString + name))
+            return FileEntry(url: url, isDirectory: !name.hasSuffix(".txt"), values: nil)
+        }
+        try #require(!rows[0].path.utf8.elementsEqual(rows[1].path.utf8))
+        let pending = pane.beginReload()
+        let request = try #require(pending)
+        pane.apply(.init(requestID: request.id, directory: directory, rows: rows, error: nil))
+        let filtered = await git.candidateStatuses([file, child], in: directory, ambiguousPaths: pane.ambiguousPaths)
+        #expect(filtered.isEmpty)
+        let exact = candidate("café.txt", in: directory)
+        let both = await git.candidateStatuses([exact, file], in: directory, ambiguousPaths: pane.ambiguousPaths)
+        #expect(both == [Data(exact.path.utf8): .untracked])
+    }
+}
+
+@Test func gitCandidateMarksInheritUntrackedUntilIgnoredOrInAnotherWorktree() async throws {
+    try await withWorkspace { root, _, _ in
+        let records = "# branch.head test\0? new/\0! new/sub/skip.tmp\0! new/cache/\0"
+        let git = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: ""))
+        let nested = root.appending(path: "new/sub/repo", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data().write(to: nested.appending(component: ".git"))
+        let candidates = ["new/sub/a.txt", "new/sub/skip.tmp", "new/cache/file.txt", "new/sub/repo/b.txt"]
+            .map { candidate($0, in: root) }
+        let statuses = await git.candidateStatuses(candidates, in: root, ambiguousPaths: [])
+        let actual = candidates.map { statuses[Data($0.path.utf8)] }
+        #expect(actual == [.untracked, .ignored, .ignored, nil])
+    }
+}
+
+@Test func gitCandidateMarksStopAndResumeIndexingWithoutLosingRecords() async throws {
+    try await withWorkspace { root, _, _ in
+        let records = "# branch.head test\0" + (0..<600).map { "? src/\($0).txt\0" }.joined()
+        let git = try #require(GitFolderStatus(Data(records.utf8), relativeDirectory: ""))
+        let files = [candidate("src/0.txt", in: root), candidate("src/599.txt", in: root)]
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        let cancelled = git.candidateStatuses(files, in: root, ambiguousPaths: []) {
+            checks.withLock { count in
+                count += 1
+                return count >= 2
+            }
+        }
+        #expect(cancelled.isEmpty)
+        let resumed = await git.candidateStatuses(files, in: root, ambiguousPaths: [])
+        for file in files { #expect(resumed[Data(file.path.utf8)] == .untracked) }
+    }
+}
+
 @Test(.enabled(if: GitWorktree.executable() != nil))
 func realGitStatusUsesTheDisplayedFolderAndPreservesTheIndex() async throws {
     try await withWorkspace { root, _, configurationHome in
@@ -121,6 +189,21 @@ func realGitStatusUsesTheDisplayedFolderAndPreservesTheIndex() async throws {
         #expect(status.status(of: "only-ignored", isDirectory: true) == nil)
         #expect(status.status(of: "file.tmp", isDirectory: false) == .ignored)
         #expect(status.status(of: "target-other", isDirectory: true) == nil)
+        let alias = configurationHome.appending(component: "alias", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: directory)
+        for base in [directory, alias] {
+            let git = try #require(await reader.load(in: base))
+            let candidates = [
+                candidate("tracked.txt", in: base), candidate("mixed/clean.txt", in: base),
+                candidate("untracked/inner", in: base, folder: true),
+                candidate("untracked/inner/file with space.txt", in: base),
+                candidate("untracked/inner/skip.tmp", in: base),
+                candidate("cafe\u{301}/te\u{301}.txt", in: base),
+            ]
+            let statuses = await git.candidateStatuses(candidates, in: base, ambiguousPaths: [])
+            let actual = candidates.map { statuses[Data($0.path.utf8)] }
+            #expect(actual == [.modified, .modified, .untracked, .untracked, .ignored, .untracked])
+        }
         let mixed = try #require(await status.previewMarks(in: "mixed", allowsPrecomposedName: true))
         #expect(mixed.status(of: "clean.txt", isDirectory: false) == .modified)
         #expect(mixed.status(of: "untracked.txt", isDirectory: false) == .untracked)

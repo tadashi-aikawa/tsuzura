@@ -56,7 +56,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var historyReadTask: Task<Void, Never>?
     private var gitRootTask: Task<Void, Never>?
     private let gitStatusLoader: GitStatusLoader
-    private var gitStatus: GitFolderStatus?
+    private var gitStatus: GitFolderStatus? {
+        didSet { pathCompletionList.setGitStatus(gitStatus, ambiguousPaths: state.ambiguousPaths) }
+    }
     private var gitStatusGeneration: UInt64 = 0
     private(set) var gitStatusTask: Task<Void, Never>?
     private var gitStatusWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -1034,7 +1036,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 }
                 locationEntry?.grepResult = update
                 locationEntry?.hasCurrentGrepResult = true
-                pathCompletionList.show(update.matches.map(\.candidate), areDirectories: false)
+                pathCompletionList.show(update.matches.map(\.candidate), areDirectories: false, gitDirectory: directory)
                 if !update.matches.isEmpty { pathCompletionList.select(row ?? 0) }
                 setStatus(update.status)
                 cursorDidChange?()
@@ -1075,12 +1077,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func showDescendantCandidates(matching query: String) {
         updateDescendantStatus()
         guard descendantFilterTask == nil, let entry = locationEntry, let snapshot = entry.descendants else { return }
-        descendantFilterTask = Task { [weak self, id = entry.id] in
+        descendantFilterTask = Task { [weak self, id = entry.id, directory = entry.directory] in
             let candidates = await snapshot.candidates(matching: query)
             guard let self, !Task.isCancelled, locationEntry?.id == id else { return }
             descendantFilterTask = nil
             let selected = locationEntry?.filteredDescendantCount != nil ? pathCompletionList.selectedPath : nil
-            pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead)
+            pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead, gitDirectory: directory)
             if !candidates.isEmpty {
                 let row = selected.flatMap { path in candidates.firstIndex { $0.path.utf8.elementsEqual(path.utf8) } }
                 pathCompletionList.select(row ?? 0)
@@ -1714,14 +1716,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let match = jumpMatches[row]
         fileRow.setJump(matching: match != nil, dimmed: jumpQuery?.isEmpty == false && match == nil)
         let status = entry.flatMap { gitStatus(for: $0) }
-        if let mark = fileRow.view(atColumn: table.indexOfColumn(GitStatusField.columnID)) as? GitStatusField {
-            mark.showStatus(status)
-            fileRow.updateTextColor(of: mark)
-        }
+        fileRow.updateGitStatus(status, in: table)
         if let name = fileRow.view(atColumn: table.indexOfColumn("name")) as? FileNameField {
             name.jumpMatch = match
-            name.isGitIgnored = status == .ignored
-            fileRow.updateTextColor(of: name)
         }
         func inRange(_ index: Int) -> Bool {
             state.entries.indices.contains(index) && state.selectedPaths.contains(state.entries[index].path)
