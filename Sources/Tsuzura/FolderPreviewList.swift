@@ -114,6 +114,6 @@ private final class FolderPreviewTable: FileTableView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point).map { _ in self } }
     override func mouseDown(with event: NSEvent) {
-        (window?.windowController as? BrowserWindowController)?.focusActivePaneTable()
+        (window?.windowController as? BrowserWindowController)?.focusActivePane()
     }
 }

@@ -503,7 +503,7 @@ func emptyFolderCommandPreservesExternalClipboardText(keys: String) async throws
     }
 }
 
-private final class RecordingPreviewView: QLPreviewView {
+final class RecordingPreviewView: QLPreviewView {
     private(set) var refreshCount = 0
     private(set) var mouseDownCount = 0
 
@@ -1223,9 +1223,15 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
             #expect(window.firstResponder === pane.table)
             #expect(browser.preview.view.superview != nil)
         } else {
+            @MainActor func expectSavedMarkdown() async throws {
+                try await waitFor { !browser.preview.isUpdating }
+                #expect(preview.window === window && !preview.isHidden)
+                let text = try await preview.evaluateJavaScript("document.querySelector('p')?.textContent") as? String
+                #expect(text?.hasPrefix("0123456789") == true && text?.contains("日本語 match") == true)
+            }
             try await waitFor { pane.fileEditor != nil }
             let editor = try #require(pane.fileEditor)
-            #expect(browser.preview.view.superview == nil)
+            try await expectSavedMarkdown()
             #expect(editor.model.row == 2000 && editor.model.column == 4)
             #expect(editor.scrollView.contentView.bounds.minY > 0)
 
@@ -1244,7 +1250,7 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
             picker.doCommand(by: #selector(NSResponder.moveDown(_:)))
             picker.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             try await waitFor { browser.activePane === pane }
-            #expect(browser.preview.view.superview == nil)
+            try await expectSavedMarkdown()
             #expect(editor.model.cursor == savedCursor && pane.editorDirty)
         }
     }

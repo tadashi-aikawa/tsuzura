@@ -316,9 +316,17 @@ final class PreviewController: NSViewController {
         "public.mpeg-2-transport-stream", "public.avchd-mpeg-2-transport-stream",
     ]
 
+    static func showsPreviewWhileEditing(_ url: URL) -> Bool {
+        FileTextPreview.isMarkdown(url) || usesQuickLookForSource(url)
+    }
+
+    private static func usesQuickLookForSource(_ url: URL) -> Bool {
+        ["html", "htm", "svg"].contains(url.pathExtension.lowercased())
+    }
+
     private static func needsTextCheck(_ type: UTType?, at url: URL) -> Bool {
         // 一覧ではQuick Lookで描画する。全文検索はこの判定を通らず、一致行のソースを読む。
-        if ["html", "htm", "svg"].contains(url.pathExtension.lowercased()) { return false }
+        if usesQuickLookForSource(url) { return false }
         if let type, type.isDynamic || type == .data || misidentifiedTypes.contains(type.identifier) { return true }
         if url.pathExtension.isEmpty && type == .unixExecutable { return true }
         return PreviewLanguage.file(url) != nil || type?.conforms(to: .plainText) == true
@@ -624,14 +632,6 @@ final class PreviewController: NSViewController {
         displayedFile = nil
     }
 
-    func refreshSavedLink(_ url: URL) {
-        // リンク先を置換しても、一覧が取得するリンク自体のサイズ・日時・ID は変わらない。
-        guard let entry = requested, entry.url == url else { return }
-        if displayedFile?.url == url { quickLook?.refreshPreviewItem() }
-        requested = nil
-        update(entry, immediately: true, folderSource: requestedFolderSource, resolvesCandidate: isCandidate)
-    }
-
     private func startFolderRead() {
         // 同期I/Oから戻るまでは次を始めず、最後に要求されたフォルダだけを待たせる。
         guard folderRead == nil, let request = queuedFolderRead else { return }
@@ -708,7 +708,7 @@ private final class PreviewTextView: NSTextView {
     override var acceptsFirstResponder: Bool { false }
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
     override func mouseDown(with event: NSEvent) {
-        (window?.windowController as? BrowserWindowController)?.focusActivePaneTable()
+        (window?.windowController as? BrowserWindowController)?.focusActivePane()
     }
 }
 
@@ -722,6 +722,6 @@ private final class PreviewBackground: NSView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
 
     override func mouseDown(with event: NSEvent) {
-        (window?.windowController as? BrowserWindowController)?.focusActivePaneTable()
+        (window?.windowController as? BrowserWindowController)?.focusActivePane()
     }
 }

@@ -13,7 +13,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var inputMode: InputMode { state.inputMode }
     var isLoading: Bool { state.isLoading }
     var cursorIndex: Int? { state.cursorIndex }
-    var previewEntry: FileEntry? { state.previewEntry }
+    var previewEntry: FileEntry? {
+        guard let editor = fileEditor else { return state.previewEntry }
+        // 外部で削除されたファイルの代わりに、一覧でカーソルが移った別の行を表示しない。
+        let path = editor.file.url.path
+        return state.entries.first { !$0.isDirectory && $0.path.utf8.elementsEqual(path.utf8) }
+    }
     var previewFolderSource: PreviewController.FolderSource {
         .init(fileSystem: state.fileSystem, showsHiddenFiles: state.showsHiddenFiles,
               pane: ObjectIdentifier(self), revision: previewRevision,
@@ -390,6 +395,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 if !file.sameVersion(previous) {
                     if searchField != nil { finishSearch(committing: nil) }
                     editor.reload(file)
+                    if file.target != previous.target { cursorDidChange?() }
                 }
             }
         }
@@ -827,9 +833,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             editor.file = file
             editor.model.markSaved(file)
             setStatus("保存しました")
-            if file.url != file.target {
-                (view.window?.windowController as? BrowserWindowController)?.preview.refreshSavedLink(file.url)
-            }
+            // 一覧の再読み込みでリンク先も照合する。先にプレビューを消すとMarkdownのスクロール位置を失う。
             reloadAfterOperation(focus: file.url, removed: [])
             operations.reloadPeers(of: self, in: [state.directory, file.target.deletingLastPathComponent()])
             return true
