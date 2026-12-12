@@ -10,7 +10,7 @@ import TsuzuraCore
 }
 
 @SyntaxActor final class EditorSyntax {
-    nonisolated static let byteLimit = 64 * 1024
+    nonisolated static let byteLimit = EditorFile.limit
     private static let sharedFactory: JSValue? = {
         guard let source = try? WebPreview.resource("shiki.min.js"), let context = JSContext() else { return nil }
         context.evaluateScript(source)
@@ -33,7 +33,8 @@ import TsuzuraCore
     // JSValueの解放もVMのロックを取るため、エディターを閉じたスレッドへ持ち出さない。
     isolated deinit {}
 
-    func colors(for text: String, url: URL, dark: Bool) -> [[Int]] {
+    func colors(for text: String, url: URL, dark: Bool,
+                progress: (@Sendable (Int, [[Int]]) -> Void)? = nil) -> [[Int]] {
         guard !Task.isCancelled else { return [] }
         guard text.utf8.count <= Self.byteLimit,
               let language = (PreviewLanguage.file(url) ?? PreviewLanguage.shebang(in: text))?.grammar else {
@@ -53,17 +54,31 @@ import TsuzuraCore
         let cancelled: @convention(block) () -> Bool = { Task.isCancelled }
         // 呼び直し中に別の行が未確定になった場合も、同じ本文で再解析する。
         let maxRetries = 4
-        for _ in 0...maxRetries {
+        for pass in 0...maxRetries {
             guard !Task.isCancelled else { return [] }
-            let result = session?.call(withArguments: [text, cancelled])
+            // JSが途中でキャンセルされると文法状態は更新されない。色のキャッシュも最後にまとめて更新する。
+            var changed = [[Int]]()
+            // JSContextがコールバックを回収するまで配列を保持しない。
+            defer { changed = [] }
+            var arguments: [Any] = [text, cancelled]
+            if pass == 0, let progress {
+                let receive: @convention(block) (Int32, JSValue) -> Void = { first, value in
+                    guard let batch = value.toArray() as? [[Int]] else { return }
+                    changed.append(contentsOf: batch)
+                    progress(Int(first), batch)
+                }
+                arguments.append(receive)
+            }
+            let result = session?.call(withArguments: arguments)
             if result?.isNull == true { return [] }
             guard let patch = result, !patch.isUndefined,
-                  let changed = patch.forProperty("rows")?.toArray() as? [[Int]],
+                  let remaining = patch.forProperty("rows")?.toArray() as? [[Int]],
                   let first = patch.forProperty("first")?.toInt32(), let kept = patch.forProperty("kept")?.toInt32(),
                   first >= 0, kept >= 0, Int(first + kept) <= rows.count else {
                 reset()
                 return []
             }
+            changed.append(contentsOf: remaining)
             let replaced = Int(first)..<(rows.count - Int(kept))
             if !replaced.isEmpty || !changed.isEmpty { rows.replaceSubrange(replaced, with: changed) }
             if patch.forProperty("unsettled")?.toBool() != true { break }
@@ -79,15 +94,17 @@ import TsuzuraCore
 
 @MainActor final class EditorSyntaxDrawing: NSObject, @MainActor NSLayoutManagerDelegate {
     weak var editor: FileEditorView?
-    private var rows = [[Int]]()
+    private(set) var rows = [[Int]]()
     private var displayedText = ""
     private var palette = [Int: NSColor]()
     private let syntax = EditorSyntax()
     private(set) var pending: Task<Void, Never>?
+    private var revision = 0
 
     func refresh() {
         pending?.cancel()
         pending = nil
+        revision += 1
         guard let editor else { return }
         guard let length = editor.textView.textStorage?.length, length > 0, length <= EditorSyntax.byteLimit else {
             display([])
@@ -100,14 +117,20 @@ import TsuzuraCore
             return
         }
         let source = editor.model.text
-        if !rows.isEmpty {
-            alignRows(to: source, model: editor.model)
-            displayedText = source
+        guard source.utf8.count <= EditorSyntax.byteLimit else {
+            display([])
+            return
         }
-        pending = Task { [weak self, weak editor, syntax] in
+        if !rows.isEmpty { alignRows(to: source, model: editor.model) }
+        displayedText = source
+        pending = Task { [weak self, weak editor, syntax, revision] in
             guard !Task.isCancelled else { return }
             let dark = editor?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let colors = await syntax.colors(for: source, url: url, dark: dark)
+            let colors = await syntax.colors(for: source, url: url, dark: dark) { [weak self] first, batch in
+                Task { @MainActor [weak self] in
+                    self?.display(batch, at: first, revision: revision)
+                }
+            }
             guard !Task.isCancelled else { return }
             self?.display(colors, for: source)
             self?.pending = nil
@@ -115,6 +138,17 @@ import TsuzuraCore
     }
 
     deinit { pending?.cancel() }
+
+    private func display(_ batch: [[Int]], at first: Int, revision: Int) {
+        // 新しい編集や最終結果より後にMainActorへ届いた途中経過は捨てる。
+        guard self.revision == revision, pending != nil, let editor else { return }
+        if rows.isEmpty {
+            rows = Array(repeating: [], count: editor.model.lineCount)
+            editor.textView.layoutManager?.delegate = self
+        }
+        rows.replaceSubrange(first..<(first + batch.count), with: batch)
+        editor.textView.needsDisplay = true
+    }
 
     // 同じ行数ならその桁の色を保つ。改行が増減した場合だけ、共通の末尾の色を新しい行番号へ移す。
     private func alignRows(to source: String, model: VimEditor) {

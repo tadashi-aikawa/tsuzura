@@ -41,7 +41,7 @@ export function editorSession(lang, theme, samples = [], tokenizeTimeLimit = 500
     let lines = [], states = [];
     // 2回とも時間を超えた行を、次のパスであと一度だけ解析する。
     let unsettled = new Set();
-    return (source, cancelled) => {
+    return (source, cancelled, progress) => {
         // 別のペインで埋め込み言語が読み込まれると、Shikiが文法を登録し直す場合がある。
         const current = highlighter.getLanguage(options.lang);
         if (grammar !== current) {
@@ -70,10 +70,18 @@ export function editorSession(lang, theme, samples = [], tokenizeTimeLimit = 500
                next[next.length - 1 - tail] === lines[lines.length - 1 - tail]) tail++;
         const reusableTail = Math.min(tail, maxReusableTail);
         const nextUnsettled = new Set();
-        const changedStates = [], rows = [];
+        const changedStates = [];
+        let rows = [];
+        let batchSize = 64;
         let state = states[first - 1];
         for (let i = first; i < next.length; i++) {
             if (cancelled?.()) return null;
+            // 最初の表示分は早めに渡す。未確定の行から先は再試行を待つ。
+            if (progress && !nextUnsettled.size && rows.length === batchSize) {
+                progress(i - rows.length, rows);
+                rows = [];
+                batchSize = 512;
+            }
             const old = i + lines.length - next.length;
             if (i >= next.length - reusableTail) {
                 const previous = states[old - 1];
@@ -108,7 +116,7 @@ export function editorSession(lang, theme, samples = [], tokenizeTimeLimit = 500
             }
             rows.push(runs);
         }
-        const kept = next.length - first - rows.length;
+        const kept = next.length - first - changedStates.length;
         states = states.slice(0, first).concat(changedStates, states.slice(states.length - kept));
         lines = next;
         unsettled = nextUnsettled;

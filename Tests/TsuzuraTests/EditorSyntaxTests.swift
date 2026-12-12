@@ -51,6 +51,48 @@ import TsuzuraCore
     #expect(longer == [[], [], boundary[2]])
 }
 
+@Test(arguments: ["js", "json"])
+func editorSyntaxSkipsMinifiedSingleLineAtOneMiB(_ ext: String) async {
+    let source = "[" + String(repeating: "0,", count: 524_286) + "10]"
+    let url = URL(filePath: "/min.\(ext)")
+    #expect(source.utf8.count == 1024 * 1024)
+    #expect(await EditorSyntax().colors(for: source, url: url, dark: false) == [[]])
+}
+
+@Test func editorSyntaxKeepsTheUnchangedTailAfterStreamingMultipleBatches() async throws {
+    let syntax = EditorSyntax(tokenizeTimeLimit: 0)
+    let url = URL(filePath: "/test.swift")
+    let header = "import Foundation\n"
+    let tail = "let end = 2"
+    let original = await syntax.colors(for: header + tail, url: url, dark: false)
+    try #require(original.count == 2)
+    // 変更範囲を途中経過の2回分にそろえ、最終結果で補わずに描画用の配列を組み立てる。
+    let count = 64 + 512
+    let line = "let value = 1\n"
+    let body = String(repeating: line, count: count)
+    let commented = "/*\n" + String(repeating: line, count: count - 2) + "*/\n"
+    for middle in [body, commented, body] {
+        let text = header + middle + tail
+        let (batches, continuation) = AsyncStream<(Int, [[Int]])>.makeStream()
+        let streamed = await syntax.colors(for: text, url: url, dark: false) { first, batch in
+            continuation.yield((first, batch))
+        }
+        continuation.finish()
+        var displayed = [original[0]] + Array(repeating: [Int](), count: count) + [original[1]]
+        var starts = [Int]()
+        for await (first, batch) in batches {
+            starts.append(first)
+            let end = first + batch.count
+            try #require(first >= 1 && end <= count + 1)
+            displayed.replaceSubrange(first..<end, with: batch)
+        }
+        try #require(starts == [1, 65])
+        #expect(displayed == streamed)
+        let fresh = await EditorSyntax(tokenizeTimeLimit: 0).colors(for: text, url: url, dark: false)
+        #expect(!streamed.isEmpty && streamed == fresh)
+    }
+}
+
 @Test @SyntaxActor func editorSyntaxReparsesMarkdownAfterLoadingAnEmbeddedGrammar() throws {
     // 文法の登録順を独立させ、同じMarkdownのセッションにCSSを後から読み込む。
     let context = try #require(JSContext())
@@ -195,40 +237,97 @@ import TsuzuraCore
         }
         return result == KERN_SUCCESS ? info.phys_footprint : nil
     }
-    let source = try String(contentsOf: URL(filePath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().appending(path: "Sources/Tsuzura/FileEditorView.swift"), encoding: .utf8)
-    for (ext, size) in [("swift", 4096), ("txt", 4096), ("swift", 65500), ("txt", 65500), ("swift", 1048500), ("txt", 1048500)] {
-        try await withBrowser(fixtureExtension: ext) { browser, window in
-            let url = try #require(browser.activePane.previewEntry?.url)
-            var bytes = Data()
-            while bytes.count < size { bytes.append(contentsOf: source.utf8) }
-            bytes = bytes.prefix(size)
-            while String(data: bytes, encoding: .utf8) == nil { bytes.removeLast() }
-            try bytes.write(to: url)
-            let before = try #require(footprint())
-            let opened = ContinuousClock.now
-            _ = browser.activePane.handle(key: KeyStroke("\r"))
-            try await waitFor { browser.activePane.fileEditor != nil }
-            let editor = try #require(browser.activePane.fileEditor)
-            await editor.syntaxDrawing.pending?.value
-            #expect((editor.textView.layoutManager?.delegate != nil) == (ext == "swift" && size <= EditorSyntax.byteLimit))
-            window.contentView?.layoutSubtreeIfNeeded()
-            let rect = editor.textView.visibleRect
-            let bitmap = try #require(editor.textView.bitmapImageRepForCachingDisplay(in: rect))
-            editor.textView.cacheDisplay(in: rect, to: bitmap)
-            let initial = opened.duration(to: .now)
-            let after = try #require(footprint())
-            _ = editor.key("i")
-            var input = [Duration](), recolor = [Duration]()
-            for _ in 0..<21 {
-                let before = ContinuousClock.now
+    let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let swift = try String(contentsOf: root.appending(path: "Sources/Tsuzura/PaneController.swift"), encoding: .utf8)
+    let typescript = "export interface Page { title: string; id: number }\n" +
+        (try String(contentsOf: root.appending(path: "scripts/shiki/bundle.mjs"), encoding: .utf8))
+    for size in [64, 256, 1024] {
+        for (ext, source) in [("swift", swift), ("ts", typescript)] {
+            try await withBrowser(fixtureExtension: ext) { browser, window in
+                let url = try #require(browser.activePane.previewEntry?.url)
+                // 末尾のキーワードで再解析の波及を確認する。先頭の空白3つは入力前に削る。
+                let last = "\nlet end = 1"
+                var bytes = Data("   let start = 1\n".utf8)
+                let limit = size * 1024 - last.utf8.count
+                while bytes.count < limit { bytes.append(contentsOf: source.utf8) }
+                bytes = bytes.prefix(limit)
+                while bytes.last != 10 { bytes.removeLast() }
+                bytes.append(Data(repeating: 32, count: limit - bytes.count))
+                bytes.append(contentsOf: last.utf8)
+                try bytes.write(to: url)
+                let before = try #require(footprint())
+                let opened = ContinuousClock.now
+                _ = browser.activePane.handle(key: KeyStroke("\r"))
+                try await waitFor { browser.activePane.fileEditor != nil }
+                let editor = try #require(browser.activePane.fileEditor)
+                let drawing = editor.syntaxDrawing
+                window.contentView?.layoutSubtreeIfNeeded()
+                @MainActor func draw() throws {
+                    let rect = editor.textView.visibleRect
+                    let bitmap = try #require(editor.textView.bitmapImageRepForCachingDisplay(in: rect))
+                    editor.textView.cacheDisplay(in: rect, to: bitmap)
+                }
+                while drawing.rows.first?.isEmpty != false && drawing.pending != nil {
+                    try await Task.sleep(for: .milliseconds(1))
+                }
+                try draw()
+                let initial = opened.duration(to: .now)
+                await drawing.pending?.value
+                let complete = opened.duration(to: .now)
+                let after = try #require(footprint())
+                let endBefore = try #require(drawing.rows.last)
+                let storage = drawing.rows.capacity * MemoryLayout<[Int]>.stride +
+                    drawing.rows.reduce(0) { $0 + $1.capacity * MemoryLayout<Int>.stride }
+                _ = editor.key("3")
+                _ = editor.key("x")
+                await drawing.pending?.value
+                _ = editor.key("i")
+                let startBefore = try #require(drawing.rows.first)
+                let input = ContinuousClock.now
                 editor.textView.insertText("a", replacementRange: editor.textView.selectedRange())
-                let returned = ContinuousClock.now
-                input.append(before.duration(to: returned))
-                await editor.syntaxDrawing.pending?.value
-                recolor.append(returned.duration(to: .now))
+                let returned = input.duration(to: .now)
+                await drawing.pending?.value
+                try draw()
+                let recolor = input.duration(to: .now)
+                #expect(editor.model.text.hasPrefix("alet"))
+                #expect(drawing.rows.first != startBefore)
+                let first = drawing.rows.first
+                let edit = ContinuousClock.now
+                editor.textView.insertText("/*", replacementRange: NSRange(location: 0, length: 0))
+                let commentInput = edit.duration(to: .now)
+                while drawing.rows.first == first && drawing.pending != nil {
+                    try await Task.sleep(for: .milliseconds(1))
+                }
+                let comment = edit.duration(to: .now)
+                let move = ContinuousClock.now
+                _ = editor.key("\u{1b}")
+                _ = editor.key("j")
+                _ = editor.key("\u{04}")
+                let moved = move.duration(to: .now)
+                #expect(editor.model.row > 1 && editor.scrollView.contentView.bounds.minY > 0)
+                #expect(editor.model.text.hasPrefix("/*alet"))
+                if size == 1024 { #expect(drawing.pending != nil && drawing.rows.last == endBefore) }
+                await drawing.pending?.value
+                let reparse = edit.duration(to: .now)
+                let endAfter = try #require(drawing.rows.last)
+                #expect(endAfter != endBefore && endAfter.count == 2)
+                // コメントを外して全文の解析を始め、先頭に色が付いたところで再度入力する。
+                _ = editor.key("g")
+                _ = editor.key("g")
+                _ = editor.key("i")
+                let enter = ContinuousClock.now
+                editor.textView.insertText("\n", replacementRange: NSRange(location: 0, length: 1))
+                let newline = enter.duration(to: .now)
+                try await waitFor { drawing.rows[1].count > 2 }
+                let superseded = try #require(drawing.pending)
+                let interrupt = ContinuousClock.now
+                editor.textView.insertText("/", replacementRange: NSRange(location: 0, length: 1))
+                let interrupted = interrupt.duration(to: .now)
+                #expect(superseded.isCancelled && editor.model.text.hasPrefix("/*alet"))
+                await drawing.pending?.value
+                #expect(drawing.rows.last == endAfter && drawing.rows.first?.count == 2)
+                print("editor \(bytes.count) B .\(ext) open+draw=\(initial) complete=\(complete) input=\(returned) recolor+draw=\(recolor) commentInput=\(commentInput) move=\(moved) comment=\(comment) reparse=\(reparse) newline=\(newline) interrupt=\(interrupted) rows=\(storage) B footprint=\(before)->\(after) B")
             }
-            print("editor \(bytes.count) B .\(ext) open+draw=\(initial) input median=\(input.sorted()[10]) max=\(input.max()!) recolor median=\(recolor.sorted()[10]) footprint=\(before)->\(after) B")
         }
     }
 }

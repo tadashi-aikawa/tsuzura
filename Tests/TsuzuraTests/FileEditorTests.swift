@@ -174,9 +174,36 @@ import WebKit
         editor.reload(try fs.readEditorFile(file))
         await editor.syntaxDrawing.pending?.value
         #expect(layout.syntaxInk(at: 4) == dark)
-        try Data(repeating: 97, count: EditorSyntax.byteLimit + 1).write(to: file)
-        editor.reload(try fs.readEditorFile(file))
+    }
+}
+
+@Test @MainActor func fileEditorColorsUpToOneMiBAndClearsColorsWhenTypingPastIt() async throws {
+    try await withBrowser(fixtureExtension: "swift") { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let limit = 1024 * 1024
+        let line = "// 日本語" + String(repeating: "a", count: 1024) + "\n"
+        var source = "let start = 1\n" + String(repeating: line, count: limit / line.utf8.count - 1)
+        let tail = "\nlet end = 2"
+        source += String(repeating: " ", count: limit - source.utf8.count - tail.utf8.count) + tail
+        try Data(source.utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let layout = try #require(editor.textView.layoutManager)
+        await editor.syntaxDrawing.pending?.value
+        let keyword = try #require(layout.syntaxInk(at: 0))
+        #expect(layout.syntaxInk(at: editor.model.start(of: editor.model.lineCount - 1)) == keyword)
+        #expect(layout.syntaxInk(at: editor.model.start(of: 1)) != keyword)
+
+        // ディスクから開ける上限を、挿入中は超えられる。UTF-16長ではまだ上限内。
+        try sendEditorKeys("i", in: window)
+        editor.textView.insertText("x", replacementRange: editor.textView.selectedRange())
+        #expect(editor.model.text.utf8.count == limit + 1)
         #expect(layout.delegate == nil && editor.syntaxDrawing.pending == nil)
+        try sendEditorKeys("\u{1b}u", in: window)
+        await editor.syntaxDrawing.pending?.value
+        #expect(layout.syntaxInk(at: 0) == keyword)
     }
 }
 
