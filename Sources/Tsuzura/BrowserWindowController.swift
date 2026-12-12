@@ -13,10 +13,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     fileprivate let defaults: UserDefaults
     static let lastDirectoryKey = "lastDirectoryPath"
     static let windowSizeKey = "windowSize"
+    static let previewFractionKey = "previewFraction"
     private let hiddenKey = "previewHidden"
     private let split = NSSplitView()
     fileprivate let titleBar = WindowTitleBar()
-    private var previewFraction: CGFloat = 0.4
+    private var userPreviewFraction: CGFloat?
+    private var isRestoringPreview = false
     private var needsWebWarmUp = false
     private(set) var warmUpTask: Task<Void, Never>?
     private var isDispatchingPaneClick = false
@@ -38,6 +40,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
          startupVisibleFrame: NSRect? = nil, warmUpPreviewOnFirstDraw: Bool = false) {
         self.preview = preview
         self.defaults = defaults
+        if let saved = defaults.object(forKey: Self.previewFractionKey) as? Double,
+           saved.isFinite, saved > 0, saved < 1 {
+            userPreviewFraction = CGFloat(saved)
+        }
         self.keyWindowCheck = keyWindowCheck
         workspace = PaneWorkspace(pane: pane)
         super.init(window: window)
@@ -69,7 +75,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         workspace.didChangeLayout = { [weak self] in self?.updateMinimumSize() }
         workspace.widthForSplitting = { [weak self] width in
             guard let self, isPreviewEnabled, !isPreviewVisible else { return width }
-            return workspaceWidth(at: 1 - previewFraction)
+            return workspaceWidthWithPreview
         }
         workspace.hideApplication = { [weak self] in self?.hideApplication?() }
         if shouldShowPreview { showPreview() }
@@ -142,6 +148,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     func saveWindowState() {
         // 隠したまま強制終了しても、アクティブなペインのフォルダを次回の起動で開けるようにする。
         defaults.set(activePane.directoryPath, forKey: Self.lastDirectoryKey)
+        if let userPreviewFraction {
+            defaults.set(Double(userPreviewFraction), forKey: Self.previewFractionKey)
+        }
         guard let userWindowSize, let data = try? JSONEncoder().encode(userWindowSize) else { return }
         defaults.set(data, forKey: Self.windowSizeKey)
     }
@@ -165,15 +174,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     }
 
     private func showPreview() {
+        isRestoringPreview = true
+        defer { isRestoringPreview = false }
         preview.view.frame = split.bounds
         split.addArrangedSubview(preview.view)
         updateMinimumSize()
-        split.setPosition(workspaceWidth(at: 1 - previewFraction), ofDividerAt: 0)
+        split.setPosition(workspaceWidthWithPreview, ofDividerAt: 0)
     }
 
     private func hidePreview() {
         warmUpTask?.cancel()
-        previewFraction = preview.view.frame.width / max(1, availableSplitWidth)
         preview.view.removeFromSuperview()
         split.adjustSubviews()
         updateMinimumSize()
@@ -197,8 +207,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         }
     }
 
-    private func workspaceWidth(at fraction: CGFloat) -> CGFloat {
-        max(minimumWorkspaceWidth, min(availableSplitWidth - minimumPreviewWidth, (availableSplitWidth * fraction).rounded()))
+    private var workspaceWidthWithPreview: CGFloat {
+        let previewFraction = userPreviewFraction ?? 0.4
+        let preferred = (availableSplitWidth * (1 - previewFraction)).rounded()
+        return max(minimumWorkspaceWidth, min(availableSplitWidth - minimumPreviewWidth, preferred))
+    }
+
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        // ウィンドウのリサイズでも通知が来る。丸めや最小幅の制約を受けた表示幅を比率に戻さない。
+        guard isPreviewVisible, !isRestoringPreview, availableSplitWidth > 0,
+              workspace.frame.width != workspaceWidthWithPreview else { return }
+        let fraction = preview.view.frame.width / availableSplitWidth
+        guard fraction > 0, fraction < 1 else { return }
+        userPreviewFraction = fraction
     }
 
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
@@ -213,9 +234,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             workspace.frame = splitView.bounds
             return
         }
-        let oldAvailable = oldSize.width - splitView.dividerThickness
-        let fraction = oldAvailable > 0 ? workspace.frame.width / oldAvailable : 1 - previewFraction
-        let width = workspaceWidth(at: fraction)
+        let width = workspaceWidthWithPreview
         workspace.frame = NSRect(x: 0, y: 0, width: width, height: splitView.bounds.height)
         preview.view.frame = NSRect(x: width + splitView.dividerThickness, y: 0,
                                     width: max(0, availableSplitWidth - width), height: splitView.bounds.height)

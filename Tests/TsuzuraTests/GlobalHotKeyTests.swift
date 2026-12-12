@@ -197,6 +197,40 @@ func globalHotKeyRestoresThePreferredSizeAfterHidingOnASmallDisplay(userResized:
     }
 }
 
+@Test @MainActor func hidingAndQuittingWithoutMovingTheDividerLeaveThePreviewFractionUnset() async throws {
+    let defaults = MemoryDefaults()
+    try await withHotKeyBrowser(defaults: defaults) { browser, window in
+        let fixture = HotKeyFixture(window)
+        fixture.active = true
+        window.simulatedVisible = true
+        let controller = GlobalHotKeyController(browser: browser, environment: fixture.environment)
+        let delegate = AppDelegate(browser: browser, globalHotKey: controller)
+        window.performClose(nil)
+        #expect(!window.isVisible)
+        #expect(defaults.object(forKey: BrowserWindowController.previewFractionKey) == nil)
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification, object: NSApp))
+        #expect(defaults.object(forKey: BrowserWindowController.previewFractionKey) == nil)
+    }
+}
+
+@Test @MainActor func hidingTheAppSavesThePreviewFractionWithoutAWindowResize() async throws {
+    let defaults = MemoryDefaults()
+    try await withHotKeyBrowser(defaults: defaults) { browser, window in
+        let fixture = HotKeyFixture(window)
+        fixture.active = true
+        window.simulatedVisible = true
+        let controller = GlobalHotKeyController(browser: browser, environment: fixture.environment)
+        let preview = browser.preview.view
+        let split = try #require(preview.superview as? NSSplitView)
+        split.setPosition(650, ofDividerAt: 0)
+        let fraction = preview.frame.width / (split.bounds.width - split.dividerThickness)
+        withExtendedLifetime(controller) { window.performClose(nil) }
+        #expect(!window.isVisible)
+        #expect(defaults.object(forKey: BrowserWindowController.previewFractionKey) as? Double == Double(fraction))
+        #expect(defaults.data(forKey: BrowserWindowController.windowSizeKey) == nil)
+    }
+}
+
 @Test @MainActor func hidingAZoomedWindowPreservesTheUserSizeForNextLaunch() async throws {
     let defaults = MemoryDefaults()
     let adjusted = NSSize(width: 940, height: 600)

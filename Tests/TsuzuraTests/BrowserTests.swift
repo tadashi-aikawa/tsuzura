@@ -16,6 +16,8 @@ final class MemoryDefaults: UserDefaults, @unchecked Sendable {
     override func bool(forKey key: String) -> Bool { flags[key] ?? false }
     override func set(_ value: Bool, forKey key: String) { flags[key] = value }
     func storedFlag(forKey key: String) -> Bool? { flags[key] }
+    override func object(forKey key: String) -> Any? { dataLock.withLock { values[key] } }
+    override func set(_ value: Double, forKey key: String) { dataLock.withLock { values[key] = value } }
     override func data(forKey key: String) -> Data? { dataLock.withLock { values[key] as? Data } }
     override func set(_ value: Any?, forKey key: String) { dataLock.withLock { values[key] = value } }
 }
@@ -124,6 +126,80 @@ func resizeWindowAsUser(_ browser: BrowserWindowController, window: NSWindow, to
             #expect(preview.superview == nil)
             try sendEditorKey("P", code: 35, modifiers: .shift, in: window)
             #expect(preview.superview === split && preview.frame.width == width)
+        }
+    }
+}
+
+private enum PreviewAtQuit: CaseIterable {
+    case visible, hiddenByKey, hiddenByEditor
+}
+
+@Test(arguments: PreviewAtQuit.allCases) @MainActor
+private func quittingRestoresTheLastPreviewFraction(_ state: PreviewAtQuit) async throws {
+    let defaults = MemoryDefaults()
+    var fraction: CGFloat = 0
+    try await withBrowser(defaults: defaults, startupVisibleFrame: roomyVisibleFrame) { browser, window in
+        let preview = browser.preview.view
+        let split = try #require(preview.superview as? NSSplitView)
+        split.setPosition(810, ofDividerAt: 0)
+        fraction = preview.frame.width / (split.bounds.width - split.dividerThickness)
+        try #require(fraction < 0.3)
+        switch state {
+        case .visible: break
+        case .hiddenByKey: try sendEditorKey("P", code: 35, modifiers: .shift, in: window)
+        case .hiddenByEditor:
+            try sendEditorKey("\r", code: 36, in: window)
+            try await waitFor { browser.activePane.fileEditor != nil }
+        }
+        #expect((preview.superview != nil) == (state == .visible))
+        #expect(defaults.object(forKey: BrowserWindowController.previewFractionKey) == nil)
+        let delegate = AppDelegate(browser: browser)
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification, object: NSApp))
+        #expect(defaults.object(forKey: BrowserWindowController.previewFractionKey) as? Double == Double(fraction))
+    }
+    let smaller = NSRect(x: 0, y: 0, width: 853, height: 600)
+    try await withBrowser(defaults: defaults, startupVisibleFrame: smaller) { browser, window in
+        if state == .hiddenByKey {
+            #expect(!browser.preview.isViewLoaded)
+            try sendEditorKey("P", code: 35, modifiers: .shift, in: window)
+        }
+        let preview = browser.preview.view
+        let split = try #require(preview.superview as? NSSplitView)
+        #expect(abs(preview.frame.width - (split.bounds.width - split.dividerThickness) * fraction) <= 0.5)
+    }
+}
+
+@Test(arguments: [nil, 0.2, 0.4, 0.7]) @MainActor
+func resizingAndTogglingPreviewPreserveTheUnroundedFraction(_ fraction: Double?) async throws {
+    let defaults = MemoryDefaults()
+    if let fraction { defaults.set(fraction, forKey: BrowserWindowController.previewFractionKey) }
+    try await withBrowser(defaults: defaults, startupVisibleFrame: roomyVisibleFrame) { browser, window in
+        // 起動時に復元した値を保存し直したか、未設定のままかを区別する。
+        defaults.set(nil, forKey: BrowserWindowController.previewFractionKey)
+        let preview = browser.preview.view
+        let split = try #require(preview.superview as? NSSplitView)
+        let original = preview.frame.width
+        for width in [420, 827, 828, 829, 1120] {
+            window.setContentSize(NSSize(width: width, height: 500))
+            if width == 420 && fraction == 0.2 { #expect(preview.frame.width == 140) }
+            if width == 420 && fraction == 0.7 { #expect(split.arrangedSubviews[0].frame.width == 220) }
+            try sendEditorKey("P", code: 35, modifiers: .shift, in: window)
+            browser.saveWindowState()
+            #expect(defaults.object(forKey: BrowserWindowController.previewFractionKey) as? Double == fraction)
+            try sendEditorKey("P", code: 35, modifiers: .shift, in: window)
+        }
+        #expect(preview.frame.width == original)
+    }
+}
+
+@Test @MainActor func invalidPreviewFractionsUseTheDefaultSplit() async throws {
+    for value: Any in ["0.7", Double.nan, Double.infinity, -0.1, 0.0, 1.0, 1.1] {
+        let defaults = MemoryDefaults()
+        defaults.set(value, forKey: BrowserWindowController.previewFractionKey)
+        try await withBrowser(defaults: defaults, startupVisibleFrame: roomyVisibleFrame) { browser, _ in
+            let preview = browser.preview.view
+            let split = try #require(preview.superview as? NSSplitView)
+            #expect(abs(preview.frame.width - (split.bounds.width - split.dividerThickness) * 0.4) <= 0.5)
         }
     }
 }
