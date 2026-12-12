@@ -1,12 +1,16 @@
 <div align="center">
     <h1>TSUZURA</h1>
     <img src="Resources/tsuzura.png" alt="TSUZURAのロゴ" width="256" />
-    <p>Vimのキー操作でファイルを扱うmacOS用ファイルエクスプローラーです。</p>
+    <h3>葛籠</h3>
+    <p>ファイルエクスプローラーと簡易エディターをNeovimのような操作感で使えるmacOSアプリ</p>
+    <p>
+        <a href="https://github.com/tadashi-aikawa/tsuzura/releases/latest"><img src="https://img.shields.io/github/release/tadashi-aikawa/tsuzura" alt="release" /></a>
+        <a href="https://github.com/tadashi-aikawa/tsuzura/actions/workflows/ci.yml"><img src="https://github.com/tadashi-aikawa/tsuzura/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+        <a href="https://github.com/tadashi-aikawa/tsuzura/blob/main/LICENSE"><img src="https://img.shields.io/github/license/tadashi-aikawa/tsuzura" alt="License" /></a>
+    </p>
 </div>
 
 ---
-
-TSUZURAは、ファイルエクスプローラーと簡易エディターをNeovimのような操作感で使えるMacアプリです。
 
 [グローバルホットキー](docs/settings.md#グローバルホットキー)ひとつで、どこからでも呼び出せます。
 
