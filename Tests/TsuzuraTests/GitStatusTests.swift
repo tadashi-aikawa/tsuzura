@@ -163,6 +163,8 @@ func gitChangesPickerShowsTheWholeWorktreeAndNavigatesToAHiddenFile() async thro
         let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
         #expect(path.stringValue == "~/repo/docs")
         #expect(window.firstResponder === pane.table)
+        let row = try #require(pane.cursorIndex)
+        #expect(try draggedURLs(from: pane, row: row) == [docs.appending(component: ".notes.txt").absoluteString])
         try send("o", code: 31, modifiers: .command, to: window)
         try await waitFor { pane.directoryPath == sources.path && !pane.isLoading }
         #expect(visits.candidates(matching: "docs", excluding: sources.path, home: home.path).map(\.path) == [docs.path])

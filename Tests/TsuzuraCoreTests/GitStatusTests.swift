@@ -164,6 +164,26 @@ func gitChangesUsesTheSameWorktreeAsTheListingThroughASymlink() async throws {
 }
 
 @Test(.enabled(if: GitWorktree.executable() != nil))
+func gitChangesKeepsTheLinkedRootAboveANestedSymlink() async throws {
+    try await withWorkspace { root, _, home in
+        let git = try #require(GitWorktree.executable())
+        try runFixtureGit(git, in: root, arguments: ["init", "-q"])
+        let sub = root.appending(component: "sub", directoryHint: .isDirectory)
+        let linkedRoot = home.appending(component: "repo", directoryHint: .isDirectory)
+        let nested = linkedRoot.appending(component: "alias", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: linkedRoot, withDestinationURL: root)
+        try FileManager.default.createSymbolicLink(at: nested, withDestinationURL: sub)
+        try Data().write(to: root.appending(component: "target.txt"))
+
+        let reader = GitStatusReader(configurationHome: home)
+        let changes = try await reader.changes(in: nested).get()
+        let matches = await changes.candidates(matching: "target")
+        #expect(matches.map(\.path) == [linkedRoot.appending(component: "target.txt").path])
+    }
+}
+
+@Test(.enabled(if: GitWorktree.executable() != nil))
 func gitChangesKeepsCompleteFilesWhenGitOutputReachesTheLimit() async throws {
     try await withWorkspace { root, _, home in
         let git = try #require(GitWorktree.executable())

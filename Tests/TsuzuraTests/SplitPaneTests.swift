@@ -390,6 +390,31 @@ func status(_ pane: PaneController) throws -> String {
     }
 }
 
+@MainActor
+func draggedURLs(from pane: PaneController, row: Int) throws -> [String] {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try #require(pane.tableView(pane.table, writeRowsWith: IndexSet(integer: row), to: board))
+    let items = try #require(board.pasteboardItems)
+    return try items.map { try #require($0.string(forType: .fileURL)) }
+}
+
+@Test @MainActor func dragExportsTheSelectionOnlyWhenStartingOnASelectedRow() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let urls = (0...3).map { root.appending(component: "\($0).txt").absoluteString }
+        try send("v", code: 9, to: window)
+        try send("j", code: 38, to: window)
+        try send("v", code: 9, to: window)
+        try send("j", code: 38, to: window)
+        try #require(pane.cursorIndex == 2)
+        #expect(try draggedURLs(from: pane, row: 1) == Array(urls.prefix(2)))
+        #expect(try draggedURLs(from: pane, row: 3) == [urls[3]])
+        #expect(try draggedURLs(from: pane, row: 0) == Array(urls.prefix(2)))
+    }
+}
+
 @Test @MainActor func copyPastesIntoAnotherSplitAndCutRefreshesBothLists() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         let source = browser.activePane

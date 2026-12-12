@@ -1267,6 +1267,33 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
     }
 }
 
+@Test @MainActor func copyingFromAnotherPaneKeepsUnsavedEditsOutOfTheCopy() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("Ax\u{1b}", in: window)
+        let cursor = editor.model.cursor
+        try #require(pane.editorDirty && editor.model.text == "textx")
+        _ = pane.handle(key: KeyStroke("w", modifiers: .control))
+        _ = pane.handle(key: KeyStroke("v"))
+        let peer = browser.activePane
+        try #require(peer !== pane)
+        try await waitFor { !peer.isLoading && peer.previewEntry?.url == editor.file.url }
+        try sendEditorKeys("yy", in: window)
+        try await waitFor { !peer.isOperating && !peer.isLoading }
+        try sendEditorKeys("p", in: window)
+        try await waitFor { peer.table.numberOfRows == 36 && !pane.isLoading }
+        let copy = try #require(peer.previewEntry?.url)
+        #expect(copy == editor.file.url.deletingLastPathComponent().appending(component: "0 2.txt"))
+        #expect(try String(contentsOf: copy, encoding: .utf8) == "text")
+        #expect(try String(contentsOf: editor.file.url, encoding: .utf8) == "text")
+        #expect(pane.fileEditor === editor && pane.editorDirty)
+        #expect(editor.model.text == "textx" && editor.model.cursor == cursor)
+    }
+}
+
 @Test @MainActor func fileEditorReloadsCleanFileAndRejectsConflictingSave() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
