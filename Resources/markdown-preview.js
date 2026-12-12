@@ -1,5 +1,147 @@
 const markdown = markdownit({ html: true });
 
+const quoteMarker = /^\[!([a-z][\w-]*)\]([+-]?)(?:[ \t]+(.*))?$/i;
+const directiveMarker = /^:::(?:(note|tip|caution|danger)|\{(note|tip|caution|danger)\})(?:\[(.*)\])?$/i;
+
+// 段落やリストの中断を許す前に、実際のブロック階層で対になった行を特定する。
+markdown.core.ruler.before("block", "paired_directives", state => {
+    if (state.inlineMode || !state.src.includes(":::")) return;
+    const pairs = new Map();
+    state.md.block.parse(state.src, state.md, { collectPairs: pairs }, []);
+    state.env.directivePairs = pairs;
+});
+
+// 引用やリスト項目を抜けたら、その中で閉じ忘れた開始行は外の ::: と組にしない。
+function directiveScope(state) {
+    const scopes = state.directiveScopes ??= { levels: [], next: 0 };
+    while (scopes.next < state.tokens.length) {
+        const token = state.tokens[scopes.next++];
+        if (token.nesting < 0) scopes.levels.length = Math.min(scopes.levels.length, token.level + 1);
+    }
+    return scopes.levels[state.level] ??= [];
+}
+
+// HTMLだけを有効にしたプリセットでは、段落を中断する規則は標準のhtml_blockだけ。
+const [parseHTMLBlock] = markdownit("zero").enable("html_block").block.ruler.getRules("paragraph");
+markdown.block.ruler.before("html_block", "callout_html", (state, start, end, silent) => {
+    const pos = state.bMarks[start] + state.tShift[start];
+    if (silent || state.src[pos] !== "<") return false;
+    if (state.env.collectPairs ? !directiveScope(state).length : !state.directiveDepth) return false;
+    const first = state.src.slice(pos, state.eMarks[start]);
+    if (!/^<\/?[a-z]/i.test(first) || /^<(?:script|style|pre|textarea)(?=[\s>]|$)/i.test(first)) return false;
+    // 先頭行だけでHTMLブロックかを判定し、後続は最初の境界まで読む。
+    if (!parseHTMLBlock(state, start, start + 1, false)) return false;
+    const html = state.tokens.at(-1);
+    let line = start + 1;
+    for (; line < end; line++) {
+        const indent = state.sCount[line] - state.blkIndent;
+        if (indent < 0 || state.isEmpty(line)) break;
+        if (indent >= 4) continue;
+        if (state.env.directivePairs && !state.env.directivePairs.has(line)) continue;
+        const pos = state.bMarks[line] + state.tShift[line];
+        if (!state.src.startsWith(":::", pos)) continue;
+        const text = state.src.slice(pos, state.eMarks[line]).trimEnd();
+        if (text === ":::" || directiveMarker.test(text)) break;
+    }
+    if (line > start + 1) {
+        html.content = state.getLines(start, line, state.blkIndent, true);
+        html.map[1] = state.line = line;
+    }
+    return true;
+});
+
+markdown.block.ruler.before("fence", "quote_callout", (state, start, end, silent) => {
+    const pos = state.bMarks[start] + state.tShift[start];
+    const previous = state.tokens.at(-1);
+    if (silent || state.src[pos] !== "[" || previous?.type !== "blockquote_open" || previous.map[0] !== start) return false;
+    const quote = quoteMarker.exec(state.src.slice(pos, state.eMarks[start]).trimEnd());
+    if (!quote) return false;
+    state.push("callout_marker", "", 0).meta = { quote: true, kind: quote[1], fold: quote[2], title: quote[3] };
+    state.line = start + 1;
+    return true;
+});
+
+markdown.block.ruler.before("fence", "directive_callout", (state, start, end, silent) => {
+    const pos = state.bMarks[start] + state.tShift[start];
+    if (!state.src.startsWith(":::", pos)) return false;
+    const line = state.src.slice(pos, state.eMarks[start]).trimEnd();
+    const directive = directiveMarker.exec(line);
+    if (!directive && line !== ":::") return false;
+    if (state.env.collectPairs) {
+        if (silent) return true;
+        const scope = directiveScope(state);
+        if (directive) {
+            scope.push(start);
+        } else {
+            const opening = scope.pop();
+            if (opening !== undefined && state.level + scope.length < state.md.options.maxNesting) {
+                state.env.collectPairs.set(opening, { close: start, pos, level: state.level });
+            }
+        }
+        state.line = start + 1;
+        return true;
+    }
+    const pair = state.env.directivePairs?.get(start);
+    if (!directive || !pair || pair.close >= end || pair.pos !== state.bMarks[pair.close] + state.tShift[pair.close]
+        || state.sCount[pair.close] < Math.min(state.sCount[start], state.blkIndent)) return false;
+    // 組にならない行を本文に戻すと、後ろの開始行がリスト項目の続きになる場合がある。
+    // その項目の外まで読まない。リストより浅い開始行は、外側の解析に返す。
+    if (pair.level !== state.level && state.sCount[start] >= state.blkIndent) {
+        for (let line = start + 1; line < pair.close; line++) {
+            if (!state.isEmpty(line) && state.sCount[line] < state.blkIndent) return false;
+        }
+    }
+    const depth = state.directiveDepth || 0;
+    if (state.level + depth >= state.md.options.maxNesting) return false;
+    if (silent) return true;
+    // 閉じ行までを本文として解析する。単独の ::: が段落を終了することはない。
+    state.push("callout_marker", "", 0).meta = { kind: directive[1] || directive[2], title: directive[3] };
+    const previousEnd = state.lineMax;
+    state.lineMax = pair.close;
+    state.directiveDepth = depth + 1;
+    state.md.block.tokenize(state, start + 1, pair.close);
+    state.directiveDepth = depth;
+    state.lineMax = previousEnd;
+    state.push("callout_marker", "", 0).meta = { close: true };
+    state.line = pair.close + 1;
+    return true;
+}, { alt: ["paragraph", "reference", "blockquote", "list"] });
+
+function calloutColor(kind) {
+    if (["tip", "hint", "success", "check", "done"].includes(kind)) return "tip";
+    if (["important", "example"].includes(kind)) return "important";
+    if (["warning", "attention", "question", "help", "faq"].includes(kind)) return "warning";
+    if (["caution", "danger", "error", "failure", "fail", "missing", "bug"].includes(kind)) return "danger";
+    return "note";
+}
+
+markdown.core.ruler.before("inline", "callouts", state => {
+    const tokens = state.tokens, result = [], quotes = [];
+    for (const token of tokens) {
+        if (token.type === "blockquote_open") quotes.push(token);
+        if (token.type === "blockquote_close") token.tag = quotes.pop().tag;
+        if (token.type !== "callout_marker") { result.push(token); continue; }
+        const marker = token.meta;
+        if (marker.close) {
+            result.push(new state.Token("callout_close", "aside", -1));
+            continue;
+        }
+        const kind = marker.kind.toLowerCase();
+        const opening = marker.quote ? quotes.at(-1) : new state.Token("callout_open", "aside", 1);
+        opening.tag = marker.fold ? "details" : "aside";
+        opening.attrSet("data-callout", !marker.quote && kind === "caution" ? "warning" : calloutColor(kind));
+        if (marker.fold === "+") opening.attrSet("open", "");
+        if (!marker.quote) result.push(opening);
+        const heading = marker.fold ? "summary" : "p";
+        const title = new state.Token("inline", "", 0);
+        title.content = marker.title?.trim() || kind[0].toUpperCase() + kind.slice(1);
+        title.children = [];
+        result.push(new state.Token("callout_title_open", heading, 1), title,
+                    new state.Token("callout_title_close", heading, -1));
+    }
+    state.tokens = result;
+});
+
 const wikiPattern = /(!?)\[\[([^\[\]\n|]+?)(?:\\?\|([^\[\]\n]*))?\]\]/y;
 markdown.inline.ruler.before("link", "wikilink", (state, silent) => {
     // リンクラベルの終端を探す段階では、markdown-itに角括弧の対応を数えさせる。
@@ -159,6 +301,10 @@ function copyMarkup(node, parent, imageBase) {
             clean.setAttribute("aria-disabled", "true");
         }
         if (tag === "details" && node.hasAttribute("open")) clean.setAttribute("open", "");
+        if (tag === "aside" || tag === "details") {
+            const color = node.getAttribute("data-callout");
+            if (["note", "tip", "important", "warning", "danger"].includes(color)) clean.className = "callout " + color;
+        }
         if (tag === "code" && /^language-[\w.+#-]+$/.test(node.className)) clean.className = node.className;
         if (node.hasAttribute("title")) clean.setAttribute("title", node.getAttribute("title"));
         const copyAttribute = (name, pattern) => {

@@ -1,7 +1,166 @@
 import AppKit
 import Testing
+import TsuzuraCore
 import WebKit
 @testable import Tsuzura
+
+@Test(arguments: [":::note\n<div>\nx\n:::\n", ":::note\n<img src=\"a.png\">\n:::\ntext\n"])
+@MainActor func markdownRendersAdjacentHTMLCalloutsAtTheSizeLimit(_ block: String) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, _ in
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let root = URL(filePath: browser.activePane.directoryPath)
+        let file = root.appending(component: "callouts.md")
+        let count = FileTextPreview.markdownByteLimit / block.utf8.count
+        try String(repeating: block, count: count).write(to: file, atomically: true, encoding: .utf8)
+        let pixel = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="))
+        try pixel.write(to: root.appending(component: "a.png"))
+        let preview = try browser.activePane.previewFolderSource.fileSystem.readTextPreview(file)
+        // CIの負荷には余裕を持たせ、境界ごとに残りの全文を読む退行を検出する。
+        web.responseTimeout = .seconds(15)
+        try await web.render(preview, at: file, markdown: true, language: nil, keepsScroll: false)
+        let rendered = try await web.evaluateJavaScript("document.querySelectorAll('body > aside.note').length")
+        #expect(rendered as? Int == count)
+    }
+}
+
+@Test @MainActor func unmatchedCalloutMarkersPreserveMarkdownBlocks() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane
+        let file = URL(filePath: pane.directoryPath).appending(component: "ordinary.md")
+        let source = """
+        foo
+        :::
+        bar
+
+        > :::note
+        > 引用内
+        :::
+
+        - :::note
+          項目内
+        :::
+
+        >
+        > [!note] t
+        > body
+
+        - item
+        :::note
+        - b
+
+        > 引用
+        :::tip
+        続き
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let structure = try await web.evaluateJavaScript("""
+            [...document.body.children].map(block => [block.tagName,
+                ...[...(block.tagName === "P" ? [block] : block.children)].map(child => child.textContent)])
+            """)
+        #expect(structure as? [[String]] == [
+            ["P", "foo\n:::\nbar"],
+            ["BLOCKQUOTE", ":::note\n引用内\n:::"],
+            ["UL", ":::note\n項目内\n:::"],
+            ["BLOCKQUOTE", "[!note] t\nbody"],
+            ["UL", "item\n:::note", "b"],
+            ["BLOCKQUOTE", "引用\n:::tip\n続き"],
+        ])
+    }
+}
+
+@Test @MainActor func directiveNestingLimitPreservesExcessMarkersAndFollowingText() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane
+        let file = URL(filePath: pane.directoryPath).appending(component: "deep.md")
+        let source = String(repeating: ":::note\n", count: 102) + "本文\n"
+            + String(repeating: ":::\n", count: 102) + "\n## 次の節"
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let result = try await web.evaluateJavaScript("""
+            (() => {
+                const boxes = document.querySelectorAll("aside.callout");
+                return boxes.length === 100 && boxes[99].querySelector("p:last-child").textContent
+                    === ":::note\\n:::note\\n本文\\n:::\\n:::" && document.querySelector("body > h2")?.textContent === "次の節";
+            })()
+            """)
+        #expect(result as? Bool == true)
+    }
+}
+
+@Test @MainActor func markdownCalloutsKeepNestedBlocksAndUseNativeDisclosure() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane, root = URL(filePath: pane.directoryPath)
+        let file = root.appending(component: "callouts.md")
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"/>"#
+        try svg.write(to: root.appending(component: "figure.svg"), atomically: true, encoding: .utf8)
+        let source = """
+        > [!NOTE]
+        > - ![図](figure.svg)
+        > - [[ノート|別名]]
+        >
+        > > [!right-bubble]- **補足**
+        > > 閉じた本文
+
+        > [!tip]+
+        > 開いた本文
+
+        :::tip[<kbd onclick="void 0">K</kbd> の操作]
+        :::{note}
+        ~~~
+        :::
+        > [!note]
+        :::note
+        ~~~
+        :::
+        本文の続き
+        :::
+
+        :::caution
+        注意
+        :::
+
+        :::danger
+        <img src="figure.svg" alt="危険" onclick="void 0">
+        :::
+
+        :::note[未完]
+        ## 次の節
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let result = try await web.callAsyncJavaScript("""
+            const body = document.body, note = body.querySelector("aside.note");
+            const img = note.querySelector("li img");
+            await img.decode();
+            const folded = note.querySelector("details.note"), expanded = body.querySelector("details.tip");
+            const initiallyClosed = !folded.open;
+            folded.querySelector("summary").click();
+            const tip = body.querySelector("aside.tip");
+            return [img.naturalWidth === 4 && note.querySelector("li a").textContent === "別名",
+                note.firstElementChild.textContent === "Note",
+                initiallyClosed && folded.open && folded.querySelector("summary strong").textContent === "補足",
+                expanded.open && expanded.querySelector("summary").textContent === "Tip",
+                tip.firstElementChild.textContent === "K の操作" && !tip.querySelector("kbd").attributes.length,
+                tip.querySelector("aside.note pre code").textContent.trim() === ":::\\n> [!note]\\n:::note",
+                tip.lastElementChild.textContent === "本文の続き",
+                !!body.querySelector("aside.warning") &&
+                    !!body.querySelector("aside.danger > img[alt='危険']:not([onclick])"),
+                body.querySelector("body > h2").previousElementSibling.textContent === ":::note[未完]"];
+            """, in: nil, contentWorld: .defaultClient)
+        #expect(result as? [Bool] == Array(repeating: true, count: 9))
+    }
+}
 
 @Test @MainActor func siteImagesRenderInMarkdownAndHTML() async throws {
     try await withBrowser { browser, _ in

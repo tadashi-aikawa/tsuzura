@@ -28,6 +28,20 @@ pre code { font-size: inherit; }
 table { display: block; overflow-x: auto; border-collapse: collapse; font-size: .95em; }
 td, th { border: 1px solid var(--border); padding: 2px 7px; overflow-wrap: normal; }
 blockquote { margin-inline: 0; padding-inline-start: 9px; border-inline-start: 3px solid var(--border); }
+.callout {
+    --accent: light-dark(#0969da, #58a6ff);
+    margin: 0 0 8px;
+    padding: 6px 10px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--background));
+    border-radius: 4px;
+}
+.callout.tip { --accent: light-dark(#1a7f37, #3fb950); }
+.callout.important { --accent: light-dark(#8250df, #bc8cff); }
+.callout.warning { --accent: light-dark(#805600, #e3b341); }
+.callout.danger { --accent: light-dark(#cf222e, #ff7b72); }
+.callout > :first-child { color: var(--accent); font-weight: 600; }
+.callout > :last-child { margin-bottom: 0; }
+details.callout[open] > summary { margin-bottom: 6px; }
 a { color: var(--link); }
 hr { border: 0; border-top: 1px solid var(--border); }
 img { max-width: 100%; -webkit-user-drag: none; }
