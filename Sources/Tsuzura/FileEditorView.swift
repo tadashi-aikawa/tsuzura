@@ -505,6 +505,16 @@ final class EditorTextView: NSTextView {
         model.didAutoindent(replacement)
     }
 
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.availableType(from: FileDrop.types) != nil { return [] }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.availableType(from: FileDrop.types) != nil { return [] }
+        return super.draggingUpdated(sender)
+    }
+
     override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
         if isEditable, type == .string, let text = pasteboard.string(forType: type) {
             insertText(EditorFile.normalizedNewlines(text), replacementRange: selectedRange())

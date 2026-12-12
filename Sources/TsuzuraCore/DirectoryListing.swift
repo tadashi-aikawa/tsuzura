@@ -122,6 +122,7 @@ public protocol FileSystem: DirectoryReading {
     func previewEntry(at url: URL) -> FileEntry?
     func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)?
     func readImageDimensions(_ url: URL) -> (width: Int, height: Int)?
+    func droppedImage(at url: URL) -> FileReference?
     func readTextPreview(_ url: URL) throws -> FileTextPreview
     func readGrepPreview(_ url: URL, offset: Int) throws -> FileTextPreview
     func readEditorFile(_ url: URL) throws -> EditorFile
@@ -144,6 +145,7 @@ public extension FileSystem {
     func previewEntry(at url: URL) -> FileEntry? { nil }
     func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)? { nil }
     func readImageDimensions(_ url: URL) -> (width: Int, height: Int)? { nil }
+    func droppedImage(at url: URL) -> FileReference? { nil }
 }
 
 public struct LocalFileSystem: FileSystem {

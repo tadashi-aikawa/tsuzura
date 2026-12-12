@@ -464,10 +464,10 @@ func draggedURLs(from pane: PaneController, row: Int) throws -> [String] {
 }
 
 @MainActor
-private func withTrashBrowser(pasteboard: NSPasteboard = .withUniqueName(), renameTrashedItems: Bool = false,
-                              keyWindowCheck: ((NSWindow) -> Bool)? = nil,
-                              hide: @escaping @MainActor () -> Void = recordUnexpectedHide,
-                              _ test: @MainActor (BrowserWindowController, NSWindow, URL) async throws -> Void) async throws {
+func withTrashBrowser(pasteboard: NSPasteboard = .withUniqueName(), renameTrashedItems: Bool = false,
+                      keyWindowCheck: ((NSWindow) -> Bool)? = nil,
+                      hide: @escaping @MainActor () -> Void = recordUnexpectedHide,
+                      _ test: @MainActor (BrowserWindowController, NSWindow, URL) async throws -> Void) async throws {
     let trash = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: trash) }

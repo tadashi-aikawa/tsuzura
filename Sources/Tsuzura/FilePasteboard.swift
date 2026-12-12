@@ -52,7 +52,7 @@ struct FilePasteboard {
         return items
     }
 
-    private func reference(in item: NSPasteboardItem) -> FileReference? {
+    func reference(in item: NSPasteboardItem) -> FileReference? {
         guard let data = item.data(forType: Self.referenceType),
               let file = try? JSONDecoder().decode(FileReference.self, from: data),
               file.url.isFileURL, file.url.absoluteString == item.string(forType: .fileURL) else { return nil }

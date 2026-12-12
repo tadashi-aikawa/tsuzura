@@ -382,7 +382,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         table.target = self
         table.action = #selector(chooseClickedRow)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
-        table.setDraggingSourceOperationMask([], forLocal: true)
+        table.setDraggingSourceOperationMask(.copy, forLocal: true)
+        table.registerForDraggedTypes(FileDrop.types)
         scroll.configureList(table: table)
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(jumpViewportChanged),
@@ -1570,6 +1571,48 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         field?.abortEditing()
         render()
         view.window?.makeFirstResponder(table)
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                   proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+        guard canDrop(from: info.draggingSource, mask: info.draggingSourceOperationMask),
+              FileDrop.accepts(info.draggingPasteboard) else { return [] }
+        tableView.setDropRow(-1, dropOperation: .on)
+        return .copy
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                   dropOperation: NSTableView.DropOperation) -> Bool {
+        acceptDrop(info.draggingPasteboard, from: info.draggingSource, mask: info.draggingSourceOperationMask)
+    }
+
+    private func canDrop(from source: Any?, mask: NSDragOperation) -> Bool {
+        mask.contains(.copy) && (source as? NSTableView) !== table && !isClosed &&
+            !isOperating && !operations.isReplayingHistory && !state.isLoading && state.readError == nil &&
+            state.inputMode == .navigation && fileEditor == nil
+    }
+
+    func acceptDrop(_ board: NSPasteboard, from source: Any?, mask: NSDragOperation) -> Bool {
+        guard canDrop(from: source, mask: mask) else { return false }
+        guard let drop = FileDrop(board) else {
+            setStatus("ドロップできるファイルがありません")
+            return false
+        }
+        cancelPendingKeys()
+        cancelExternalOpen()
+        fileRead?.cancel()
+        let directory = state.directory
+        let progress = if case .promised = drop { "画像ファイルを受け取り中…" } else { "コピー中…" }
+        operate(progress) {
+            do {
+                let report = try await drop.copy(using: self.actions, into: directory)
+                return OperationResult(message: report.message(verb: "コピーしました"),
+                                       focus: report.destinations.first, undoItems: report.undoItems)
+            } catch {
+                return OperationResult(message: error.localizedDescription)
+            }
+        }
+        return true
     }
 
     func tableView(_ tableView: NSTableView, writeRowsWith rowIndexes: IndexSet, to pboard: NSPasteboard) -> Bool {
