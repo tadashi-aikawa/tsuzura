@@ -5,7 +5,7 @@
   "dependencies": {
     "shiki": "4.6.1",
     "esbuild": "0.25.12",
-    "fflate": "0.8.2",
+    "fflate": "0.8.3",
     "tm-grammars": "1.32.22",
     "tm-themes": "1.12.12"
   }
