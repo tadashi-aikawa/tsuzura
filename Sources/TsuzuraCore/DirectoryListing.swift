@@ -87,6 +87,39 @@ private func directoryItemListedBefore(_ lhs: String, _ lhsIsDirectory: Bool, _ 
     return lhs.localizedStandardCompare(rhs) == .orderedAscending
 }
 
+public enum PaneSortOrder: Sendable {
+    case standard, oldestFirst, newestFirst
+}
+
+struct DirectoryListing: Sendable {
+    let standard: [FileEntry]
+    private let oldestFirst: [Int]
+    private let newestFirst: [Int]
+
+    init(_ entries: [FileEntry]) {
+        let rows = entries.sorted(by: FileEntry.listedBefore)
+        standard = rows
+        // 読み込みの途中でも切り替えられるよう、バックグラウンドで両方向の行番号を作る。
+        // 標準の並び順から安定ソートするので、同じ日時と日時不明の項目どうしはその順を保つ。
+        oldestFirst = rows.indices.sorted { Self.modifiedBefore(rows[$0], rows[$1], ascending: true) }
+        newestFirst = rows.indices.sorted { Self.modifiedBefore(rows[$0], rows[$1], ascending: false) }
+    }
+
+    private static func modifiedBefore(_ lhs: FileEntry, _ rhs: FileEntry, ascending: Bool) -> Bool {
+        guard let left = lhs.modificationDate else { return false }
+        guard let right = rhs.modificationDate else { return true }
+        return ascending ? left < right : left > right
+    }
+
+    func rows(in order: PaneSortOrder) -> [FileEntry] {
+        switch order {
+        case .standard: standard
+        case .oldestFirst: oldestFirst.map { standard[$0] }
+        case .newestFirst: newestFirst.map { standard[$0] }
+        }
+    }
+}
+
 public struct FolderPreviewListing: Sendable {
     public struct Item: Sendable {
         package let name: String

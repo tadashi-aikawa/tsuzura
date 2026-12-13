@@ -771,7 +771,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 updateStatus()
                 load(request)
             case .none:
-                if !state.isLoading { showCursor() }
+                if case .sort = command { render() }
+                else if !state.isLoading { showCursor() }
             }
         }
         return true
@@ -896,9 +897,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         let messageText = gitChangesTask == nil ? statusMessage : "Gitの変更を取得中…"
         let branch = mode.isEmpty && messageText.isEmpty && commandLine == nil ? gitStatus : nil
+        let order = switch state.sortOrder {
+        case .standard: ""
+        case .oldestFirst: "更新日時の古い順"
+        case .newestFirst: "更新日時の新しい順"
+        }
         let showsBranchIcon = branch?.isDetachedHead == false
         statusLabel.showBranchIcon(showsBranchIcon)
-        let text = commandLine ?? [branch?.branch ?? mode, hidden, messageText].filter { !$0.isEmpty }.joined(separator: "　")
+        let text = commandLine ?? [branch?.branch ?? mode, hidden, messageText.isEmpty ? order : messageText]
+            .filter { !$0.isEmpty }.joined(separator: "　")
         let message = NSMutableAttributedString(string: text.components(separatedBy: .newlines).joined(separator: " "))
         if let branch, showsBranchIcon {
             message.addAttribute(.foregroundColor, value: PaneStyle.gitBranch, range: NSRange(location: 0, length: branch.branch.utf16.count))

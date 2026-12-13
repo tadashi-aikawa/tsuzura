@@ -418,12 +418,17 @@ func clipboardChangeRestoresCutRowOpacity(onReload: Bool) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         for name in ["a.txt", "b.txt", "c.txt"] { try Data([1]).write(to: folder.appending(component: name)) }
         let file = folder.appending(component: "b.txt")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: file.path)
         let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
         let status = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
 
+        _ = pane.handle(key: KeyStroke(","))
+        _ = pane.handle(key: KeyStroke("m"))
+        try #require(status.stringValue.contains("更新日時の古い順"))
         pane.open(path: file.path)
         try await waitFor { pane.directoryPath == folder.path && pane.previewEntry?.path == file.path }
-        #expect(pane.table.numberOfRows == 3)
+        #expect(pane.table.numberOfRows == 3 && pane.table.selectedRow == 1)
+        #expect(!status.stringValue.contains("更新日時"))
 
         pane.open(path: root.appending(component: "missing").path)
         try await waitFor { status.stringValue == "パスが見つかりません" }
@@ -1069,6 +1074,56 @@ private func checkPreviewWithMissingFileID(_ controller: PreviewController, view
                                                  charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38))
         window.sendEvent(down)
         #expect(pane.table.selectedRow == 1)
+    }
+}
+
+@Test @MainActor func sortKeysRefreshVisibleRowsAndYieldStatusToTemporaryMessages() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        window.contentView?.layoutSubtreeIfNeeded()
+        let file = try #require(pane.previewEntry)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: file.path)
+        let last = file.url.deletingLastPathComponent().appending(component: "34.rtf")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 2)], ofItemAtPath: last.path)
+        try send(".", code: 47, to: window)
+        try #require(pane.isLoading)
+        try send(",", code: 43, to: window)
+        #expect(try status(pane) == "隠しファイルを非表示")
+        try send("M", code: 46, modifiers: .shift, to: window)
+        try await waitFor { !pane.isLoading }
+        #expect(try status(pane) == "隠しファイルを非表示　更新日時の新しい順")
+        #expect(pane.previewEntry?.path == file.path && pane.table.selectedRow == 34)
+        #expect(pane.table.visibleRect.contains(pane.table.rect(ofRow: 34)))
+
+        try send(",", code: 43, to: window)
+        try send("q", code: 12, to: window)
+        #expect(try status(pane).contains("更新日時の新しい順"))
+        try send("s", code: 1, to: window)
+        try send("3", code: 20, to: window)
+        try send("4", code: 21, to: window)
+        try send("\r", code: 36, to: window)
+        #expect(pane.previewEntry?.path == last.path && pane.table.selectedRow == 33)
+        try send("j", code: 38, to: window)
+        try send("v", code: 9, to: window)
+        try send(",", code: 43, to: window)
+        try send("m", code: 46, to: window)
+        #expect(try status(pane) == "選択モード　1件　隠しファイルを非表示　更新日時の古い順")
+        #expect(pane.previewEntry?.path == file.path && pane.table.selectedRow == 0)
+        #expect(pane.table.visibleRect.contains(pane.table.rect(ofRow: 0)))
+        try send("\u{1b}", code: 53, to: window)
+        #expect(try status(pane).contains("更新日時の古い順"))
+        pane.setStatus("保存しました")
+        #expect(!(try status(pane)).contains("更新日時"))
+        for key in ["g", "y", "d", ","] {
+            _ = pane.handle(key: KeyStroke(key))
+            #expect(try status(pane) == "隠しファイルを非表示　更新日時の古い順")
+            pane.cancelPendingKeys()
+        }
+        try send("M", code: 46, modifiers: .shift, to: window)
+        #expect(try status(pane).contains("更新日時の古い順"))
+        try send(",", code: 43, to: window)
+        try send(",", code: 43, to: window)
+        #expect(try status(pane) == "隠しファイルを非表示")
     }
 }
 

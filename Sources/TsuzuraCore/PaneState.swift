@@ -32,6 +32,8 @@ public enum PaneEffect {
 
 public struct PaneState {
     public private(set) var directory: URL
+    private var listing = DirectoryListing([])
+    public private(set) var sortOrder: PaneSortOrder = .standard
     public private(set) var entries: [FileEntry] = []
     public private(set) var cursorPath: String?
     public private(set) var selectedPaths: Set<String> = []
@@ -66,7 +68,7 @@ public struct PaneState {
     private static let historyLimit = 100
     // どちらの方向も、次に開くフォルダを末尾から取り出す。
     private var history: [HistoryDirection: [DirectoryVisit]] = [:]
-    private var pendingHistoryRead: (id: UUID, direction: HistoryDirection)?
+    private var pendingHistoryRead: (id: UUID, direction: HistoryDirection, sortOrder: PaneSortOrder?)?
     private var queuedHistoryMoves: [HistoryDirection] = []
     private var startupFallback: URL?
     private var changedCursorName: String?
@@ -93,17 +95,18 @@ public struct PaneState {
     }
 
     public var cursorIndex: Int? {
-        index(of: cursorPath)
+        index(of: cursorPath, in: entries)
     }
 
-    private func index(of path: String?) -> Int? {
+    private func index(of path: String?, in rows: [FileEntry]) -> Int? {
         guard let path else { return nil }
-        return entries.firstIndex { $0.path.utf8.elementsEqual(path.utf8) }
+        return rows.firstIndex { $0.path.utf8.elementsEqual(path.utf8) }
     }
 
     package func splitCopy() -> Self {
         var copy = Self(directory: directory, fileSystem: fileSystem)
-        copy.entries = entries
+        copy.listing = listing
+        copy.entries = listing.standard
         copy.cursorPath = cursorPath ?? pendingRead?.preferredPath
         copy.changedCursorName = changedCursorName
         copy.ambiguousPaths = ambiguousPaths
@@ -166,8 +169,8 @@ public struct PaneState {
         let result = PaneKeys.interpret(key, after: pending, mode: inputMode, isSelecting: usesSelectionKeys)
         cancelPendingKeys()
         if case .pending(let prefix) = result {
-            if isLoading { pendingGitPrefixWhileLoading = prefix == gitPrefix }
-            else { pendingKeys = prefix }
+            if !isLoading || PaneKeys.canKeepPrefixWhileLoading(prefix) { pendingKeys = prefix }
+            else { pendingGitPrefixWhileLoading = prefix == gitPrefix }
         }
         return result
     }
@@ -218,11 +221,12 @@ public struct PaneState {
     public mutating func handle(_ command: PaneCommand) -> PaneEffect {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // フォルダを遡る操作と履歴は一覧に頼らない。
-        guard inputMode == .navigation,
-              !isLoading || [.parent, .gitRoot, .gitChanges, .back, .forward, .undo, .redo, .togglePreview,
-                             .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants, .grep,
-                             .closeOrHide, .jump, .cancelSelection].contains(command) else { return .none }
+        guard inputMode == .navigation, !isLoading || command.canRunWhileLoading else { return .none }
         switch command {
+        case .sort(let order):
+            sortOrder = order
+            pendingHistoryRead?.sortOrder = order
+            entries = listing.rows(in: order)
         case .jump: return isSelecting ? .none : .jump
         case .closeOrHide: return .closeOrHide
         case .enterPath: return .enterPath(.selectCurrentPath)
@@ -314,7 +318,7 @@ public struct PaneState {
         }
         // 逆方向では、入力を更新するたびに検索開始時の行のひとつ上から探す。
         let direction = searchInput.direction
-        let start = direction == .forward ? cursorIndex : index(of: searchInput.origin)
+        let start = direction == .forward ? cursorIndex : index(of: searchInput.origin, in: entries)
         guard let index = match(query, from: start ?? 0, step: direction.step,
                                 includeStart: direction == .forward) else { return false }
         cursorPath = entries[index].path
@@ -390,17 +394,18 @@ public struct PaneState {
     }
 
     private func currentVisit() -> DirectoryVisit {
-        let index = cursorIndex
+        // 履歴では標準の並び順に戻るので、項目が消えたときの移動先も標準の行番号で記録する。
+        let index = index(of: cursorPath, in: listing.standard)
         return DirectoryVisit(directory: directory, cursorPath: cursorPath ?? pendingRead?.preferredPath,
-                              cursorIndex: index ?? pendingRead?.fallbackIndex ?? 0,
-                              cursorEntry: index.map { entries[$0] },
+                              standardCursorIndex: index ?? pendingRead?.fallbackIndex ?? 0,
+                              cursorEntry: index.map { listing.standard[$0] },
                               changedCursorName: changedCursorName, lostSelectionNames: lostSelection?.names ?? [])
     }
 
-    private mutating func beginHistoryRead(_ direction: HistoryDirection) -> PaneEffect {
+    private mutating func beginHistoryRead(_ direction: HistoryDirection, sortOrder: PaneSortOrder? = nil) -> PaneEffect {
         guard let visits = history[direction], !visits.isEmpty else { return direction.unavailable }
         let request = DirectoryHistoryRead(visits: visits, showsHiddenFiles: showsHiddenFiles, fileSystem: fileSystem)
-        pendingHistoryRead = (request.id, direction)
+        pendingHistoryRead = (request.id, direction, sortOrder)
         return .readHistory(request)
     }
 
@@ -410,13 +415,17 @@ public struct PaneState {
         pendingHistoryRead = nil
         guard let destination = snapshot.destination else {
             history[direction] = nil
-            return continueHistory(after: direction.unavailable)
+            return continueHistory(after: direction.unavailable, sortOrder: pending.sortOrder)
         }
         let departure = currentVisit()
         let visit = history[direction, default: []][destination.index]
         history[direction]?.removeSubrange(destination.index...)
         history[direction.opposite, default: []].append(departure)
+        // 履歴では移動先が読み込み後に決まる。待っている間の指定だけを移動先へ渡す。
+        let prefix = pendingKeys
         move(to: destination.read.directory)
+        if let order = pending.sortOrder { sortOrder = order }
+        pendingKeys = prefix
         pendingRead = destination.read
         apply(destination.listing)
         lostSelection = visit.lostSelectionNames.isEmpty ? nil : (visit.lostSelectionNames, false)
@@ -429,21 +438,23 @@ public struct PaneState {
             let samePath = !visit.cursorRemovedByOperation && cursorPath?.utf8.elementsEqual(preferredPath.utf8) == true
             changedCursorName = samePath ? visit.changedCursorName : (preferredPath as NSString).lastPathComponent
         }
-        return continueHistory(after: .none)
+        return continueHistory(after: .none, sortOrder: pending.sortOrder)
     }
 
-    private mutating func continueHistory(after result: PaneEffect) -> PaneEffect {
+    private mutating func continueHistory(after result: PaneEffect, sortOrder: PaneSortOrder?) -> PaneEffect {
         var effect = result
         while !queuedHistoryMoves.isEmpty {
             let direction = queuedHistoryMoves.removeFirst()
-            effect = beginHistoryRead(direction)
+            effect = beginHistoryRead(direction, sortOrder: sortOrder)
             if case .readHistory = effect { break }
         }
         return effect
     }
 
     private mutating func move(to destination: URL) {
+        if !directory.path.utf8.elementsEqual(destination.path.utf8) { sortOrder = .standard }
         directory = destination
+        listing = DirectoryListing([])
         entries = []
         cursorPath = nil
         endSelection()
@@ -469,7 +480,7 @@ public struct PaneState {
 
     package func hasSameListing(as snapshot: DirectoryRead.Snapshot) -> Bool {
         directory.path.utf8.elementsEqual(snapshot.directory.path.utf8) && readError == snapshot.error
-            && entries.elementsEqual(snapshot.rows, by: { $0.hasSameListEntry(as: $1) })
+            && listing.standard.elementsEqual(snapshot.listing.standard, by: { $0.hasSameListEntry(as: $1) })
     }
 
     @discardableResult
@@ -486,7 +497,7 @@ public struct PaneState {
         let oldCursor = cursorIndex.map { entries[$0] }
         if !selectedPaths.isEmpty {
             let oldRows = selectedEntries(in: entries)
-            let newRows = selectedEntries(in: snapshot.rows)
+            let newRows = selectedEntries(in: snapshot.listing.standard)
             selectedPaths = selectedPaths.filter { path in
                 guard let old = oldRows[path] ?? nil, let new = newRows[path] ?? nil else { return false }
                 return old.isSameItem(as: new)
@@ -498,7 +509,8 @@ public struct PaneState {
             }
         }
         directory = snapshot.directory
-        entries = snapshot.rows
+        listing = snapshot.listing
+        entries = listing.rows(in: sortOrder)
         var seen: Set<String> = []
         ambiguousPaths = Set(entries.compactMap { seen.insert($0.path).inserted ? nil : $0.path })
         selectionRange?.retainedPaths.formIntersection(selectedPaths)

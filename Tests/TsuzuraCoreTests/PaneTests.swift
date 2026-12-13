@@ -76,6 +76,130 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     #expect(PaneKeys.interpret(g, after: [g], mode: .textEntry) == .unhandled)
 }
 
+@Test func sortKeysWorkDuringSelectionAndLoading() throws {
+    let comma = KeyStroke(",")
+    for (key, order): (KeyStroke, PaneSortOrder) in [
+        (KeyStroke("m"), .oldestFirst), (KeyStroke("m", modifiers: .shift), .newestFirst), (comma, .standard),
+    ] {
+        #expect(PaneKeys.interpret(key, after: [comma], mode: .navigation, isSelecting: true) == .command(.sort(order)))
+        #expect(PaneKeys.interpret(key, after: [comma], mode: .textEntry) == .unhandled)
+    }
+    #expect(PaneKeys.interpret(comma, after: [], mode: .textEntry) == .unhandled)
+    try withFolder { root in
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        let read = try pane.requireReload()
+        for (key, result): (String, KeyResult) in [("q", .unhandled), ("b", .unhandled), ("\u{1b}", .command(.cancelSelection))] {
+            #expect(pane.interpret(comma) == .pending([comma]))
+            #expect(pane.interpret(KeyStroke(key)) == result)
+            #expect(pane.pendingKeys.isEmpty)
+        }
+        #expect(pane.interpret(comma) == .pending([comma]))
+        #expect(pane.interpret(KeyStroke("m")) == .command(.sort(.oldestFirst)))
+        _ = pane.handle(.sort(.oldestFirst))
+        #expect(pane.interpret(comma) == .pending([comma]))
+        pane.apply(read.load())
+        #expect(pane.sortOrder == .oldestFirst)
+        #expect(pane.interpret(comma) == .command(.sort(.standard)))
+    }
+}
+
+@Test func modificationOrderMixesKindsAndKeepsTiesAndMissingDatesInStandardOrder() throws {
+    try withFolder { root in
+        func entry(_ name: String, _ time: TimeInterval?, folder: Bool = false) -> FileEntry {
+            FileEntry(url: root.appending(component: name), isDirectory: folder, values: nil,
+                      fallbackModificationDate: time.map { Date(timeIntervalSince1970: $0) })
+        }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        let read = try pane.requireReload()
+        let rows = [entry("a10", 2), entry("z", nil, folder: true), entry("b", 1), entry("a2", 2),
+                    entry("c", nil), entry("y", 2, folder: true), entry("d", 3)]
+        _ = pane.handle(.sort(.newestFirst))
+        pane.apply(.init(requestID: read.id, directory: root, rows: rows, error: nil))
+        #expect(pane.entries.map(\.name) == ["d", "y", "a2", "a10", "b", "z", "c"])
+        #expect(pane.cursorIndex == 0)
+        _ = pane.handle(.sort(.oldestFirst))
+        #expect(pane.entries.map(\.name) == ["b", "y", "a2", "a10", "d", "z", "c"])
+        #expect(pane.cursorIndex == 4)
+        let split = pane.splitCopy()
+        #expect(split.sortOrder == .standard && split.cursorPath == pane.cursorPath)
+        #expect(split.entries.map(\.name) == ["y", "z", "a2", "a10", "b", "c", "d"])
+        _ = pane.handle(.sort(.standard))
+        #expect(pane.entries.map(\.name) == split.entries.map(\.name))
+        #expect(pane.cursorIndex == 6)
+    }
+}
+
+@Test func sortingKeepsSelectionAndUsesDisplayedRowsForRangesAndSearch() throws {
+    try withFolder { root in
+        for (index, name) in ["c", "a", "d", "b"].enumerated() {
+            let url = root.appending(component: name + ".txt")
+            try Data().write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(index + 1))],
+                                                  ofItemAtPath: url.path)
+        }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        pane.placeCursor(at: 1)
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.down)
+        let selected = pane.selectedPaths
+        _ = pane.handle(.sort(.oldestFirst))
+        #expect(pane.selectedPaths == selected && pane.cursorIndex == 0)
+        pane.reload()
+        #expect(pane.selectedPaths == selected && pane.cursorIndex == 0)
+        _ = pane.handle(.down)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["a.txt", "d.txt", "b.txt"])
+        _ = pane.handle(.cancelSelection)
+        _ = pane.handle(.reverseSearch)
+        let matched = pane.updateSearch(".txt")
+        #expect(matched)
+        pane.finishSearch(committing: ".txt")
+        #expect(pane.previewEntry?.name == "c.txt")
+        _ = pane.handle(.nextMatch)
+        #expect(pane.previewEntry?.name == "b.txt")
+        _ = pane.handle(.previousMatch)
+        #expect(pane.previewEntry?.name == "c.txt")
+    }
+}
+
+@Test func sortOrderResetsOnDirectoryChangesAndAcceptsNewInputDuringHistoryRead() throws {
+    try withFolder { root in
+        let child = root.appending(component: "child", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.sort(.newestFirst))
+        _ = pane.perform(.open)
+        #expect(pane.directory == child && pane.sortOrder == .standard)
+        _ = pane.handle(.sort(.oldestFirst))
+        _ = pane.perform(.parent)
+        #expect(pane.directory == root && pane.sortOrder == .standard)
+        _ = pane.handle(.sort(.newestFirst))
+        pane.goBack()
+        #expect(pane.directory == child && pane.sortOrder == .standard)
+        _ = pane.handle(.sort(.oldestFirst))
+        pane.followHistory(.forward)
+        #expect(pane.directory == root && pane.sortOrder == .standard)
+        guard case .readHistory(let request) = pane.handle(.back) else {
+            Issue.record("履歴を戻れない")
+            return
+        }
+        _ = pane.handle(.sort(.newestFirst))
+        _ = pane.apply(request.load())
+        #expect(pane.directory == child && pane.sortOrder == .newestFirst)
+        let same = pane.navigate(to: .directory(child))
+        pane.apply(same.load())
+        #expect(pane.sortOrder == .newestFirst)
+        let visit = pane.readVisitedFolder(at: root.path)
+        pane.navigate(using: visit, listing: visit.load())
+        #expect(pane.sortOrder == .standard)
+        _ = pane.handle(.sort(.oldestFirst))
+        let path = pane.navigate(to: .directory(child))
+        pane.apply(path.load())
+        #expect(pane.sortOrder == .standard)
+    }
+}
+
 @Test func gitChangesKeyIsSeparateFromJumpAndSurvivesLoading() throws {
     let g = KeyStroke("g")
     let s = KeyStroke("s")
@@ -820,7 +944,7 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
                                 preferredPath: nil, fallbackIndex: 0, fileSystem: ThreadCheckingFileSystem())
     let snapshot = await request.loadInBackground()
     #expect(snapshot.error == nil)
-    let visit = DirectoryVisit(directory: home, cursorPath: nil, cursorIndex: 0, cursorEntry: nil,
+    let visit = DirectoryVisit(directory: home, cursorPath: nil, standardCursorIndex: 0, cursorEntry: nil,
                                changedCursorName: nil, lostSelectionNames: [])
     let history = DirectoryHistoryRead(visits: [visit],
                                        showsHiddenFiles: true, fileSystem: ThreadCheckingFileSystem())
@@ -1076,6 +1200,56 @@ func historyChecksCursorIdentityBeforeTrash(replaced: Bool, direction: PaneComma
         default:
             Issue.record("戻った行の実体とddの結果が合わなかった")
         }
+    }
+}
+
+@Test func sortDuringQueuedHistoryReadsReachesFinalDirectory() throws {
+    try withFolder { root in
+        let child = root.appending(component: "child", directoryHint: .isDirectory)
+        let grandchild = child.appending(component: "grandchild", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: grandchild, withIntermediateDirectories: true)
+        let file = root.appending(component: "old.txt")
+        try Data().write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: file.path)
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.perform(.open)
+        _ = pane.perform(.open)
+        guard case .readHistory(let first) = pane.handle(.back) else { Issue.record("履歴を戻れない"); return }
+        _ = pane.handle(.back)
+        _ = pane.interpret(KeyStroke(","))
+        guard case .command(let command) = pane.interpret(KeyStroke("m")) else { Issue.record(",m を解釈できない"); return }
+        _ = pane.handle(command)
+        guard case .some(.readHistory(let second)) = pane.apply(first.load()) else { Issue.record("2件目を読めない"); return }
+        _ = pane.apply(second.load())
+        #expect(pane.directory == root && pane.sortOrder == .oldestFirst)
+        #expect(pane.entries.map(\.name) == ["old.txt", "child"])
+        pane.followHistory(.forward)
+        #expect(pane.sortOrder == .standard)
+    }
+}
+
+@Test func historyUsesStandardRowWhenTheSortedCursorItemDisappears() throws {
+    try withFolder { root in
+        let manager = FileManager.default
+        for (index, name) in ["a", "c", "b"].enumerated() {
+            let folder = root.appending(component: name, directoryHint: .isDirectory)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+            try manager.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(index + 1))],
+                                      ofItemAtPath: folder.path)
+        }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.sort(.newestFirst))
+        _ = pane.handle(.first)
+        try #require(pane.previewEntry?.name == "b" && pane.cursorIndex == 0)
+        _ = pane.perform(.open)
+        let child = root.appending(component: "b", directoryHint: .isDirectory)
+        try #require(pane.directory == child)
+        try manager.removeItem(at: child)
+        pane.goBack()
+        #expect(pane.sortOrder == .standard)
+        #expect(pane.previewEntry?.name == "c" && pane.cursorIndex == 1)
     }
 }
 

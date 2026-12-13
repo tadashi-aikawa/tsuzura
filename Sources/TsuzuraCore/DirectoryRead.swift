@@ -73,9 +73,17 @@ public struct DirectoryRead: Sendable {
     public struct Snapshot: Sendable {
         let requestID: UUID
         let directory: URL
-        let rows: [FileEntry]
+        let listing: DirectoryListing
         let error: DirectoryReadError?
-        var focusedFilePath: String?
+        let focusedFilePath: String?
+
+        init(requestID: UUID, directory: URL, rows: [FileEntry], error: DirectoryReadError?, focusedFilePath: String? = nil) {
+            self.requestID = requestID
+            self.directory = directory
+            listing = DirectoryListing(rows)
+            self.error = error
+            self.focusedFilePath = focusedFilePath
+        }
     }
 
     // 同期I/Oが止まってもSwiftの共有スレッドを占有せず、親フォルダは別途読めるようにする。
@@ -106,7 +114,7 @@ public struct DirectoryRead: Sendable {
                     if matches.count == 1 { focusedFile = matches.first }
                 }
             }
-            return Snapshot(requestID: id, directory: location, rows: rows.sorted(by: FileEntry.listedBefore),
+            return Snapshot(requestID: id, directory: location, rows: rows,
                             error: nil, focusedFilePath: focusedFile?.path)
         } catch {
             return Snapshot(requestID: id, directory: location, rows: [], error: DirectoryReadError(error))

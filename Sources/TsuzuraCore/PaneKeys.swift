@@ -4,6 +4,16 @@ public enum PaneCommand: Equatable, Sendable {
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
     case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, findDescendants
     case closeOrHide, openExternally, jump, grep
+    case sort(PaneSortOrder)
+
+    var canRunWhileLoading: Bool {
+        switch self {
+        case .parent, .gitRoot, .gitChanges, .back, .forward, .undo, .redo, .togglePreview,
+             .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants, .grep,
+             .closeOrHide, .jump, .cancelSelection, .sort: true
+        default: false
+        }
+    }
 }
 
 public enum InputMode {
@@ -62,8 +72,18 @@ public enum PaneKeys {
         [KeyStroke("/")]: .search, [KeyStroke("?")]: .reverseSearch,
         [KeyStroke("n")]: .nextMatch, [KeyStroke("n", modifiers: .shift)]: .previousMatch,
         [KeyStroke(".")]: .toggleHidden, [KeyStroke("p", modifiers: .shift)]: .togglePreview,
+        [KeyStroke(","), KeyStroke("m")]: .sort(.oldestFirst),
+        [KeyStroke(","), KeyStroke("m", modifiers: .shift)]: .sort(.newestFirst),
+        [KeyStroke(","), KeyStroke(",")]: .sort(.standard),
         [KeyStroke("q")]: .closeOrHide,
     ]
+
+    // 続きのどのキーも読み込み中に使える場合だけ、通常の未完成のキー列として残す。
+    static func canKeepPrefixWhileLoading(_ prefix: [KeyStroke]) -> Bool {
+        bindings.allSatisfy { keys, command in
+            !keys.starts(with: prefix) || command.canRunWhileLoading
+        }
+    }
 
     public static func interpret(_ key: KeyStroke?, after pending: [KeyStroke], mode: InputMode,
                                  isSelecting: Bool = false) -> KeyResult {

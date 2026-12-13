@@ -3,7 +3,7 @@ import Foundation
 struct DirectoryVisit: Sendable {
     let directory: URL
     let cursorPath: String?
-    let cursorIndex: Int
+    let standardCursorIndex: Int
     let cursorEntry: FileEntry?
     let changedCursorName: String?
     let lostSelectionNames: [String]
@@ -30,7 +30,7 @@ public struct DirectoryHistoryRead: Sendable {
         for index in visits.indices.reversed() {
             let visit = visits[index]
             let read = DirectoryRead(directory: visit.directory, startupFallback: nil, showsHiddenFiles: showsHiddenFiles,
-                                     preferredPath: visit.cursorPath, fallbackIndex: visit.cursorIndex, fileSystem: fileSystem)
+                                     preferredPath: visit.cursorPath, fallbackIndex: visit.standardCursorIndex, fileSystem: fileSystem)
             guard let listing = read.loadIfPresent() else { continue }
             return Snapshot(requestID: id, destination: (index, read, listing))
         }
