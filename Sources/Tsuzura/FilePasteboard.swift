@@ -52,6 +52,13 @@ struct FilePasteboard {
         return items
     }
 
+    func dragWriters(for original: [NSPasteboardItem]) -> [NSPasteboardItem]? {
+        // 元のボードに属する項目は新しいセッションに再登録できない。検証済みの参照から作り直す。
+        let files = original.compactMap { reference(in: $0) }
+        guard files.count == original.count else { return nil }
+        return items(for: files.map { MoveSource($0) }, cut: false)
+    }
+
     func reference(in item: NSPasteboardItem) -> FileReference? {
         guard let data = item.data(forType: Self.referenceType),
               let file = try? JSONDecoder().decode(FileReference.self, from: data),

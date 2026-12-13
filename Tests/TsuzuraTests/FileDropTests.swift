@@ -37,10 +37,73 @@ import TsuzuraCore
     }
 }
 
-@Test @MainActor func fileDropUsesTheReceivingPaneAndKeepsTheSourceFiles() async throws {
-    let board = NSPasteboard.withUniqueName()
-    defer { board.releaseGlobally() }
-    try await withBrowser(fixtureExtension: "txt") { browser, window in
+@MainActor
+private final class PaneDrag: NSObject, @MainActor NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    let draggingSource: Any?
+    let draggingSourceOperationMask: NSDragOperation
+    let draggingDestinationWindow: NSWindow?
+    let draggingLocation: NSPoint
+    let draggedImageLocation = NSPoint.zero
+    var draggedImage: NSImage? { nil }
+    let draggingSequenceNumber = 1
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop: Int
+    let springLoadingHighlight = NSSpringLoadingHighlight.none
+
+    init(from source: NSTableView, to destination: NSTableView, board: NSPasteboard) {
+        draggingSource = source
+        draggingPasteboard = board
+        draggingSourceOperationMask = source.draggingSession(NSDraggingSession(), sourceOperationMaskFor: .withinApplication)
+        draggingDestinationWindow = destination.window
+        draggingLocation = destination.convert(NSPoint(x: 50, y: destination.visibleRect.midY), to: nil)
+        numberOfValidItemsForDrop = board.pasteboardItems?.count ?? 0
+    }
+
+    func resetSpringLoading() {}
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+}
+
+// 実際のドラッグを開始せず、AppKit に渡る画像数とボードを両方の経路で記録する。
+@MainActor private final class DragWindow: BrowserWindow {
+    var dragCount = 0
+    var board: NSPasteboard?
+    var sender: NSTableView?
+
+    func dragRow(_ row: Int, in table: NSTableView, board: NSPasteboard) throws {
+        contentView?.layoutSubtreeIfNeeded()
+        let rect = table.rect(ofRow: row)
+        let event = try #require(NSEvent.mouseEvent(with: .leftMouseDragged, location: table.convert(rect.origin, to: nil),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        drag(NSImage(size: rect.size), at: event.locationInWindow, offset: .zero, event: event,
+             pasteboard: board, source: table, slideBack: true)
+    }
+
+    override func sendAppKitDrag(_ image: NSImage, at point: NSPoint, offset: NSSize, event: NSEvent,
+                                 pasteboard: NSPasteboard, source: Any, slideBack: Bool) {
+        dragCount = 1
+        board = pasteboard
+        sender = source as? NSTableView
+    }
+
+    override func beginDraggingSession(items: [NSDraggingItem], event: NSEvent, source: NSDraggingSource) -> NSDraggingSession {
+        let board = NSPasteboard.withUniqueName()
+        #expect(board.writeObjects(items.compactMap { $0.item as? NSPasteboardWriting }))
+        dragCount = items.filter { $0.imageComponents?.isEmpty == false }.count
+        self.board = board
+        sender = source as? NSTableView
+        return NSDraggingSession()
+    }
+}
+
+@Test(arguments: [1, 2, 3]) @MainActor func fileDropUsesTheReceivingPaneAndKeepsTheSourceFiles(count: Int) async throws {
+    let window = DragWindow()
+    try await withBrowser(fixtureExtension: "txt", window: window) { browser, _ in
         let destination = browser.activePane
         let root = URL(filePath: destination.directoryPath, directoryHint: .isDirectory)
         let folder = root.appending(component: "empty", directoryHint: .isDirectory)
@@ -51,17 +114,54 @@ import TsuzuraCore
         destination.open(path: folder.path)
         try await waitFor { !source.isLoading && !destination.isLoading && destination.directoryPath == folder.path }
         try #require(source.previewEntry?.name == "0.txt")
-        try send("v", code: 9, to: window)
-        try send("j", code: 38, to: window)
+        if count > 1 {
+            try send("v", code: 9, to: window)
+            for _ in 1..<count { try send("j", code: 38, to: window) }
+        }
         let row = try #require(source.cursorIndex)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         try #require(source.tableView(source.table, writeRowsWith: IndexSet(integer: row), to: board))
-        try #require(destination.acceptDrop(board, from: source.table, mask: .copy))
-        try await waitFor { !destination.isOperating && destination.table.numberOfRows == 2 }
+        try window.dragRow(row, in: source.table, board: board)
+        let offered = try #require(window.board)
+        defer { if offered !== board { offered.releaseGlobally() } }
+        #expect((offered === board) == (count == 1))
+        let sender = try #require(window.sender)
+        try #require(sender === source.table)
+        let references = offered.pasteboardItems?.compactMap { FilePasteboard(board: offered).reference(in: $0) }
+        try #require(references?.count == count)
+        let table = destination.table
+        let info = PaneDrag(from: sender, to: table, board: offered)
+        try #require(info.numberOfValidItemsForDrop == count)
+        try #require(window.dragCount == info.numberOfValidItemsForDrop)
+        try #require(table.draggingEntered(info) == .copy)
+        try #require(table.draggingUpdated(info) == .copy)
+        try #require(table.prepareForDragOperation(info))
+        try #require(table.performDragOperation(info))
+        table.concludeDragOperation(info)
+        try await waitFor { !destination.isOperating && destination.table.numberOfRows == count }
         #expect(browser.activePane === source)
-        for name in ["0.txt", "1.txt"] {
+        for name in ["0.txt", "1.txt", "2.txt"].prefix(count) {
             #expect(try Data(contentsOf: root.appending(component: name)) == Data("text".utf8))
             #expect(try Data(contentsOf: folder.appending(component: name)) == Data("text".utf8))
         }
+    }
+}
+
+@Test @MainActor func fileDropCancelsAndReloadsIfTheDragLostItsReferences() async throws {
+    let window = DragWindow()
+    try await withBrowser(fixtureExtension: "txt", window: window) { browser, _ in
+        let pane = browser.activePane
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let files = ["0.txt", "1.txt"].map { root.appending(component: $0) }
+        try #require(board.writeObjects(files as [NSURL]))
+        try window.dragRow(0, in: pane.table, board: board)
+        #expect(window.board == nil)
+        #expect(pane.isLoading)
+        try await waitFor { !pane.isLoading }
+        #expect(try status(pane) == "ファイルURLを準備できませんでした")
     }
 }
 

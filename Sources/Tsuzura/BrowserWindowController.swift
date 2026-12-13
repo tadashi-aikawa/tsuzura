@@ -506,6 +506,36 @@ class BrowserWindow: NSWindow {
 
     func sendAppKitEvent(_ event: NSEvent) { super.sendEvent(event) }
 
+    override func drag(_ image: NSImage, at point: NSPoint, offset: NSSize, event: NSEvent,
+                       pasteboard: NSPasteboard, source: Any, slideBack: Bool) {
+        guard let table = source as? FileTableView, let pane = table.dataSource as? PaneController,
+              let original = pasteboard.pasteboardItems, original.count > 1 else {
+            sendAppKitDrag(image, at: point, offset: offset, event: event, pasteboard: pasteboard,
+                           source: source, slideBack: slideBack)
+            return
+        }
+        // writeRowsWith はペインの選択全体を書けるが、NSTableView はカーソル行の画像1件で
+        // ドラッグを始める。AppKit に渡す項目数をペーストボードの項目数に合わせる。
+        guard let writers = FilePasteboard(board: pasteboard).dragWriters(for: original) else {
+            pane.setStatus("ファイルURLを準備できませんでした")
+            pane.reload()
+            return
+        }
+        let items = writers.map { writer in
+            let item = NSDraggingItem(pasteboardWriter: writer)
+            item.setDraggingFrame(NSRect(origin: point, size: image.size), contents: image)
+            return item
+        }
+        let session = beginDraggingSession(items: items, event: event, source: table)
+        session.animatesToStartingPositionsOnCancelOrFail = slideBack
+    }
+
+    func sendAppKitDrag(_ image: NSImage, at point: NSPoint, offset: NSSize, event: NSEvent,
+                        pasteboard: NSPasteboard, source: Any, slideBack: Bool) {
+        super.drag(image, at: point, offset: offset, event: event, pasteboard: pasteboard,
+                   source: source, slideBack: slideBack)
+    }
+
     private func hitsWebPreview(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {
         guard let web = browser.preview.webPreview, !web.isHiddenOrHasHiddenAncestor else { return false }
         return web.bounds.contains(web.convert(event.locationInWindow, from: nil))
