@@ -35,7 +35,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var fileRead: Task<Void, Never>?
     private(set) var savingEditor = false
     var editorDirty: Bool { fileEditor?.model.dirty == true }
-    var focusOpenEditor: ((URL, EditorFile?) -> Bool)?
+    var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
     var preferredResponder: NSView { fileEditor?.textView ?? table as NSView }
     var layoutCommand: ((LayoutCommand) -> Void)?
     weak var workspace: PaneWorkspace?
@@ -608,7 +608,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         let model = editor.model
         var shortcut: Character?
-        if model.mode != .insert && !model.enteringCommand && model.searchInput == nil {
+        if !model.isEnteringText {
             shortcut = key?.editorHalfPageCharacter
             if model.mode == .normal { shortcut = shortcut ?? key?.editorJumpCharacter }
         }
@@ -627,6 +627,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 if success && close { leaveEditor(force: false) }
             }
         case .close(let force): leaveEditor(force: force)
+        case .tab(let command): workspace?.tabCommand?(command)
         case nil:
             if let direction = editor.model.searchInput, searchField == nil { beginSearch(direction: direction) }
         }
@@ -681,10 +682,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .unhandled: return false
         case .pending: break
         case .command(let command):
-            guard closesOrHides || command == .jump || (!isOperating && !operations.isReplayingHistory) else { return true }
+            guard closesOrHides || command.isTabCommand || command == .jump ||
+                (!isOperating && !operations.isReplayingHistory) else { return true }
             let effect = state.handle(command)
             switch effect {
             case .jump: workspace?.beginJump()
+            case .tab(let action): workspace?.tabCommand?(action); return true
             case .closeOrHide: layoutCommand?(.closeOrHide); return true
             case .togglePreview: togglePreview?()
             case .noMatch: setStatus("一致する項目がありません")
@@ -800,8 +803,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             editor.render()
         }
         fileRead?.cancel()
-        if focusOpenEditor?(url, nil) == true {
-            position(workspace?.activePane.fileEditor)
+        if let existing = focusOpenEditor?(url, nil) {
+            position(existing.fileEditor)
             return
         }
         fileRead = Task { [weak self, fs = state.fileSystem] in
@@ -812,8 +815,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 if grepOffset == nil && openingExternally { openExternally(url) }
                 return
             }
-            if focusOpenEditor?(url, file) == true {
-                position(workspace?.activePane.fileEditor)
+            if let existing = focusOpenEditor?(url, file) {
+                position(existing.fileEditor)
                 return
             }
             let editor = FileEditorView(file: file, board: clipboard.board)

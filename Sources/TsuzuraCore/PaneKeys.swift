@@ -4,15 +4,20 @@ public enum PaneCommand: Equatable, Sendable {
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
     case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, findDescendants
     case closeOrHide, openExternally, jump, grep
-    case sort(PaneSortOrder)
+    case sort(PaneSortOrder), tab(TabCommand)
 
     var canRunWhileLoading: Bool {
         switch self {
         case .parent, .gitRoot, .gitChanges, .back, .forward, .undo, .redo, .togglePreview,
              .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants, .grep,
-             .closeOrHide, .jump, .cancelSelection, .sort: true
+             .closeOrHide, .jump, .cancelSelection, .sort, .tab: true
         default: false
         }
+    }
+
+    package var isTabCommand: Bool {
+        if case .tab = self { return true }
+        return false
     }
 }
 
@@ -56,6 +61,9 @@ public enum PaneKeys {
         [KeyStroke("h")]: .parent, [KeyStroke("-")]: .parent,
         [KeyStroke("g"), KeyStroke("r")]: .gitRoot,
         [KeyStroke("g"), KeyStroke("s")]: .gitChanges,
+        [KeyStroke("t")]: .tab(.new),
+        [KeyStroke("g"), KeyStroke("t")]: .tab(.next),
+        [KeyStroke("g"), KeyStroke("t", modifiers: .shift)]: .tab(.previous),
         [KeyStroke("l")]: .open, [KeyStroke("\r")]: .open,
         [KeyStroke("g"), KeyStroke("x")]: .openExternally,
         [KeyStroke("o", modifiers: .command)]: .back, [KeyStroke("o", modifiers: .control)]: .back,
@@ -78,9 +86,10 @@ public enum PaneKeys {
         [KeyStroke("q")]: .closeOrHide,
     ]
 
-    // 続きのどのキーも読み込み中に使える場合だけ、通常の未完成のキー列として残す。
-    static func canKeepPrefixWhileLoading(_ prefix: [KeyStroke]) -> Bool {
-        bindings.allSatisfy { keys, command in
+    // 「,」はどの続きも使える。「g」は2打目が届いてから、その組み合わせだけを調べる。
+    static func canKeepPrefixWhileLoading(_ prefix: [KeyStroke], followedBy key: KeyStroke? = nil) -> Bool {
+        if let key { return bindings[prefix + [key]]?.canRunWhileLoading == true }
+        return bindings.allSatisfy { keys, command in
             !keys.starts(with: prefix) || command.canRunWhileLoading
         }
     }
@@ -105,7 +114,11 @@ public enum PaneKeys {
 package struct PanePrefixKeys {
     package enum Result: Equatable { case pass, consumed, command(LayoutCommand), paneCommand(PaneCommand) }
     private enum Prefix { case layout, commandLine(String) }
-    private static let commandLineBindings: [String: Result] = ["q": .paneCommand(.closeOrHide)]
+    private static let commandLineBindings: [String: Result] = [
+        "q": .paneCommand(.closeOrHide),
+        "tabnew": .paneCommand(.tab(.new)),
+        "tabc": .paneCommand(.tab(.close)),
+    ]
     private var prefix: Prefix?
     package var isPending: Bool { prefix != nil }
     package var commandLine: String? {

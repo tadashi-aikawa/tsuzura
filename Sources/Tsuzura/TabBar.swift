@@ -1,0 +1,271 @@
+import AppKit
+
+final class TabBar: NSView {
+    private final class CloseButton: NSButton {
+        static let size: CGFloat = 16
+        var normalColor: NSColor = .labelColor { didSet { updateTint() } }
+        private var hovered = false {
+            didSet { if hovered != oldValue { updateTint() } }
+        }
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            isBordered = false
+            imagePosition = .imageOnly
+            image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
+            setAccessibilityElement(true)
+            setAccessibilityRole(.button)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow,
+                .inVisibleRect], owner: self, userInfo: nil))
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+        override func mouseEntered(with event: NSEvent) { updateHover(at: event.locationInWindow) }
+        override func mouseExited(with event: NSEvent) { hovered = false }
+
+        func updateHover(at windowPoint: NSPoint?) {
+            guard let windowPoint, window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor else {
+                hovered = false
+                return
+            }
+            hovered = bounds.contains(convert(windowPoint, from: nil))
+        }
+
+        override func viewDidHide() {
+            super.viewDidHide()
+            hovered = false
+        }
+
+        override func accessibilityPerformPress() -> Bool {
+            guard !isHiddenOrHasHiddenAncestor, let action else { return false }
+            return sendAction(action, to: target)
+        }
+
+        private func updateTint() {
+            contentTintColor = hovered ? .labelColor : normalColor
+            needsDisplay = true
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            if hovered {
+                PaneStyle.tabCloseHover.setFill()
+                NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
+            }
+            super.draw(dirtyRect)
+        }
+    }
+
+    private final class Tab: NSView {
+        let label = NSTextField(labelWithString: "")
+        let button = CloseButton(frame: .zero)
+        private var selected = false
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            label.lineBreakMode = .byTruncatingTail
+            label.usesSingleLineMode = true
+            label.setAccessibilityElement(false)
+            addSubview(label)
+            button.target = self
+            button.action = #selector(closeTab)
+            addSubview(button)
+            setAccessibilityElement(true)
+            setAccessibilityRole(.radioButton)
+            setAccessibilitySubrole(.tabButtonSubrole)
+            setAccessibilityChildren([button])
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+        func update(title: String, selected: Bool) {
+            self.selected = selected
+            let color: NSColor = selected ? .labelColor : .secondaryLabelColor
+            label.stringValue = title
+            label.font = selected ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: 13)
+            label.textColor = color
+            button.normalColor = color
+            button.setAccessibilityLabel("\(title)を閉じる")
+            setAccessibilityLabel(title)
+            setAccessibilitySelected(selected)
+            needsDisplay = true
+        }
+
+        @objc func closeTab() {
+            guard let bar = superview as? TabBar, !bar.isHidden,
+                  let index = bar.tabs.firstIndex(of: self) else { return }
+            bar.close?(index)
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            if selected {
+                PaneStyle.list.setFill()
+                bounds.fill()
+            }
+            PaneStyle.tabDivider.setFill()
+            NSRect(x: bounds.maxX - 1, y: 0, width: 1, height: bounds.height).fill()
+        }
+
+        override func accessibilityValue() -> Any? { selected }
+
+        override func accessibilityPerformPress() -> Bool {
+            guard let bar = superview as? TabBar, !bar.isHidden,
+                  let index = bar.tabs.firstIndex(of: self), let select = bar.select else { return false }
+            select(index)
+            return true
+        }
+    }
+
+    static let height: CGFloat = 26
+    private let padding: CGFloat = 14
+    private let gap: CGFloat = 6
+    private var tabs: [Tab] = []
+    private var selectedIndex = 0
+    var select: ((Int) -> Void)?
+    var close: ((Int) -> Void)?
+    var moveSelected: ((Int) -> Void)?
+
+    private enum Press {
+        case close(Int)
+        case pending(index: Int, startX: CGFloat, offset: CGFloat)
+        case dragging(original: Int, offset: CGFloat, x: CGFloat)
+    }
+    private var press: Press?
+    var isTrackingPress: Bool { press != nil }
+
+    func updateCloseButtonHover() {
+        // マウスが静止したままタブが詰まると、同じ位置のボタンには mouseEntered が届かない。
+        let point = window?.mouseLocationOutsideOfEventStream
+        for tab in tabs { tab.button.updateHover(at: point) }
+    }
+
+    func update(titles: [String], selectedIndex: Int) {
+        if tabs.count != titles.count { press = nil }
+        isHidden = titles.count < 2
+        setAccessibilityElement(!isHidden)
+        setAccessibilityRole(.tabGroup)
+        self.selectedIndex = selectedIndex
+        while tabs.count > titles.count { tabs.removeLast().removeFromSuperview() }
+        for (index, title) in titles.enumerated() {
+            if tabs.count == index {
+                let tab = Tab(frame: .zero)
+                addSubview(tab)
+                tabs.append(tab)
+            }
+            tabs[index].update(title: title, selected: index == selectedIndex)
+        }
+        setAccessibilityTabs(tabs)
+        setAccessibilityValue(tabs[selectedIndex])
+        updateCloseButtonHover()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        let size = CloseButton.size
+        let widths = tabs.map { max(132, ceil($0.label.intrinsicContentSize.width) + 2 * padding + gap + size) }
+        let equalWidth = widths.reduce(0, +) > bounds.width ? bounds.width / CGFloat(widths.count) : nil
+        var x: CGFloat = 0
+        for (tab, width) in zip(tabs, widths) {
+            let left = x.rounded()
+            x += equalWidth ?? width
+            tab.frame = NSRect(x: left, y: 0, width: x.rounded() - left, height: bounds.height)
+            if case .dragging(_, _, let origin) = press, tab === tabs[selectedIndex] {
+                tab.frame.origin.x = max(0, min(origin, bounds.width - tab.frame.width))
+            }
+            let buttonX = max(0, tab.bounds.width - padding - size)
+            tab.button.frame = NSRect(x: buttonX, y: (bounds.height - size) / 2, width: size, height: size)
+            tab.button.isHidden = tab.bounds.width < size
+            let label = tab.label
+            let height = label.intrinsicContentSize.height
+            label.frame = NSRect(x: padding, y: floor((bounds.height - height) / 2),
+                                 width: max(0, buttonX - gap - padding), height: height)
+        }
+        updateCloseButtonHover()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        PaneStyle.tabBar.setFill()
+        bounds.fill()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        layoutSubtreeIfNeeded()
+        let point = convert(event.locationInWindow, from: nil)
+        guard let index = tabs.firstIndex(where: { $0.frame.contains(point) }) else { return }
+        let tab = tabs[index]
+        if !tab.button.isHidden, tab.button.frame.contains(tab.convert(point, from: self)) {
+            press = .close(index)
+        } else {
+            press = .pending(index: index, startX: point.x, offset: point.x - tab.frame.minX)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        updateDrag(at: convert(event.locationInWindow, from: nil).x)
+    }
+
+    private func updateDrag(at x: CGFloat) {
+        let original: Int
+        let offset: CGFloat
+        switch press {
+        case .pending(let index, let start, let grabOffset):
+            guard abs(x - start) >= 4 else { return }
+            select?(index)
+            layoutSubtreeIfNeeded()
+            subviews = tabs.filter { $0 !== tabs[index] } + [tabs[index]]
+            (original, offset) = (index, grabOffset)
+        case .dragging(let index, let grabOffset, _):
+            (original, offset) = (index, grabOffset)
+        default: return
+        }
+        let origin = x - offset
+        press = .dragging(original: original, offset: offset, x: origin)
+        // 幅の広いタブでも端の短いタブを越えられるよう、描画位置だけを行内に制限する。
+        let center = origin + tabs[selectedIndex].frame.width / 2
+        var target = selectedIndex
+        while target + 1 < tabs.count && center > tabs[target + 1].frame.midX { target += 1 }
+        if target == selectedIndex {
+            while target > 0 && center < tabs[target - 1].frame.midX { target -= 1 }
+        }
+        if target != selectedIndex { move(to: target) }
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    private func move(to index: Int) {
+        let tab = tabs.remove(at: selectedIndex)
+        tabs.insert(tab, at: index)
+        moveSelected?(index)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        updateDrag(at: convert(event.locationInWindow, from: nil).x)
+        let ended = press
+        press = nil
+        switch ended {
+        case .close(let index):
+            let tab = tabs[index]
+            let button = tab.button
+            if !button.isHidden, button.bounds.contains(button.convert(event.locationInWindow, from: nil)) {
+                tab.closeTab()
+            }
+        case .pending(let index, _, _): select?(index)
+        case .dragging:
+            subviews = tabs
+            needsLayout = true
+        case nil: break
+        }
+    }
+
+    func cancelPress() {
+        defer { press = nil }
+        guard case .dragging(let original, _, _) = press else { return }
+        if original != selectedIndex { move(to: original) }
+        subviews = tabs
+        needsLayout = true
+    }
+}

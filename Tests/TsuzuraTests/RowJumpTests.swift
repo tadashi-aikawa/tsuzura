@@ -7,7 +7,7 @@ import TsuzuraCore
     try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in
         let pane = browser.activePane
         var opens = 0
-        pane.focusOpenEditor = { _, _ in opens += 1; return true }
+        pane.focusOpenEditor = { [weak pane] _, _ in opens += 1; return pane }
         @MainActor func event(_ type: NSEvent.EventType, _ key: String, _ code: UInt16, repeat repeats: Bool = false) throws -> NSEvent {
             try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,

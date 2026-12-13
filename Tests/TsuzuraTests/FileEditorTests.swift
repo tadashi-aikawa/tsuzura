@@ -5,7 +5,7 @@ import TsuzuraCore
 import WebKit
 @testable import Tsuzura
 
-@MainActor private func sendEditorKeys(_ keys: String, in window: NSWindow) throws {
+@MainActor func sendEditorKeys(_ keys: String, in window: NSWindow) throws {
     for key in keys {
         // テキスト入力で配列が切り替わった場合も、ウィンドウと同じ時点の配列でイベントを作る。
         let layout = try #require(ASCIIKeyboardLayout())
@@ -18,13 +18,13 @@ import WebKit
     }
 }
 
-@MainActor private func editorKeyEvent(_ key: String, _ modifiers: NSEvent.ModifierFlags, _ characters: String,
-                                       in window: NSWindow) throws -> NSEvent {
+@MainActor func editorKeyEvent(_ key: String, _ modifiers: NSEvent.ModifierFlags, _ characters: String,
+                               isARepeat: Bool = false, in window: NSWindow) throws -> NSEvent {
     let layout = try #require(ASCIIKeyboardLayout())
     let code = try #require(layout.keyCode(for: key))
     return try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
         timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: characters,
-        charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+        charactersIgnoringModifiers: key, isARepeat: isARepeat, keyCode: code))
 }
 
 @Test @MainActor func fileEditorVisualPutUsesThePasteboardRegister() async throws {
@@ -1380,7 +1380,10 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
 
 @Test @MainActor func fileEditorCyclesSearchCompletionAboveTheField() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        try sendEditorKeys("t", in: window)
         let pane = browser.activePane
+        try await waitFor { !pane.isLoading }
+        try #require(browser.panes.count == 2)
         let url = try #require(pane.previewEntry?.url)
         try Data("here components composables".utf8).write(to: url)
         try sendEditorKeys("\r", in: window)
@@ -1401,6 +1404,7 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{19}",
             charactersIgnoringModifiers: "\u{19}", isARepeat: false, keyCode: 48))
         window.sendEvent(backtab)
+        #expect(browser.activePane === pane && window.firstResponder === input)
         #expect(list.selectedRow == 0 && input.string == "components")
         try sendEditorKeys("x", in: window)
         #expect(list.isHidden)
@@ -1487,6 +1491,32 @@ func fileEditorRedoShortcutsHonorCountsAndCancelTheLayoutPrefix(_ modifiers: NSE
         #expect(field.string == "ex" && window.firstResponder === field)
         try sendEditorKeys("\r", in: window)
         #expect(editor.model.column == 1 && editor.model.text == "text")
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func fileEditorIgnoresShiftArrowsInNormalAndVisualModes(right: Bool) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let model = try #require(pane.fileEditor?.model)
+        @MainActor func shiftArrow() throws {
+            try send(right ? "\u{f703}" : "\u{f702}", code: right ? 124 : 123,
+                     modifiers: [.shift, .function, .numericPad], to: window)
+        }
+        try sendEditorKeys("l", in: window)
+        try #require(model.cursor == 1)
+        try shiftArrow()
+        #expect(model.mode == .normal && model.cursor == 1)
+        try sendEditorKeys("v", in: window)
+        let selection = model.selection
+        try shiftArrow()
+        #expect(model.mode == .visual && model.selection == selection && model.cursor == 1)
+        try sendEditorKeys("\u{1b}d", in: window)
+        try #require(model.pending == "d")
+        try shiftArrow()
+        #expect(model.text == "text" && !model.dirty)
     }
 }
 

@@ -1148,7 +1148,11 @@ private func checkPreviewWithMissingFileID(_ controller: PreviewController, view
 @Test(arguments: [false, true]) @MainActor
 func historyShortcutsGoBackAndForward(usesControl: Bool) async throws {
     try await withBrowser { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("t", in: window)
         let pane = browser.activePane
+        try #require(first !== pane)
+        try await waitFor { !pane.isLoading }
         let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
         let child = root.appending(component: "child", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
@@ -1172,9 +1176,12 @@ func historyShortcutsGoBackAndForward(usesControl: Bool) async throws {
         #expect(status.stringValue == "戻る先のフォルダがありません")
         if usesControl {
             try sendEditorKey("\t", code: 48, modifiers: .control, in: window)
-            #expect(pane.directoryPath == root.path)
+            #expect(browser.activePane === first)
+            try sendEditorKey("\u{19}", code: 48, modifiers: [.control, .shift], in: window)
+            #expect(browser.activePane === pane && pane.directoryPath == root.path && !pane.isLoading)
         }
         try sendEditorKey(forward, code: 34, modifiers: modifiers, ignoringModifiers: "i", in: window)
+        #expect(browser.activePane === pane)
         try await waitFor { pane.directoryPath == child.path && pane.table.numberOfRows == 0 }
         try sendEditorKey(forward, code: 34, modifiers: modifiers, ignoringModifiers: "i", in: window)
         #expect(pane.directoryPath == child.path)
@@ -1376,6 +1383,21 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
             try await expectSavedMarkdown()
             #expect(editor.model.row == 2000 && editor.model.column == 4)
             #expect(editor.scrollView.contentView.bounds.minY > 0)
+
+            // 別のタブで同じファイルを検索したときも、元のエディターを一致位置へ移す。
+            try sendEditorKeys("gg:tabnew\r", in: window)
+            let tab = browser.activePane
+            try #require(tab !== pane && editor.model.row == 0)
+            tab.open(path: root.path)
+            try await waitFor { tab.directoryPath == root.path && !tab.isLoading }
+            let search = try openPicker()
+            search.insertText("match", replacementRange: search.selectedRange())
+            try await waitFor { tab.selectedGrepMatch != nil }
+            search.doCommand(by: #selector(NSResponder.moveDown(_:)))
+            search.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await waitFor { browser.activePane === pane }
+            #expect(window.firstResponder === editor.textView && editor.model.row == 2000 && editor.model.column == 4)
+            try sendEditorKeys("gt:tabc\r", in: window)
 
             for key: Character in ["g", "g", "x"] { _ = editor.key(key) }
             try #require(pane.editorDirty && editor.model.row == 0)

@@ -1,11 +1,14 @@
 import AppKit
+import Carbon.HIToolbox
 import ImageIO
 import TsuzuraCore
 
 @MainActor
 final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSplitViewDelegate {
-    fileprivate let workspace: PaneWorkspace
-    var panes: [PaneController] { workspace.panes }
+    private var tabs: TabList<PaneWorkspace>
+    let tabBar = TabBar()
+    fileprivate var workspace: PaneWorkspace { tabs.active }
+    var panes: [PaneController] { tabs.items.flatMap(\.panes) }
     var activePane: PaneController { workspace.activePane }
     var hideApplication: (() -> Void)?
     let preview: PreviewController
@@ -17,7 +20,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private let hiddenKey = "previewHidden"
     private let split = NSSplitView()
     fileprivate let titleBar = WindowTitleBar()
-    private var userPreviewFraction: CGFloat?
+    private let savedPreviewFraction: CGFloat?
+    private var draggedDivider: (position: CGFloat, availableWidth: CGFloat)?
+    private var userPreviewFraction: CGFloat? {
+        guard let draggedDivider else { return savedPreviewFraction }
+        return (draggedDivider.availableWidth - draggedDivider.position) / draggedDivider.availableWidth
+    }
     private var isRestoringPreview = false
     private var needsWebWarmUp = false
     private(set) var warmUpTask: Task<Void, Never>?
@@ -42,16 +50,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         self.defaults = defaults
         if let saved = defaults.object(forKey: Self.previewFractionKey) as? Double,
            saved.isFinite, saved > 0, saved < 1 {
-            userPreviewFraction = CGFloat(saved)
+            savedPreviewFraction = CGFloat(saved)
+        } else {
+            savedPreviewFraction = nil
         }
         self.keyWindowCheck = keyWindowCheck
-        workspace = PaneWorkspace(pane: pane)
+        tabs = TabList(first: PaneWorkspace(pane: pane))
         super.init(window: window)
         if warmUpPreviewOnFirstDraw {
             needsWebWarmUp = true
             titleBar.afterFirstDraw = { [weak self] in self?.updatePreview() }
         }
         window.delegate = self
+        window.tabbingMode = .disallowed
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = PaneStyle.list
@@ -67,17 +78,21 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         titleBar.frame = NSRect(x: 0, y: split.frame.maxY, width: content.bounds.width, height: titleBarHeight)
         titleBar.autoresizingMask = [.width, .minYMargin]
         content.addSubview(titleBar)
+        // 非表示でも幅0のまま自動リサイズを有効にすると、ウィンドウを初期幅より狭くできない。
+        tabBar.frame = NSRect(x: 0, y: titleBar.frame.minY - TabBar.height,
+                              width: content.bounds.width, height: TabBar.height)
+        tabBar.isHidden = true
+        tabBar.autoresizingMask = [.width, .minYMargin]
+        tabBar.select = { [weak self] index in self?.selectTab(index) }
+        tabBar.close = { [weak self] index in self?.closeTab(at: index) }
+        tabBar.moveSelected = { [weak self] index in
+            self?.tabs.moveSelected(to: index)
+            self?.updateTitle()
+        }
+        content.addSubview(tabBar)
+        configure(workspace)
         workspace.frame = split.bounds
         split.addArrangedSubview(workspace)
-        workspace.activeDirectoryDidChange = { [weak self] in self?.updateTitle() }
-        workspace.updatePreview = { [weak self] immediately in self?.updatePreview(immediately: immediately) }
-        workspace.togglePreview = { [weak self] in self?.togglePreview() }
-        workspace.didChangeLayout = { [weak self] in self?.updateMinimumSize() }
-        workspace.widthForSplitting = { [weak self] width in
-            guard let self, isPreviewEnabled, !isPreviewVisible else { return width }
-            return workspaceWidthWithPreview
-        }
-        workspace.hideApplication = { [weak self] in self?.hideApplication?() }
         if shouldShowPreview { showPreview() }
         let minimum = minimumFrameSize(of: window)
         if let data = defaults.data(forKey: Self.windowSizeKey),
@@ -93,10 +108,126 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         updatePreview()
     }
 
+    private func configure(_ tab: PaneWorkspace) {
+        tab.activeDirectoryDidChange = { [weak self] in self?.updateTitle() }
+        tab.updatePreview = { [weak self, weak tab] immediately in
+            guard let self, workspace === tab else { return }
+            updatePreview(immediately: immediately)
+        }
+        tab.togglePreview = { [weak self] in self?.togglePreview() }
+        tab.didChangeLayout = { [weak self] in self?.updateMinimumSize() }
+        tab.widthForSplitting = { [weak self] width in
+            guard let self, isPreviewEnabled, !isPreviewVisible else { return width }
+            return workspaceWidthWithPreview
+        }
+        tab.closeTabOrHide = { [weak self] in self?.closeTabOrHide() }
+        tab.tabCommand = { [weak self] command in self?.handleTab(command) }
+        tab.focusOpenEditor = { [weak self] url, file in self?.focusOpenEditor(url, file: file) }
+    }
+
+    private func focusOpenEditor(_ url: URL, file: EditorFile?) -> PaneController? {
+        tabBar.cancelPress()
+        for (index, tab) in tabs.items.enumerated() {
+            guard let id = tab.editorID(for: url, file: file) else { continue }
+            tab.focusPane(id)
+            selectTab(index)
+            return tab.activePane
+        }
+        return nil
+    }
+
+    fileprivate func closeTabOrHide() {
+        if tabs.items.count == 1 { hideApplication?() }
+        else { handleTab(.close) }
+    }
+
+    fileprivate func handleTab(_ command: TabCommand) {
+        if tabs.items.count == 1 && command != .new { return }
+        tabBar.cancelPress()
+        let previous = workspace
+        if command != .close { previous.cancelInputForTabChange() }
+        switch command {
+        case .new:
+            let tab = PaneWorkspace(pane: activePane.splitCopy())
+            configure(tab)
+            tabs.insert(tab)
+        case .next: tabs.next()
+        case .previous: tabs.previous()
+        case .close:
+            closeTab(at: tabs.selectedIndex)
+            return
+        }
+        showTab(replacing: previous)
+    }
+
+    private func closeTab(at index: Int) {
+        guard tabs.items.count > 1, tabs.items.indices.contains(index) else { return }
+        let closing = tabs.items[index]
+        let isActive = closing === workspace
+        if isActive { closing.cancelInputForTabChange() }
+        let reason: String?
+        if closing.panes.contains(where: \.isOperating) {
+            reason = "ファイル操作中のペインは閉じられません"
+        } else if closing.panes.contains(where: { $0.editorDirty || $0.savingEditor }) {
+            reason = isActive && (activePane.editorDirty || activePane.savingEditor)
+                ? "編集中のファイルを先に保存してください" : "ほかのペインに編集中のファイルがあります"
+        } else {
+            reason = nil
+        }
+        if let reason {
+            // 一覧のコマンド入力とGitの取得中表示はステータスメッセージより優先される。
+            if activePane.awaitingPrefixKey || activePane.gitChangesTask != nil { activePane.cancelPendingKeys() }
+            activePane.setStatus(reason)
+            if isActive { focusActivePane() }
+            return
+        }
+        closing.panes.forEach { $0.prepareForClose() }
+        tabs.close(at: index)
+        if isActive {
+            showTab(replacing: closing)
+        } else {
+            updateTitle()
+            updateTabBarHeight()
+        }
+    }
+
+    private func selectTab(_ index: Int) {
+        guard index != tabs.selectedIndex else { return }
+        let previous = workspace
+        previous.cancelInputForTabChange()
+        tabs.select(index)
+        showTab(replacing: previous)
+    }
+
+    private func showTab(replacing previous: PaneWorkspace) {
+        guard workspace !== previous else { focusActivePane(); return }
+        previous.activePane.isActivePane = false
+        // ペインの入れ替え中に届くリサイズ通知で、ドラッグして決めた比率を上書きしない。
+        isRestoringPreview = true
+        previous.removeFromSuperview()
+        split.insertArrangedSubview(workspace, at: 0)
+        workspace.activePane.isActivePane = true
+        updateTitle()
+        updateTabBarHeight()
+        // タブの行が出たままだと分割ビューの高さが変わらず、リサイズ処理が走らない。
+        // adjustSubviews() は新しいペインの幅0や、裏のタブに残った古い幅を使ってしまう。
+        layoutSplit()
+        isRestoringPreview = false
+        window?.initialFirstResponder = activePane.preferredResponder
+        focusActivePane()
+        updatePreview(immediately: true)
+    }
+
+    private func updateTabBarHeight() {
+        updateMinimumSize()
+        split.frame.size.height = tabBar.isHidden ? titleBar.frame.minY : tabBar.frame.minY
+    }
+
     private func updateTitle() {
         let title = activePane.directoryTitle
         window?.title = title
         titleBar.label.stringValue = title
+        tabBar.update(titles: tabs.items.map { $0.activePane.directoryTitle }, selectedIndex: tabs.selectedIndex)
     }
 
     private func updatePreview(immediately: Bool = false) {
@@ -200,7 +331,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         let panes = workspace.arrangement.minimum
         let previewWidth = isPreviewEnabled ? minimumPreviewWidth + split.dividerThickness : 0
         let minimum = NSSize(width: max(420, minimumWorkspaceWidth + previewWidth),
-                             height: max(200, panes.height + titleBar.frame.height))
+                             height: max(200, panes.height + titleBar.frame.height) + (tabBar.isHidden ? 0 : TabBar.height))
         window.contentMinSize = minimum
         if let size = window.contentView?.bounds.size, size.width < minimum.width || size.height < minimum.height {
             window.setContentSize(NSSize(width: max(minimum.width, size.width), height: max(minimum.height, size.height)))
@@ -208,8 +339,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     }
 
     private var workspaceWidthWithPreview: CGFloat {
-        let previewFraction = userPreviewFraction ?? 0.4
-        let preferred = (availableSplitWidth * (1 - previewFraction)).rounded()
+        let preferred: CGFloat
+        if let draggedDivider, draggedDivider.availableWidth == availableSplitWidth {
+            // 同じ幅なら、ドラッグで決めた0.5 pt単位の位置もそのまま使う。
+            preferred = draggedDivider.position
+        } else {
+            preferred = (availableSplitWidth * (1 - (userPreviewFraction ?? 0.4))).rounded()
+        }
         return max(minimumWorkspaceWidth, min(availableSplitWidth - minimumPreviewWidth, preferred))
     }
 
@@ -217,9 +353,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         // ウィンドウのリサイズでも通知が来る。丸めや最小幅の制約を受けた表示幅を比率に戻さない。
         guard isPreviewVisible, !isRestoringPreview, availableSplitWidth > 0,
               workspace.frame.width != workspaceWidthWithPreview else { return }
-        let fraction = preview.view.frame.width / availableSplitWidth
-        guard fraction > 0, fraction < 1 else { return }
-        userPreviewFraction = fraction
+        let position = workspace.frame.width
+        guard position > 0, position < availableSplitWidth else { return }
+        draggedDivider = (position, availableSplitWidth)
     }
 
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
@@ -230,19 +366,28 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     }
 
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
+        layoutSplit()
+    }
+
+    private func layoutSplit() {
         guard isPreviewVisible else {
-            workspace.frame = splitView.bounds
+            workspace.frame = split.bounds
             return
         }
         let width = workspaceWidthWithPreview
-        workspace.frame = NSRect(x: 0, y: 0, width: width, height: splitView.bounds.height)
-        preview.view.frame = NSRect(x: width + splitView.dividerThickness, y: 0,
-                                    width: max(0, availableSplitWidth - width), height: splitView.bounds.height)
+        workspace.frame = NSRect(x: 0, y: 0, width: width, height: split.bounds.height)
+        preview.view.frame = NSRect(x: width + split.dividerThickness, y: 0,
+                                    width: max(0, availableSplitWidth - width), height: split.bounds.height)
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { titleBar.isWindowKey = true }
+    func windowDidBecomeKey(_ notification: Notification) {
+        titleBar.isWindowKey = true
+        tabBar.updateCloseButtonHover()
+    }
 
     func windowDidResignKey(_ notification: Notification) {
+        tabBar.cancelPress()
+        tabBar.updateCloseButtonHover()
         titleBar.isWindowKey = false
         activePane.cancelPendingKeys()
     }
@@ -386,7 +531,11 @@ class BrowserWindow: NSWindow {
         }
         // performClose の既定動作では、デリゲートが閉じる操作を止めると警告音が鳴る。
         mousePress = nil
-        browser.hideApplication?()
+        if let button = sender as? NSButton, button === standardWindowButton(.closeButton) {
+            browser.hideApplication?()
+        } else {
+            browser.closeTabOrHide()
+        }
     }
 
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -401,6 +550,7 @@ class BrowserWindow: NSWindow {
         if event.type == .keyDown, let browser = windowController as? BrowserWindowController,
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
+            if handleTabShortcut(event, in: browser) { return true }
             if browser.workspace.isJumping { return handlePaneKey(event, in: browser) }
             if pane.fileEditor != nil, let redo = event.editorRedoEquivalent {
                 sendEvent(redo)
@@ -426,6 +576,14 @@ class BrowserWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if consumesKeyRepeat(event) { return }
+        if let bar = (windowController as? BrowserWindowController)?.tabBar, bar.isTrackingPress {
+            switch event.type {
+            case .leftMouseDragged: bar.mouseDragged(with: event); return
+            case .leftMouseUp: bar.mouseUp(with: event); return
+            case .leftMouseDown: bar.cancelPress()
+            default: break
+            }
+        }
         if event.type == .leftMouseDragged, let mousePress {
             if case .preview = mousePress { sendAppKitEvent(event); return }
             self.mousePress = nil
@@ -454,6 +612,11 @@ class BrowserWindow: NSWindow {
         if event.type == .leftMouseDown, let browser = windowController as? BrowserWindowController {
             browser.workspace.cancelJump()
             mousePress = nil
+            if !browser.tabBar.isHidden,
+               browser.tabBar.bounds.contains(browser.tabBar.convert(event.locationInWindow, from: nil)) {
+                browser.tabBar.mouseDown(with: event)
+                return
+            }
             if browser.titleBar.bounds.contains(browser.titleBar.convert(event.locationInWindow, from: nil)),
                !styleMask.contains(.fullScreen), !hitsWindowButton(at: event.locationInWindow) {
                 if event.clickCount == 2 { titleBarDoubleClick(using: browser.defaults) }
@@ -484,6 +647,7 @@ class BrowserWindow: NSWindow {
             sendAppKitEvent(event)
             return
         }
+        if handleTabShortcut(event, in: browser) { return }
         let pane = browser.activePane
         let event = pane.fileEditor == nil ? event : (event.editorRedoEquivalent ?? event.editorEscapeEquivalent)
         if let editor = firstResponder as? NSTextView, editor.isFieldEditor {
@@ -497,7 +661,7 @@ class BrowserWindow: NSWindow {
                 _ = pane.handle(key: key)
                 return
             }
-            // ⌘L 以外はフィールドエディタの入力コンテキストへ元のイベントを渡す。
+            // タブ操作と ⌘L 以外はフィールドエディタの入力コンテキストへ元のイベントを渡す。
             if !handlePathKey(event, in: pane) { editor.keyDown(with: event) }
         } else if !handlePaneKey(event, in: browser) {
             sendAppKitEvent(event)
@@ -549,6 +713,28 @@ class BrowserWindow: NSWindow {
         }
     }
 
+    private func handleTabShortcut(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {
+        if browser.tabBar.isTrackingPress, event.charactersIgnoringModifiers == "\u{1b}" {
+            browser.tabBar.cancelPress()
+            return true
+        }
+        // Ctrl+I もタブ文字になるので、入力欄へ渡す前に物理キーで区別する。
+        if Int(event.keyCode) == kVK_Tab {
+            switch event.modifierFlags.intersection([.control, .shift, .option, .command, .function]) {
+            case .control: browser.handleTab(.next)
+            case [.control, .shift]: browser.handleTab(.previous)
+            default: return false
+            }
+            return true
+        }
+        guard event.modifierFlags.contains(.command), let key = KeyStroke(event: event) else { return false }
+        // ジャンプ中も ⌘W はメニューの「閉じる」へ渡す。
+        if key == KeyStroke("w", modifiers: .command) { browser.workspace.cancelJump() }
+        guard let command = TabCommand.shortcut(key) else { return false }
+        browser.handleTab(command)
+        return true
+    }
+
     private func handlePaneKey(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {
         if browser.workspace.isJumping {
             heldJumpKeys.insert(event.keyCode)
@@ -568,9 +754,11 @@ class BrowserWindow: NSWindow {
         }
         guard event.type == .keyDown, let browser = windowController as? BrowserWindowController else { return false }
         if browser.workspace.isJumping || heldJumpKeys.contains(event.keyCode) { return true }
+        let key = KeyStroke(event: event)
+        if key == KeyStroke("w", modifiers: .command) { return true }
         guard browser.activePane.fileEditor == nil,
               (firstResponder as? NSTextView)?.isFieldEditor != true else { return false }
-        return PaneKeys.interpret(KeyStroke(event: event), after: [], mode: browser.activePane.inputMode)
+        return PaneKeys.interpret(key, after: [], mode: browser.activePane.inputMode)
             == .command(.closeOrHide)
     }
 

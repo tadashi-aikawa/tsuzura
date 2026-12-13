@@ -1,0 +1,930 @@
+import AppKit
+import Quartz
+import Testing
+@testable import TsuzuraCore
+@testable import Tsuzura
+
+@MainActor private func tabMouse(_ type: NSEvent.EventType, _ bar: TabBar, x: CGFloat, y: CGFloat = 13) throws {
+    let window = try #require(bar.window)
+    let point = bar.convert(NSPoint(x: x, y: y), to: nil)
+    window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+        timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+    bar.layoutSubtreeIfNeeded()
+}
+
+@MainActor private func closeButton(_ bar: TabBar, at index: Int) throws -> NSButton {
+    bar.layoutSubtreeIfNeeded()
+    let tabs = try #require(bar.accessibilityTabs() as? [NSView])
+    try #require(tabs.indices.contains(index))
+    return try #require(tabs[index].subviews.compactMap { $0 as? NSButton }.first)
+}
+
+@MainActor private func clickClose(_ bar: TabBar, at index: Int) throws {
+    let button = try closeButton(bar, at: index)
+    let x = button.convert(button.bounds, to: bar).midX
+    try tabMouse(.leftMouseDown, bar, x: x)
+    try tabMouse(.leftMouseUp, bar, x: x)
+}
+
+@Test @MainActor func tabBarUsesEqualWidthsOnlyWhenFolderNamesDoNotFit() throws {
+    let bar = TabBar(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
+    let long = String(repeating: "フォルダ", count: 20)
+    bar.update(titles: ["~", long, "/"], selectedIndex: 1)
+    bar.layoutSubtreeIfNeeded()
+    let labels = bar.subviews.compactMap { $0.subviews.first as? NSTextField }
+    try #require(labels.count == 3)
+    #expect(bar.subviews.map { $0.frame.minX } == [0, 140, 280])
+    #expect(labels.allSatisfy { $0.frame.minX == 14 })
+    #expect(labels.map { $0.frame.width } == [90, 90, 90])
+    #expect(labels[1].lineBreakMode == .byTruncatingTail)
+    bar.frame.size.width = 300
+    bar.layoutSubtreeIfNeeded()
+    #expect(labels.map { $0.frame.width } == [50, 50, 50])
+    for (index, label) in labels.enumerated() {
+        let button = try closeButton(bar, at: index)
+        #expect(button.frame.size == NSSize(width: 16, height: 16))
+        #expect(button.frame.maxX == 86 && label.frame.maxX < button.frame.minX)
+        #expect(button.contentTintColor == label.textColor)
+        #expect(button.image != nil)
+    }
+    bar.frame.size.width = 2000
+    bar.layoutSubtreeIfNeeded()
+    #expect(labels.map { $0.frame.width } == [82, ceil(labels[1].intrinsicContentSize.width), 82])
+    #expect(bar.subviews.first?.frame.width == 132)
+}
+
+@Test @MainActor func accessibleTabsSelectTheCorrespondingWorkspace() async throws {
+    try await withBrowser { browser, window in
+        #expect(window.tabbingMode == .disallowed)
+        let original = browser.activePane
+        try sendEditorKeys("t", in: window)
+        let content = try #require(window.contentView)
+        let bar = try #require(content.subviews.compactMap { $0 as? TabBar }.first)
+        #expect(bar.accessibilityRole() == .tabGroup)
+        let tabs = try #require(bar.accessibilityTabs() as? [NSView])
+        try #require(tabs.count == 2)
+        #expect(tabs[0].isAccessibilityElement())
+        #expect(tabs[0].accessibilityRole() == .radioButton)
+        #expect(tabs[0].accessibilitySubrole() == .tabButtonSubrole)
+        #expect(tabs[0].accessibilityLabel() == "~")
+        #expect(tabs[0].accessibilityValue() as? Bool == false)
+        #expect(!tabs[0].isAccessibilitySelected() && tabs[1].isAccessibilitySelected())
+        #expect(tabs[0].accessibilityPerformPress())
+        #expect(browser.activePane === original && window.firstResponder === original.table)
+        #expect(tabs[0].isAccessibilitySelected() && !tabs[1].isAccessibilitySelected())
+        #expect(tabs[0].accessibilityValue() as? Bool == true)
+        let button = try closeButton(bar, at: 1)
+        #expect((tabs[1].accessibilityChildren() as? [NSView])?.contains(button) == true)
+        #expect(button.isAccessibilityElement())
+        #expect(button.accessibilityRole() == .button)
+        #expect(button.accessibilityLabel() == "~を閉じる")
+        #expect(button.accessibilityPerformPress())
+        try await waitFor { bar.isHidden }
+        #expect(browser.activePane === original)
+    }
+}
+
+@Test @MainActor func newTabsStartInStandardOrderAndKeepEachPanesSortOrder() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let original = browser.activePane
+        try sendEditorKeys("j", in: window)
+        let file = try #require(original.previewEntry)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: file.path)
+        original.reload()
+        try await waitFor { !original.isLoading }
+        try sendEditorKeys(",M", in: window)
+        try #require(original.table.selectedRow == 34 && original.previewEntry?.path == file.path)
+
+        try sendEditorKeys("t", in: window)
+        let copy = browser.activePane
+        try #require(copy !== original)
+        try await waitFor { !copy.isLoading }
+        #expect(copy.table.selectedRow == 1 && copy.previewEntry?.path == file.path)
+        #expect(!(try status(copy)).contains("更新日時"))
+        try sendEditorKeys(",mgT", in: window)
+        #expect(browser.activePane === original && original.table.selectedRow == 34)
+        #expect(try status(original).contains("更新日時の新しい順"))
+        try sendEditorKeys("gt", in: window)
+        #expect(browser.activePane === copy && copy.table.selectedRow == 0)
+        #expect(try status(copy).contains("更新日時の古い順"))
+        try sendEditorKeys(",,", in: window)
+        #expect(copy.table.selectedRow == 1 && original.table.selectedRow == 34)
+    }
+}
+
+private let tabWindowFrame = NSRect(x: 0, y: 0, width: 1120, height: 700)
+
+@MainActor private func checkTabFrames(_ browser: BrowserWindowController, in split: NSSplitView,
+                                       divider: CGFloat?) throws {
+    split.window?.contentView?.layoutSubtreeIfNeeded()
+    let workspace = try #require(browser.activePane.workspace)
+    let preview = browser.preview.view
+    #expect(split.arrangedSubviews.first === workspace)
+    guard let divider else {
+        #expect(preview.superview == nil)
+        #expect(workspace.frame == split.bounds)
+        return
+    }
+    #expect(split.arrangedSubviews.last === preview)
+    let x = divider + split.dividerThickness
+    #expect(workspace.frame == NSRect(x: 0, y: 0, width: divider, height: split.bounds.height))
+    #expect(preview.frame == NSRect(x: x, y: 0, width: split.bounds.width - x, height: split.bounds.height))
+}
+
+private enum TabPreviewWidth: CaseIterable {
+    case standard, dragged, restored
+}
+
+@Test(arguments: TabPreviewWidth.allCases) @MainActor
+private func tabFramesStayAlignedWhenOpeningSwitchingAndClosing(_ width: TabPreviewWidth) async throws {
+    let defaults = MemoryDefaults()
+    let saved = width == .restored ? 0.25 : nil
+    if let saved { defaults.set(saved, forKey: BrowserWindowController.previewFractionKey) }
+    try await withBrowser(defaults: defaults, startupVisibleFrame: tabWindowFrame) { browser, window in
+        try #require(window.frame.size == tabWindowFrame.size)
+        let split = try #require(browser.preview.view.superview as? NSSplitView)
+        if width == .dragged { split.setPosition(810.5, ofDividerAt: 0) }
+        let available = split.bounds.width - split.dividerThickness
+        let divider = split.arrangedSubviews[0].frame.width
+        let expectedDivider = width == .dragged ? 810.5 : available * (1 - CGFloat(saved ?? 0.4))
+        try #require(abs(divider - expectedDivider) <= 0.5)
+        let height = split.frame.height
+        for count in 1...4 {
+            if count > 1 { try sendEditorKeys("t", in: window) }
+            try #require(browser.panes.count == count)
+            try checkTabFrames(browser, in: split, divider: divider)
+            #expect(split.frame.height == height - (count > 1 ? 26 : 0))
+            try await waitFor { !browser.activePane.isLoading }
+            try checkTabFrames(browser, in: split, divider: divider)
+        }
+        for pane in browser.panes {
+            try sendEditorKeys("gt", in: window)
+            #expect(browser.activePane === pane)
+            try checkTabFrames(browser, in: split, divider: divider)
+        }
+        for count in (1...3).reversed() {
+            try sendEditorKeys(":tabc\r", in: window)
+            #expect(browser.panes.count == count)
+            try checkTabFrames(browser, in: split, divider: divider)
+            #expect(split.frame.height == height - (count > 1 ? 26 : 0))
+        }
+        // 起動時の値を消し、終了時に丸める前の比率が書き戻されることを確かめる。
+        defaults.set(nil, forKey: BrowserWindowController.previewFractionKey)
+        let delegate = AppDelegate(browser: browser)
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification, object: NSApp))
+        let expected = width == .dragged ? Double((available - divider) / available) : saved
+        #expect(defaults.object(forKey: BrowserWindowController.previewFractionKey) as? Double == expected)
+    }
+}
+
+@Test @MainActor func tabsShareThePreviewFractionAndVisibility() async throws {
+    try await withBrowser { browser, window in
+        let preview = browser.preview.view
+        let split = try #require(preview.superview as? NSSplitView)
+        split.setPosition(0.7 * split.bounds.width, ofDividerAt: 0)
+        let width = preview.frame.width
+        try sendEditorKeys("t", in: window)
+        #expect(abs(preview.frame.width - width) <= 1)
+        try sendEditorKeys("Pgt", in: window)
+        #expect(preview.window == nil && browser.activePane.workspace?.frame.width == split.bounds.width)
+        try sendEditorKeys("Pgtq", in: window)
+        #expect(preview.window === window && abs(preview.frame.width - width) <= 1)
+    }
+}
+
+@Test @MainActor func tabFramesWhenPreviewIsHiddenByKey() async throws {
+    try await withBrowser(startupVisibleFrame: tabWindowFrame) { browser, window in
+        let split = try #require(browser.preview.view.superview as? NSSplitView)
+        split.setPosition(810, ofDividerAt: 0)
+        for keys in ["P", "t", "t", "gt"] {
+            try sendEditorKeys(keys, in: window)
+            try checkTabFrames(browser, in: split, divider: nil)
+        }
+        #expect(browser.panes.count == 3 && browser.activePane === browser.panes.first)
+        for keys in ["P", "gt", "q"] {
+            try sendEditorKeys(keys, in: window)
+            try checkTabFrames(browser, in: split, divider: 810)
+        }
+    }
+}
+
+@Test @MainActor func tabFramesWhenOnlyTheEditorHidesPreview() async throws {
+    try await withBrowser(fixtureExtension: "txt", startupVisibleFrame: tabWindowFrame) { browser, window in
+        let split = try #require(browser.preview.view.superview as? NSSplitView)
+        split.setPosition(810, ofDividerAt: 0)
+        let editorPane = browser.activePane
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { editorPane.fileEditor != nil }
+        try checkTabFrames(browser, in: split, divider: nil)
+        try sendEditorKeys(":tabnew\r", in: window)
+        try checkTabFrames(browser, in: split, divider: 810)
+        try sendEditorKeys("t", in: window)
+        try #require(browser.panes.count == 3)
+        let third = browser.activePane
+        try checkTabFrames(browser, in: split, divider: 810)
+        try sendEditorKeys("gt", in: window)
+        #expect(browser.activePane === editorPane)
+        try checkTabFrames(browser, in: split, divider: nil)
+        try sendEditorKeys("gT", in: window)
+        #expect(browser.activePane === third)
+        try checkTabFrames(browser, in: split, divider: 810)
+    }
+}
+
+@Test @MainActor func tabFramesRespectPaneMinimumsWithoutChangingTheSharedFraction() async throws {
+    let defaults = MemoryDefaults()
+    try await withBrowser(defaults: defaults, startupVisibleFrame: tabWindowFrame) { browser, window in
+        let split = try #require(browser.preview.view.superview as? NSSplitView)
+        try command("v", code: 9, in: window)
+        let pair = try #require(browser.activePane.workspace)
+        try #require(pair.panes.count == 2)
+        try sendEditorKeys("t", in: window)
+        let single = browser.activePane
+        split.setPosition(560, ofDividerAt: 0)
+        let available = split.bounds.width - split.dividerThickness
+        let fraction = (available - 560) / available
+        for width: CGFloat in [1120, 700, 1030, 1120] {
+            resizeWindowAsUser(browser, window: window, to: NSRect(x: 0, y: 0, width: width, height: 580))
+            let divider = ((width - split.dividerThickness) * (1 - fraction)).rounded()
+            try checkTabFrames(browser, in: split, divider: divider)
+            try sendEditorKeys("gT", in: window)
+            #expect(browser.activePane.workspace === pair)
+            try checkTabFrames(browser, in: split, divider: max(pair.arrangement.minimum.width, divider))
+            try sendEditorKeys("gt", in: window)
+            #expect(browser.activePane === single)
+            try checkTabFrames(browser, in: split, divider: divider)
+        }
+        browser.saveWindowState()
+        #expect(defaults.object(forKey: BrowserWindowController.previewFractionKey) as? Double == Double(fraction))
+    }
+}
+
+@Test @MainActor func tabBarTracksTheActiveFolderAndKeepsSplitViewsAndSelection() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let content = try #require(window.contentView)
+        let bar = try #require(content.subviews.compactMap { $0 as? TabBar }.first)
+        let split = try #require(browser.preview.view.superview as? NSSplitView)
+        let minHeight = window.contentMinSize.height
+        let height = split.frame.height
+        try #require(bar.isHidden)
+        let left = browser.activePane
+        let folder = URL(filePath: left.directoryPath).appending(component: "docs", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try command("v", code: 9, in: window)
+        let right = browser.activePane
+        let first = try #require(right.workspace)
+        try await waitFor { !right.isLoading }
+        try sendEditorKeys("vj", in: window)
+        let cursor = right.previewEntry?.path
+        let divider = try #require(first.arrangement.frames(in: first.bounds).dividers.values.first)
+        divider.move(to: 245)
+        first.needsLayout = true
+        first.layoutSubtreeIfNeeded()
+        let leftWidth = left.view.frame.width
+        try sendEditorKeys("t", in: window)
+        let copy = browser.activePane
+        try #require(copy !== right && copy.workspace?.panes.count == 1)
+        try await waitFor { !copy.isLoading }
+        content.layoutSubtreeIfNeeded()
+        #expect(copy.previewEntry?.path == cursor && first.window == nil)
+        #expect(window.firstResponder === copy.table && !right.isActivePane)
+        #expect(!bar.isHidden && bar.frame.height == 26 && bar.frame.minY == split.frame.maxY)
+        #expect(window.contentMinSize.height == minHeight + 26)
+        #expect(split.frame.height == height - 26)
+        #expect(browser.preview.view.frame.height == split.bounds.height)
+        copy.open(path: folder.path)
+        try await waitFor { !copy.isLoading && copy.directoryPath == folder.path }
+        content.layoutSubtreeIfNeeded()
+        #expect(window.title == "docs")
+        #expect(bar.subviews.map { $0.accessibilityLabel() } == ["~", "docs"])
+        try tabMouse(.leftMouseDown, bar, x: 20)
+        try tabMouse(.leftMouseDragged, bar, x: 23)
+        #expect(browser.activePane === copy)
+        try tabMouse(.leftMouseUp, bar, x: 23)
+        content.layoutSubtreeIfNeeded()
+        try #require(browser.activePane === right && window.firstResponder === right.table)
+        #expect(first.window === window && copy.view.window == nil && window.title == "~")
+        #expect(left.view.frame.width == leftWidth && right.previewEntry?.path == cursor)
+        #expect(try status(right).contains("選択モード　2件"))
+        try sendEditorKeys("gt", in: window)
+        #expect(browser.activePane === copy && window.title == "docs")
+        try send("o", code: 31, modifiers: .control, to: window)
+        try await waitFor { !copy.isLoading && copy.directoryPath == left.directoryPath }
+        try sendEditorKeys(":q\r", in: window)
+        #expect(browser.activePane === right && bar.isHidden && split.frame.height == height)
+        #expect(window.contentMinSize.height == minHeight)
+    }
+}
+
+@Test @MainActor func closeButtonTracksOnlyItsOwnTabAndKeepsBackgroundFocus() async throws {
+    try await withBrowser { browser, window in
+        let bar = browser.tabBar
+        let first = browser.activePane
+        let split = try #require(browser.preview.view.superview as? NSSplitView)
+        let height = split.frame.height
+        let minimum = window.contentMinSize.height
+        try sendEditorKeys("t", in: window)
+        let second = browser.activePane
+        try sendEditorKeys("t", in: window)
+        let third = browser.activePane
+        let button = try closeButton(bar, at: 0)
+        let x = button.convert(button.bounds, to: bar).midX
+        try tabMouse(.leftMouseDown, bar, x: x)
+        try tabMouse(.leftMouseDragged, bar, x: x + 250)
+        try tabMouse(.leftMouseUp, bar, x: x + 250)
+        #expect(browser.panes == [first, second, third] && browser.activePane === third)
+        try clickClose(bar, at: 2)
+        #expect(browser.panes == [first, second] && browser.activePane === second)
+        try sendEditorKeys("iabc", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        try clickClose(bar, at: 0)
+        #expect(browser.activePane === second && bar.isHidden)
+        #expect(window.firstResponder === field && field.string == "abc")
+        #expect(split.frame.height == height && window.contentMinSize.height == minimum)
+    }
+}
+
+@Test @MainActor func closingALeftTabKeepsSelectionAndNavigationInSync() async throws {
+    try await withBrowser { browser, window in
+        try sendEditorKeys("tttgT", in: window)
+        let bar = browser.tabBar
+        let panes = browser.panes
+        try #require(panes.count == 4 && browser.activePane === panes[2])
+        try clickClose(bar, at: 0)
+        let tabs = try #require(bar.accessibilityTabs() as? [NSView])
+        try #require(tabs.count == 3)
+        @MainActor func checkSelection(_ index: Int) throws {
+            #expect(browser.activePane === panes[index + 1])
+            #expect(bar.accessibilityValue() as? NSView === tabs[index])
+            for (i, tab) in tabs.enumerated() {
+                let label = try #require(tab.subviews.first as? NSTextField)
+                #expect(tab.isAccessibilitySelected() == (i == index))
+                #expect(label.textColor == (i == index ? NSColor.labelColor : .secondaryLabelColor))
+            }
+        }
+        try checkSelection(1)
+        try sendEditorKeys("gt", in: window)
+        try checkSelection(2)
+        try sendEditorKeys("gTgT", in: window)
+        try checkSelection(0)
+    }
+}
+
+@MainActor private final class TabHoverWindow: BrowserWindow {
+    var pointer: NSPoint = .zero
+    var simulatedKey = false
+    override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
+    override var isKeyWindow: Bool { simulatedKey }
+}
+
+@Test @MainActor func tabCloseHoverFollowsPointerOnReuseLayoutHideAndKeyWindowLoss() async throws {
+    let window = TabHoverWindow()
+    try await withBrowser(window: window) { browser, _ in
+        window.simulatedKey = true
+        try sendEditorKeys("tt", in: window)
+        let bar = browser.tabBar
+        let button = try closeButton(bar, at: 0)
+        let center = button.convert(NSPoint(x: 8, y: 8), to: nil)
+        window.pointer = center
+        let entered = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: center,
+            modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        button.mouseEntered(with: entered)
+        #expect(button.contentTintColor == .labelColor)
+        try clickClose(bar, at: 0)
+        #expect(try closeButton(bar, at: 0) === button)
+        #expect(button.contentTintColor == .labelColor)
+
+        window.pointer = NSPoint(x: center.x - 10, y: center.y)
+        bar.update(titles: ["docs", "~"], selectedIndex: 1)
+        #expect(button.contentTintColor == .secondaryLabelColor)
+        window.pointer = center
+        bar.update(titles: ["src", "~"], selectedIndex: 1)
+        #expect(button.contentTintColor == .labelColor)
+
+        // マウスは動かさず、名前の長さだけでボタンがマウスの下から外れ、元に戻る。
+        bar.update(titles: [String(repeating: "フォルダ", count: 8), "~"], selectedIndex: 1)
+        bar.layoutSubtreeIfNeeded()
+        #expect(!button.bounds.contains(button.convert(center, from: nil)))
+        #expect(button.contentTintColor == .secondaryLabelColor)
+        bar.update(titles: ["~", "~"], selectedIndex: 1)
+        bar.layoutSubtreeIfNeeded()
+        #expect(button.contentTintColor == .labelColor)
+
+        window.simulatedKey = false
+        browser.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        #expect(button.contentTintColor == .secondaryLabelColor)
+        bar.update(titles: ["~", "~"], selectedIndex: 1)
+        bar.layoutSubtreeIfNeeded()
+        #expect(button.contentTintColor == .secondaryLabelColor)
+        window.simulatedKey = true
+        browser.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
+        #expect(button.contentTintColor == .labelColor)
+        bar.isHidden = true
+        bar.needsLayout = true
+        bar.layoutSubtreeIfNeeded()
+        #expect(button.contentTintColor == .secondaryLabelColor)
+    }
+}
+
+@Test @MainActor func draggingTabsCrossesCentersAndPreservesTheWorkspace() async throws {
+    try await withBrowser(startupVisibleFrame: tabWindowFrame) { browser, window in
+        let bar = browser.tabBar
+        let split = try #require(browser.preview.view.superview as? NSSplitView)
+        split.setPosition(810, ofDividerAt: 0)
+        let left = browser.activePane
+        try command("v", code: 9, in: window)
+        let right = browser.activePane
+        let pair = try #require(right.workspace)
+        try await waitFor { !right.isLoading }
+        try sendEditorKeys("vj", in: window)
+        let cursor = right.previewEntry?.path
+        let divider = try #require(pair.arrangement.frames(in: pair.bounds).dividers.values.first)
+        divider.move(to: 260)
+        pair.needsLayout = true
+        pair.layoutSubtreeIfNeeded()
+        let width = left.view.frame.width
+        try sendEditorKeys("t", in: window)
+        let second = browser.activePane
+        try sendEditorKeys("t", in: window)
+        let third = browser.activePane
+        let grabbed = try #require(bar.subviews.first)
+        try tabMouse(.leftMouseDown, bar, x: 20)
+        try tabMouse(.leftMouseDragged, bar, x: 24)
+        #expect(browser.activePane === right && grabbed.frame.minX == 4)
+        try tabMouse(.leftMouseDragged, bar, x: 152)
+        #expect(browser.panes.first?.workspace === pair)
+        try tabMouse(.leftMouseDragged, bar, x: 153)
+        #expect(browser.panes.first === second && grabbed.frame.minX == 133)
+        try tabMouse(.leftMouseDragged, bar, x: 1300, y: -90)
+        #expect(grabbed.frame.maxX == bar.bounds.maxX && grabbed.frame.minY == 0)
+        try tabMouse(.leftMouseUp, bar, x: 1300, y: -90)
+        #expect(grabbed.frame.minX == 264 && browser.activePane === right)
+        #expect(right.workspace === pair && left.view.frame.width == width && right.previewEntry?.path == cursor)
+        #expect(try status(right).contains("選択モード　2件"))
+        try checkTabFrames(browser, in: split, divider: 810)
+        try sendEditorKeys("gt", in: window)
+        #expect(browser.activePane === second)
+        try sendEditorKeys("gTgT", in: window)
+        #expect(browser.activePane === third)
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func cancellingTabDragRestoresOrderAndIgnoresMouseUp(deactivate: Bool) async throws {
+    try await withBrowser { browser, window in
+        try sendEditorKeys("tt", in: window)
+        let bar = browser.tabBar
+        let order = browser.panes
+        try tabMouse(.leftMouseDown, bar, x: 284)
+        try tabMouse(.leftMouseDragged, bar, x: -10)
+        #expect(browser.panes.first === order.last)
+        if deactivate {
+            AppDelegate(browser: browser).applicationDidResignActive(
+                Notification(name: NSApplication.didResignActiveNotification, object: NSApp))
+        } else {
+            try send("\u{1b}", code: 53, to: window)
+        }
+        try tabMouse(.leftMouseUp, bar, x: 10)
+        #expect(browser.panes == order && browser.activePane === order.last)
+        #expect(bar.subviews.map { $0.frame.minX } == [0, 132, 264])
+    }
+}
+
+@Test @MainActor func escapingActiveTabDragPreservesSelectionAndPathInput() async throws {
+    try await withBrowser { browser, window in
+        try sendEditorKeys("tgt", in: window)
+        let bar = browser.tabBar
+        let order = browser.panes
+        let pane = browser.activePane
+        try #require(order.count == 2 && pane === order[0])
+        @MainActor func dragAndCancel() throws {
+            try tabMouse(.leftMouseDown, bar, x: 20)
+            try tabMouse(.leftMouseDragged, bar, x: 180)
+            #expect(browser.panes.last === pane)
+            try send("\u{1b}", code: 53, to: window)
+            try tabMouse(.leftMouseUp, bar, x: 180)
+            #expect(browser.panes == order && browser.activePane === pane)
+        }
+        try sendEditorKeys("vj", in: window)
+        let cursor = pane.previewEntry?.path
+        try dragAndCancel()
+        #expect(pane.previewEntry?.path == cursor)
+        #expect(try status(pane).contains("選択モード　2件"))
+        try sendEditorKeys("j", in: window)
+        #expect(try status(pane).contains("選択モード　3件"))
+        try sendEditorKeys("\u{1b}iabc", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        try #require(field.isFieldEditor && field.string == "abc")
+        try dragAndCancel()
+        #expect(window.firstResponder === field && pane.inputMode == .textEntry && field.string == "abc")
+    }
+}
+
+@Test @MainActor func controlTabWrapsDuringLoadingAndSelection() async throws {
+    try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("vt", in: window)
+        let second = browser.activePane
+        try sendEditorKeys("t", in: window)
+        let third = browser.activePane
+        try #require(third.isLoading)
+        let next = try editorKeyEvent("\t", .control, "\t", in: window)
+        let previous = try editorKeyEvent("\t", [.control, .shift], "\u{19}", in: window)
+        #expect(window.performKeyEquivalent(with: next))
+        try #require(browser.activePane === first)
+        try #require(try status(first).contains("選択モード　1件"))
+        window.sendEvent(previous)
+        #expect(browser.activePane === third)
+        try send("\u{19}", code: 48, modifiers: [.control, .shift], isARepeat: true, to: window)
+        #expect(browser.activePane === second)
+        window.sendEvent(next)
+        #expect(browser.activePane === third)
+        for extra in [NSEvent.ModifierFlags.option, .command, .function] {
+            try send("\t", code: 48, modifiers: [.control, extra], to: window)
+            #expect(browser.activePane === third)
+            try send("\u{19}", code: 48, modifiers: [.control, .shift, extra], to: window)
+            #expect(browser.activePane === third)
+        }
+        for (key, character) in [("h", "\u{08}"), ("l", "\u{0c}")] {
+            window.sendEvent(try editorKeyEvent(key, .control, character, in: window))
+            #expect(browser.activePane === third)
+        }
+    }
+}
+
+@Test @MainActor func controlTabCancelsPanePrefixJumpAndListCommands() async throws {
+    try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("t", in: window)
+        let second = browser.activePane
+        try await waitFor { !second.isLoading }
+        let next = try editorKeyEvent("\t", .control, "\t", in: window)
+        let previous = try editorKeyEvent("\t", [.control, .shift], "\u{19}", in: window)
+        try send("w", code: 13, modifiers: .control, to: window)
+        try #require(second.awaitingPrefixKey)
+        #expect(window.performKeyEquivalent(with: next))
+        #expect(browser.activePane === first && !second.awaitingPrefixKey)
+        try sendEditorKeys(":ta", in: window)
+        try #require(first.awaitingPrefixKey)
+        window.sendEvent(previous)
+        #expect(browser.activePane === second && !first.awaitingPrefixKey)
+        try sendEditorKeys("s", in: window)
+        try #require(second.workspace?.isJumping == true)
+        #expect(window.performKeyEquivalent(with: next))
+        #expect(browser.activePane === first && second.workspace?.isJumping == false)
+    }
+}
+
+@Test @MainActor func controlTabMovesFromNormalAndVisualModesAndClearsPendingKeys() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("t", in: window)
+        let second = browser.activePane
+        try await waitFor { !second.isLoading }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { second.fileEditor != nil }
+        let editor = try #require(second.fileEditor)
+        let next = try editorKeyEvent("\t", .control, "\t", in: window)
+        let previous = try editorKeyEvent("\t", [.control, .shift], "\u{19}", in: window)
+        try sendEditorKeys("g", in: window)
+        try #require(editor.model.pending == "g")
+        window.sendEvent(previous)
+        #expect(browser.activePane === first && editor.model.pending.isEmpty)
+        window.sendEvent(next)
+        for (keys, mode) in [("vl", VimEditor.Mode.visual), ("V", .visualLine)] {
+            try sendEditorKeys(keys, in: window)
+            let selection = editor.model.selection
+            let cursor = editor.model.cursor
+            try #require(editor.model.mode == mode && selection.length > 1)
+            window.sendEvent(next)
+            #expect(browser.activePane === first)
+            window.sendEvent(previous)
+            #expect(browser.activePane === second && window.firstResponder === editor.textView)
+            #expect(editor.model.mode == mode && editor.model.cursor == cursor)
+            #expect(editor.model.selection == selection && editor.textView.selectedRange() == selection)
+            try sendEditorKeys("\u{1b}", in: window)
+        }
+        try command("v", code: 9, in: window)
+        let right = browser.activePane
+        try #require(right !== second)
+        try command("h", code: 4, in: window, control: true)
+        #expect(browser.activePane === second)
+        try command("l", code: 37, in: window, control: true)
+        #expect(browser.activePane === right)
+    }
+}
+
+@Test(arguments: ["d", "3", ":ta"]) @MainActor
+func controlTabClearsPendingEditorKeysWhenSwitchingTabs(_ keys: String) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("t", in: window)
+        let second = browser.activePane
+        try await waitFor { !second.isLoading }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { second.fileEditor != nil }
+        let model = try #require(second.fileEditor?.model)
+        try sendEditorKeys(keys, in: window)
+        try #require(model.mode == .normal && model.pending == keys)
+        try send("\t", code: 48, modifiers: .control, to: window)
+        #expect(browser.activePane === first)
+        #expect(model.pending.isEmpty && model.text == "text")
+    }
+}
+
+@Test(arguments: ["i", "z", "e", "f", "F", "gs", "/", "o"]) @MainActor
+func controlTabCancelsListTextInputBeforeTheFieldEditorHandlesTab(_ key: String) async throws {
+    let loader = GitStatusLoader(read: { _ in nil }, readChanges: { root in
+        .success(.gitChanges(in: root, files: [("0.rtf", .modified)], status: .finished))
+    })
+    try await withBrowser(keyWindowCheck: { _ in true }, gitStatusLoader: loader) { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("t", in: window)
+        let pane = browser.activePane
+        try await waitFor { !pane.isLoading }
+        pane.grepCommand = "/usr/bin/true"
+        try sendEditorKeys(key, in: window)
+        await pane.gitChangesTask?.value
+        try sendEditorKeys("abc", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        try #require(field.isFieldEditor && field.string == "abc")
+        if key == "i" {
+            window.sendEvent(try editorKeyEvent("h", .control, "\u{08}", in: window))
+            #expect(browser.activePane === pane && field.string == "ab" && window.firstResponder === field)
+        }
+        let next = try editorKeyEvent("\t", .control, "\t", in: window)
+        #expect(window.performKeyEquivalent(with: next))
+        #expect(browser.activePane === first && pane.inputMode == .navigation)
+        #expect(window.firstResponder === first.table)
+    }
+}
+
+@Test @MainActor func controlTabCancelsPendingGitChangesWhenSwitchingTabs() async throws {
+    let loader = GitStatusLoader(read: { _ in nil }, readChanges: { _ in .failure(.noWorktree) })
+    try await withBrowser(gitStatusLoader: loader) { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("tgs", in: window)
+        let task = try #require(browser.activePane.gitChangesTask)
+        try send("\t", code: 48, modifiers: .control, to: window)
+        #expect(browser.activePane === first && task.isCancelled)
+    }
+}
+
+@Test @MainActor func controlTabSwitchesWhileInsertingAndSearchingInTheEditor() async throws {
+    try await withBrowser(fixtureExtension: "txt", keyWindowCheck: { _ in true }) { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("t", in: window)
+        let pane = browser.activePane
+        try await waitFor { !pane.isLoading }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("iabc", in: window)
+        try #require(window.firstResponder === editor.textView && editor.model.mode == .insert)
+        let next = try editorKeyEvent("\t", .control, "\t", in: window)
+        #expect(window.performKeyEquivalent(with: next))
+        #expect(browser.activePane === first && editor.model.text == "abctext")
+        try send("\u{19}", code: 48, modifiers: [.control, .shift], to: window)
+        try #require(browser.activePane === pane && window.firstResponder === editor.textView)
+        try sendEditorKeys("\u{1b}/text", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        try #require(field.isFieldEditor && editor.model.pending == "/text")
+        window.sendEvent(next)
+        #expect(browser.activePane === first && editor.model.searchInput == nil)
+        #expect(editor.model.pending.isEmpty && editor.model.text == "abctext")
+    }
+}
+
+@Test @MainActor func switchingWithOneTabKeepsTheCurrentInput() async throws {
+    try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("igt", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        #expect(window.firstResponder === field && field.string == "gt" && pane.inputMode == .textEntry)
+        for event in try [
+            editorKeyEvent("]", [.command, .shift], "}", in: window),
+            editorKeyEvent("[", [.command, .shift], "{", in: window),
+            editorKeyEvent("\t", .control, "\t", in: window),
+            editorKeyEvent("\t", [.control, .shift], "\u{19}", in: window),
+        ] {
+            #expect(window.performKeyEquivalent(with: event))
+            #expect(window.firstResponder === field && field.string == "gt" && pane.inputMode == .textEntry)
+        }
+        try send("\u{1b}", code: 53, to: window)
+        try sendEditorKeys("g", in: window)
+        try send("\t", code: 48, modifiers: .control, to: window)
+        try send("\u{19}", code: 48, modifiers: [.control, .shift], to: window)
+        try sendEditorKeys("tgT", in: window)
+        #expect(browser.activePane === pane && browser.panes.count == 1)
+    }
+}
+
+@Test @MainActor func holdingCommandWClosesOnlyOneTab() async throws {
+    try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+        try sendEditorKeys("tt", in: window)
+        try #require(browser.panes.count == 3)
+        let menu = TsuzuraApp.makeMainMenu()
+        let file = try #require(menu.items.compactMap(\.submenu).first { $0.title == "ファイル" })
+        let close = try #require(file.item(withTitle: "閉じる"))
+        close.target = window
+        for repeated in [false, true, true] {
+            let event = try editorKeyEvent("w", .command, "w", isARepeat: repeated, in: window)
+            if !window.performKeyEquivalent(with: event) { #expect(file.performKeyEquivalent(with: event)) }
+            #expect(browser.panes.count == 2)
+        }
+        try sendEditorKeys("i", in: window)
+        let repeatEvent = try editorKeyEvent("w", .command, "w", isARepeat: true, in: window)
+        #expect(window.performKeyEquivalent(with: repeatEvent))
+        #expect(browser.activePane.inputMode == .textEntry)
+    }
+}
+
+@Test @MainActor func closingATabReleasesItsWorkspaceAndPane() async throws {
+    try await withBrowser { browser, window in
+        try sendEditorKeys("t", in: window)
+        try #require(browser.activePane.workspace != nil && browser.panes.count == 2)
+        let released = { [weak pane = browser.activePane, weak workspace = browser.activePane.workspace] in
+            pane == nil && workspace == nil
+        }
+        try sendEditorKeys(":tabc\r", in: window)
+        try await waitFor(released)
+    }
+}
+
+@Test @MainActor func backgroundReloadLeavesTheActiveTabAndPreviewAlone() async throws {
+    let preview = PreviewController { RecordingPreviewView(frame: .zero, style: .compact) }
+    try await withBrowser(preview: preview) { browser, window in
+        let background = browser.activePane
+        let root = URL(filePath: background.directoryPath, directoryHint: .isDirectory)
+        try sendEditorKeys("t", in: window)
+        let front = browser.activePane
+        try await waitFor { !front.isLoading }
+        try sendEditorKeys("j", in: window)
+        try await waitFor { !preview.isUpdating }
+        let quick = try #require(preview.view.subviews.compactMap { $0 as? RecordingPreviewView }.first)
+        let item = try #require(quick.previewItem)
+        try #require(item.previewItemURL?.lastPathComponent == "1.rtf")
+        let count = quick.refreshCount
+        try Data().write(to: root.appending(component: "new.rtf"))
+        background.reload()
+        try await waitFor { background.table.numberOfRows == 36 && !preview.isUpdating }
+        #expect(background.previewEntry?.name == "0.rtf")
+        #expect(browser.activePane === front && window.firstResponder === front.table)
+        #expect(front.previewEntry?.name == "1.rtf" && front.table.numberOfRows == 35)
+        #expect(quick.previewItem === item && quick.refreshCount == count)
+    }
+}
+
+@Test @MainActor func tabShortcutsCancelInputAndCloseMenuLeavesTheLastTabIntact() async throws {
+    var hides = 0
+    try await withBrowser(keyWindowCheck: { _ in true }, hide: { hides += 1 }) { browser, window in
+        let original = browser.activePane
+        try sendEditorKeys("igt", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        #expect(field.string == "gt" && browser.panes.count == 1)
+        let new = try editorKeyEvent("t", .command, "t", in: window)
+        #expect(window.performKeyEquivalent(with: new))
+        let second = browser.activePane
+        #expect(second !== original && original.inputMode == .navigation)
+        try sendEditorKeys("gT", in: window)
+        #expect(browser.activePane === original)
+        try sendEditorKeys("s", in: window)
+        let next = try editorKeyEvent("]", [.command, .shift], "}", in: window)
+        #expect(window.performKeyEquivalent(with: next))
+        #expect(browser.activePane === second && original.workspace?.isJumping == false)
+        let previous = try editorKeyEvent("[", [.command, .shift], "{", in: window)
+        window.sendEvent(previous)
+        #expect(browser.activePane === original)
+        try #require(window.standardWindowButton(.closeButton)).performClick(nil)
+        #expect(hides == 1 && browser.panes.count == 2)
+        try command("s", code: 1, in: window)
+        let close = try editorKeyEvent("w", .command, "w", in: window)
+        try sendEditorKeys(":ta", in: window)
+        #expect(window.performKeyEquivalent(with: close))
+        #expect(!browser.activePane.awaitingPrefixKey && browser.panes.count == 3)
+        let main = TsuzuraApp.makeMainMenu()
+        let menu = try #require(main.items.compactMap(\.submenu).first { $0.title == "ファイル" })
+        let item = try #require(menu.item(withTitle: "閉じる"))
+        item.target = window
+        #expect(!window.performKeyEquivalent(with: close))
+        #expect(menu.performKeyEquivalent(with: close))
+        #expect(browser.panes.count == 1 && browser.activePane === second && hides == 1)
+        try sendEditorKeys(":tabc\r", in: window)
+        #expect(hides == 1)
+        menu.performActionForItem(at: menu.index(of: item))
+        #expect(hides == 2 && browser.activePane === second)
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func editURLChecksUnsavedChangesAndNavigatesBeforeFocusingAnOpenEditor(inAnotherTab: Bool) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("j\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        let editor = try #require(first.fileEditor)
+        if inAnotherTab { try sendEditorKeys(":tabnew\r", in: window) }
+        else { try command("v", code: 9, in: window) }
+        let second = browser.activePane
+        try #require(second !== first)
+        let folder = URL(filePath: first.directoryPath).appending(component: "other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("other".utf8).write(to: folder.appending(component: "other.txt"))
+        second.open(path: folder.path)
+        try await waitFor { second.previewEntry?.name == "other.txt" && !second.isLoading }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { second.fileEditor != nil }
+        try sendEditorKeys("x", in: window)
+        try #require(second.editorDirty)
+
+        let delegate = AppDelegate(browser: browser)
+        var url = URLComponents(string: "tsuzura://edit")
+        url?.queryItems = [URLQueryItem(name: "path", value: editor.file.url.path)]
+        let request = try #require(url?.url)
+        delegate.application(NSApp, open: [request])
+        await second.externalOpenTask?.value
+        #expect(browser.activePane === second && second.editorDirty && second.directoryPath == folder.path)
+        #expect(try status(second).contains("編集中のファイルを先に保存してください"))
+
+        try sendEditorKeys("ZQ", in: window)
+        delegate.application(NSApp, open: [request])
+        try await waitFor { browser.activePane === first }
+        #expect(first.fileEditor === editor && window.firstResponder === editor.textView)
+        #expect(second.directoryPath == first.directoryPath && second.previewEntry?.path == editor.file.url.path)
+        #expect(second.fileEditor == nil)
+    }
+}
+
+@Test @MainActor func tabsProtectUnsavedEditorsAndFindThemFromTheListAndEditURL() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("j\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        let editor = try #require(first.fileEditor)
+        try sendEditorKeys("x:tabnew\r", in: window)
+        let second = browser.activePane
+        try #require(second !== first && first.editorDirty)
+        try sendEditorKeys(":ta", in: window)
+        try clickClose(browser.tabBar, at: 0)
+        #expect(browser.activePane === second && browser.panes.count == 2)
+        #expect(try status(second).contains("ほかのペインに編集中のファイルがあります"))
+        try await waitFor { !second.isLoading }
+        #expect(second.previewEntry?.path == editor.file.url.path)
+        #expect(browser.preview.view.window === window)
+        try sendEditorKeys("\r", in: window)
+        #expect(browser.activePane === first && window.firstResponder === editor.textView)
+        #expect(browser.preview.view.window == nil && editor.model.text == "ext")
+        try clickClose(browser.tabBar, at: 0)
+        #expect(first.editorDirty && browser.panes.count == 2)
+        #expect(try status(first).contains("編集中のファイルを先に保存してください"))
+        try sendEditorKeys(":tabc\r", in: window)
+        #expect(first.editorDirty && browser.panes.count == 2)
+        #expect(try status(first).contains("編集中のファイルを先に保存してください"))
+        try sendEditorKeys("gt", in: window)
+        try #require(browser.activePane === second)
+        let delegate = AppDelegate(browser: browser)
+        var url = URLComponents(string: "tsuzura://edit")
+        url?.queryItems = [URLQueryItem(name: "path", value: editor.file.url.path)]
+        delegate.application(NSApp, open: [try #require(url?.url)])
+        try await waitFor { browser.activePane === first }
+        #expect(first.fileEditor === editor && window.firstResponder === editor.textView)
+        try command("v", code: 9, in: window)
+        let sibling = browser.activePane
+        window.performClose(nil)
+        #expect(browser.activePane === sibling && browser.panes.count == 3)
+        #expect(try status(sibling).contains("ほかのペインに編集中のファイルがあります"))
+        try sendEditorKeys("qgT", in: window)
+        #expect(browser.activePane === second && browser.panes.count == 2)
+        delegate.runQuitAlert = { _ in .alertThirdButtonReturn }
+        #expect(delegate.applicationShouldTerminate(NSApp) == .terminateCancel)
+        try sendEditorKeys("gtZQ:tabc\r", in: window)
+        #expect(browser.panes.count == 1 && browser.activePane === second)
+    }
+}
+
+@Test @MainActor func tabsKeepOperatingPanesAndReloadTheOtherTab() async throws {
+    try await withTrashBrowser { browser, window, _ in
+        let original = browser.activePane
+        try sendEditorKeys(":tabnew\r", in: window)
+        let second = browser.activePane
+        try await waitFor { !second.isLoading }
+        try sendEditorKeys("ddq", in: window)
+        try #require(second.isOperating && browser.activePane === second)
+        try clickClose(browser.tabBar, at: 1)
+        #expect(browser.activePane === second && browser.panes.count == 2)
+        #expect(try status(second) == "ファイル操作中のペインは閉じられません")
+        try sendEditorKeys(":tabc\r", in: window)
+        window.performClose(nil)
+        #expect(browser.panes.count == 2)
+        try sendEditorKeys("gt", in: window)
+        #expect(browser.activePane === original && original.operations.isOperating)
+        try clickClose(browser.tabBar, at: 1)
+        #expect(browser.activePane === original && browser.panes.count == 2)
+        #expect(try status(original) == "ファイル操作中のペインは閉じられません")
+        try await waitFor { original.table.numberOfRows == 34 && second.table.numberOfRows == 34 }
+        try sendEditorKeys("u", in: window)
+        try await waitFor { original.table.numberOfRows == 35 && second.table.numberOfRows == 35 }
+        #expect(browser.activePane === original && window.firstResponder === original.table)
+    }
+}

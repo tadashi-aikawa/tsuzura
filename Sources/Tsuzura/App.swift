@@ -5,6 +5,7 @@ import TsuzuraCore
 @MainActor
 enum TsuzuraApp {
     static func main() {
+        NSWindow.allowsAutomaticWindowTabbing = false
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.setActivationPolicy(.regular)
@@ -141,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        browser?.tabBar.cancelPress()
         browser?.panes.forEach { $0.cancelPendingKeys() }
         globalHotKey?.applicationDidResignActive()
     }

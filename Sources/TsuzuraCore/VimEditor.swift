@@ -15,7 +15,7 @@ package final class VimEditor {
     package static let tabWidth = 8
     package static let scrollContext = 5
     package enum Mode: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", visualLine = "VISUAL LINE" }
-    package enum Action: Equatable { case save(force: Bool, close: Bool), close(force: Bool) }
+    package enum Action: Equatable { case save(force: Bool, close: Bool), close(force: Bool), tab(TabCommand) }
     package enum ScrollRequest: Equatable { case top, center, bottom, halfPage(topRow: Int?) }
     package struct Register: Equatable {
         package let text: String
@@ -171,6 +171,7 @@ package final class VimEditor {
         var pattern: EditorSearchPattern { .parse(argument) }
     }
     private var prompt: Prompt?
+    package var isEnteringText: Bool { mode == .insert || prompt != nil }
     package var enteringCommand: Bool { prompt?.prefix == ":" }
     package var searchInput: SearchDirection? {
         guard let prompt, prompt.prefix != ":" else { return nil }
@@ -533,6 +534,10 @@ package final class VimEditor {
         }
         let keys = pending
         pending = ""
+        if mode == .normal {
+            if keys == "gt" { return .tab(.next) }
+            if keys == "gT" { return .tab(.previous) }
+        }
         // 選択中に使える編集は選択範囲に適用する。通常モード専用の変更で起点を無効にしない。
         if visual && "IArJu.\u{12}DCZ".contains(motion) { return nil }
         if visual && (motion == "o" || motion == "O") {
@@ -994,6 +999,8 @@ package final class VimEditor {
         case "w", "w!", "wq": return .save(force: value == "w!", close: value == "wq")
         case "x": return closeSavingChanges
         case "q", "q!": return .close(force: value == "q!")
+        case "tabnew": return .tab(.new)
+        case "tabc": return .tab(.close)
         default:
             if let number = Int(value), number >= 0 {
                 desiredColumn = verticalColumn

@@ -26,7 +26,7 @@ public enum PaneEffect {
     case search(SearchDirection)
     case enterPath(PathEntryStart)
     case noMatch, togglePreview, visitFolder, recentFiles, findDescendants, grep
-    case closeOrHide, jump
+    case closeOrHide, jump, tab(TabCommand)
     case targetsChanged([String])
 }
 
@@ -50,7 +50,7 @@ public struct PaneState {
     private var searchInput: (origin: String?, direction: SearchDirection)?
     public private(set) var readError: DirectoryReadError?
     public private(set) var pendingKeys: [KeyStroke] = []
-    private var pendingGitPrefixWhileLoading = false
+    private var pendingGWhileLoading = false
     public var showsHiddenFiles = true
     public var inputMode: InputMode = .navigation {
         didSet { cancelPendingKeys() }
@@ -118,7 +118,7 @@ public struct PaneState {
 
     package mutating func cancelPendingKeys() {
         pendingKeys = []
-        pendingGitPrefixWhileLoading = false
+        pendingGWhileLoading = false
     }
 
     public mutating func placeCursor(at index: Int) {
@@ -162,15 +162,14 @@ public struct PaneState {
 
     public mutating func interpret(_ key: KeyStroke?) -> KeyResult {
         let usesSelectionKeys = isSelecting || lostSelection?.wasSelecting == true
-        let gitPrefix = [KeyStroke("g")]
+        let g = [KeyStroke("g")]
         // 一覧が2打の間に届いても、読み込み中の g を行の操作には引き継がない。
-        let completesGitCommand = key == KeyStroke("r") || key == KeyStroke("s")
-        let pending = pendingGitPrefixWhileLoading && completesGitCommand ? gitPrefix : pendingKeys
+        let pending = pendingGWhileLoading && PaneKeys.canKeepPrefixWhileLoading(g, followedBy: key) ? g : pendingKeys
         let result = PaneKeys.interpret(key, after: pending, mode: inputMode, isSelecting: usesSelectionKeys)
         cancelPendingKeys()
         if case .pending(let prefix) = result {
             if !isLoading || PaneKeys.canKeepPrefixWhileLoading(prefix) { pendingKeys = prefix }
-            else { pendingGitPrefixWhileLoading = prefix == gitPrefix }
+            else { pendingGWhileLoading = prefix == g }
         }
         return result
     }
@@ -227,6 +226,7 @@ public struct PaneState {
             sortOrder = order
             pendingHistoryRead?.sortOrder = order
             entries = listing.rows(in: order)
+        case .tab(let action): return .tab(action)
         case .jump: return isSelecting ? .none : .jump
         case .closeOrHide: return .closeOrHide
         case .enterPath: return .enterPath(.selectCurrentPath)
@@ -390,6 +390,7 @@ public struct PaneState {
         if history[.back, default: []].count > Self.historyLimit { history[.back]?.removeFirst() }
         pendingHistoryRead = nil
         queuedHistoryMoves.removeAll()
+        cancelPendingKeys()
         move(to: destination)
     }
 
@@ -422,10 +423,8 @@ public struct PaneState {
         history[direction]?.removeSubrange(destination.index...)
         history[direction.opposite, default: []].append(departure)
         // 履歴では移動先が読み込み後に決まる。待っている間の指定だけを移動先へ渡す。
-        let prefix = pendingKeys
         move(to: destination.read.directory)
         if let order = pending.sortOrder { sortOrder = order }
-        pendingKeys = prefix
         pendingRead = destination.read
         apply(destination.listing)
         lostSelection = visit.lostSelectionNames.isEmpty ? nil : (visit.lostSelectionNames, false)
@@ -458,7 +457,6 @@ public struct PaneState {
         entries = []
         cursorPath = nil
         endSelection()
-        cancelPendingKeys()
         readError = nil
         startupFallback = nil
         changedCursorName = nil

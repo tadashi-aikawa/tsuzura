@@ -20,6 +20,9 @@ enum PaneStyle {
         }
     }
     static let list = color("FileList", 0xffffff, 0x1e1e1e)
+    static let tabBar = color("TabBar", 0xececea, 0x323232)
+    static let tabDivider = color("TabDivider", 0xdcdcd9, 0x484848)
+    static let tabCloseHover = color("TabCloseHover", 0x000000, 0xffffff, alpha: (0.09, 0.14))
     static let preview = color("Preview", 0xf5f5f3, 0x262626)
     static let candidates = color("Candidates", 0xffffff, 0x2c2c2c)
     static let cursor = color("Cursor", 0x3d7a35, 0x3f7b37)
@@ -58,7 +61,9 @@ final class PaneWorkspace: NSView {
     var togglePreview: (() -> Void)?
     var didChangeLayout: (() -> Void)?
     var widthForSplitting: ((CGFloat) -> CGFloat)?
-    var hideApplication: (() -> Void)?
+    var closeTabOrHide: (() -> Void)?
+    var tabCommand: ((TabCommand) -> Void)?
+    var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
     var panes: [PaneController] { arrangement.panes.compactMap { controllers[$0] } }
     var activePane: PaneController { controllers[arrangement.active]! }
     private var jump: RowJump?
@@ -77,16 +82,7 @@ final class PaneWorkspace: NSView {
 
     private func install(_ pane: PaneController) {
         pane.workspace = self
-        pane.focusOpenEditor = { [weak self] url, file in
-            guard let self, let (id, _) = controllers.first(where: { _, pane in
-                guard let existing = pane.fileEditor?.file else { return false }
-                return existing.url.path.utf8.elementsEqual(url.path.utf8) || file.map(existing.sameItem) == true
-            }) else { return false }
-            let previous = activePane
-            arrangement.focus(id)
-            updateFocus(from: previous)
-            return true
-        }
+        pane.focusOpenEditor = { [weak self] url, file in self?.focusOpenEditor?(url, file) }
         pane.cursorDidChange = { [weak self, weak pane] in
             guard let self, activePane === pane else { return }
             updatePreview?(false)
@@ -124,7 +120,7 @@ final class PaneWorkspace: NSView {
             return
         case .close, .closeOrHide:
             if command == .closeOrHide, controllers.count == 1 {
-                hideApplication?()
+                closeTabOrHide?()
                 return
             }
             guard !original.isOperating else { original.setStatus("ファイル操作中のペインは閉じられません"); return }
@@ -160,10 +156,28 @@ final class PaneWorkspace: NSView {
         guard let point = superview?.convert(windowPoint, from: nil), let hit = hitTest(point),
               let (id, _) = controllers.first(where: { hit.isDescendant(of: $0.value.view) }),
               id != arrangement.active else { return }
+        focusPane(id)
+    }
+
+    func focusPane(_ id: UUID) {
+        // 裏のタブでは表示する前に移動先を決め、別のペインに一瞬フォーカスが移るのを防ぐ。
+        guard window != nil else { arrangement.focus(id); return }
         let original = activePane
         original.cancelInput()
         arrangement.focus(id)
         updateFocus(from: original)
+    }
+
+    func cancelInputForTabChange() {
+        activePane.cancelInput()
+        activePane.cancelExternalOpen()
+    }
+
+    func editorID(for url: URL, file: EditorFile?) -> UUID? {
+        controllers.first { _, pane in
+            guard let existing = pane.fileEditor?.file else { return false }
+            return existing.url.path.utf8.elementsEqual(url.path.utf8) || file.map(existing.sameItem) == true
+        }?.key
     }
 
     private func updateFocus(from original: PaneController) {
