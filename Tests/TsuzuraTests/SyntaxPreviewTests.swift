@@ -5,8 +5,15 @@ import TsuzuraCore
 @testable import Tsuzura
 
 @Test @MainActor func syntaxPreviewColorsMarkdownAndGrepAndTracksAppearance() async throws {
-    try await withBrowser { browser, window in
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
         window.appearance = NSAppearance(named: .aqua)
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        // 固定の入力で色と書体を検証する。初回の正規表現コンパイルで行の解析が打ち切られないようにする。
+        _ = try await web.callAsyncJavaScript("""
+            const tokens = previewSyntax.tokens;
+            previewSyntax = { ...previewSyntax, tokens: (source, lang) => tokens(source, lang, 0) };
+            """, in: nil, contentWorld: .defaultClient)
         let pane = browser.activePane
         let directory = URL(filePath: pane.directoryPath)
         let markdown = directory.appending(component: "code.md")
@@ -16,7 +23,6 @@ import TsuzuraCore
         pane.open(path: markdown.path)
         try await waitFor { pane.previewEntry?.url == markdown }
         _ = try await previewSource(browser.preview)
-        let web = try #require(browser.preview.webPreview)
         let markdownColors = try await web.callAsyncJavaScript("""
             await coloring;
             return [...document.querySelectorAll("pre code")].map(code => !!code.querySelector("[style]"));
