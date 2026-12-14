@@ -703,7 +703,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let model = editor.model
         var shortcut: Character?
         if !model.isEnteringText {
-            shortcut = key?.editorHalfPageCharacter
+            shortcut = key?.editorHalfPageCharacter ?? key?.editorNumberCharacter
             if model.mode == .normal { shortcut = shortcut ?? key?.editorJumpCharacter }
         }
         if key?.modifiers.contains(.command) == true && shortcut == nil { return false }

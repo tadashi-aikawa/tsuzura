@@ -24,6 +24,39 @@ extension EditorBuffer {
             stop.pointee = true
         }
         guard let target else { return nil }
+        return adjustedNumber(target, lowerBound: starts[row], by: Int128(delta))
+    }
+
+    // 選択の外の 0 や - は使わない。各行の最初の数値を拾い、残りは次の行まで読み飛ばす。
+    private static let selectedNumber = try! NSRegularExpression(
+        pattern: #"(0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)[^\n]*"#)
+
+    func adjustedNumbers(in selection: Range<Int>, by delta: Int, progressive: Bool)
+        -> (range: Range<Int>, text: String)? {
+        var first: Int?
+        var end = selection.lowerBound
+        var replacement = ""
+        var amount = delta.magnitude
+        Self.selectedNumber.enumerateMatches(in: string as String, range: NSRange(selection)) { match, _, _ in
+            guard let target = match?.range(at: 1) else { return }
+            let last = NSMaxRange(target) - 1
+            guard string.rangeOfComposedCharacterSequence(at: target.location).location == target.location,
+                  NSMaxRange(string.rangeOfComposedCharacterSequence(at: last)) == last + 1 else { return }
+            let edit = adjustedNumber(target, lowerBound: selection.lowerBound,
+                                      by: delta < 0 ? -Int128(amount) : Int128(amount))
+            if first == nil { first = edit.range.lowerBound }
+            else { replacement += slice(end..<edit.range.lowerBound) }
+            replacement += edit.text
+            end = edit.range.upperBound
+            if progressive { amount &+= delta.magnitude }
+        }
+        // まとめて置換し、行ごとに本文全体をコピーしない。
+        guard let first else { return nil }
+        return (first..<end, replacement)
+    }
+
+    private func adjustedNumber(_ target: NSRange, lowerBound: Int, by delta: Int128)
+        -> (range: Range<Int>, text: String) {
         let token = string.substring(with: target)
         let radix: Int
         switch token.prefix(2) {
@@ -32,14 +65,14 @@ extension EditorBuffer {
         default: radix = 10
         }
         let digits = token.dropFirst(radix == 10 ? 0 : 2)
-        let negative = radix == 10 && target.location > starts[row] && string.character(at: target.location - 1) == 45
+        let negative = radix == 10 && target.location > lowerBound && string.character(at: target.location - 1) == 45
         let range = (target.location - (negative ? 1 : 0))..<NSMaxRange(target)
         let magnitude = UInt64(digits, radix: radix)
         // Vim は符号と64ビットの絶対値を別に持つ。読み取り時に桁があふれたら上限で止める。
         let limit = Int128(UInt64.max)
         var value = Int128(magnitude ?? .max)
         if negative { value = -value }
-        if magnitude != nil { value += Int128(delta) }
+        if magnitude != nil { value += delta }
 
         let prefix: String
         let result: String

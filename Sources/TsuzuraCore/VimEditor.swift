@@ -37,6 +37,7 @@ package final class VimEditor {
         var keys: String
         let visualLength: Int?
         let linewise: Bool
+        var numberSelectionEnd: (rows: Int, column: Int)?
         var edits: [InsertEdit] = []
     }
 
@@ -535,10 +536,12 @@ package final class VimEditor {
         }
         let keys = pending
         pending = ""
-        // r や f の引数にショートカットの制御文字を使わない。回数だけは引き継ぐ。
-        if (key == "\u{01}" || key == "\u{18}") && (visual || first != key) { return nil }
+        // r や f の引数に制御文字を使わない。範囲選択中の g は連番に使う。
+        let numberKey = key == "\u{01}" || key == "\u{18}"
+        let progressive = visual && first == "g" && numberKey
+        if numberKey && first != key && !progressive { return nil }
         let movePastPut = op == nil && motion == "g" && (argument == "p" || argument == "P")
-        let commandKey = movePastPut ? key : motion
+        let commandKey = movePastPut || progressive ? key : motion
         if mode == .normal {
             if keys == "gt" { return .tab(.next) }
             if keys == "gT" { return .tab(.previous) }
@@ -554,7 +557,7 @@ package final class VimEditor {
         var previous = snapshot
         let linewise = mode == .visualLine || (visual && (motion == ">" || motion == "<"))
         let length = visualRange.map { linewise ? abs(buffer.line(anchor) - row) + 1 : buffer.slice($0).count }
-        let change = Change(keys: keys, visualLength: length, linewise: linewise)
+        var change = Change(keys: keys, visualLength: length, linewise: linewise)
         var modified = true
         if let op, op == motion {
             let last = row + min(lineCount - 1 - row, count - 1)
@@ -621,14 +624,44 @@ package final class VimEditor {
             switch commandKey {
             case "\u{01}", "\u{18}":
                 let delta = commandKey == "\u{01}" ? count : -count
-                guard let edit = buffer.adjustedNumber(at: cursor, by: delta) else { return nil }
-                let growth = edit.text.utf8.count - edit.range.count
-                if growth > 0 && text.utf8.count + growth > EditorFile.limit {
-                    message = "数値を変更すると本文が1 MiBを超えます"
-                    return nil
+                let selection = visualRange
+                let edit = if let selection {
+                    buffer.adjustedNumbers(in: selection, by: delta, progressive: progressive)
+                } else {
+                    buffer.adjustedNumber(at: cursor, by: delta)
                 }
-                replace(edit.range, with: edit.text)
-                cursor = edit.range.lowerBound + edit.text.utf16.count - 1
+                if let edit, edit.text.utf16.count > edit.range.count {
+                    // 数値以外の文字と改行は変わらないので、増えた桁数だけバイト数も増える。
+                    if text.utf8.count + edit.text.utf16.count - edit.range.count > EditorFile.limit {
+                        if replayingChange, visual {
+                            // . が一時的に作った選択は、中止したときも残さない。
+                            cursor = anchor
+                            mode = .normal
+                            desiredColumn = nil
+                        }
+                        message = "数値を変更すると本文が1 MiBを超えます"
+                        return nil
+                    }
+                }
+                if let selection {
+                    if mode == .visual {
+                        // . は1行なら選択幅、複数行なら行数と最終行の桁を再現する。
+                        let end = max(anchor, cursor)
+                        let rows = buffer.line(end) - buffer.line(selection.lowerBound)
+                        let column = buffer.displayColumn(at: end)
+                        let offset = rows == 0 ? buffer.displayColumn(at: selection.lowerBound) : 0
+                        let toEnd = desiredColumn == Int.max
+                        change.numberSelectionEnd = (rows, toEnd ? Int.max : column - offset)
+                    }
+                    previous.cursor = buffer.normal(selection.lowerBound)
+                    cursor = previous.cursor
+                    mode = .normal
+                    // 数値が見つからない選択も、別の位置で . で繰り返せる。
+                    lastChange = change
+                } else if let edit {
+                    cursor = edit.range.lowerBound + edit.text.utf16.count - 1
+                }
+                if let edit { replace(edit.range, with: edit.text) }
             case "z":
                 switch argument {
                 case "t": scrollRequest = .top
@@ -744,7 +777,9 @@ package final class VimEditor {
                     replayingChange = true
                     defer { replayingChange = false }
                     var keys = lastChange.keys[...]
-                    if let firstCount {
+                    let repeatSelection = lastChange.visualLength != nil
+                        && (keys.last == "\u{01}" || keys.last == "\u{18}")
+                    if let firstCount, !repeatSelection {
                         _ = Self.count(&keys)
                         var prefix = String(firstCount)
                         if lastChange.visualLength == nil, let op = keys.first, Self.operators.contains(op) {
@@ -756,8 +791,14 @@ package final class VimEditor {
                     if let length = lastChange.visualLength {
                         anchor = cursor
                         mode = lastChange.linewise ? .visualLine : .visual
-                        cursor = lastChange.linewise ? buffer.starts[min(lineCount - 1, row + length - 1)]
-                            : advanced(cursor, by: max(0, length - 1), limit: buffer.end)
+                        if let end = lastChange.numberSelectionEnd {
+                            let offset = end.rows == 0 && end.column != Int.max ? buffer.displayColumn(at: cursor) : 0
+                            cursor = buffer.position(in: min(lineCount - 1, row + end.rows), column: offset + end.column)
+                            desiredColumn = end.column == Int.max ? Int.max : nil
+                        } else {
+                            cursor = lastChange.linewise ? buffer.starts[min(lineCount - 1, row + length - 1)]
+                                : advanced(cursor, by: max(0, length - 1), limit: buffer.end)
+                        }
                     }
                     for k in keys { self.key(k) }
                     if mode == .insert { replayInsert(lastChange.edits); finishInsert() }

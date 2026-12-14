@@ -33,11 +33,18 @@ extension KeyStroke {
         }
     }
 
+    var editorNumberCharacter: Character? {
+        guard modifiers == .command else { return nil }
+        switch key {
+        case "a": return "\u{01}"
+        case "x": return "\u{18}"
+        default: return nil
+        }
+    }
+
     var editorJumpCharacter: Character? {
         guard modifiers == .command || modifiers == .control else { return nil }
         switch key {
-        case "a" where modifiers == .command: return "\u{01}"
-        case "x" where modifiers == .command: return "\u{18}"
         case "o": return "\u{0f}"
         case "i": return "\t"
         default: return nil

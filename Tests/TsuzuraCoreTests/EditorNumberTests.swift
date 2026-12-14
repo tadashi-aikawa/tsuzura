@@ -87,3 +87,67 @@ func editorNumberShortcutCancelsIncompleteCommands(_ keys: String) {
     editor.key("\u{18}")
     #expect(editor.text.first == "8")
 }
+
+@Test(arguments: [
+    ("123", "lv\u{01}", "133", 1),
+    ("123", "2lvh\u{18}", "122", 1),
+    ("-19", "vl\u{01}", "09", 0),
+    ("-19", "lvl\u{01}", "-20", 1),
+    ("0x19", "lv2l\u{01}", "0x20", 1),
+    ("0x19", "v2l\u{01}", "0x29", 0),
+    ("0x19", "v3l\u{01}", "0x1a", 0),
+    ("a 12", "v2l\u{01}", "a 22", 0),
+    ("a 12", "vl\u{01}", "a 12", 0),
+    ("🦉 9\n99 8", "vj\u{01}", "🦉 10\n109 8", 0),
+    ("1 2\n3 4\n5 6", "2lv2j0\u{18}", "1 1\n2 4\n4 6", 2),
+    ("1 2\n3 4\n5 6", "Gv2k2l\u{18}", "1 1\n2 4\n4 6", 2),
+    ("1 2\n3 4\n5 6", "2lV2j3\u{01}", "4 2\n6 4\n8 6", 0),
+    ("  89 a 6\n  none\n0x19 test\n  -90\n5 0b11", "V4j2g\u{18}",
+     "  87 a 6\n  none\n0x15 test\n  -96\n-3 0b11", 0),
+    ("0\n\nnote\n0\n0", "GVggg\u{01}", "1\n\nnote\n2\n3", 0),
+])
+func editorVisualNumbers(_ text: String, _ keys: String, _ expected: String, _ cursor: Int) {
+    let editor = VimEditor(text)
+    for key in keys { editor.key(key) }
+    #expect(editor.text == expected)
+    #expect(editor.mode == .normal && editor.cursor == cursor && editor.pending.isEmpty)
+    #expect(editor.dirty == (expected != text))
+    editor.key("u")
+    #expect(editor.text == text && !editor.dirty)
+    editor.key("\u{12}")
+    #expect(editor.text == expected)
+}
+
+@Test(arguments: [
+    ("abc\n1", "v\u{01}j0.", "abc\n2"),
+    ("\na5", "v\u{01}j.", "\na5"),
+    ("x\n\nx\na5", "vj\u{01}jj.", "x\n\nx\na5"),
+    ("x\n\nx\na5", "v$j\u{01}jj.", "x\n\nx\na6"),
+    ("9\n99", "v\u{01}j.", "10\n109"),
+    ("9\n99", "v$\u{01}j.", "10\n100"),
+    ("1 abc 123\n  93\n66\n4   55", "vjl\u{01}j.", "2 abc 123\n  94\n67\n4   55"),
+    ("1\n2\n3", "Vj2g\u{01}j3.", "3\n8\n7"),
+])
+func editorRepeatsVisualNumberChanges(_ text: String, _ keys: String, _ expected: String) {
+    let editor = VimEditor(text)
+    for key in keys { editor.key(key) }
+    #expect(editor.text == expected)
+    #expect(editor.mode == .normal)
+}
+
+@Test func editorVisualNumbersRejectOversizedChangesAsOneEdit() {
+    let editor = VimEditor("1\n9\n" + String(repeating: "あ", count: (EditorFile.limit - 4) / 3))
+    for key in "Vj\u{01}" { editor.key(key) }
+    #expect(editor.mode == .visualLine && !editor.dirty && !editor.message.isEmpty)
+    editor.key("\u{18}")
+    #expect(editor.text.hasPrefix("0\n8\n") && editor.mode == .normal)
+}
+
+@Test func editorRepeatingOversizedNumberChangeLeavesNoSelection() {
+    let editor = VimEditor("a1\na9\n" + String(repeating: "x", count: EditorFile.limit - 6))
+    for key in "vl\u{01}j." { editor.key(key) }
+    #expect(editor.mode == .normal && editor.cursor == 3)
+    #expect(editor.text.hasPrefix("a2\na9\n") && !editor.message.isEmpty)
+    editor.key("u")
+    #expect(!editor.dirty)
+}
