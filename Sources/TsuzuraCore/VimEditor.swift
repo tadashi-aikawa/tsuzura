@@ -534,6 +534,8 @@ package final class VimEditor {
         }
         let keys = pending
         pending = ""
+        // r や f の引数にショートカットの制御文字を使わない。回数だけは引き継ぐ。
+        if (key == "\u{01}" || key == "\u{18}") && (visual || first != key) { return nil }
         let movePastPut = op == nil && motion == "g" && (argument == "p" || argument == "P")
         let commandKey = movePastPut ? key : motion
         if mode == .normal {
@@ -615,6 +617,16 @@ package final class VimEditor {
             }
         } else if op == nil {
             switch commandKey {
+            case "\u{01}", "\u{18}":
+                let delta = commandKey == "\u{01}" ? count : -count
+                guard let edit = buffer.adjustedNumber(at: cursor, by: delta) else { return nil }
+                let growth = edit.text.utf8.count - edit.range.count
+                if growth > 0 && text.utf8.count + growth > EditorFile.limit {
+                    message = "数値を変更すると本文が1 MiBを超えます"
+                    return nil
+                }
+                replace(edit.range, with: edit.text)
+                cursor = edit.range.lowerBound + edit.text.utf16.count - 1
             case "z":
                 switch argument {
                 case "t": scrollRequest = .top

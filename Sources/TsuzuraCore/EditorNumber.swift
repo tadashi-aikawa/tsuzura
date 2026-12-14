@@ -1,0 +1,60 @@
+import Foundation
+
+extension EditorBuffer {
+    // vim --clean の nrformats=bin,hex。先頭が 0 の十進数は桁数を保つ。
+    // 1920x1089 の x 以降からは、直前の十進数の末尾の 0 も接頭辞に使う。
+    private static let number = try! NSRegularExpression(
+        pattern: #"((?:0|(?<=0))(?:[xX][0-9a-fA-F]+|[bB][01]+)|[0-9]+)[0-9]*"#)
+
+    func adjustedNumber(at cursor: Int, by delta: Int) -> (range: Range<Int>, text: String)? {
+        let row = line(cursor)
+        let text = string as String
+        var target: NSRange?
+        // カーソルが桁の途中や 0x の x にあるときも、数値全体を拾う。
+        Self.number.enumerateMatches(in: text, range: NSRange(starts[row]..<lineEnd(row))) { match, _, stop in
+            guard let match, NSMaxRange(match.range) > cursor else { return }
+            // 0b102 の末尾の 2 にいても Vim は 0b10 だけを変更する。
+            var range = match.range(at: 1)
+            if "xXbB".utf16.contains(string.character(at: range.location)) {
+                range.location -= 1
+                range.length += 1
+            }
+            guard Range(range, in: text) != nil else { return }
+            target = range
+            stop.pointee = true
+        }
+        guard let target else { return nil }
+        let token = string.substring(with: target)
+        let radix: Int
+        switch token.prefix(2) {
+        case "0x", "0X": radix = 16
+        case "0b", "0B": radix = 2
+        default: radix = 10
+        }
+        let digits = token.dropFirst(radix == 10 ? 0 : 2)
+        let negative = radix == 10 && target.location > starts[row] && string.character(at: target.location - 1) == 45
+        let range = (target.location - (negative ? 1 : 0))..<NSMaxRange(target)
+        let magnitude = UInt64(digits, radix: radix)
+        // Vim は符号と64ビットの絶対値を別に持つ。読み取り時に桁があふれたら上限で止める。
+        let limit = Int128(UInt64.max)
+        var value = Int128(magnitude ?? .max)
+        if negative { value = -value }
+        if magnitude != nil { value += Int128(delta) }
+
+        let prefix: String
+        let result: String
+        if radix == 10 {
+            if value > limit { value -= 2 * limit + 1 }
+            if value < -limit { value += 2 * limit + 1 }
+            prefix = value < 0 ? "-" : ""
+            result = String(value.magnitude)
+        } else {
+            prefix = String(token.prefix(2))
+            let uppercase = token.last(where: { $0.isLetter })?.isUppercase == true
+            result = String(UInt64(truncatingIfNeeded: value), radix: radix, uppercase: uppercase)
+        }
+        let width = token.first == "0" ? digits.utf8.count : 0
+        let zeros = String(repeating: "0", count: max(0, width - result.utf8.count))
+        return (range, prefix + zeros + result)
+    }
+}
