@@ -509,6 +509,14 @@ final class EditorTextView: NSTextView {
         trackNativeCursor { super.cut(sender) }
     }
 
+    override func insertTab(_ sender: Any?) {
+        guard owner?.model.mode == .insert, !hasMarkedText() else {
+            super.insertTab(sender)
+            return
+        }
+        insertText("    ", replacementRange: selectedRange())
+    }
+
     override func insertNewline(_ sender: Any?) {
         guard let model = owner?.model, model.mode == .insert, !hasMarkedText() else {
             super.insertNewline(sender)

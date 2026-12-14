@@ -1588,6 +1588,32 @@ func fileEditorIgnoresShiftArrowsInNormalAndVisualModes(right: Bool) async throw
     }
 }
 
+@Test @MainActor func fileEditorInsertsFourSpacesForTabAndPreservesLiteralTabs() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("ab\tc".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+
+        try sendEditorKeys("a\t", in: window)
+        #expect(editor.model.text == "a    b\tc")
+        #expect(editor.textView.selectedRange() == NSRange(location: 5, length: 0))
+        try sendEditorKeys("\u{1b}u", in: window)
+        #expect(editor.model.text == "ab\tc")
+
+        try sendEditorKeys("0i\t", in: window)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("\t", forType: .string)
+        #expect(editor.textView.readSelection(from: board, type: .string))
+        try sendEditorKeys("\u{1b}:wq\r", in: window)
+        try await waitFor { pane.fileEditor == nil }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "    \tab\tc")
+    }
+}
+
 @Test @MainActor func fileEditorRendersTabsAtTheSameColumnsAsVerticalMotions() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
