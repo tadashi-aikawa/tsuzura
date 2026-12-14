@@ -29,6 +29,8 @@ enum PaneStyle {
     static let inactiveCursor = color("InactiveCursor", 0xe5e5e3, 0x3a3a3a)
     static let selection = color("Range", 0xe2ecdc, 0x29382a)
     static let yank = color("Yank", 0xded5f6, 0x514277)
+    /// 視差効果を減らす設定で、不発の揺れの代わりにカーソル行へ重ねる色。成功のラベンダーとは分ける。
+    static let refused = color("Refused", 0xcfcfcc, 0x5a5a5a)
     static let editorMatch = color("EditorMatch", 0xbfe5ef, 0x234756)
     static let editorCurrentMatch = color("EditorCurrentMatch", 0xffb891, 0x804327)
     static let inputRing = color("InputRing", 0x3d7a35, 0x78b464, alpha: (0.5, 0.55))
@@ -96,6 +98,11 @@ final class PaneWorkspace: NSView {
         addSubview(pane.view)
     }
 
+    private func refuse(_ pane: PaneController, _ reason: String) {
+        pane.setStatus(reason)
+        pane.refuse()
+    }
+
     private func handle(_ command: LayoutCommand) {
         cancelJump()
         let original = activePane
@@ -107,6 +114,7 @@ final class PaneWorkspace: NSView {
             splitBounds.size.width = widthForSplitting?(bounds.width) ?? bounds.width
             guard arrangement.split(axis, new: id, in: splitBounds) else {
                 original.setStatus(axis == .columns ? "左右に分割する幅が足りません" : "上下に分割する高さが足りません")
+                original.refuse()
                 return
             }
             let pane = original.splitCopy()
@@ -123,14 +131,14 @@ final class PaneWorkspace: NSView {
                 closeTabOrHide?()
                 return
             }
-            guard !original.isOperating else { original.setStatus("ファイル操作中のペインは閉じられません"); return }
-            guard !original.editorDirty && !original.savingEditor else { original.setStatus("編集中のファイルを先に保存してください"); return }
-            guard arrangement.close() else { original.setStatus("最後のペインは閉じられません"); return }
+            guard !original.isOperating else { refuse(original, "ファイル操作中のペインは閉じられません"); return }
+            guard !original.editorDirty && !original.savingEditor else { refuse(original, "編集中のファイルを先に保存してください"); return }
+            guard arrangement.close() else { refuse(original, "最後のペインは閉じられません"); return }
         case .only:
             guard !panes.contains(where: { $0 !== original && ($0.editorDirty || $0.savingEditor) }) else {
-                original.setStatus("ほかのペインに編集中のファイルがあります"); return
+                refuse(original, "ほかのペインに編集中のファイルがあります"); return
             }
-            guard !panes.contains(where: \.isOperating) else { original.setStatus("ファイル操作中のペインがあります"); return }
+            guard !panes.contains(where: \.isOperating) else { refuse(original, "ファイル操作中のペインがあります"); return }
             arrangement.closeOthers()
         case .equalize: arrangement.equalize(in: bounds)
         }

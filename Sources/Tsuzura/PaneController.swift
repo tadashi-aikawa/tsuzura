@@ -145,7 +145,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let footer = NSStackView()
     private var searchField: NSTextField?
     private var editorSearchMenu: EditorSearchCompletionMenu?
-    private var statusMessage = ""
+    private(set) var statusMessage = ""
     private let clipboard: FilePasteboard
     private var clipboardChangeCount: Int?
     private var cutFilesByURL: [String: FileReference] = [:]
@@ -163,6 +163,24 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var insertsRow: Bool { if case .create = kind { true } else { false } }
     }
     private var edit: NameEdit?
+    /// 表示中の行のフィードバック。行のビューを設定し直すたびに反映する。
+    private(set) var rowFeedback: RowFeedback?
+    private(set) var copiedText: CopiedTextHighlight?
+    private var feedbackTicker: Task<Void, Never>?
+    /// 次の打鍵・クリックで進む。操作を始めたときの値と違えば、完了しても演出を始めない。
+    private(set) var feedbackGeneration: UInt64 = 0
+    /// 操作が成功して、再読み込みで現れるのを待つ行。
+    private var pendingReveal: (items: [FileReference], generation: UInt64)?
+    /// 最後に履歴移動を受け付けたときの世代。
+    private var historyGeneration: UInt64?
+    /// 揺らしている行と、揺れの終わる時刻。行のビューの使い回しで別の行へ持ち越さないために持つ。
+    private var shaking: (item: FileReference, until: ContinuousClock.Instant, duration: Duration)?
+    private var revealAwaitsListing = false
+    /// 直前のキーがキーリピートか。不発の揺れは押し始めの1回だけ出す。
+    var lastKeyWasRepeat = false
+    /// 演出の時間の倍率。テストで演出を長くして途中の状態を確かめる。
+    var feedbackTimeScale = 1.0
+    private static let shakeKey = "tsuzura.refused"
 
     init(state: PaneState, pasteboard: NSPasteboard = .general, operations: PaneOperations = .shared,
          home: URL = FileManager.default.homeDirectoryForCurrentUser, visitedFolders: VisitedFolderStore = VisitedFolderStore(),
@@ -194,6 +212,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func cancelPendingKeys() {
+        invalidateFeedback()
         cancelGitNavigation()
         workspace?.cancelJump()
         if fileEditor != nil, searchField != nil { finishSearch(committing: nil) }
@@ -214,6 +233,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func prepareForClose() {
         fileRead?.cancel()
         isClosed = true
+        invalidateFeedback()
         operations.unregister(self)
         cursorDidChange = nil
         directoryDidChange = nil
@@ -427,7 +447,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         gitStatusLoader.invalidatePreviewCache()
         if let pending = pendingOperationReload {
             pendingOperationReload = nil
-            if let request = state.beginReload(preferredPath: pending.focus?.path, afterRemoving: pending.removed) { load(request) }
+            if let request = state.beginReload(preferredPath: pending.focus?.path, afterRemoving: pending.removed) {
+                revealAwaitsListing = pendingReveal != nil
+                load(request)
+            }
         } else if let request = state.beginReload() { load(request) }
     }
 
@@ -460,6 +483,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             previewRevision &+= 1
             fileIcons.invalidate()
             render(keepingJump: keepJump)
+            startPendingReveal()
             refreshGitStatus(after: started)
             readTask = nil
             if pendingOperationReload != nil { reload() }
@@ -480,16 +504,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if snapshot.hasDestination { refreshGitStatus(after: started) }
             switch effect {
             case .readHistory(let next): loadHistory(next)
+            case .noPreviousDirectory, .noNextDirectory:
+                showHistoryBoundary(effect)
+                // 消えたフォルダを飛ばした末に端へ着いた場合も、最後の履歴移動のあとに入力がなければ断ったキーとして示す。
+                if historyGeneration == feedbackGeneration { refuse() }
             default: showHistoryBoundary(effect)
             }
             if pendingOperationReload != nil { reload() }
         }
     }
 
-    private func writePaths(_ text: String, count: Int) -> String {
+    private func writePaths(_ text: String, count: Int) -> (message: String, success: Bool) {
         let success = clipboard.writeText(text)
         operations.refreshCutRows()
-        return success ? "\(count)件をコピーしました" : "クリップボードに書き込めませんでした"
+        return (success ? "\(count)件をコピーしました" : "クリップボードに書き込めませんでした", success)
     }
 
     private func copyPath(_ format: PathCopyFormat, files: [FileReference]) {
@@ -497,20 +525,39 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         switch format {
         case .name, .absolute:
             let paths = files.map { format == .name ? $0.url.lastPathComponent : $0.url.path }
-            setStatus(writePaths(paths.joined(separator: "\n"), count: files.count))
+            let written = writePaths(paths.joined(separator: "\n"), count: files.count)
+            setStatus(written.message)
+            guard written.success else { return }
+            let path = format == .absolute ? NSRange(location: 0, length: (pathField.stringValue as NSString).length) : nil
+            showCopiedText(CopiedTextHighlight(items: files, pathRange: path, scale: feedbackTimeScale))
         case .gitRelative:
             let count = clipboard.board.changeCount
+            let generation = feedbackGeneration
             operations.pathCopyTask = Task { [weak self, weak operations, directory = state.directory] in
                 let text = await GitWorktree.relativePaths(in: directory, for: files)
                 guard !Task.isCancelled else { return }
                 operations?.pathCopyTask = nil
                 guard let self, !isClosed, clipboard.board.changeCount == count else { return }
-                let message = text.map { writePaths($0, count: files.count) } ?? "Gitの作業ツリーが見つかりません"
-                guard fileEditor == nil, state.inputMode == .navigation, !isOperating, statusMessage.isEmpty,
+                let written = text.map { writePaths($0, count: files.count) }
+                guard fileEditor == nil, state.inputMode == .navigation, !isOperating,
                       state.directory.path.utf8.elementsEqual(directory.path.utf8) else { return }
-                setStatus(message)
+                // コピーが終わるまでに次のキーを打っていたら、移動先で古い行を光らせない。
+                if let text, written?.success == true, generation == feedbackGeneration {
+                    showCopiedText(CopiedTextHighlight(items: files, pathRange: copiedFolderRange(in: text),
+                                                       scale: feedbackTimeScale))
+                }
+                guard statusMessage.isEmpty else { return }
+                setStatus(written?.message ?? "Gitの作業ツリーが見つかりません")
             }
         }
+    }
+
+    /// `yr` でコピーした文字のうち、今のフォルダに当たる部分を表示中のパスから探す。
+    /// シンボリックリンクを解決した文字は表示と対応しないので、名前だけを光らせる。
+    private func copiedFolderRange(in text: String) -> NSRange? {
+        guard let first = text.split(separator: "\n", omittingEmptySubsequences: false).first,
+              let slash = first.lastIndex(of: "/") else { return nil }
+        return pathField.displayedRange(ofSuffix: String(first[..<slash]))
     }
 
     private func findGitRoot() {
@@ -662,6 +709,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func handle(key: KeyStroke?) -> Bool {
+        invalidateFeedback()
         // 渡されたパスを確かめている間にキーを打ったら、利用者の操作を優先して渡されたパスへは移らない。
         cancelExternalOpen()
         cancelGitNavigation()
@@ -714,6 +762,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let effect = state.handle(command)
             switch command {
             case .copyPath, .copy, .cut, .trash: operations.cancelPathCopy()
+            // 読み込み中に予約した履歴移動も、最後に受け付けた移動の世代で端の演出を判定する。
+            case .back, .forward: historyGeneration = feedbackGeneration
             default: break
             }
             switch effect {
@@ -722,7 +772,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .closeOrHide: layoutCommand?(.closeOrHide); return true
             case .togglePreview: togglePreview?()
             case .noMatch: setStatus("一致する項目がありません")
-            case .noPreviousDirectory, .noNextDirectory: showHistoryBoundary(effect)
+            case .noPreviousDirectory, .noNextDirectory:
+                showHistoryBoundary(effect)
+                refuse()
             case .readHistory(let request): loadHistory(request)
             case .findGitRoot: findGitRoot()
             case .gitChanges: findGitChanges()
@@ -737,13 +789,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 let direction: FileHistoryDirection = command == .undo ? .undo : .redo
                 guard let items = operations.beginHistory(direction) else {
                     setStatus(direction == .undo ? "取り消せる操作がありません" : "やり直す操作がありません")
+                    refuse()
                     return true
                 }
                 operate(direction == .undo ? "取り消し中…" : "やり直し中…") {
                     let result = await self.actions.applyHistory(items, direction: direction)
                     let focus = self.operations.finishHistory(direction, startedIn: self, result: result)
+                    // 成功して、今のフォルダへ実際に戻った項目だけを光らせる。ゴミ箱に残して照合しただけの項目は除く。
+                    let kept = Set(result.keptInTrash)
+                    let returned = result.restored.filter {
+                        !kept.contains($0) && $0.deletingLastPathComponent().path.utf8.elementsEqual(self.directoryPath.utf8)
+                    }
                     return OperationResult(message: result.message(in: self.state.directory, direction: direction),
-                                           focus: focus, removed: result.removed)
+                                           focus: focus, removed: result.removed,
+                                           revealed: Self.arrivals(of: result.report.undoItems, at: returned))
                 }
             case .targetsChanged(let names):
                 if command == .copy || command == .cut || command == .trash {
@@ -752,6 +811,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 }
                 let items = names.map { "「" + $0 + "」" }.joined(separator: "、")
                 setStatus("\(names.count)件失敗　\(items)は変更されました。対象の行を選び直してください。")
+                refuse()
                 reload()
             case .copyPath(let format, let files):
                 updateRowColors()
@@ -765,24 +825,33 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     let transfer = await FileIO.run { [actions = self.actions] in actions.transferable(targets) }
                     let report = self.clipboard.write(transfer, cut: cut)
                     self.operations.refreshCutRows()
-                    return OperationResult(message: report.message(verb: cut ? "切り取りました" : "コピーしました"))
+                    // 切り取りは薄くする表示が語るので光らせない。
+                    let written = Set(report.destinations.map { Data($0.path.utf8) })
+                    let flashed = cut ? [] : transfer.files.filter { written.contains(Data($0.url.path.utf8)) }
+                    return OperationResult(message: report.message(verb: cut ? "切り取りました" : "コピーしました"), flashed: flashed)
                 }
             case .paste:
                 let directory = state.directory
                 switch clipboard.takeForPaste() {
-                case .unavailable(let reason): setStatus(reason)
+                case .unavailable(let reason):
+                    setStatus(reason)
+                    refuse()
                 case .move(let sources):
                     operations.refreshCutRows()
                     operate("移動中…") {
                         let report = await self.actions.move(sources: sources, into: directory)
                         return OperationResult(message: report.message, focus: report.movedDestinations.first,
-                                               removed: report.movedSources, undoItems: report.undoItems)
+                                               removed: report.movedSources, undoItems: report.undoItems,
+                                               revealed: Self.arrivals(of: report.undoItems, at: report.movedDestinations))
                     }
                 case .copy(let sources):
                     operate("貼り付け中…") {
                         let report = await self.actions.paste(sources, into: directory)
+                        // 貼り付けるファイルがなければ、断ったキーとして示す。
                         return OperationResult(message: report.message(verb: "貼り付けました", empty: "クリップボードにファイルがありません"),
-                                               focus: report.destinations.first, undoItems: report.undoItems)
+                                               focus: report.destinations.first, undoItems: report.undoItems,
+                                               revealed: Self.arrivals(of: report.undoItems, at: report.destinations),
+                                               refused: sources.isEmpty)
                     }
                 }
             case .trash(let targets):
@@ -796,8 +865,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     let removed = Set(report.destinations)
                     var message = report.message(verb: "ゴミ箱へ移しました")
                     if let clipboardFailure { message += "　" + clipboardFailure }
+                    // 直前の照合で1件も移せなかったときは、断ったキーとして示す。
                     return OperationResult(message: message,
-                                           removed: targets.filter { removed.contains($0.url) }, undoItems: report.undoItems)
+                                           removed: targets.filter { removed.contains($0.url) }, undoItems: report.undoItems,
+                                           refused: !targets.isEmpty && removed.isEmpty)
                 }
             case .rename(let entry): beginEditing(.rename(entry))
             case .create: beginEditing(.create)
@@ -1570,14 +1641,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 operate("改名中…") {
                     let result = await self.actions.rename(entry.reference, to: name)
                     return OperationResult(message: result.message(verb: "改名しました"), focus: result.destinations.first,
-                                           undoItems: result.undoItems)
+                                           undoItems: result.undoItems,
+                                           revealed: Self.arrivals(of: result.undoItems, at: result.destinations))
                 }
             case .create:
                 let directory = state.directory
                 operate("作成中…") {
                     let result = await self.actions.create(name, in: directory)
                     return OperationResult(message: result.message(verb: "作成しました"), focus: result.destinations.first,
-                                           undoItems: result.undoItems)
+                                           undoItems: result.undoItems,
+                                           revealed: Self.arrivals(of: result.undoItems, at: result.destinations))
                 }
             }
         default: return false
@@ -1651,7 +1724,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             do {
                 let report = try await drop.copy(using: self.actions, into: directory)
                 return OperationResult(message: report.message(verb: "コピーしました"),
-                                       focus: report.destinations.first, undoItems: report.undoItems)
+                                       focus: report.destinations.first, undoItems: report.undoItems,
+                                       revealed: Self.arrivals(of: report.undoItems, at: report.destinations))
             } catch {
                 return OperationResult(message: error.localizedDescription)
             }
@@ -1683,12 +1757,19 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var focus: URL?
         var removed: [FileReference] = []
         var undoItems: [FileUndoItem] = []
+        /// 今のフォルダに現れた項目。再読み込みで行が届いてから色を引かせる。
+        var revealed: [FileReference] = []
+        /// 1件も実行できず、断ったキーとして示す。
+        var refused = false
+        /// コピーできた項目。今の一覧の行を光らせる。
+        var flashed: [FileReference] = []
     }
 
     private func operate(_ progress: String, _ work: @escaping @MainActor () async -> OperationResult) {
         // 書き込み中のペインに次の操作や再読込を重ねず、完了時に1回だけ結果の行を復元する。
         isOperating = true
         setStatus(progress)
+        let generation = feedbackGeneration
         Task {
             let result = await work()
             operations.history.record(result.undoItems)
@@ -1698,8 +1779,157 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 let folders = [state.directory] + result.removed.map { $0.url.deletingLastPathComponent() }
                 operations.reloadPeers(of: self, in: folders)
             }
+            // 操作の途中で次のキーやクリックがあれば、演出を始めない。
+            if generation == feedbackGeneration, !isClosed {
+                if !result.flashed.isEmpty {
+                    showRowFeedback(RowFeedback(kind: .flash, items: result.flashed, scale: feedbackTimeScale))
+                }
+                if !result.revealed.isEmpty { pendingReveal = (result.revealed, generation) }
+                if result.refused { refuse() }
+            }
             reloadAfterOperation(focus: result.focus, removed: result.removed)
         }
+    }
+
+    /// 操作で `destinations` に現れた項目を、取り消しの項目から操作後のファイルIDつきで引く。
+    /// 取り消しの項目は、操作後の項目を戻す・ゴミ箱へ移す対象として持つ。
+    private static func arrivals(of items: [FileUndoItem], at destinations: [URL]) -> [FileReference] {
+        let destinations = Set(destinations.map { Data($0.path.utf8) })
+        return items.compactMap { item -> FileReference? in
+            switch item {
+            case .trash(let file), .restore(let file, _): file
+            case .crossVolume(let active, _, _, _): active
+            case .restoreFromTrash: nil
+            }
+        }.filter { destinations.contains(Data($0.url.path.utf8)) }
+    }
+
+    // MARK: - 操作のフィードバック
+
+    /// 次の打鍵・クリック・入力の取り消しで、表示中と開始待ちの演出を打ち切る。
+    func invalidateFeedback() {
+        feedbackGeneration &+= 1
+        pendingReveal = nil
+        revealAwaitsListing = false
+        if shaking != nil {
+            shaking = nil
+            table.enumerateAvailableRowViews { rowView, _ in rowView.layer?.removeAnimation(forKey: Self.shakeKey) }
+        }
+        guard rowFeedback != nil || copiedText != nil else { return }
+        rowFeedback = nil
+        copiedText = nil
+        feedbackTicker?.cancel()
+        feedbackTicker = nil
+        applyFeedback()
+    }
+
+    private func showRowFeedback(_ feedback: RowFeedback) {
+        rowFeedback = feedback
+        applyFeedback()
+        startFeedbackTicker()
+    }
+
+    private func showCopiedText(_ highlight: CopiedTextHighlight) {
+        copiedText = highlight
+        applyFeedback()
+        startFeedbackTicker()
+    }
+
+    /// 再読み込みで行が届いた時点から、現れた行の色を引かせる。
+    private func startPendingReveal() {
+        guard revealAwaitsListing else { return }
+        revealAwaitsListing = false
+        guard let pending = pendingReveal else { return }
+        pendingReveal = nil
+        guard pending.generation == feedbackGeneration else { return }
+        // 届いた行と照合できた項目だけを光らせる。操作時のファイルIDを保ち、以後の再読み込みでも同じ実体を追う。
+        let listed = FeedbackTargets(pending.items).matched(in: state.entries)
+        guard !listed.isEmpty else { return }
+        showRowFeedback(RowFeedback(kind: .reveal, items: listed, scale: feedbackTimeScale))
+    }
+
+    private func startFeedbackTicker() {
+        guard feedbackTicker == nil else { return }
+        feedbackTicker = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, tickFeedback() else { return }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    /// 終わった演出を外し、続いている演出の濃さを行へ反映する。続きがあれば真。
+    private func tickFeedback() -> Bool {
+        let now = ContinuousClock.now
+        if let rowFeedback, rowFeedback.level(at: now) == nil { self.rowFeedback = nil }
+        if let copiedText, !copiedText.isVisible(at: now) { self.copiedText = nil }
+        applyFeedback()
+        guard rowFeedback != nil || copiedText != nil else {
+            feedbackTicker = nil
+            return false
+        }
+        return true
+    }
+
+    private func applyFeedback() {
+        table.enumerateAvailableRowViews { rowView, row in self.applyFeedback(to: rowView, entry: self.entry(atRow: row)) }
+        pathField.copiedRange = copiedText?.pathRange
+    }
+
+    private func applyFeedback(to rowView: NSTableRowView, entry: FileEntry?) {
+        guard let fileRow = rowView as? FileRowView else { return }
+        // ジャンプの表示を演出より優先する。
+        let jumping = jumpQuery != nil
+        if !jumping, let rowFeedback, let entry, rowFeedback.contains(entry), let level = rowFeedback.level(at: .now) {
+            fileRow.setFeedback(rowFeedback.kind, level: level)
+        } else {
+            fileRow.setFeedback(nil, level: 0)
+        }
+        if let name = fileRow.view(atColumn: table.indexOfColumn("name")) as? FileNameField {
+            name.showsCopiedText = !jumping && entry.map { copiedText?.contains($0) == true } ?? false
+        }
+        applyShake(to: fileRow, entry: entry)
+    }
+
+    private func entry(atRow row: Int) -> FileEntry? {
+        var index = row
+        if let edit, edit.insertsRow, row >= edit.row { index = row == edit.row ? -1 : row - 1 }
+        return state.entries.indices.contains(index) ? state.entries[index] : nil
+    }
+
+    /// 理由を出して断ったキーで、カーソル行を小さく揺らす。理由はステータス行が語る。
+    func refuse() {
+        guard !lastKeyWasRepeat, !isClosed, fileEditor == nil, state.inputMode == .navigation,
+              let cursor = state.cursorIndex, state.entries.indices.contains(cursor),
+              let rowView = table.rowView(atRow: cursor, makeIfNecessary: false) else { return }
+        let target = state.entries[cursor].reference
+        if RowFeedbackStyle.reducesMotion {
+            showRowFeedback(RowFeedback(kind: .refused, items: [target], scale: feedbackTimeScale))
+            return
+        }
+        // 揺れている間は重ねない。
+        if let shaking, ContinuousClock.now < shaking.until { return }
+        let duration = RowFeedback.shakeDuration * feedbackTimeScale
+        shaking = (target, .now + duration, duration)
+        applyShake(to: rowView, entry: state.entries[cursor])
+    }
+
+    /// 揺れをペインの状態から行のビューへ反映する。
+    /// 再読み込みで行のビューが作り直されたら続きから付け直し、別の項目に使い回されたら外す。
+    private func applyShake(to rowView: NSTableRowView, entry: FileEntry?) {
+        let now = ContinuousClock.now
+        guard let shaking, now < shaking.until, let entry, shaking.item.isFeedbackTarget(entry) else {
+            rowView.layer?.removeAnimation(forKey: Self.shakeKey)
+            return
+        }
+        rowView.wantsLayer = true
+        guard let layer = rowView.layer, layer.animation(forKey: Self.shakeKey) == nil else { return }
+        let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        shake.values = RowFeedbackStyle.shakeOffsets
+        shake.duration = shaking.duration / .seconds(1)
+        shake.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - (shaking.duration - (shaking.until - now)) / .seconds(1)
+        shake.isAdditive = true
+        layer.add(shake, forKey: Self.shakeKey)
     }
 
     private func render(keepingJump: Bool = false) {
@@ -1747,6 +1977,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let path = fileEditor?.file.url.path ?? directoryPath
         pathField.setAccessibilityLabel(fileEditor == nil ? "現在のフォルダ" : "編集中のファイル")
         pathField.show(path: displayPath(path, home: home.path), active: isActivePane)
+        pathField.copiedRange = copiedText?.pathRange
         pathField.toolTip = path
         if directoryChanged { directoryDidChange?() }
     }
@@ -1833,7 +2064,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileRow.inputActive = locationEntry != nil || edit != nil
         var index = row
         if let edit, edit.insertsRow, row >= edit.row { index = row == edit.row ? -1 : row - 1 }
-        let entry = state.entries.indices.contains(index) ? state.entries[index] : nil
+        let entry = entry(atRow: row)
         let selected = entry.map { state.selectedPaths.contains($0.path) } ?? false
         let cut = entry.flatMap { cutFilesByURL[$0.path]?.isSameItem(as: $0.reference) } ?? false
         fileRow.isCut = cut
@@ -1848,6 +2079,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             state.entries.indices.contains(index) && state.selectedPaths.contains(state.entries[index].path)
         }
         fileRow.setRange(selected: selected, joinsAbove: selected && inRange(index - 1), joinsBelow: selected && inRange(index + 1))
+        applyFeedback(to: fileRow, entry: entry)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { state.entries.count + (edit?.insertsRow == true ? 1 : 0) }
@@ -1871,6 +2103,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let name = table.nameCell(entry.name, owner: self)
             name.jumpMatch = jumpMatches[row]
             name.isGitIgnored = gitStatus(for: entry) == .ignored
+            name.showsCopiedText = jumpQuery == nil && copiedText?.contains(entry) == true
             return name
         }
         let reused = tableView.makeView(withIdentifier: id, owner: self)

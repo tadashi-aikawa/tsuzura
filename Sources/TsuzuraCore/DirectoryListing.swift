@@ -24,6 +24,9 @@ public struct FileReference: Codable, Sendable {
         url.path.utf8.elementsEqual(other.url.path.utf8) && matchesFileIdentity(of: other) == true
     }
 
+    /// ファイルIDを取得できているか。ボリュームのUUIDの有無は問わない。
+    package var hasFileID: Bool { inode != nil }
+
     package func matchesFileIdentity(of other: Self) -> Bool? {
         guard let inode, let otherInode = other.inode else { return nil }
         guard inode == otherInode else { return false }

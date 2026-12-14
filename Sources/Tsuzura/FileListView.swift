@@ -106,7 +106,7 @@ final class GitStatusField: NSTextField {
     static let width: CGFloat = 14
     static let columnWidth = leadingInset + width
 
-    private var isIgnored = false
+    private(set) var isIgnored = false
     private var normalColor = NSColor.labelColor
 
     func showStatus(_ status: GitItemStatus?) {
@@ -172,7 +172,24 @@ final class FileNameField: NSTextField {
         didSet { if oldValue != nil || jumpMatch != nil { needsDisplay = true } }
     }
 
+    /// `yf`・`yp`・`yr` でコピーした名前の文字の後ろを光らせる。
+    var showsCopiedText = false {
+        didSet { if oldValue != showsCopiedText { needsDisplay = true } }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        if showsCopiedText, jumpMatch == nil, let nameCell = cell?.copy() as? NSTextFieldCell {
+            let name = NSMutableAttributedString(attributedString: attributedStringValue)
+            name.addAttribute(.foregroundColor, value: NSColor.labelColor, range: NSRange(location: 0, length: name.length))
+            nameCell.attributedStringValue = name
+            let title = nameCell.titleRect(forBounds: bounds)
+            let width = min(ceil(nameCell.cellSize(forBounds: bounds).width), bounds.width)
+            let chip = NSRect(x: title.minX - 1, y: floor(bounds.midY - 9), width: width + 2, height: 18)
+            PaneStyle.yank.setFill()
+            NSBezierPath(roundedRect: chip.intersection(bounds), xRadius: 4, yRadius: 4).fill()
+            nameCell.draw(withFrame: bounds, in: self)
+            return
+        }
         guard let match = jumpMatch, let nameCell = cell?.copy() as? NSTextFieldCell else { super.draw(dirtyRect); return }
         let labelBackground = match.isEnterTarget ? PaneStyle.jumpEnterBackground : PaneStyle.jumpLabel
         let labelForeground = match.isEnterTarget ? PaneStyle.jumpEnterForeground : NSColor.black
@@ -498,9 +515,49 @@ class FileRowView: NSTableRowView {
     override var isSelected: Bool {
         didSet { if oldValue != isSelected { updateCursor() } }
     }
-    private var usesWhiteText: Bool { isSelected && paneActive && !inputActive }
+    // 重ねた演出の色が明るい間は、カーソル行でも白い文字をやめて読めるようにする。
+    private var usesWhiteText: Bool { isSelected && paneActive && !inputActive && !feedbackIsLit }
     private var joinsAbove = false
     private var joinsBelow = false
+    /// 操作のフィードバックで重ねる色の濃さ。0なら描かない。
+    private(set) var feedbackLevel: CGFloat = 0
+    private(set) var feedbackKind: RowFeedback.Kind?
+    /// カーソル行に重ねた色が明るく、白い文字より黒い文字のほうが読める間は真。
+    /// 濃さの途中で切り替えるため、重ねた後の背景の相対輝度で決める。白と黒のコントラストが釣り合う輝度は約0.179。
+    private var feedbackIsLit: Bool {
+        guard let feedbackKind, feedbackLevel > 0 else { return false }
+        var luminance: CGFloat = 0
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let top = feedbackKind == .refused ? PaneStyle.refused : PaneStyle.yank
+            guard let base = PaneStyle.cursor.usingColorSpace(.sRGB), let top = top.usingColorSpace(.sRGB) else { return }
+            let alpha = top.alphaComponent * feedbackLevel
+            func linear(_ base: CGFloat, _ top: CGFloat) -> CGFloat {
+                let value = base * (1 - alpha) + top * alpha
+                return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+            }
+            luminance = 0.2126 * linear(base.redComponent, top.redComponent)
+                + 0.7152 * linear(base.greenComponent, top.greenComponent)
+                + 0.0722 * linear(base.blueComponent, top.blueComponent)
+        }
+        return luminance > 0.179
+    }
+
+    func setFeedback(_ kind: RowFeedback.Kind?, level: CGFloat) {
+        let level = kind == nil ? 0 : level
+        guard kind != feedbackKind || level != feedbackLevel else { return }
+        let wasLit = feedbackIsLit
+        feedbackKind = kind
+        feedbackLevel = level
+        if wasLit != feedbackIsLit { subviews.forEach { updateTextColor(of: $0) } }
+        needsDisplay = true
+    }
+
+    private func drawFeedback() {
+        guard let feedbackKind, feedbackLevel > 0 else { return }
+        let color = feedbackKind == .refused ? PaneStyle.refused : PaneStyle.yank
+        color.withAlphaComponent(color.alphaComponent * feedbackLevel).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    }
 
     func setRange(selected: Bool, joinsAbove: Bool, joinsBelow: Bool) {
         let fill: NSColor = selected ? PaneStyle.selection : .clear
@@ -534,7 +591,11 @@ class FileRowView: NSTableRowView {
 
     func updateTextColor(of view: NSView) {
         guard let label = view as? NSTextField, !label.isEditable else { return }
-        if let mark = label as? GitStatusField {
+        // 明るい演出の色を重ねたカーソル行では、無視された項目の灰色も読めなくなるので通常の文字色にする。
+        if isSelected && paneActive && !inputActive && feedbackIsLit,
+           (label as? GitStatusField)?.isIgnored == true || (label as? FileNameField)?.isGitIgnored == true {
+            label.textColor = .labelColor
+        } else if let mark = label as? GitStatusField {
             let rowColor: NSColor = usesWhiteText ? .white : .labelColor
             mark.updateTextColor(cursorColor: isSelected ? rowColor : nil)
         } else if let name = label as? FileNameField, name.isGitIgnored {
@@ -600,12 +661,21 @@ class FileRowView: NSTableRowView {
             NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
             NSGraphicsContext.restoreGraphicsState()
         }
+        if !isSelected { drawFeedback() }
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
         let fill = paneActive ? (inputActive ? PaneStyle.selection : PaneStyle.cursor) : PaneStyle.inactiveCursor
         fill.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        if feedbackLevel > 0 {
+            drawFeedback()
+            // 光っている間も、どの行がカーソルかを輪郭で残す。
+            fill.setStroke()
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5)
+            ring.lineWidth = 2
+            ring.stroke()
+        }
         if effectiveAppearance.hasHighContrast {
             NSColor.labelColor.setStroke()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6).stroke()

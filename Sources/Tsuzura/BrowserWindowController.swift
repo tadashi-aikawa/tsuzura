@@ -178,7 +178,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             // 一覧のコマンド入力とGitの取得中表示はステータスメッセージより優先される。
             if activePane.awaitingPrefixKey || activePane.gitChangesTask != nil { activePane.cancelPendingKeys() }
             activePane.setStatus(reason)
-            if isActive { focusActivePane() }
+            if isActive {
+                focusActivePane()
+                activePane.refuse()
+            }
             return
         }
         closing.panes.forEach { $0.prepareForClose() }
@@ -544,7 +547,18 @@ class BrowserWindow: NSWindow {
         return super.makeFirstResponder(responder)
     }
 
+    /// 打鍵とクリックで、全ペインの表示中と開始待ちの演出を打ち切る。入力欄・ショートカット・キーリピートも含める。
+    private func endFeedback(for event: NSEvent) {
+        guard [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
+              let browser = windowController as? BrowserWindowController else { return }
+        for pane in browser.panes {
+            pane.invalidateFeedback()
+            pane.lastKeyWasRepeat = event.type == .keyDown && event.isARepeat
+        }
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        endFeedback(for: event)
         if consumesKeyRepeat(event) { return true }
         if event.type == .keyDown { mousePress = nil }
         if event.type == .keyDown, let browser = windowController as? BrowserWindowController,
@@ -575,6 +589,7 @@ class BrowserWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        endFeedback(for: event)
         if consumesKeyRepeat(event) { return }
         if let bar = (windowController as? BrowserWindowController)?.tabBar, bar.isTrackingPress {
             switch event.type {

@@ -56,8 +56,38 @@ final class PathField: NSTextField {
                              .foregroundColor: active ? NSColor.labelColor : .secondaryLabelColor],
                             range: NSRange(location: start, length: ns.length - start))
         setSingleLineText(value)
+        copiedRange = nil
     }
 
+    /// `yp`・`yr` でコピーした部分の後ろを光らせる。表示の文字列の範囲。
+    var copiedRange: NSRange? {
+        didSet { if oldValue != copiedRange { needsDisplay = true } }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        defer { super.draw(dirtyRect) }
+        guard !isEditable, let copiedRange, let cell, NSMaxRange(copiedRange) <= attributedStringValue.length else { return }
+        let text = attributedStringValue
+        let title = cell.titleRect(forBounds: bounds)
+        // 先頭を省略して表示している間は、文字の位置を表示と対応させられないので光らせない。
+        guard ceil(text.size().width) <= title.width else { return }
+        let start = text.attributedSubstring(from: NSRange(location: 0, length: copiedRange.location)).size().width
+        let width = text.attributedSubstring(from: copiedRange).size().width
+        let chip = NSRect(x: title.minX + start - 2, y: floor(bounds.midY - 9), width: ceil(width) + 4, height: 18)
+        PaneStyle.yank.setFill()
+        NSBezierPath(roundedRect: chip, xRadius: 4, yRadius: 4).fill()
+    }
+
+    /// 表示の文字列のうち、`suffix` で終わる部分の範囲。対応しなければ nil。
+    func displayedRange(ofSuffix suffix: String) -> NSRange? {
+        let text = stringValue as NSString
+        guard !suffix.isEmpty, text.hasSuffix(suffix) else { return nil }
+        let length = (suffix as NSString).length
+        // パス要素の途中から光らせない。
+        let location = text.length - length
+        guard location == 0 || text.character(at: location - 1) == 47 else { return nil }
+        return NSRange(location: location, length: length)
+    }
 }
 
 final class PathInputRing: NSView {

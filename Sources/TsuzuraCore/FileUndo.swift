@@ -52,6 +52,8 @@ public struct FileUndoResult: Sendable {
     public fileprivate(set) var report = FileReport()
     public fileprivate(set) var restored: [URL] = []
     public fileprivate(set) var removed: [FileReference] = []
+    /// `restored` のうち、ゴミ箱に残したまま照合しただけで、移していない項目。
+    public fileprivate(set) var keptInTrash: [URL] = []
     fileprivate var restoredFromTrash: Set<URL> = []
     fileprivate var recycled: [URL] = []
 
@@ -130,7 +132,7 @@ extension FileActions {
                         }
                     }.get()
                     result.restored.append(destination)
-                    if !staysInTrash { result.removed.append(trashed) }
+                    if staysInTrash { result.keptInTrash.append(destination) } else { result.removed.append(trashed) }
                     let recycled: URL
                     do {
                         recycled = try await trashAfterCrossVolumeMove(active, originalTrashURL: originalTrashURL)
