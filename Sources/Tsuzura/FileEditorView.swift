@@ -193,6 +193,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     func reload(_ file: EditorFile) {
         clearYankHighlight()
         let offset = model.cursor
+        let oldY = lineFragment(model.row).map { $0.minY - scrollView.contentView.bounds.minY }
         let inserting = model.mode == .insert
         self.file = file
         let reloaded = VimEditor(file: file, searchHistory: Self.searchHistory)
@@ -202,7 +203,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         model.placeCursor(offset)
         if inserting { model.key("i") }
         setupRegister()
-        render(resetHorizontalScroll: true)
+        render(resetHorizontalScroll: true, cursorY: oldY)
     }
 
     func key(_ character: Character) -> VimEditor.Action? {
@@ -303,12 +304,22 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
 
     func render(resetHorizontalScroll: Bool = false, followCursor: Bool = true,
-                verticalOrigin: CGFloat? = nil, previousRow: Int? = nil) {
+                verticalOrigin: CGFloat? = nil, previousRow: Int? = nil, cursorY: CGFloat? = nil) {
         rendering = true
         defer { rendering = false }
         let originY = verticalOrigin ?? scrollView.contentView.bounds.minY
-        if !(textView.string as NSString).isEqual(to: model.text) {
-            textView.string = model.text
+        let source = model.text
+        let displayed = textView.string as NSString
+        if !displayed.isEqual(to: source) {
+            // 非連続レイアウトで全文を置換すると、変更のない表示行まで推定位置に戻り、
+            // 直前のスクロール位置から遠くへ移動したと判定される。変更行より前は残す。
+            let prefix = displayed.commonPrefix(with: source, options: .literal).utf16.count
+            let start = model.start(of: model.line(at: prefix))
+            if start > 0, let storage = textView.textStorage {
+                storage.replaceCharacters(in: NSRange(start..<storage.length), with: (source as NSString).substring(from: start))
+            } else {
+                textView.string = source
+            }
             syntaxDrawing.refresh()
         } else if resetHorizontalScroll {
             syntaxDrawing.refresh()
@@ -327,7 +338,10 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         }
         if followCursor && window != nil {
             textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
-            followCursorVertically(at: model.cursor, from: originY, previousRow: previousRow)
+            // 再読み込みで表示範囲より前の行が変わると、同じ行でも本文中の座標が変わる。
+            var origin = originY
+            if let cursorY, let line = lineFragment(model.row) { origin = line.minY - cursorY }
+            followCursorVertically(at: model.cursor, from: origin, previousRow: previousRow)
         }
         textView.needsDisplay = true
         statusChanged?()
