@@ -86,6 +86,57 @@ private func slideOffset(of rowView: NSTableRowView) -> CGFloat? {
     (rowView.layer?.animation(forKey: "tsuzura.slide") as? CABasicAnimation)?.fromValue as? CGFloat
 }
 
+private func slidePlan(_ old: String, _ new: String, originDelta: CGFloat = 0) -> RowSlidePlan {
+    RowSlidePlan(old: old.map { Data(String($0).utf8) }, new: new.map { Data(String($0).utf8) },
+                 originDelta: originDelta, pitch: 26)
+}
+
+private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).map { plan.startOffset(ofRow: $0) } }
+
+@Test func slidePlanPullsUpTheRowsBelowEachClosedRow() {
+    // A B C D E から B と D が消えた。C は1行分、E は2行分下から滑る。
+    let plan = slidePlan("ABCDE", "ACE")
+    #expect(offsets(plan, rows: 3) == [0, 26, 52])
+    #expect(plan.isGone(oldRow: 1) && plan.isGone(oldRow: 3) && !plan.isGone(oldRow: 2))
+    #expect(plan.closeTop(ofOldRow: 1) == 26)
+    #expect(plan.closeTop(ofOldRow: 3) == 52)
+    // 先頭が消えた行は、一覧の上端で閉じる。
+    #expect(slidePlan("AB", "B").closeTop(ofOldRow: 0) == 0)
+}
+
+@Test func slidePlanOpensNewRowsBelowThePreviousRow() {
+    // A C の間に B が現れた。B は A の下端から開き、C は1行分上から滑る。
+    let plan = slidePlan("AC", "ABC")
+    #expect(plan.isAppeared(1) && !plan.isAppeared(2))
+    #expect(plan.startTop(ofRow: 1) == 26)
+    #expect(offsets(plan, rows: 3) == [0, 0, -26])
+    // 続けて現れた行は、同じ位置から一緒に開く。
+    let pasted = slidePlan("AD", "ABCD")
+    #expect(pasted.startTop(ofRow: 1) == 26 && pasted.startTop(ofRow: 2) == 26)
+    #expect(pasted.startOffset(ofRow: 3) == -52)
+}
+
+@Test func slidePlanKeepsTheRowsInPlaceForARenameInPlace() {
+    // B を同じ位置に並ぶ B2 へ改名した。下の行は動かない。
+    let plan = slidePlan("ABCD", "AXCD")
+    #expect(offsets(plan, rows: 4) == [0, 0, 0, 0])
+    #expect(plan.closeTop(ofOldRow: 1) == 26)
+}
+
+@Test func slidePlanMovesEachRowFromWhereItWasWhenRowsCloseAndOpenTogether() {
+    // 改名の取り消しで D が A に戻った。B C は1行分上から滑り、E は動かない。
+    let plan = slidePlan("BCDE", "ABCE")
+    #expect(offsets(plan, rows: 4) == [0, -26, -26, 0])
+    #expect(plan.closeTop(ofOldRow: 2) == 78)
+}
+
+@Test func slidePlanAddsTheScrollOfTheReload() {
+    // 末尾を消して一覧が1行分上へスクロールした。上の行は1行分上から滑る。
+    let plan = slidePlan("ABC", "AB", originDelta: -26)
+    #expect(offsets(plan, rows: 2) == [-26, -26])
+    #expect(plan.closeTop(ofOldRow: 2) == 52)
+}
+
 @Test @MainActor func pastedRowOpensAndPushesTheRowsBelowUntilTheNextKey() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, _ in
         let pane = browser.activePane
@@ -105,7 +156,7 @@ private func slideOffset(of rowView: NSTableRowView) -> CGFloat? {
         let ghost = try #require(ghosts(in: pane).first)
         #expect(ghosts(in: pane).count == 1)
         #expect(ghost.frame == row.frame)
-        #expect(abs(slideOffset(of: below) ?? 0) == row.frame.height)
+        #expect(slideOffset(of: below) == -row.frame.height)
         if index > 0 { #expect(slideOffset(of: above) == nil) }
         press("j", in: pane)
         #expect(ghosts(in: pane).isEmpty)
@@ -128,10 +179,48 @@ private func slideOffset(of rowView: NSTableRowView) -> CGFloat? {
         #expect(ghost.frame == NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: 0))
         #expect(ghost.hitTest(NSPoint(x: frame.midX, y: frame.midY)) == nil)
         let next = try #require(pane.table.rowView(atRow: 0, makeIfNecessary: false))
-        #expect(abs(slideOffset(of: next) ?? 0) == frame.height)
+        #expect(slideOffset(of: next) == frame.height)
         press("j", in: pane)
         #expect(ghosts(in: pane).isEmpty)
         #expect(slideOffset(of: next) == nil)
+    }
+}
+
+@Test @MainActor func openingRowShowsItselfWhenTheOverlayEnds() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, _ in
+        let pane = browser.activePane
+        pane.feedbackTimeScale = 20
+        press("yy", in: pane)
+        try await waitFor { pane.rowFeedback?.kind == .flash && !pane.isOperating && !pane.isLoading }
+        press("p", in: pane)
+        try await waitFor { pane.rowFeedback?.kind == .reveal }
+        guard !RowFeedbackStyle.reducesMotion else { return }
+        let row = try fileRow(named: "0 2.txt", in: pane)
+        #expect(row.layer?.animation(forKey: "tsuzura.slide.hide") != nil)
+        // 次の入力がなくても、開き終えたら重ねた姿を外し、本物の行を見せる。
+        try await waitFor { ghosts(in: pane).isEmpty }
+        #expect(row.layer?.animation(forKey: "tsuzura.slide.hide") == nil)
+    }
+}
+
+@Test @MainActor func scrolledRowViewsSlideForTheirOwnRow() async throws {
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        pane.feedbackTimeScale = 100
+        press("dd", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
+        guard !RowFeedbackStyle.reducesMotion else { return }
+        // 動きの間にスクロールして行のビューを使い回しても、付いている動きはその行の分だけ。
+        pane.table.scrollRowToVisible(33)
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        var checked = 0
+        pane.table.enumerateAvailableRowViews { rowView, row in
+            guard let animation = rowView.layer?.animation(forKey: "tsuzura.slide") else { return }
+            #expect(animation.value(forKey: "tsuzura.slide.row") as? Int == row)
+            checked += 1
+        }
+        #expect(checked > 0)
     }
 }
 
@@ -173,7 +262,7 @@ private func slideOffset(of rowView: NSTableRowView) -> CGFloat? {
         // 一覧が1行分スクロールしたので、上の行は見えていた位置から1行分下へ滑る。消えた行は末尾で閉じる。
         #expect(pane.table.visibleRect.minY == originBefore - height)
         let above = try #require(pane.table.rowView(atRow: last - 1, makeIfNecessary: false))
-        #expect(abs(slideOffset(of: above) ?? 0) == height)
+        #expect(slideOffset(of: above) == -height)
         let ghost = try #require(ghosts(in: pane).first)
         #expect(ghost.frame.minY == CGFloat(last) * height && ghost.frame.height == 0)
     }

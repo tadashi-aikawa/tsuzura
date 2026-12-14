@@ -185,12 +185,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var feedbackAwaitsListing = false
     private static let slideKey = "tsuzura.slide"
     private static let slideHideKey = "tsuzura.slide.hide"
+    /// 行のアニメーションに、付けたときの行の番号を持たせる。使い回された行のビューで古い動きを見分ける。
+    private static let slideRowKey = "tsuzura.slide.row"
 
     private struct PendingSlide {
-        /// 消える項目と、操作の完了時の一覧での行。
-        let removed: [(item: FileReference, row: Int)]
-        /// 見えていた消える行の姿。位置は表示範囲の原点からの相対。
-        let ghosts: [(row: Int, image: NSImage, frame: NSRect)]
+        /// 操作の完了時の一覧のパス。
+        let paths: [Data]
+        /// 見えていた行の姿。位置は表示範囲の原点からの相対。
+        let snapshots: [(row: Int, image: NSImage, frame: NSRect)]
         let originY: CGFloat
         let generation: UInt64
     }
@@ -1803,9 +1805,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     showRowFeedback(RowFeedback(kind: .flash, items: result.flashed, scale: feedbackTimeScale))
                 }
                 if !result.revealed.isEmpty { pendingReveal = (result.revealed, generation) }
-                // 再読み込みで一覧が変わる前に、消える行の位置と姿を控えておく。
+                // 再読み込みで一覧が変わる前に、行の並びと見えている姿を控えておく。
+                // 改名は結果に旧名を持たないので、内容が変わりうる操作では必ず控える。
                 if !RowFeedbackStyle.reducesMotion, !result.removed.isEmpty || !result.revealed.isEmpty {
-                    pendingSlide = slideSource(removing: result.removed, generation: generation)
+                    pendingSlide = slideSource(generation: generation)
                 }
                 if result.refused { refuse() }
             }
@@ -1873,73 +1876,85 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let reveal, reveal.generation == feedbackGeneration {
             listed = FeedbackTargets(reveal.items).matched(in: state.entries)
         }
-        let sliding = slide.map { $0.generation == feedbackGeneration } ?? false
+        let plan = slide.flatMap { $0.generation == feedbackGeneration ? slidePlan(from: $0) : nil }
         if !listed.isEmpty {
-            let delay = sliding ? RowFeedbackStyle.slideDuration * feedbackTimeScale : .zero
+            let delay = plan != nil ? RowFeedbackStyle.slideDuration * feedbackTimeScale : .zero
             showRowFeedback(RowFeedback(kind: .reveal, items: listed, started: .now + delay, scale: feedbackTimeScale))
         }
-        if let slide, sliding { startSlide(from: slide, appeared: listed) }
+        if let slide, let plan { startSlide(plan, from: slide) }
     }
 
-    /// 操作の完了時の一覧で、消える項目の行と、見えている消える行の姿を控える。
+    /// 操作の完了時の一覧の並びと、見えている行の姿を控える。
     /// 姿の位置は表示範囲の原点からの相対で持つ。末尾の行を消して一覧がスクロールしても、見えていた場所から閉じる。
-    private func slideSource(removing removed: [FileReference], generation: UInt64) -> PendingSlide {
-        let targets = FeedbackTargets(removed)
-        let rows = state.entries.indices.compactMap { index -> (item: FileReference, row: Int)? in
-            targets.matched(in: [state.entries[index]]).first.map { ($0, index) }
-        }
+    private func slideSource(generation: UInt64) -> PendingSlide {
         let origin = table.visibleRect.origin
         let visible = table.rows(in: table.visibleRect)
-        let ghosts = rows.compactMap { removed -> (row: Int, image: NSImage, frame: NSRect)? in
-            guard visible.contains(removed.row),
-                  let rowView = table.rowView(atRow: removed.row, makeIfNecessary: false),
-                  let rep = rowView.bitmapImageRepForCachingDisplay(in: rowView.bounds) else { return nil }
-            rowView.cacheDisplay(in: rowView.bounds, to: rep)
-            let image = NSImage(size: rowView.bounds.size)
-            image.addRepresentation(rep)
-            return (removed.row, image, rowView.frame.offsetBy(dx: -origin.x, dy: -origin.y))
+        let snapshots = (visible.lowerBound..<visible.upperBound).compactMap { row -> (row: Int, image: NSImage, frame: NSRect)? in
+            guard let image = rowImage(atRow: row), let rowView = table.rowView(atRow: row, makeIfNecessary: false) else { return nil }
+            return (row, image, rowView.frame.offsetBy(dx: -origin.x, dy: -origin.y))
         }
-        return PendingSlide(removed: rows, ghosts: ghosts, originY: origin.y, generation: generation)
+        return PendingSlide(paths: state.entries.map { Data($0.path.utf8) }, snapshots: snapshots,
+                            originY: origin.y, generation: generation)
     }
 
-    /// 消えた行を閉じ、現れた行を開く。下の行は、見えていた位置から確定した位置へ滑る。
-    private func startSlide(from source: PendingSlide, appeared items: [FileReference]) {
-        // 届いた一覧にまだ残っている項目は消えていないので閉じない。
-        let remaining = FeedbackTargets(source.removed.map(\.item)).matched(in: state.entries)
-        let gone = source.removed.filter { removed in !remaining.contains { $0.isSameItem(as: removed.item) } }
-            .map(\.row).sorted()
-        let gaps = gone.enumerated().map { $0.element - $0.offset }
-        let appearedTargets = FeedbackTargets(items)
-        let appeared = state.entries.indices.filter { appearedTargets.contains(state.entries[$0]) }
-        guard !gaps.isEmpty || !appeared.isEmpty else { return }
+    private func rowImage(atRow row: Int) -> NSImage? {
+        guard let rowView = table.rowView(atRow: row, makeIfNecessary: false),
+              let rep = rowView.bitmapImageRepForCachingDisplay(in: rowView.bounds) else { return nil }
+        rowView.cacheDisplay(in: rowView.bounds, to: rep)
+        let image = NSImage(size: rowView.bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
+
+    /// 届いた一覧と操作の完了時の一覧を対応させる。並びが変わらないときと、
+    /// 見えている行が表示範囲の高さ以上ずれるときは滑らせない。元の行のビューが外れて、一覧が一瞬空くため。
+    private func slidePlan(from source: PendingSlide) -> RowSlidePlan? {
+        table.layoutSubtreeIfNeeded()
+        let paths = state.entries.map { Data($0.path.utf8) }
+        guard paths != source.paths else { return nil }
+        let visibleRect = table.visibleRect
+        let plan = RowSlidePlan(old: source.paths, new: paths, originDelta: visibleRect.minY - source.originY,
+                                pitch: table.rowHeight + table.intercellSpacing.height)
+        let visible = table.rows(in: visibleRect)
+        guard abs(plan.originDelta) < visibleRect.height,
+              (visible.lowerBound..<visible.upperBound).allSatisfy({ abs(plan.startOffset(ofRow: $0)) < visibleRect.height })
+        else { return nil }
+        return plan
+    }
+
+    /// 消えた行を閉じ、現れた行を開く。ほかの行は、見えていた位置から確定した位置へ滑る。
+    private func startSlide(_ plan: RowSlidePlan, from source: PendingSlide) {
         // 再読み込み直後の行のビューを先に配置し、重ねる姿をその前面へ置く。
         table.layoutSubtreeIfNeeded()
         let origin = table.visibleRect.origin
-        let duration = RowFeedbackStyle.slideDuration * feedbackTimeScale
-        let slide = RowSlide(gaps: gaps, appeared: appeared, originDelta: origin.y - source.originY,
-                             pitch: table.rowHeight + table.intercellSpacing.height, until: .now + duration, duration: duration)
-        var views: [(view: RowGhostView, end: NSRect)] = []
-        // 現れた行は、色を付けた姿を高さ0から広げる。本物の行は開き終えるまで隠す。
         let visible = table.rows(in: table.visibleRect)
-        for row in appeared where visible.contains(row) {
-            guard let rowView = table.rowView(atRow: row, makeIfNecessary: false),
-                  let rep = rowView.bitmapImageRepForCachingDisplay(in: rowView.bounds) else { continue }
-            rowView.cacheDisplay(in: rowView.bounds, to: rep)
-            let image = NSImage(size: rowView.bounds.size)
-            image.addRepresentation(rep)
-            let end = rowView.frame
-            let start = NSRect(x: end.minX, y: end.minY + slide.startOffset(ofRow: row), width: end.width, height: 0)
+        // 動きの間にスクロールで見えてくる行も滑らせる。
+        let window = max(0, visible.lowerBound - visible.length)..<min(table.numberOfRows, visible.upperBound + visible.length)
+        var offsets: [Int: CGFloat] = [:]
+        var hidden: Set<Int> = []
+        var views: [(view: RowGhostView, end: NSRect)] = []
+        for row in window {
+            guard plan.isAppeared(row) else {
+                let offset = plan.startOffset(ofRow: row)
+                if offset != 0 { offsets[row] = offset }
+                continue
+            }
+            // 現れた行は、色を付けた姿を高さ0から広げる。姿を作れた行だけ、開き終えるまで本物を隠す。
+            guard visible.contains(row), let image = rowImage(atRow: row),
+                  let end = table.rowView(atRow: row, makeIfNecessary: false)?.frame else { continue }
+            let start = NSRect(x: end.minX, y: plan.startTop(ofRow: row), width: end.width, height: 0)
             views.append((RowGhostView(image: image, frame: start), end))
+            hidden.insert(row)
         }
-        // 消えた行は、見えていた位置から詰まった位置へ、高さ0まで閉じる。
-        let goneRows = Set(gone)
-        for ghost in source.ghosts where goneRows.contains(ghost.row) {
-            let start = ghost.frame.offsetBy(dx: origin.x, dy: origin.y)
-            let gap = ghost.row - gone.prefix { $0 < ghost.row }.count
-            let end = NSRect(x: start.minX, y: CGFloat(gap) * slide.pitch, width: start.width, height: 0)
-            views.append((RowGhostView(image: ghost.image, frame: start), end))
+        // 消えた行は、見えていた位置から、直前に残った行の下端まで閉じる。
+        for snapshot in source.snapshots where plan.isGone(oldRow: snapshot.row) {
+            let start = snapshot.frame.offsetBy(dx: origin.x, dy: origin.y)
+            let end = NSRect(x: start.minX, y: plan.closeTop(ofOldRow: snapshot.row), width: start.width, height: 0)
+            views.append((RowGhostView(image: snapshot.image, frame: start), end))
         }
-        rowSlide = slide
+        guard !offsets.isEmpty || !views.isEmpty else { return }
+        let duration = RowFeedbackStyle.slideDuration * feedbackTimeScale
+        rowSlide = RowSlide(offsets: offsets, hidden: hidden, until: .now + duration, duration: duration)
         table.enumerateAvailableRowViews { rowView, row in self.applySlide(to: rowView, row: row) }
         for (view, _) in views {
             table.addSubview(view, positioned: .above, relativeTo: nil)
@@ -2019,30 +2034,33 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     /// 開く・閉じる動きの間、行を見えていた位置から確定した位置へ滑らせる。現れた行は重ねた姿が広がり終えるまで隠す。
     /// 再読み込みで行のビューが作り直されたら続きから付け直し、動きが終わったら外す。
+    /// 行のビューが使い回されたら、その行の番号に合わせて付け直す。動きの終わりは `rowSlide` を外して知らせる。
     private func applySlide(to rowView: NSTableRowView, row: Int) {
-        let now = ContinuousClock.now
-        guard let rowSlide, now < rowSlide.until, row >= 0 else {
+        guard let rowSlide, row >= 0 else {
             rowView.layer?.removeAnimation(forKey: Self.slideKey)
             rowView.layer?.removeAnimation(forKey: Self.slideHideKey)
             return
         }
         rowView.wantsLayer = true
         guard let layer = rowView.layer else { return }
-        let remaining = (rowSlide.until - now) / .seconds(1)
-        if rowSlide.isAppeared(row) {
+        let remaining = max(0, (rowSlide.until - .now) / .seconds(1))
+        let isForRow = { (key: String) in layer.animation(forKey: key)?.value(forKey: Self.slideRowKey) as? Int == row }
+        if rowSlide.hidden.contains(row) {
             layer.removeAnimation(forKey: Self.slideKey)
-            guard layer.animation(forKey: Self.slideHideKey) == nil else { return }
-            // 動きの終わりに明示して外す。重ねた姿を外す前に本物が見えないよう、長めに取る。
+            guard !isForRow(Self.slideHideKey) else { return }
+            // 重ねた姿を外すのと同時に明示して外す。それまで本物が見えないよう、長めに取る。
             let hide = CABasicAnimation(keyPath: "opacity")
             hide.fromValue = 0
             hide.toValue = 0
-            hide.duration = remaining + 0.5
+            hide.duration = remaining + 1
+            hide.setValue(row, forKey: Self.slideRowKey)
             layer.add(hide, forKey: Self.slideHideKey)
             return
         }
         layer.removeAnimation(forKey: Self.slideHideKey)
-        let offset = rowSlide.startOffset(ofRow: row)
-        guard offset != 0, layer.animation(forKey: Self.slideKey) == nil else { return }
+        guard !isForRow(Self.slideKey) else { return }
+        layer.removeAnimation(forKey: Self.slideKey)
+        guard let offset = rowSlide.offsets[row], remaining > 0 else { return }
         let flipped = (layer.superlayer ?? table.layer)?.contentsAreFlipped() ?? true
         let slide = CABasicAnimation(keyPath: "transform.translation.y")
         slide.fromValue = offset * (flipped ? 1 : -1)
@@ -2051,6 +2069,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         slide.duration = rowSlide.duration / .seconds(1)
         slide.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - (rowSlide.duration / .seconds(1) - remaining)
         slide.timingFunction = RowFeedbackStyle.slideTiming
+        slide.setValue(row, forKey: Self.slideRowKey)
         layer.add(slide, forKey: Self.slideKey)
     }
 

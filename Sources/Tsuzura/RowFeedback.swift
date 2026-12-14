@@ -115,29 +115,62 @@ enum RowFeedbackStyle {
     static var slideTiming: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1) }
 }
 
-/// 行が開く・閉じる動き。一覧は先に確定しており、見えている行を元の位置から確定した位置へ滑らせる。
-/// 行の番号は確定した一覧のもの。
-struct RowSlide {
-    /// 消えた行が詰まった位置。昇順で、同じ位置に複数あれば重ねて持つ。
-    let gaps: [Int]
-    /// 現れた行。昇順。
-    let appeared: [Int]
+/// 再読み込みの前後の一覧を、パスのUTF-8のバイト列で対応させる。
+/// 位置はどれも確定した一覧の座標で、下向きを正とする。
+struct RowSlidePlan {
+    private let old: [Data]
+    private let new: [Data]
+    private let oldIndex: [Data: Int]
+    private let newIndex: [Data: Int]
     /// 再読み込みで表示範囲の原点が下へ動いた量。
     let originDelta: CGFloat
     /// 行の送り幅。
     let pitch: CGFloat
+
+    init(old: [Data], new: [Data], originDelta: CGFloat, pitch: CGFloat) {
+        self.old = old
+        self.new = new
+        oldIndex = Dictionary(old.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        newIndex = Dictionary(new.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        self.originDelta = originDelta
+        self.pitch = pitch
+    }
+
+    /// 前の一覧になかった行か。
+    func isAppeared(_ row: Int) -> Bool { oldIndex[new[row]] == nil }
+
+    /// 確定した一覧になくなった、前の一覧の行か。
+    func isGone(oldRow row: Int) -> Bool { newIndex[old[row]] == nil }
+
+    /// 確定した行が見えていた位置の上端。現れた行は、直前に残った行の下端から開く。
+    func startTop(ofRow row: Int) -> CGFloat {
+        if let index = oldIndex[new[row]] { return CGFloat(index) * pitch + originDelta }
+        for previous in stride(from: row - 1, through: 0, by: -1) {
+            if let index = oldIndex[new[previous]] { return CGFloat(index + 1) * pitch + originDelta }
+        }
+        return originDelta
+    }
+
+    /// 行が見えていた位置から確定した位置までの縦のずれ。
+    func startOffset(ofRow row: Int) -> CGFloat { startTop(ofRow: row) - CGFloat(row) * pitch }
+
+    /// 消えた行が閉じる先の上端。直前に残った行の下端で閉じる。
+    func closeTop(ofOldRow row: Int) -> CGFloat {
+        for previous in stride(from: row - 1, through: 0, by: -1) {
+            if let index = newIndex[old[previous]] { return CGFloat(index + 1) * pitch }
+        }
+        return 0
+    }
+}
+
+/// 行が開く・閉じる動きの最中の状態。一覧は先に確定しており、見えている行を見えていた位置から確定した位置へ滑らせる。
+struct RowSlide {
+    /// 確定した一覧の行ごとの、見えていた位置からのずれ。載っていない行は動かさない。
+    let offsets: [Int: CGFloat]
+    /// 重ねた姿が開き終えるまで隠す行。
+    let hidden: Set<Int>
     let until: ContinuousClock.Instant
     let duration: Duration
-
-    func isAppeared(_ row: Int) -> Bool { appeared.contains(row) }
-
-    /// 行が見えていた位置から、確定した位置までの縦のずれ。下向きを正とする。
-    /// 上で消えた行の分だけ下から、上で現れた行の分だけ上から滑ってくる。
-    func startOffset(ofRow row: Int) -> CGFloat {
-        let closed = gaps.prefix { $0 <= row }.count
-        let opened = appeared.prefix { $0 < row }.count
-        return pitch * CGFloat(closed - opened) + originDelta
-    }
 }
 
 /// 行が開く・閉じる間に重ねる、行の姿。当たり判定を持たない。
