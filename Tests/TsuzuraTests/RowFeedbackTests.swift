@@ -78,6 +78,95 @@ private func nameField(of row: FileRowView, in pane: PaneController) throws -> F
     }
 }
 
+@MainActor
+private func ghosts(in pane: PaneController) -> [RowGhostView] { pane.table.subviews.compactMap { $0 as? RowGhostView } }
+
+@Test @MainActor func pastedRowRisesInsideItsRowUntilTheNextKey() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, _ in
+        let pane = browser.activePane
+        pane.feedbackTimeScale = 100
+        press("yy", in: pane)
+        try await waitFor { pane.rowFeedback?.kind == .flash && !pane.isOperating && !pane.isLoading }
+        press("p", in: pane)
+        try await waitFor { pane.rowFeedback?.kind == .reveal }
+        let row = try fileRow(named: "0 2.txt", in: pane)
+        @MainActor func rising() -> Bool { row.subviews.contains { $0.layer?.animation(forKey: "tsuzura.rise") != nil } }
+        // 「視差効果を減らす」が有効な環境では、色の演出だけになる。
+        guard !RowFeedbackStyle.reducesMotion else { #expect(!rising()); return }
+        #expect(rising())
+        #expect(row.layer?.masksToBounds == true)
+        #expect(!(try fileRow(named: "0.txt", in: pane)).subviews.contains { $0.layer?.animation(forKey: "tsuzura.rise") != nil })
+        press("j", in: pane)
+        #expect(!rising())
+    }
+}
+
+@Test @MainActor func trashedRowSinksWhereItWasUntilTheNextKey() async throws {
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        pane.feedbackTimeScale = 100
+        let frame = try fileRow(named: "0.txt", in: pane).frame
+        press("dd", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
+        guard !RowFeedbackStyle.reducesMotion else { #expect(ghosts(in: pane).isEmpty); return }
+        let ghost = try #require(ghosts(in: pane).first)
+        #expect(ghosts(in: pane).count == 1)
+        #expect(ghost.frame == frame)
+        #expect(ghost.hitTest(NSPoint(x: frame.midX, y: frame.midY)) == nil)
+        press("j", in: pane)
+        #expect(ghosts(in: pane).isEmpty)
+    }
+}
+
+@Test @MainActor func sinkingRowStaysInFrontOfTheNewCursorRowAndEndsByItself() async throws {
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        pane.feedbackTimeScale = 20
+        press("dd", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
+        guard !RowFeedbackStyle.reducesMotion else { return }
+        let ghost = try #require(ghosts(in: pane).first)
+        let cursorRow = try #require(pane.table.rowView(atRow: pane.table.selectedRow, makeIfNecessary: false))
+        let layers = try #require(ghost.layer?.superlayer?.sublayers)
+        let ghostIndex = try #require(layers.firstIndex { $0 === ghost.layer })
+        let cursorIndex = try #require(layers.firstIndex { $0 === cursorRow.layer })
+        let ghostZ = try #require(ghost.layer?.zPosition), cursorZ = try #require(cursorRow.layer?.zPosition)
+        #expect(ghostZ > cursorZ || (ghostZ == cursorZ && ghostIndex > cursorIndex))
+        // 次の入力がなくても、沈み終えたら残像を外す。
+        try await waitFor { ghosts(in: pane).isEmpty }
+    }
+}
+
+@Test @MainActor func sinkingLastRowStaysWhereItWasAfterTheListScrolls() async throws {
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        pane.feedbackTimeScale = 100
+        _ = pane.handle(key: KeyStroke("g", modifiers: .shift))
+        let last = pane.table.numberOfRows - 1
+        #expect(pane.table.selectedRow == last)
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        #expect(pane.table.visibleRect.minY > 0)
+        let row = try #require(pane.table.rowView(atRow: last, makeIfNecessary: false))
+        let before = row.convert(row.bounds, to: nil)
+        press("dd", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
+        guard !RowFeedbackStyle.reducesMotion else { return }
+        let ghost = try #require(ghosts(in: pane).first)
+        #expect(ghost.convert(ghost.bounds, to: nil) == before)
+    }
+}
+
+@Test @MainActor func aKeyDuringTheTrashCancelsTheSink() async throws {
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        pane.feedbackTimeScale = 100
+        press("ddj", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
+        #expect(ghosts(in: pane).isEmpty)
+    }
+}
+
 @Test @MainActor func aKeyDuringThePasteCancelsTheReveal() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, _ in
         let pane = browser.activePane

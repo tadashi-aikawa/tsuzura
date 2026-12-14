@@ -175,7 +175,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var historyGeneration: UInt64?
     /// 揺らしている行と、揺れの終わる時刻。行のビューの使い回しで別の行へ持ち越さないために持つ。
     private var shaking: (item: FileReference, until: ContinuousClock.Instant, duration: Duration)?
-    private var revealAwaitsListing = false
+    /// 中身をせり上げている行と、終わる時刻。揺れと同じく、行のビューの作り直しで続きから付け直す。
+    private var rising: (targets: FeedbackTargets, until: ContinuousClock.Instant, duration: Duration)?
+    /// 操作で消えた行の姿。再読み込みで一覧が届いてから、元の位置で沈める。
+    private var pendingSink: (ghosts: [(item: FileReference, image: NSImage, frame: NSRect)], generation: UInt64)?
+    private var ghostViews: [RowGhostView] = []
+    private var ghostTask: Task<Void, Never>?
+    /// 操作のあとの再読み込みを待って始める演出があるか。
+    private var feedbackAwaitsListing = false
+    private static let riseKey = "tsuzura.rise"
     /// 直前のキーがキーリピートか。不発の揺れは押し始めの1回だけ出す。
     var lastKeyWasRepeat = false
     /// 演出の時間の倍率。テストで演出を長くして途中の状態を確かめる。
@@ -448,7 +456,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let pending = pendingOperationReload {
             pendingOperationReload = nil
             if let request = state.beginReload(preferredPath: pending.focus?.path, afterRemoving: pending.removed) {
-                revealAwaitsListing = pendingReveal != nil
+                feedbackAwaitsListing = pendingReveal != nil || pendingSink != nil
                 load(request)
             }
         } else if let request = state.beginReload() { load(request) }
@@ -483,7 +491,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             previewRevision &+= 1
             fileIcons.invalidate()
             render(keepingJump: keepJump)
-            startPendingReveal()
+            startPendingFeedback()
             refreshGitStatus(after: started)
             readTask = nil
             if pendingOperationReload != nil { reload() }
@@ -1785,6 +1793,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     showRowFeedback(RowFeedback(kind: .flash, items: result.flashed, scale: feedbackTimeScale))
                 }
                 if !result.revealed.isEmpty { pendingReveal = (result.revealed, generation) }
+                // 消えた行は、再読み込みで一覧が詰まる前に見えている姿を写しておく。
+                let ghosts = RowFeedbackStyle.reducesMotion ? [] : ghostSnapshots(of: result.removed)
+                if !ghosts.isEmpty { pendingSink = (ghosts, generation) }
                 if result.refused { refuse() }
             }
             reloadAfterOperation(focus: result.focus, removed: result.removed)
@@ -1810,10 +1821,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func invalidateFeedback() {
         feedbackGeneration &+= 1
         pendingReveal = nil
-        revealAwaitsListing = false
-        if shaking != nil {
+        pendingSink = nil
+        feedbackAwaitsListing = false
+        removeGhosts()
+        if shaking != nil || rising != nil {
             shaking = nil
-            table.enumerateAvailableRowViews { rowView, _ in rowView.layer?.removeAnimation(forKey: Self.shakeKey) }
+            rising = nil
+            table.enumerateAvailableRowViews { rowView, row in self.applyMotion(to: rowView, entry: self.entry(atRow: row)) }
         }
         guard rowFeedback != nil || copiedText != nil else { return }
         rowFeedback = nil
@@ -1835,17 +1849,75 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         startFeedbackTicker()
     }
 
-    /// 再読み込みで行が届いた時点から、現れた行の色を引かせる。
-    private func startPendingReveal() {
-        guard revealAwaitsListing else { return }
-        revealAwaitsListing = false
-        guard let pending = pendingReveal else { return }
+    /// 再読み込みで行が届いた時点から、消えた行を沈め、現れた行をせり上げて色を引かせる。
+    private func startPendingFeedback() {
+        guard feedbackAwaitsListing else { return }
+        feedbackAwaitsListing = false
+        let sink = pendingSink
+        let reveal = pendingReveal
+        pendingSink = nil
         pendingReveal = nil
-        guard pending.generation == feedbackGeneration else { return }
+        if let sink, sink.generation == feedbackGeneration {
+            // 届いた一覧にまだ残っている項目は消えていないので沈めない。
+            let remaining = FeedbackTargets(sink.ghosts.map(\.item)).matched(in: state.entries)
+            let gone = sink.ghosts.filter { ghost in !remaining.contains { $0.isSameItem(as: ghost.item) } }
+            showGhosts(gone)
+        }
+        guard let reveal, reveal.generation == feedbackGeneration else { return }
         // 届いた行と照合できた項目だけを光らせる。操作時のファイルIDを保ち、以後の再読み込みでも同じ実体を追う。
-        let listed = FeedbackTargets(pending.items).matched(in: state.entries)
+        let listed = FeedbackTargets(reveal.items).matched(in: state.entries)
         guard !listed.isEmpty else { return }
+        if !RowFeedbackStyle.reducesMotion {
+            let duration = RowFeedbackStyle.riseDuration * feedbackTimeScale
+            rising = (FeedbackTargets(listed), .now + duration, duration)
+        }
         showRowFeedback(RowFeedback(kind: .reveal, items: listed, scale: feedbackTimeScale))
+    }
+
+    /// 見えている行のうち `removed` に当たる行の姿を写す。
+    /// 位置は表示範囲の原点からの相対で持つ。末尾の行を消して一覧がスクロールしても、見えていた場所で沈める。
+    private func ghostSnapshots(of removed: [FileReference]) -> [(item: FileReference, image: NSImage, frame: NSRect)] {
+        guard !removed.isEmpty else { return [] }
+        let targets = FeedbackTargets(removed)
+        let visible = table.rows(in: table.visibleRect)
+        return (visible.lowerBound..<visible.upperBound).compactMap { row in
+            guard let entry = entry(atRow: row), let item = targets.matched(in: [entry]).first,
+                  let rowView = table.rowView(atRow: row, makeIfNecessary: false),
+                  let rep = rowView.bitmapImageRepForCachingDisplay(in: rowView.bounds) else { return nil }
+            rowView.cacheDisplay(in: rowView.bounds, to: rep)
+            let image = NSImage(size: rowView.bounds.size)
+            image.addRepresentation(rep)
+            let origin = table.visibleRect.origin
+            return (item, image, rowView.frame.offsetBy(dx: -origin.x, dy: -origin.y))
+        }
+    }
+
+    private func showGhosts(_ ghosts: [(item: FileReference, image: NSImage, frame: NSRect)]) {
+        guard !ghosts.isEmpty else { return }
+        let duration = RowFeedbackStyle.sinkDuration * feedbackTimeScale
+        // 再読み込み直後の行のビューを先に配置し、残像をその前面へ重ねる。
+        table.layoutSubtreeIfNeeded()
+        let origin = table.visibleRect.origin
+        for ghost in ghosts {
+            let view = RowGhostView(image: ghost.image, frame: ghost.frame.offsetBy(dx: origin.x, dy: origin.y))
+            table.addSubview(view, positioned: .above, relativeTo: nil)
+            view.layer?.zPosition = 1
+            view.sink(duration: duration)
+            ghostViews.append(view)
+        }
+        ghostTask?.cancel()
+        ghostTask = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            self?.removeGhosts()
+        }
+    }
+
+    private func removeGhosts() {
+        ghostTask?.cancel()
+        ghostTask = nil
+        ghostViews.forEach { $0.removeFromSuperview() }
+        ghostViews = []
     }
 
     private func startFeedbackTicker() {
@@ -1863,6 +1935,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let now = ContinuousClock.now
         if let rowFeedback, rowFeedback.level(at: now) == nil { self.rowFeedback = nil }
         if let copiedText, !copiedText.isVisible(at: now) { self.copiedText = nil }
+        // せり上がりは色の演出より先に終わる。終わった対象を持ち続けない。
+        if let rising, now >= rising.until { self.rising = nil }
         applyFeedback()
         guard rowFeedback != nil || copiedText != nil else {
             feedbackTicker = nil
@@ -1888,7 +1962,50 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let name = fileRow.view(atColumn: table.indexOfColumn("name")) as? FileNameField {
             name.showsCopiedText = !jumping && entry.map { copiedText?.contains($0) == true } ?? false
         }
-        applyShake(to: fileRow, entry: entry)
+        applyMotion(to: fileRow, entry: entry)
+    }
+
+    /// 揺れとせり上がりを、ペインの状態から行のビューへ反映する。
+    private func applyMotion(to rowView: NSTableRowView, entry: FileEntry?) {
+        applyShake(to: rowView, entry: entry)
+        applyRise(to: rowView, entry: entry)
+    }
+
+    /// 現れた行の中身を、行の中で下端からせり上げる。行の枠は動かさず、はみ出す分は行で切る。
+    /// 再読み込みで行のビューが作り直されたら続きから付け直し、別の項目に使い回されたら外す。
+    private func applyRise(to rowView: NSTableRowView, entry: FileEntry?) {
+        let now = ContinuousClock.now
+        guard let rising, now < rising.until, let entry, rising.targets.contains(entry) else {
+            for view in rowView.subviews where view.layer?.animation(forKey: Self.riseKey) != nil {
+                view.layer?.removeAnimation(forKey: Self.riseKey)
+                view.layer?.removeAnimation(forKey: Self.riseKey + ".fade")
+            }
+            return
+        }
+        rowView.wantsLayer = true
+        guard let rowLayer = rowView.layer else { return }
+        rowLayer.masksToBounds = true
+        let down: CGFloat = rowLayer.contentsAreFlipped() ? 1 : -1
+        let elapsed = rising.duration - (rising.until - now)
+        for view in rowView.subviews {
+            view.wantsLayer = true
+            guard let layer = view.layer, layer.animation(forKey: Self.riseKey) == nil else { continue }
+            let begin = layer.convertTime(CACurrentMediaTime(), from: nil) - elapsed / .seconds(1)
+            let rise = CAKeyframeAnimation(keyPath: "transform.translation.y")
+            rise.values = RowFeedbackStyle.riseOffsets.map { $0 * down }
+            rise.isAdditive = true
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0, 1, 1]
+            fade.keyTimes = [0, 0.66, 1]
+            rise.keyTimes = RowFeedbackStyle.riseKeyTimes
+            for animation in [rise, fade] {
+                animation.duration = rising.duration / .seconds(1)
+                animation.beginTime = begin
+                animation.timingFunction = RowFeedbackStyle.riseTiming
+            }
+            layer.add(rise, forKey: Self.riseKey)
+            layer.add(fade, forKey: Self.riseKey + ".fade")
+        }
     }
 
     private func entry(atRow row: Int) -> FileEntry? {

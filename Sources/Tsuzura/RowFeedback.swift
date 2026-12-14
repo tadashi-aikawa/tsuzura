@@ -109,4 +109,55 @@ enum RowFeedbackStyle {
 
     /// 揺れの横の移動量。左右に3ptずつ2往復する。
     static let shakeOffsets: [CGFloat] = [0, -3, 3, -3, 3, 0]
+
+    /// 現れた行の中身の縦の位置。下端から10ptせり上がり、1.5ptだけ行き過ぎて止まる。下向きを正とする。
+    static let riseOffsets: [CGFloat] = [10, 2, -1.5, 0]
+    static let riseKeyTimes: [NSNumber] = [0, 0.66, 0.85, 1]
+    static let riseDuration: Duration = .milliseconds(150)
+    static var riseTiming: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1) }
+
+    /// ゴミ箱へ移した行の残像が沈む距離と時間。
+    static let sinkDistance: CGFloat = 12
+    static let sinkDuration: Duration = .milliseconds(140)
+    static var sinkTiming: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.32, 0, 0.67, 0) }
+}
+
+/// ゴミ箱へ移した行の残像。一覧はすでに詰まっており、元の位置に重ねて描くだけで当たり判定を持たない。
+final class RowGhostView: NSView {
+    private let content: NSImageView
+
+    init(image: NSImage, frame: NSRect) {
+        content = NSImageView(image: image)
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        content.frame = bounds
+        content.imageScaling = .scaleAxesIndependently
+        content.wantsLayer = true
+        addSubview(content)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// 行の中へ沈みながら薄れる。沈んだ分だけ、上から下の行が見えてくる。
+    func sink(duration: Duration) {
+        let seconds = duration / .seconds(1)
+        let move = CABasicAnimation(keyPath: "transform.translation.y")
+        move.fromValue = 0
+        move.toValue = RowFeedbackStyle.sinkDistance * (layer?.contentsAreFlipped() == true ? 1 : -1)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        for animation in [move, fade] {
+            animation.duration = seconds
+            animation.timingFunction = RowFeedbackStyle.sinkTiming
+            animation.isRemovedOnCompletion = false
+            animation.fillMode = .forwards
+        }
+        content.layer?.add(move, forKey: "sink")
+        content.layer?.add(fade, forKey: "fade")
+    }
 }
