@@ -293,11 +293,11 @@ private func startupFitsTheWindowSizeToTheVisibleFrame(_ scenario: StartupWindow
 
 @MainActor
 private func sendPathCopy(_ key: String, code: UInt16, in window: NSWindow) throws {
-    try sendEditorKey("Y", code: 16, modifiers: .shift, in: window)
-    try sendEditorKey(key, code: code, modifiers: .shift, in: window)
+    try sendEditorKey("y", code: 16, in: window)
+    try sendEditorKey(key, code: code, in: window)
 }
 
-@Test @MainActor func pathCopyUsesTheSelectionOrCursorAndReplacesCutWithPlainText() async throws {
+@Test @MainActor func pathCopyUsesTheCursorAndReplacesCutWithPlainText() async throws {
     let board = NSPasteboard.withUniqueName()
     try await withBrowser(pasteboard: board) { browser, window in
         let pane = browser.activePane
@@ -311,21 +311,18 @@ private func sendPathCopy(_ key: String, code: UInt16, in window: NSWindow) thro
         try await runFileCommand("x", in: pane)
         let clipboard = FilePasteboard(board: board)
         try #require(clipboard.cutFiles()?.first?.url.path == file.path)
-        try sendPathCopy("P", code: 35, in: window)
+        try sendPathCopy("p", code: 35, in: window)
         #expect(board.string(forType: .string) == file.path)
         #expect(board.string(forType: .fileURL) == nil)
         #expect(clipboard.cutFiles() == nil)
-        try sendPathCopy("F", code: 3, in: window)
+        try sendPathCopy("f", code: 3, in: window)
         #expect(board.string(forType: .string) == "京都 #1.md")
 
         try sendEditorKey("h", code: 4, in: window)
         try await waitFor { pane.previewEntry?.path == folder.path && !pane.isLoading }
-        try sendEditorKey("j", code: 38, in: window)
-        try sendEditorKey("v", code: 9, in: window)
-        try sendEditorKey("k", code: 40, in: window)
-        try sendPathCopy("F", code: 3, in: window)
-        #expect(board.string(forType: .string) == "旅行 ノート\n0.rtf")
-        try sendPathCopy("P", code: 35, in: window)
+        try sendPathCopy("f", code: 3, in: window)
+        #expect(board.string(forType: .string) == "旅行 ノート")
+        try sendPathCopy("p", code: 35, in: window)
         #expect(board.string(forType: .string) == folder.path)
     }
 }
@@ -347,19 +344,17 @@ private func sendPathCopy(_ key: String, code: UInt16, in window: NSWindow) thro
         try Data().write(to: folder.appending(component: "note.md"))
         pane.open(path: alias.path)
         try await waitFor { pane.directoryPath == alias.path && !pane.isLoading }
-        try sendPathCopy("P", code: 35, in: window)
+        try sendPathCopy("p", code: 35, in: window)
         #expect(board.string(forType: .string) == alias.appending(component: "link").path)
-        try sendPathCopy("R", code: 15, in: window)
+        try sendPathCopy("r", code: 15, in: window)
         try sendEditorKey("j", code: 38, in: window)
         pane.setStatus("次の操作")
         await pane.operations.pathCopyTask?.value
         #expect(board.string(forType: .string) == "docs/日本語/link")
         #expect(try statusField(of: pane).stringValue == "次の操作")
-        try sendEditorKey("v", code: 9, in: window)
-        try sendEditorKey("k", code: 40, in: window)
-        try sendPathCopy("R", code: 15, in: window)
+        try sendPathCopy("r", code: 15, in: window)
         await pane.operations.pathCopyTask?.value
-        #expect(board.string(forType: .string) == "docs/日本語/link\ndocs/日本語/note.md")
+        #expect(board.string(forType: .string) == "docs/日本語/note.md")
     }
 }
 
@@ -369,17 +364,17 @@ private func sendPathCopy(_ key: String, code: UInt16, in window: NSWindow) thro
         let pane = browser.activePane
         try #require(board.setString("keep", forType: .string))
         let count = board.changeCount
-        try sendPathCopy("R", code: 15, in: window)
+        try sendPathCopy("r", code: 15, in: window)
         await pane.operations.pathCopyTask?.value
         #expect(board.changeCount == count)
         #expect(try statusField(of: pane).stringValue.contains("Gitの作業ツリーが見つかりません"))
 
         let root = URL(filePath: pane.directoryPath)
         try FileManager.default.createDirectory(at: root.appending(component: ".git"), withIntermediateDirectories: false)
-        try sendPathCopy("R", code: 15, in: window)
+        try sendPathCopy("r", code: 15, in: window)
         await pane.operations.pathCopyTask?.value
         #expect(board.string(forType: .string) == "0.rtf")
-        try sendPathCopy("R", code: 15, in: window)
+        try sendPathCopy("r", code: 15, in: window)
         let task = try #require(pane.operations.pathCopyTask)
         board.clearContents()
         try #require(board.setString("new", forType: .string))
@@ -400,12 +395,12 @@ func pathCopyDiscardsPendingResultAfterClosingOrCopyingInAnotherPane(close: Bool
         let root = URL(filePath: second.directoryPath)
         try FileManager.default.createDirectory(at: root.appending(component: ".git"), withIntermediateDirectories: false)
         try #require(board.setString("keep", forType: .string))
-        try sendPathCopy("R", code: 15, in: window)
+        try sendPathCopy("r", code: 15, in: window)
         let task = try #require(second.operations.pathCopyTask)
         second.layoutCommand?(close ? .close : .next)
         try #require(browser.activePane === first)
         if !close {
-            try sendPathCopy("P", code: 35, in: window)
+            try sendPathCopy("p", code: 35, in: window)
             #expect(task.isCancelled)
         }
         await task.value

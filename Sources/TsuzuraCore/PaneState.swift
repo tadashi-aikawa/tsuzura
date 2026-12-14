@@ -166,8 +166,8 @@ public struct PaneState {
         // 一覧が2打の間に届いても、読み込み中の g を行の操作には引き継がない。
         let pending = !pendingWhileLoading.isEmpty && PaneKeys.canKeepPrefixWhileLoading(pendingWhileLoading, followedBy: key)
             ? pendingWhileLoading : pendingKeys
-        // 読み込み中の YF・YP を、単独の F（全文検索）や P（プレビュー切り替え）にしない。
-        if pendingWhileLoading == [KeyStroke("y", modifiers: .shift)],
+        // 読み込みを挟んだ yf・yp・yr の2打目で検索・貼り付け・改名を始めない。
+        if pendingWhileLoading == [KeyStroke("y")],
            case .command(.copyPath) = PaneKeys.interpret(key, after: pendingWhileLoading, mode: inputMode) {
             cancelPendingKeys()
             return .unhandled
@@ -474,7 +474,9 @@ public struct PaneState {
     private mutating func startRead(preferredPath: String?, fallbackIndex: Int,
                                     removed: [URL] = [], focusesResult: Bool = false,
                                     focusesPathFile: Bool = false) -> DirectoryRead {
-        cancelPendingKeys()
+        let y = [KeyStroke("y")]
+        pendingWhileLoading = pendingKeys == y || pendingWhileLoading == y ? y : []
+        pendingKeys = []
         let request = DirectoryRead(directory: directory, startupFallback: startupFallback,
                                     showsHiddenFiles: showsHiddenFiles, preferredPath: preferredPath,
                                     fallbackIndex: fallbackIndex, fileSystem: fileSystem,

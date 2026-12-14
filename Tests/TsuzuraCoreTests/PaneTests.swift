@@ -201,17 +201,27 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
 }
 
 @Test func pathCopyKeysRespectTextEntrySelectionAndLoading() throws {
-    let y = KeyStroke("y", modifiers: .shift)
+    let y = KeyStroke("y")
+    #expect(PaneKeys.interpret(KeyStroke("y", modifiers: .shift), after: [], mode: .navigation) == .unhandled)
+    #expect(PaneKeys.interpret(y, after: [], mode: .navigation, isSelecting: true) == .command(.copy))
+    #expect(PaneKeys.interpret(y, after: [y], mode: .navigation) == .command(.copy))
     try withFolder { root in
         var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
         for (key, format): (String, PathCopyFormat) in [("f", .name), ("p", .absolute), ("r", .gitRelative)] {
-            let second = KeyStroke(key, modifiers: .shift)
+            let second = KeyStroke(key)
             #expect(PaneKeys.interpret(y, after: [], mode: .textEntry) == .unhandled)
             #expect(PaneKeys.interpret(second, after: [y], mode: .textEntry) == .unhandled)
-            #expect(PaneKeys.interpret(second, after: [y], mode: .navigation, isSelecting: true) == .command(.copyPath(format)))
             let read = try pane.requireReload()
             #expect(pane.interpret(y) == .pending([y]))
             pane.apply(read.load())
+            #expect(pane.interpret(second) == .unhandled)
+            let nextRead = try pane.requireReload()
+            #expect(pane.interpret(y) == .pending([y]))
+            pane.apply(nextRead.load())
+            pane.reload()
+            #expect(pane.interpret(second) == .unhandled)
+            #expect(pane.interpret(y) == .pending([y]))
+            pane.reload()
             #expect(pane.interpret(second) == .unhandled)
             #expect(pane.interpret(y) == .pending([y]))
             #expect(pane.interpret(second) == .command(.copyPath(format)))
