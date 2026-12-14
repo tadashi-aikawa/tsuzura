@@ -1,6 +1,11 @@
+public enum PathCopyFormat: Equatable, Sendable {
+    case name, absolute, gitRelative
+}
+
 public enum PaneCommand: Equatable, Sendable {
     case down, up, first, last, parent, gitRoot, gitChanges, open, back, forward
     case copy, cut, paste, trash, rename, create, undo, redo
+    case copyPath(PathCopyFormat)
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
     case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, findDescendants
     case closeOrHide, openExternally, jump, grep
@@ -73,6 +78,9 @@ public enum PaneKeys {
         [KeyStroke("z")]: .visitFolder, [KeyStroke("e")]: .recentFiles,
         [KeyStroke("f")]: .findDescendants, [KeyStroke("f", modifiers: .shift)]: .grep, [KeyStroke("s")]: .jump,
         [KeyStroke("y"), KeyStroke("y")]: .copy, [KeyStroke("x")]: .cut, [KeyStroke("p")]: .paste,
+        [KeyStroke("y", modifiers: .shift), KeyStroke("f", modifiers: .shift)]: .copyPath(.name),
+        [KeyStroke("y", modifiers: .shift), KeyStroke("p", modifiers: .shift)]: .copyPath(.absolute),
+        [KeyStroke("y", modifiers: .shift), KeyStroke("r", modifiers: .shift)]: .copyPath(.gitRelative),
         [KeyStroke("d"), KeyStroke("d")]: .trash, [KeyStroke("r")]: .rename, [KeyStroke("o")]: .create,
         [KeyStroke("u")]: .undo,
         [KeyStroke("r", modifiers: .command)]: .redo, [KeyStroke("r", modifiers: .control)]: .redo,

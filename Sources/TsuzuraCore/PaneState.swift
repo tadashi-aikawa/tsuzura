@@ -17,6 +17,7 @@ public enum PaneEffect {
     case findGitRoot, gitChanges
     case readHistory(DirectoryHistoryRead), noPreviousDirectory, noNextDirectory
     case copy([FileReference])
+    case copyPath(PathCopyFormat, [FileReference])
     case cut([FileReference])
     case paste
     case undo, redo
@@ -50,7 +51,7 @@ public struct PaneState {
     private var searchInput: (origin: String?, direction: SearchDirection)?
     public private(set) var readError: DirectoryReadError?
     public private(set) var pendingKeys: [KeyStroke] = []
-    private var pendingGWhileLoading = false
+    private var pendingWhileLoading: [KeyStroke] = []
     public var showsHiddenFiles = true
     public var inputMode: InputMode = .navigation {
         didSet { cancelPendingKeys() }
@@ -118,7 +119,7 @@ public struct PaneState {
 
     package mutating func cancelPendingKeys() {
         pendingKeys = []
-        pendingGWhileLoading = false
+        pendingWhileLoading = []
     }
 
     public mutating func placeCursor(at index: Int) {
@@ -162,14 +163,20 @@ public struct PaneState {
 
     public mutating func interpret(_ key: KeyStroke?) -> KeyResult {
         let usesSelectionKeys = isSelecting || lostSelection?.wasSelecting == true
-        let g = [KeyStroke("g")]
         // 一覧が2打の間に届いても、読み込み中の g を行の操作には引き継がない。
-        let pending = pendingGWhileLoading && PaneKeys.canKeepPrefixWhileLoading(g, followedBy: key) ? g : pendingKeys
+        let pending = !pendingWhileLoading.isEmpty && PaneKeys.canKeepPrefixWhileLoading(pendingWhileLoading, followedBy: key)
+            ? pendingWhileLoading : pendingKeys
+        // 読み込み中の YF・YP を、単独の F（全文検索）や P（プレビュー切り替え）にしない。
+        if pendingWhileLoading == [KeyStroke("y", modifiers: .shift)],
+           case .command(.copyPath) = PaneKeys.interpret(key, after: pendingWhileLoading, mode: inputMode) {
+            cancelPendingKeys()
+            return .unhandled
+        }
         let result = PaneKeys.interpret(key, after: pending, mode: inputMode, isSelecting: usesSelectionKeys)
         cancelPendingKeys()
         if case .pending(let prefix) = result {
             if !isLoading || PaneKeys.canKeepPrefixWhileLoading(prefix) { pendingKeys = prefix }
-            else { pendingGWhileLoading = prefix == g }
+            else { pendingWhileLoading = prefix }
         }
         return result
     }
@@ -264,13 +271,14 @@ public struct PaneState {
                 return .noMatch
             }
             placeCursor(at: index)
-        case .copy, .cut, .trash:
+        case .copy, .copyPath, .cut, .trash:
             if selectedPaths.isEmpty {
                 if let lostSelection { return .targetsChanged(lostSelection.names) }
                 if let changedCursorName { return .targetsChanged([changedCursorName]) }
             }
             let files = targets()
             if isSelecting { endSelection() }
+            if case .copyPath(let format) = command { return .copyPath(format, files) }
             if command == .cut { return .cut(files) }
             return command == .copy ? .copy(files) : .trash(files)
         case .paste: return .paste

@@ -39,7 +39,7 @@ package enum GitRootDestination: Sendable, Equatable {
     }
 }
 
-struct GitWorktree {
+package struct GitWorktree {
     enum End: Equatable {
         case finished, failed, unavailable, timedOut, outputLimit, stopped
     }
@@ -50,6 +50,27 @@ struct GitWorktree {
 
     let directory: URL
     let root: URL
+
+    var relativeDirectory: String? {
+        let components = directory.pathComponents.dropFirst(root.pathComponents.count)
+        guard !components.contains(where: { $0.lowercased() == ".git" }) else { return nil }
+        return components.joined(separator: "/")
+    }
+
+    package static func relativePaths(in directory: URL, for files: [FileReference]) async -> String? {
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await FileIO.run {
+                guard let worktree = Self(containing: directory, isCancelled: { cancelled.withLock { $0 } }),
+                      let relative = worktree.relativeDirectory else { return nil }
+                // 親フォルダだけリンクを解決する。選んだリンク自体は作業ツリー内の名前でコピーする。
+                let prefix = relative.isEmpty ? "" : relative + "/"
+                return files.map { prefix + $0.url.lastPathComponent }.joined(separator: "\n")
+            }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+        }
+    }
 
     // sandbox-exec は最初の Git に exec で置き換わる。子プロセスは Git 自身も含めて作らせない。
     private static let readSandbox = """

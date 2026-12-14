@@ -486,6 +486,33 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
+    private func writePaths(_ text: String, count: Int) -> String {
+        let success = clipboard.writeText(text)
+        operations.refreshCutRows()
+        return success ? "\(count)件をコピーしました" : "クリップボードに書き込めませんでした"
+    }
+
+    private func copyPath(_ format: PathCopyFormat, files: [FileReference]) {
+        guard !files.isEmpty else { setStatus("コピーする項目がありません"); return }
+        switch format {
+        case .name, .absolute:
+            let paths = files.map { format == .name ? $0.url.lastPathComponent : $0.url.path }
+            setStatus(writePaths(paths.joined(separator: "\n"), count: files.count))
+        case .gitRelative:
+            let count = clipboard.board.changeCount
+            operations.pathCopyTask = Task { [weak self, weak operations, directory = state.directory] in
+                let text = await GitWorktree.relativePaths(in: directory, for: files)
+                guard !Task.isCancelled else { return }
+                operations?.pathCopyTask = nil
+                guard let self, !isClosed, clipboard.board.changeCount == count else { return }
+                let message = text.map { writePaths($0, count: files.count) } ?? "Gitの作業ツリーが見つかりません"
+                guard fileEditor == nil, state.inputMode == .navigation, !isOperating, statusMessage.isEmpty,
+                      state.directory.path.utf8.elementsEqual(directory.path.utf8) else { return }
+                setStatus(message)
+            }
+        }
+    }
+
     private func findGitRoot() {
         gitRootTask = Task { [weak self, directory = state.directory] in
             let destination = await GitRootDestination.find(from: directory)
@@ -685,6 +712,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard closesOrHides || command.isTabCommand || command == .jump ||
                 (!isOperating && !operations.isReplayingHistory) else { return true }
             let effect = state.handle(command)
+            switch command {
+            case .copyPath, .copy, .cut, .trash: operations.cancelPathCopy()
+            default: break
+            }
             switch effect {
             case .jump: workspace?.beginJump()
             case .tab(let action): workspace?.tabCommand?(action); return true
@@ -722,6 +753,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 let items = names.map { "「" + $0 + "」" }.joined(separator: "、")
                 setStatus("\(names.count)件失敗　\(items)は変更されました。対象の行を選び直してください。")
                 reload()
+            case .copyPath(let format, let files):
+                updateRowColors()
+                copyPath(format, files: files)
             case .copy(let targets), .cut(let targets):
                 let cut = command == .cut
                 clipboard.clearOwnedCut()

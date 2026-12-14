@@ -10,6 +10,14 @@ struct FilePasteboard {
     // 履歴アプリが独自の型ごと復元しても、過去の切り取りを再実行しない。
     private static var cutChangeCounts: [NSPasteboard.Name: Int] = [:]
 
+    func writeText(_ text: String) -> Bool {
+        let item = NSPasteboardItem()
+        guard item.setString(text, forType: .string) else { return false }
+        board.clearContents()
+        Self.cutChangeCounts[board.name] = nil
+        return board.writeObjects([item])
+    }
+
     func write(_ transfer: (files: [FileReference], report: FileReport), cut: Bool = false) -> FileReport {
         if let failure = writeItems(for: transfer.files.map { MoveSource($0) }, cut: cut) {
             return transfer.report.deliveryFailed(failure)

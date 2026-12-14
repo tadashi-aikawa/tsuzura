@@ -375,11 +375,9 @@ package struct GitStatusReader: Sendable {
     private func read(in directory: URL, wholeWorktree: Bool, isCancelled: () -> Bool)
         -> Result<(output: Data, root: URL, relative: String, end: GitWorktree.End), Failure> {
         let deadline = ContinuousClock.now + timeLimit
-        guard let worktree = GitWorktree(containing: directory, isCancelled: isCancelled) else { return .failure(.noWorktree) }
-        let relative = worktree.directory.pathComponents.dropFirst(worktree.root.pathComponents.count)
-        guard !relative.contains(where: { $0.lowercased() == ".git" }) else { return .failure(.noWorktree) }
+        guard let worktree = GitWorktree(containing: directory, isCancelled: isCancelled),
+              let relativeDirectory = worktree.relativeDirectory else { return .failure(.noWorktree) }
         guard let executable = GitWorktree.executable() else { return .failure(.unavailable) }
-        let relativeDirectory = relative.joined(separator: "/")
         var arguments = ["status", "--porcelain=v2", "-z", "--find-renames"]
         if wholeWorktree {
             arguments += ["--untracked-files=all", "--ignore-submodules=all"]

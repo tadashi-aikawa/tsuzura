@@ -6,8 +6,15 @@ final class PaneOperations {
     static let shared = PaneOperations()
     var history = FileUndoHistory()
     private let panes = NSHashTable<PaneController>.weakObjects()
+    // クリップボードを共有する別のペインでのコピーも、先に始めたGitルートの探索より優先する。
+    var pathCopyTask: Task<Void, Never>?
     private(set) var isReplayingHistory = false
     var isOperating: Bool { panes.allObjects.contains(where: \.isOperating) }
+
+    func cancelPathCopy() {
+        pathCopyTask?.cancel()
+        pathCopyTask = nil
+    }
 
     func register(_ pane: PaneController) { panes.add(pane) }
 

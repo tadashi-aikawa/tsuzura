@@ -200,6 +200,43 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     }
 }
 
+@Test func pathCopyKeysRespectTextEntrySelectionAndLoading() throws {
+    let y = KeyStroke("y", modifiers: .shift)
+    try withFolder { root in
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        for (key, format): (String, PathCopyFormat) in [("f", .name), ("p", .absolute), ("r", .gitRelative)] {
+            let second = KeyStroke(key, modifiers: .shift)
+            #expect(PaneKeys.interpret(y, after: [], mode: .textEntry) == .unhandled)
+            #expect(PaneKeys.interpret(second, after: [y], mode: .textEntry) == .unhandled)
+            #expect(PaneKeys.interpret(second, after: [y], mode: .navigation, isSelecting: true) == .command(.copyPath(format)))
+            let read = try pane.requireReload()
+            #expect(pane.interpret(y) == .pending([y]))
+            pane.apply(read.load())
+            #expect(pane.interpret(second) == .unhandled)
+            #expect(pane.interpret(y) == .pending([y]))
+            #expect(pane.interpret(second) == .command(.copyPath(format)))
+        }
+    }
+}
+
+@Test func pathCopyRejectsTheNeighborAfterLosingASelection() throws {
+    try withFolder { root in
+        let selected = root.appending(component: "a")
+        try Data().write(to: selected)
+        try Data().write(to: root.appending(component: "b"))
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.toggleSelection)
+        try FileManager.default.removeItem(at: selected)
+        pane.reload()
+        guard case .targetsChanged(let names) = pane.handle(.copyPath(.name)) else {
+            Issue.record("選択が消えたときに別の行をコピーしようとした")
+            return
+        }
+        #expect(names == ["a"])
+    }
+}
+
 @Test func gitChangesKeyIsSeparateFromJumpAndSurvivesLoading() throws {
     let g = KeyStroke("g")
     let s = KeyStroke("s")

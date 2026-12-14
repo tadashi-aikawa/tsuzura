@@ -291,6 +291,128 @@ private func startupFitsTheWindowSizeToTheVisibleFrame(_ scenario: StartupWindow
     }
 }
 
+@MainActor
+private func sendPathCopy(_ key: String, code: UInt16, in window: NSWindow) throws {
+    try sendEditorKey("Y", code: 16, modifiers: .shift, in: window)
+    try sendEditorKey(key, code: code, modifiers: .shift, in: window)
+}
+
+@Test @MainActor func pathCopyUsesTheSelectionOrCursorAndReplacesCutWithPlainText() async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(pasteboard: board) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let folder = root.appending(component: "旅行 ノート", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let file = folder.appending(component: "京都 #1.md")
+        try Data().write(to: file)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.path == file.path && !pane.isLoading }
+        try await runFileCommand("x", in: pane)
+        let clipboard = FilePasteboard(board: board)
+        try #require(clipboard.cutFiles()?.first?.url.path == file.path)
+        try sendPathCopy("P", code: 35, in: window)
+        #expect(board.string(forType: .string) == file.path)
+        #expect(board.string(forType: .fileURL) == nil)
+        #expect(clipboard.cutFiles() == nil)
+        try sendPathCopy("F", code: 3, in: window)
+        #expect(board.string(forType: .string) == "京都 #1.md")
+
+        try sendEditorKey("h", code: 4, in: window)
+        try await waitFor { pane.previewEntry?.path == folder.path && !pane.isLoading }
+        try sendEditorKey("j", code: 38, in: window)
+        try sendEditorKey("v", code: 9, in: window)
+        try sendEditorKey("k", code: 40, in: window)
+        try sendPathCopy("F", code: 3, in: window)
+        #expect(board.string(forType: .string) == "旅行 ノート\n0.rtf")
+        try sendPathCopy("P", code: 35, in: window)
+        #expect(board.string(forType: .string) == folder.path)
+    }
+}
+
+@Test @MainActor func pathCopyFindsTheInnermostGitRootAndKeepsTheSelectedLinkName() async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(pasteboard: board, gitStatusLoader: GitStatusLoader(read: { _ in nil })) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        let repo = root.appending(path: "deps/repo", directoryHint: .isDirectory)
+        let folder = repo.appending(path: "docs/日本語", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        try manager.createDirectory(at: root.appending(component: ".git"), withIntermediateDirectories: false)
+        try Data("gitdir: ../metadata\n".utf8).write(to: repo.appending(component: ".git"))
+        let alias = root.appending(component: "alias", directoryHint: .isDirectory)
+        try manager.createSymbolicLink(at: alias, withDestinationURL: folder)
+        try manager.createSymbolicLink(at: folder.appending(component: "link"), withDestinationURL: root)
+        try Data().write(to: folder.appending(component: "note.md"))
+        pane.open(path: alias.path)
+        try await waitFor { pane.directoryPath == alias.path && !pane.isLoading }
+        try sendPathCopy("P", code: 35, in: window)
+        #expect(board.string(forType: .string) == alias.appending(component: "link").path)
+        try sendPathCopy("R", code: 15, in: window)
+        try sendEditorKey("j", code: 38, in: window)
+        pane.setStatus("次の操作")
+        await pane.operations.pathCopyTask?.value
+        #expect(board.string(forType: .string) == "docs/日本語/link")
+        #expect(try statusField(of: pane).stringValue == "次の操作")
+        try sendEditorKey("v", code: 9, in: window)
+        try sendEditorKey("k", code: 40, in: window)
+        try sendPathCopy("R", code: 15, in: window)
+        await pane.operations.pathCopyTask?.value
+        #expect(board.string(forType: .string) == "docs/日本語/link\ndocs/日本語/note.md")
+    }
+}
+
+@Test @MainActor func pathCopyPreservesTheClipboardOutsideGitAndHonorsLaterCopies() async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(pasteboard: board, gitStatusLoader: GitStatusLoader(read: { _ in nil })) { browser, window in
+        let pane = browser.activePane
+        try #require(board.setString("keep", forType: .string))
+        let count = board.changeCount
+        try sendPathCopy("R", code: 15, in: window)
+        await pane.operations.pathCopyTask?.value
+        #expect(board.changeCount == count)
+        #expect(try statusField(of: pane).stringValue.contains("Gitの作業ツリーが見つかりません"))
+
+        let root = URL(filePath: pane.directoryPath)
+        try FileManager.default.createDirectory(at: root.appending(component: ".git"), withIntermediateDirectories: false)
+        try sendPathCopy("R", code: 15, in: window)
+        await pane.operations.pathCopyTask?.value
+        #expect(board.string(forType: .string) == "0.rtf")
+        try sendPathCopy("R", code: 15, in: window)
+        let task = try #require(pane.operations.pathCopyTask)
+        board.clearContents()
+        try #require(board.setString("new", forType: .string))
+        await task.value
+        #expect(board.string(forType: .string) == "new")
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func pathCopyDiscardsPendingResultAfterClosingOrCopyingInAnotherPane(close: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(pasteboard: board, gitStatusLoader: GitStatusLoader(read: { _ in nil })) { browser, window in
+        let first = browser.activePane
+        first.layoutCommand?(.split(.columns))
+        let second = browser.activePane
+        try #require(second !== first)
+        try await waitFor { !second.isLoading }
+        let root = URL(filePath: second.directoryPath)
+        try FileManager.default.createDirectory(at: root.appending(component: ".git"), withIntermediateDirectories: false)
+        try #require(board.setString("keep", forType: .string))
+        try sendPathCopy("R", code: 15, in: window)
+        let task = try #require(second.operations.pathCopyTask)
+        second.layoutCommand?(close ? .close : .next)
+        try #require(browser.activePane === first)
+        if !close {
+            try sendPathCopy("P", code: 35, in: window)
+            #expect(task.isCancelled)
+        }
+        await task.value
+        #expect(board.string(forType: .string) == (close ? "keep" : root.appending(component: "0.rtf").path))
+    }
+}
+
 @Test @MainActor func visualSelectionCopiesTwoSeparateRanges() async throws {
     let board = NSPasteboard.withUniqueName()
     try await withBrowser(preview: PreviewController { nil }, pasteboard: board) { browser, _ in
