@@ -189,9 +189,11 @@ extension LocalFileSystem {
         var candidate = name
         var number = 2
         var base = stem
-        if let space = stem.lastIndex(of: " "), let existing = Int(stem[stem.index(after: space)...]),
-           existing >= 2, existing < Int.max - 1 {
-            base = String(stem[..<space])
+        // 写真の番号や年・日付、ゼロ埋めの番号は元の名前に残す。
+        if let separator = stem.lastIndex(of: "_"), separator != stem.startIndex,
+           let existing = Int(stem[stem.index(after: separator)...]), (2...999).contains(existing),
+           stem[stem.index(after: separator)...] == String(existing) {
+            base = String(stem[..<separator])
             number = existing + 1
         }
         while true {
@@ -200,7 +202,7 @@ extension LocalFileSystem {
                 try Self.moveExclusively(temporary, destination)
                 return destination
             } catch FileOperationError.nameInUse {
-                candidate = "\(base) \(number)" + (ext.isEmpty ? "" : "." + ext)
+                candidate = "\(base)_\(number)" + (ext.isEmpty ? "" : "." + ext)
                 if number == Int.max { throw FileOperationError.nameInUse }
                 number += 1
             }

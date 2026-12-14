@@ -182,7 +182,7 @@ func movingDirectoryLinkIntoItsTargetMovesOnlyTheLink(acrossVolumes: Bool) async
         let rename = await actions.rename(targets[0], to: "wrong")
         #expect(rename.destinations.isEmpty)
         let pasted = await actions.paste(targets.map(PasteSource.copied), into: root)
-        #expect(pasted.destinations.map(\.lastPathComponent) == ["c 2"])
+        #expect(pasted.destinations.map(\.lastPathComponent) == ["c_2"])
         let moved = await actions.trash(targets)
         #expect(moved.destinations.map(\.path) == [c.path])
         let message = moved.message(verb: "ゴミ箱へ移しました")
@@ -433,16 +433,35 @@ func missingPasteResultPreservesTargetChecks(selected: Bool) async throws {
     }
 }
 
+@Test func pasteTriesTheOriginalNameBeforeAdvancingTheUnderscoreSuffix() async throws {
+    try await withWorkspace { root, fs, _ in
+        let source = try fs.create(named: "memo.txt", in: root)
+        let second = try fs.copy(fs.reference(at: source), into: root)
+        let third = try fs.copy(fs.reference(at: source), into: root)
+        #expect([second, third].map(\.lastPathComponent) == ["memo_2.txt", "memo_3.txt"])
+        let other = try fs.create(named: "other/", in: root)
+        let unchanged = try fs.copy(fs.reference(at: second), into: other)
+        #expect(unchanged.lastPathComponent == "memo_2.txt")
+        let spaced = try fs.create(named: "old 2.txt", in: root)
+        #expect(try fs.copy(fs.reference(at: spaced), into: root).lastPathComponent == "old 2_2.txt")
+        for stem in ["IMG_1234", "log_20261215", "report_2024", "memo_02", "memo_+2", "memo_1", "_2"] {
+            let numbered = try fs.create(named: stem + ".txt", in: root)
+            let copy = try fs.copy(fs.reference(at: numbered), into: root)
+            #expect(copy.lastPathComponent == stem + "_2.txt")
+        }
+    }
+}
+
 @Test func concurrentPastesReserveDifferentNames() async throws {
     try await withWorkspace { root, fs, _ in
-        let doc = root.appending(component: "文書 2.pdf")
+        let doc = root.appending(component: "文書_2.pdf")
         try Data([6]).write(to: doc)
         let actions = FileActions(fileSystem: fs)
         async let first = actions.paste([.external(doc)], into: root)
         async let second = actions.paste([.external(doc)], into: root)
         let reports = await [first, second]
         let names = reports.flatMap(\.destinations).map(\.lastPathComponent).sorted()
-        #expect(names == ["文書 3.pdf", "文書 4.pdf"])
+        #expect(names == ["文書_3.pdf", "文書_4.pdf"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 3)
     }
 }
@@ -457,11 +476,11 @@ func missingPasteResultPreservesTargetChecks(selected: Bool) async throws {
         try Data([7]).write(to: nested)
         let actions = FileActions(fileSystem: fs)
         let report = await actions.paste([.external(doc), .external(folder)], into: root)
-        #expect(report.destinations.map(\.lastPathComponent) == ["見積書 3.pdf", "example.dir 2"])
-        #expect(try Data(contentsOf: root.appending(path: "example.dir 2/nested")) == Data([7]))
+        #expect(report.destinations.map(\.lastPathComponent) == ["見積書_2.pdf", "example.dir_2"])
+        #expect(try Data(contentsOf: root.appending(path: "example.dir_2/nested")) == Data([7]))
         #expect(try Data(contentsOf: doc) == Data([1, 2]))
         #expect(try Data(contentsOf: root.appending(component: "見積書 2.pdf")) == Data([3]))
-        #expect(try Data(contentsOf: root.appending(component: "見積書 3.pdf")) == Data([1, 2]))
+        #expect(try Data(contentsOf: root.appending(component: "見積書_2.pdf")) == Data([1, 2]))
         let recursive = await actions.paste([.external(folder)], into: folder)
         #expect(recursive.destinations.isEmpty)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["nested"])

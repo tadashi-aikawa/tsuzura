@@ -1308,7 +1308,7 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
         try sendEditorKeys("p", in: window)
         try await waitFor { peer.table.numberOfRows == 36 && !pane.isLoading }
         let copy = try #require(peer.previewEntry?.url)
-        #expect(copy == editor.file.url.deletingLastPathComponent().appending(component: "0 2.txt"))
+        #expect(copy == editor.file.url.deletingLastPathComponent().appending(component: "0_2.txt"))
         #expect(try String(contentsOf: copy, encoding: .utf8) == "text")
         #expect(try String(contentsOf: editor.file.url, encoding: .utf8) == "text")
         #expect(pane.fileEditor === editor && pane.editorDirty)

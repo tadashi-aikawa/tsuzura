@@ -67,7 +67,7 @@ func undoTrashRenameAndCreationInReverseOrder(name: String) async throws {
         for source in sources { try Data([1]).write(to: source) }
         let pasted = await actions.paste(sources.map(PasteSource.external), into: root)
         let copies = pasted.destinations
-        #expect(copies.map(\.lastPathComponent) == ["a 2", "b 2", "c 2"])
+        #expect(copies.map(\.lastPathComponent) == ["a_2", "b_2", "c_2"])
         let copied = try copies.map(fs.reference)
         var history = FileUndoHistory()
         history.record(pasted.undoItems)
@@ -75,7 +75,7 @@ func undoTrashRenameAndCreationInReverseOrder(name: String) async throws {
         history.recordInverse(of: .undo, undo)
 
         try Data([2]).write(to: copies[1], options: .withoutOverwriting)
-        let replaced = trash.appending(component: "c 2")
+        let replaced = trash.appending(component: "c_2")
         try Data([3]).write(to: replaced, options: .atomic)
         try Data([4]).write(to: sources[0])
         let redo = await actions.applyHistory(try history.requireLast(.redo), direction: .redo)
@@ -343,7 +343,7 @@ private func redoCrossVolumeMoveFailsWithoutDiscardingEitherItem(_ failure: Cros
         let result = await actions.undo(try history.requireLast())
         #expect(result.report.message(verb: "元に戻しました").contains("1件を元に戻しました　2件失敗"))
         #expect(result.removed.map(\.url.path) == [copies[0].path])
-        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path) == ["a 2"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path) == ["a_2"])
         #expect(try Data(contentsOf: copies[1]) == Data([8]))
         #expect(try sources.allSatisfy { try Data(contentsOf: $0).isEmpty })
         #expect(history.takeLast() == nil)

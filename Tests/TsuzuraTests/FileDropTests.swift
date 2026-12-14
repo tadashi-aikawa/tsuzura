@@ -26,7 +26,7 @@ import TsuzuraCore
         #expect(!pane.acceptDrop(board, from: nil, mask: .copy))
         board.clearContents()
         try await waitFor { !pane.isOperating && !pane.isLoading }
-        let copies = ["0 2.txt", "two words.txt"].map { root.appending(component: $0) }
+        let copies = ["0_2.txt", "two words.txt"].map { root.appending(component: $0) }
         for file in files + copies { #expect(try Data(contentsOf: file) == Data("source".utf8)) }
         #expect(try Data(contentsOf: root.appending(component: "0.txt")) == Data("text".utf8))
         #expect(clipboard.changeCount == change && FilePasteboard(board: clipboard).cutFiles()?.count == 1)
@@ -141,6 +141,11 @@ private final class PaneDrag: NSObject, @MainActor NSDraggingInfo {
         table.concludeDragOperation(info)
         try await waitFor { !destination.isOperating && destination.table.numberOfRows == count }
         #expect(browser.activePane === source)
+        for index in 0..<count {
+            let copy = try #require(table.rowView(atRow: index, makeIfNecessary: true) as? FileRowView)
+            let original = try #require(source.table.rowView(atRow: index, makeIfNecessary: true) as? FileRowView)
+            #expect(copy.showsPasteMark && !original.showsPasteMark)
+        }
         for name in ["0.txt", "1.txt", "2.txt"].prefix(count) {
             #expect(try Data(contentsOf: root.appending(component: name)) == Data("text".utf8))
             #expect(try Data(contentsOf: folder.appending(component: name)) == Data("text".utf8))

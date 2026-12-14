@@ -461,6 +461,10 @@ func cutPasteMovesOnceAndFocusesFirstSuccessfulItem(allConflicting: Bool) async 
         #expect(clipboard.cutFiles() == nil)
         try await waitFor { reloaded }
         #expect(receiver.previewEntry?.name == (allConflicting ? "0.txt" : "1.txt"))
+        for index in 0..<2 {
+            let row = try #require(receiver.table.rowView(atRow: index, makeIfNecessary: true) as? FileRowView)
+            #expect(row.showsPasteMark == (index == 1 && !allConflicting))
+        }
         #expect(status.stringValue.contains(allConflicting ? "2件失敗" : "1件を移動しました"))
         #expect(status.stringValue.contains("「0.txt」同じ名前の項目があります。"))
         #expect(FileManager.default.fileExists(atPath: root.appending(component: "1.txt").path) == allConflicting)
@@ -616,7 +620,7 @@ func overwrittenOrRestoredCutPastesAsCopy(restoreHistory: Bool) async throws {
         let row = try #require(pane.table.rowView(atRow: 0, makeIfNecessary: true))
         #expect(row.alphaValue == 1)
         try await runFileCommand("p", in: pane)
-        #expect(try Data(contentsOf: root.appending(component: "0 2.txt")) == Data("text".utf8))
+        #expect(try Data(contentsOf: root.appending(component: "0_2.txt")) == Data("text".utf8))
         #expect(try Data(contentsOf: root.appending(component: "0.txt")) == Data("text".utf8))
     }
 }

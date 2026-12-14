@@ -171,6 +171,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private(set) var feedbackGeneration: UInt64 = 0
     /// 操作が成功して、再読み込みで現れるのを待つ行。
     private var pendingReveal: (items: [FileReference], generation: UInt64)?
+    /// 直近の貼り付け先。次の打鍵で終わる演出とは別に、ペインごとに保持する。
+    private var pastedItems: FeedbackTargets?
     /// 最後に履歴移動を受け付けたときの世代。
     private var historyGeneration: UInt64?
     /// 揺らしている行と、揺れの終わる時刻。行のビューの使い回しで別の行へ持ち越さないために持つ。
@@ -858,14 +860,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     refuse()
                 case .move(let sources):
                     operations.refreshCutRows()
-                    operate("移動中…") {
+                    operate("移動中…", marksPaste: true) {
                         let report = await self.actions.move(sources: sources, into: directory)
                         return OperationResult(message: report.message, focus: report.movedDestinations.first,
                                                removed: report.movedSources, undoItems: report.undoItems,
                                                revealed: Self.arrivals(of: report.undoItems, at: report.movedDestinations))
                     }
                 case .copy(let sources):
-                    operate("貼り付け中…") {
+                    operate("貼り付け中…", marksPaste: true) {
                         let report = await self.actions.paste(sources, into: directory)
                         // 貼り付けるファイルがなければ、断ったキーとして示す。
                         return OperationResult(message: report.message(verb: "貼り付けました", empty: "クリップボードにファイルがありません"),
@@ -1740,7 +1742,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileRead?.cancel()
         let directory = state.directory
         let progress = if case .promised = drop { "画像ファイルを受け取り中…" } else { "コピー中…" }
-        operate(progress) {
+        operate(progress, marksPaste: true) {
             do {
                 let report = try await drop.copy(using: self.actions, into: directory)
                 return OperationResult(message: report.message(verb: "コピーしました"),
@@ -1785,7 +1787,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var flashed: [FileReference] = []
     }
 
-    private func operate(_ progress: String, _ work: @escaping @MainActor () async -> OperationResult) {
+    private func operate(_ progress: String, marksPaste: Bool = false,
+                         _ work: @escaping @MainActor () async -> OperationResult) {
         // 書き込み中のペインに次の操作や再読込を重ねず、完了時に1回だけ結果の行を復元する。
         isOperating = true
         setStatus(progress)
@@ -1795,6 +1798,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             operations.history.record(result.undoItems)
             isOperating = false
             setStatus(result.message)
+            if marksPaste, !result.revealed.isEmpty {
+                pastedItems = FeedbackTargets(result.revealed)
+            }
             if !result.undoItems.isEmpty {
                 let folders = [state.directory] + result.removed.map { $0.url.deletingLastPathComponent() }
                 operations.reloadPeers(of: self, in: folders)
@@ -2154,6 +2160,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard locationEntry == nil else { return }
         let directoryChanged = displayedDirectory?.utf8.elementsEqual(directoryPath.utf8) != true
         if directoryChanged {
+            pastedItems = nil
             cancelGitNavigation()
             invalidateGitStatusRead()
             gitStatus = nil
@@ -2264,6 +2271,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             state.entries.indices.contains(index) && state.selectedPaths.contains(state.entries[index].path)
         }
         fileRow.setRange(selected: selected, joinsAbove: selected && inRange(index - 1), joinsBelow: selected && inRange(index + 1))
+        fileRow.showsPasteMark = entry.map { pastedItems?.contains($0) == true } ?? false
         applyFeedback(to: fileRow, entry: entry)
     }
 

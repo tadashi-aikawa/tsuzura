@@ -228,7 +228,7 @@ func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsS
 }
 
 @MainActor
-private func captureWindow(_ frame: NSView) throws -> NSBitmapImageRep {
+func captureWindow(_ frame: NSView) throws -> NSBitmapImageRep {
     frame.layoutSubtreeIfNeeded()
     let bitmap = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
     frame.cacheDisplay(in: frame.bounds, to: bitmap)
@@ -236,7 +236,7 @@ private func captureWindow(_ frame: NSView) throws -> NSBitmapImageRep {
 }
 
 @MainActor
-private func pixels(in rect: NSRect, frame: NSView, bitmap: NSBitmapImageRep) -> [NSColor] {
+func pixels(in rect: NSRect, frame: NSView, bitmap: NSBitmapImageRep) -> [NSColor] {
     let scale = CGFloat(bitmap.pixelsWide) / frame.bounds.width
     let top = frame.isFlipped ? rect.minY : frame.bounds.maxY - rect.maxY
     var colors: [NSColor] = []

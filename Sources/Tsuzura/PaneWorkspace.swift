@@ -29,6 +29,7 @@ enum PaneStyle {
     static let inactiveCursor = color("InactiveCursor", 0xe5e5e3, 0x3a3a3a)
     static let selection = color("Range", 0xe2ecdc, 0x29382a)
     static let yank = color("Yank", 0xded5f6, 0x514277)
+    static let pasteMark = color("PasteMark", 0x6a49c9, 0xb69cff)
     /// 視差効果を減らす設定で、不発の揺れの代わりにカーソル行へ重ねる色。成功のラベンダーとは分ける。
     static let refused = color("Refused", 0xcfcfcc, 0x5a5a5a)
     static let editorMatch = color("EditorMatch", 0xbfe5ef, 0x234756)

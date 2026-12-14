@@ -440,7 +440,31 @@ final class FileIconLoader {
     }
 }
 
+final class PasteMarkView: NSView {
+    var rim: NSColor = .white {
+        didSet { if rim != oldValue { needsDisplay = true } }
+    }
+    var overlay: NSColor? {
+        didSet { if overlay != oldValue { needsDisplay = true } }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let outline = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.5, dy: 0.5))
+        rim.setFill()
+        outline.fill()
+        if let overlay {
+            overlay.setFill()
+            outline.fill()
+        }
+        PaneStyle.pasteMark.setFill()
+        NSBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).fill()
+    }
+}
+
 final class FileIconView: NSImageView {
+    private var pasteMark: PasteMarkView?
     private let icons: FileIconCache
     private var key: FileIconCache.Key?
     private var fallbackType: UTType = .item
@@ -455,6 +479,30 @@ final class FileIconView: NSImageView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    func setPasteMark(rim: NSColor?, overlay: NSColor?) {
+        guard let rim else {
+            pasteMark?.removeFromSuperview()
+            pasteMark = nil
+            return
+        }
+        if pasteMark == nil {
+            // アイコンの取得や差し替えに影響されず、右上の角から1 pt内側に中心を置く。
+            clipsToBounds = false
+            let mark = PasteMarkView(frame: .zero)
+            addSubview(mark)
+            pasteMark = mark
+            needsLayout = true
+        }
+        pasteMark?.rim = rim
+        pasteMark?.overlay = overlay
+    }
+
+    override func layout() {
+        super.layout()
+        pasteMark?.frame = NSRect(x: bounds.maxX - 6, y: isFlipped ? bounds.minY - 4 : bounds.maxY - 6,
+                                  width: 10, height: 10)
+    }
 
     func show(path: String, isDirectory: Bool, contentType: UTType? = nil) {
         let key = FileIconCache.Key(path: Data(path.utf8), isDirectory: isDirectory)
@@ -519,6 +567,21 @@ class FileRowView: NSTableRowView {
     private var usesWhiteText: Bool { isSelected && paneActive && !inputActive && !feedbackIsLit }
     private var joinsAbove = false
     private var joinsBelow = false
+    var showsPasteMark = false {
+        didSet { if oldValue != showsPasteMark { updatePasteMark() } }
+    }
+
+    private func updatePasteMark() {
+        guard let icon = subviews.first(where: { $0 is FileIconView }) as? FileIconView else { return }
+        let rim: NSColor
+        if isSelected {
+            rim = !paneActive ? PaneStyle.inactiveCursor : inputActive ? PaneStyle.selection : .white
+        } else {
+            rim = backgroundColor == .clear ? PaneStyle.list : backgroundColor
+        }
+        icon.setPasteMark(rim: showsPasteMark ? rim : nil, overlay: isSelected ? nil : feedbackColor)
+    }
+
     /// 操作のフィードバックで重ねる色の濃さ。0なら描かない。
     private(set) var feedbackLevel: CGFloat = 0
     private(set) var feedbackKind: RowFeedback.Kind?
@@ -548,14 +611,20 @@ class FileRowView: NSTableRowView {
         let wasLit = feedbackIsLit
         feedbackKind = kind
         feedbackLevel = level
+        if showsPasteMark && !isSelected { updatePasteMark() }
         if wasLit != feedbackIsLit { subviews.forEach { updateTextColor(of: $0) } }
         needsDisplay = true
     }
 
-    private func drawFeedback() {
-        guard let feedbackKind, feedbackLevel > 0 else { return }
+    private var feedbackColor: NSColor? {
+        guard let feedbackKind, feedbackLevel > 0 else { return nil }
         let color = feedbackKind == .refused ? PaneStyle.refused : PaneStyle.yank
-        color.withAlphaComponent(color.alphaComponent * feedbackLevel).setFill()
+        return color.withAlphaComponent(color.alphaComponent * feedbackLevel)
+    }
+
+    private func drawFeedback() {
+        guard let feedbackColor else { return }
+        feedbackColor.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
     }
 
@@ -565,16 +634,19 @@ class FileRowView: NSTableRowView {
         self.joinsAbove = joinsAbove
         self.joinsBelow = joinsBelow
         backgroundColor = fill
+        if showsPasteMark { updatePasteMark() }
         needsDisplay = true
     }
 
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)
         updateTextColor(of: subview)
+        if subview is FileIconView { updatePasteMark() }
     }
 
     private func updateCursor() {
         subviews.forEach { updateTextColor(of: $0) }
+        if showsPasteMark { updatePasteMark() }
         needsDisplay = true
     }
 

@@ -67,14 +67,136 @@ private func nameField(of row: FileRowView, in pane: PaneController) throws -> F
     try await withBrowser(fixtureExtension: "txt") { browser, _ in
         let pane = browser.activePane
         pane.feedbackTimeScale = 100
-        let copy = URL(filePath: pane.directoryPath).appending(component: "0 2.txt").path
+        let copy = URL(filePath: pane.directoryPath).appending(component: "0_2.txt").path
         press("yy", in: pane)
         try await waitFor { pane.rowFeedback?.kind == .flash && !pane.isOperating && !pane.isLoading }
         press("p", in: pane)
         try await waitFor { pane.rowFeedback?.kind == .reveal }
         #expect(pane.rowFeedback?.items.map(\.url.path) == [copy])
-        let row = try fileRow(named: "0 2.txt", in: pane)
+        let row = try fileRow(named: "0_2.txt", in: pane)
         #expect(row.feedbackKind == .reveal && row.isSelected)
+        #expect(row.showsPasteMark)
+        let icon = try #require(row.view(atColumn: pane.table.indexOfColumn("icon")) as? FileIconView)
+        icon.layoutSubtreeIfNeeded()
+        let mark = try #require(icon.subviews.first { $0 is PasteMarkView } as? PasteMarkView)
+        #expect(mark.rim == .white)
+        #expect(mark.frame.midX == icon.bounds.maxX - 1)
+        #expect(mark.frame.midY == (icon.isFlipped ? icon.bounds.minY + 1 : icon.bounds.maxY - 1))
+        press("j", in: pane)
+        #expect(row.feedbackKind == nil && row.showsPasteMark)
+        #expect(mark.rim == PaneStyle.list)
+        #expect(try !fileRow(named: "0.txt", in: pane).showsPasteMark)
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func pasteMarkDrawsAcrossTheIconCorner(dark: Bool) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let pane = browser.activePane
+        try send("y", code: 16, to: window)
+        try send("y", code: 16, to: window)
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        try send("p", code: 35, to: window)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.previewEntry?.name == "0_2.txt" }
+        let frame = try #require(window.contentView?.superview)
+        let row = try fileRow(named: "0_2.txt", in: pane)
+        let icon = try #require(row.view(atColumn: pane.table.indexOfColumn("icon")) as? FileIconView)
+        for onCursor in [true, false] {
+            if !onCursor { try send("j", code: 38, to: window) }
+            let bitmap = try captureWindow(frame)
+            let rect = icon.convert(icon.bounds, to: frame)
+            let top = frame.isFlipped ? rect.minY : rect.maxY
+            // アイコンの枠で丸の右や上が切れないことも、ウィンドウ全体の描画で確かめる。
+            let corner = NSRect(x: rect.maxX - 4, y: top - 4, width: 8, height: 8)
+            let purple = pixels(in: corner, frame: frame, bitmap: bitmap).filter {
+                $0.blueComponent > $0.redComponent + 0.2 && $0.redComponent > $0.greenComponent + 0.05
+            }
+            let scale = CGFloat(bitmap.pixelsWide) / frame.bounds.width
+            #expect(CGFloat(purple.count) >= 18 * scale * scale)
+        }
+    }
+}
+
+@Test @MainActor func pasteMarksSurviveScrollingAndReloadUntilTheNextSuccessfulPaste() async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, window in
+        let pane = browser.activePane
+        press("vjy", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        press("p", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 37 }
+        press("j", in: pane)
+        for name in ["0_2.txt", "1_2.txt"] {
+            #expect(try fileRow(named: name, in: pane).showsPasteMark)
+        }
+        pane.table.scrollRowToVisible(36)
+        window.layoutIfNeeded()
+        #expect(try !fileRow(named: "34.txt", in: pane).showsPasteMark)
+        pane.table.scrollRowToVisible(0)
+        window.layoutIfNeeded()
+        #expect(try fileRow(named: "0_2.txt", in: pane).showsPasteMark)
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        board.clearContents()
+        press("p", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(try fileRow(named: "1_2.txt", in: pane).showsPasteMark)
+        let source = URL(filePath: pane.directoryPath).appending(component: "2.txt")
+        try #require(board.writeObjects([source as NSURL]))
+        press("p", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 38 }
+        #expect(try fileRow(named: "2_2.txt", in: pane).showsPasteMark)
+        #expect(try !fileRow(named: "0_2.txt", in: pane).showsPasteMark)
+        #expect(try !fileRow(named: "1_2.txt", in: pane).showsPasteMark)
+    }
+}
+
+@Test @MainActor func failedCutPasteKeepsThePreviousMark() async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, window in
+        let destination = browser.activePane
+        let folder = URL(filePath: destination.directoryPath).appending(component: "source", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data([7]).write(to: folder.appending(component: "0.txt"))
+        press("yy", in: destination)
+        try await waitFor { !destination.isOperating && !destination.isLoading }
+        press("p", in: destination)
+        try await waitFor { !destination.isOperating && !destination.isLoading && destination.previewEntry?.name == "0_2.txt" }
+        try command("v", code: 9, in: window)
+        let source = browser.activePane
+        source.open(path: folder.path)
+        try await waitFor { !source.isLoading && source.previewEntry?.name == "0.txt" }
+        press("x", in: source)
+        try await waitFor { !source.isOperating && !source.isLoading }
+        press("p", in: destination)
+        try await waitFor { !destination.isOperating && !destination.isLoading }
+        #expect(destination.statusMessage.contains("同じ名前の項目があります"))
+        #expect(try fileRow(named: "0_2.txt", in: destination).showsPasteMark)
+        #expect(try !fileRow(named: "0.txt", in: destination).showsPasteMark)
+    }
+}
+
+@Test @MainActor func pasteMarksFollowFileIdentityAndClearOnDirectoryChange() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        press("vjy", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        press("p", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 37 }
+        try Data([42]).write(to: root.appending(component: "0_2.txt"), options: .atomic)
+        let folder = root.appending(component: "other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        #expect(try !fileRow(named: "0_2.txt", in: pane).showsPasteMark)
+        #expect(try fileRow(named: "1_2.txt", in: pane).showsPasteMark)
+        pane.open(path: folder.path)
+        try await waitFor { pane.directoryPath == folder.path && !pane.isLoading }
+        press("h", in: pane)
+        try await waitFor { pane.directoryPath == root.path && !pane.isLoading }
+        #expect(try !fileRow(named: "1_2.txt", in: pane).showsPasteMark)
     }
 }
 
@@ -147,7 +269,7 @@ private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).
         try await waitFor { pane.rowFeedback?.kind == .flash && !pane.isOperating && !pane.isLoading }
         press("p", in: pane)
         try await waitFor { pane.rowFeedback?.kind == .reveal }
-        let row = try fileRow(named: "0 2.txt", in: pane)
+        let row = try fileRow(named: "0_2.txt", in: pane)
         let index = pane.table.row(for: row)
         let below = try #require(pane.table.rowView(atRow: index + 1, makeIfNecessary: false))
         let above = try #require(pane.table.rowView(atRow: max(index - 1, 0), makeIfNecessary: false))
@@ -197,7 +319,7 @@ private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).
         press("p", in: pane)
         try await waitFor { pane.rowFeedback?.kind == .reveal }
         guard !RowFeedbackStyle.reducesMotion else { return }
-        let row = try fileRow(named: "0 2.txt", in: pane)
+        let row = try fileRow(named: "0_2.txt", in: pane)
         #expect(row.layer?.animation(forKey: "tsuzura.slide.hide") != nil)
         // 次の入力がなくても、開き終えたら重ねた姿を外し、本物の行を見せる。
         try await waitFor { ghosts(in: pane).isEmpty }
@@ -294,6 +416,7 @@ private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).
         // 行が届いた同じ処理の中で演出を始めるので、行数が変わった時点で判定できる。
         try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 36 }
         #expect(pane.rowFeedback == nil)
+        #expect(try fileRow(named: "0_2.txt", in: pane).showsPasteMark)
     }
 }
 
