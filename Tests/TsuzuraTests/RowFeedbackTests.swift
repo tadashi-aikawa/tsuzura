@@ -117,9 +117,11 @@ private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).
 }
 
 @Test func slidePlanKeepsTheRowsInPlaceForARenameInPlace() {
-    // B を同じ位置に並ぶ B2 へ改名した。下の行は動かない。
+    // B を同じ位置に並ぶ X へ改名した。下の行は動かない。
+    // X は B の下端から開き、上へ閉じる B の下端を追う。重ならず、間も空かない。
     let plan = slidePlan("ABCD", "AXCD")
-    #expect(offsets(plan, rows: 4) == [0, 0, 0, 0])
+    #expect(offsets(plan, rows: 4) == [0, 26, 0, 0])
+    #expect(plan.startTop(ofRow: 1) == 52)
     #expect(plan.closeTop(ofOldRow: 1) == 26)
 }
 
@@ -210,17 +212,21 @@ private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).
         press("dd", in: pane)
         try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
         guard !RowFeedbackStyle.reducesMotion else { return }
-        // 動きの間にスクロールして行のビューを使い回しても、付いている動きはその行の分だけ。
+        // 動きの間にスクロールして行のビューを使い回しても、新しく見えた行には、その行の分の動きを付け直す。
+        var before = Set<Int>()
+        pane.table.enumerateAvailableRowViews { _, row in before.insert(row) }
         pane.table.scrollRowToVisible(33)
         window.layoutIfNeeded()
         window.displayIfNeeded()
-        var checked = 0
+        var shown = 0
         pane.table.enumerateAvailableRowViews { rowView, row in
-            guard let animation = rowView.layer?.animation(forKey: "tsuzura.slide") else { return }
-            #expect(animation.value(forKey: "tsuzura.slide.row") as? Int == row)
-            checked += 1
+            guard !before.contains(row) else { return }
+            let animation = rowView.layer?.animation(forKey: "tsuzura.slide")
+            #expect(animation?.value(forKey: "tsuzura.slide.row") as? Int == row)
+            #expect(slideOffset(of: rowView) == rowView.frame.height)
+            shown += 1
         }
-        #expect(checked > 0)
+        #expect(shown > 0)
     }
 }
 

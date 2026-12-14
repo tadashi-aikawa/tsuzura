@@ -113,6 +113,8 @@ enum RowFeedbackStyle {
     /// 行が開く・閉じる時間。
     static let slideDuration: Duration = .milliseconds(150)
     static var slideTiming: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1) }
+    /// 滑らせる行数の上限。これより大きくずれる行は、元の位置の行のビューがなく、一覧が空いて見えるので滑らせない。
+    static let slideLimitRows: CGFloat = 4
 }
 
 /// 再読み込みの前後の一覧を、パスのUTF-8のバイト列で対応させる。
@@ -142,13 +144,17 @@ struct RowSlidePlan {
     /// 確定した一覧になくなった、前の一覧の行か。
     func isGone(oldRow row: Int) -> Bool { newIndex[old[row]] == nil }
 
-    /// 確定した行が見えていた位置の上端。現れた行は、直前に残った行の下端から開く。
+    /// 確定した行が見えていた位置の上端。
+    /// 現れた行は、直前に残った行のあとで消えた行の下端から開く。同じ位置での改名では、閉じる旧名の下端を追って開く。
     func startTop(ofRow row: Int) -> CGFloat {
         if let index = oldIndex[new[row]] { return CGFloat(index) * pitch + originDelta }
-        for previous in stride(from: row - 1, through: 0, by: -1) {
-            if let index = oldIndex[new[previous]] { return CGFloat(index + 1) * pitch + originDelta }
+        var previous = -1
+        for candidate in stride(from: row - 1, through: 0, by: -1) {
+            if let index = oldIndex[new[candidate]] { previous = index; break }
         }
-        return originDelta
+        var next = previous + 1
+        while next < old.count, newIndex[old[next]] == nil { next += 1 }
+        return CGFloat(next) * pitch + originDelta
     }
 
     /// 行が見えていた位置から確定した位置までの縦のずれ。

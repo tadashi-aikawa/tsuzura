@@ -1907,7 +1907,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     /// 届いた一覧と操作の完了時の一覧を対応させる。並びが変わらないときと、
-    /// 見えている行が表示範囲の高さ以上ずれるときは滑らせない。元の行のビューが外れて、一覧が一瞬空くため。
+    /// 表示範囲の原点か見えている行が上限の行数より大きくずれるときは滑らせない。元の位置の行のビューがなく、一覧が一瞬空くため。
     private func slidePlan(from source: PendingSlide) -> RowSlidePlan? {
         table.layoutSubtreeIfNeeded()
         let paths = state.entries.map { Data($0.path.utf8) }
@@ -1916,8 +1916,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let plan = RowSlidePlan(old: source.paths, new: paths, originDelta: visibleRect.minY - source.originY,
                                 pitch: table.rowHeight + table.intercellSpacing.height)
         let visible = table.rows(in: visibleRect)
-        guard abs(plan.originDelta) < visibleRect.height,
-              (visible.lowerBound..<visible.upperBound).allSatisfy({ abs(plan.startOffset(ofRow: $0)) < visibleRect.height })
+        // 表示範囲の高さと同じだけずれても、元の行のビューがすべて外れる。
+        let fits = { (shift: CGFloat) in
+            abs(shift) <= plan.pitch * RowFeedbackStyle.slideLimitRows && abs(shift) < visibleRect.height
+        }
+        guard fits(plan.originDelta), (visible.lowerBound..<visible.upperBound).allSatisfy({ fits(plan.startOffset(ofRow: $0)) })
         else { return nil }
         return plan
     }
