@@ -534,6 +534,8 @@ package final class VimEditor {
         }
         let keys = pending
         pending = ""
+        let movePastPut = op == nil && motion == "g" && (argument == "p" || argument == "P")
+        let commandKey = movePastPut ? key : motion
         if mode == .normal {
             if keys == "gt" { return .tab(.next) }
             if keys == "gT" { return .tab(.previous) }
@@ -612,7 +614,7 @@ package final class VimEditor {
                 operate(op, range: range, lastLine: movement.lines ? buffer.line(hi) : nil)
             }
         } else if op == nil {
-            switch motion {
+            switch commandKey {
             case "z":
                 switch argument {
                 case "t": scrollRequest = .top
@@ -678,9 +680,9 @@ package final class VimEditor {
             case "p", "P":
                 if let range = visualRange {
                     let lastLine = mode == .visualLine ? max(row, buffer.line(anchor)) : nil
-                    putReplacing(range, lastLine: lastLine, count: count, visualKey: motion)
+                    putReplacing(range, lastLine: lastLine, count: count, visualKey: commandKey, movePast: movePastPut)
                 } else {
-                    paste(after: motion == "p", count: count)
+                    paste(after: commandKey == "p", count: count, movePast: movePastPut)
                 }
             case "r":
                 if let argument {
@@ -752,7 +754,7 @@ package final class VimEditor {
                 modified = false
             }
         }
-        if op != nil || !"jk$gG\u{0f}\t".contains(motion) { desiredColumn = nil }
+        if op != nil || !"jk$gG\u{0f}\t".contains(commandKey) { desiredColumn = nil }
         if mode == .insert {
             beforeInsert = previous; currentChange = change
             insertCount = op == nil && "iaIAoO".contains(motion) ? count : 1
@@ -861,12 +863,15 @@ package final class VimEditor {
         didWriteRegister?(register)
     }
 
-    private func putReplacing(_ range: Range<Int>, lastLine: Int?, count: Int = 1, visualKey: Character? = nil) {
+    private func putReplacing(_ range: Range<Int>, lastLine: Int?, count: Int = 1,
+                              visualKey: Character? = nil, movePast: Bool = false) {
         let source = readRegister?() ?? register
         guard visualKey != nil || !source.text.isEmpty else { return }
         var unit = EditorFile.normalizedNewlines(source.text)
         if source.linewise && unit.hasSuffix("\n") { unit.removeLast() }
-        let insertsWholeLines = visualKey != nil && source.linewise
+        // V で選んだ行への gp・gP は Vim に合わせて文字単位の内容も行ごとに繰り返す。
+        // 既存の p・P は文字単位の内容を改行なしで繰り返す挙動を保つ。
+        let insertsWholeLines = visualKey != nil && (source.linewise || (movePast && lastLine != nil && !unit.isEmpty))
         if insertsWholeLines { unit += "\n" }
         let splitsLine = insertsWholeLines && lastLine == nil
         let prefix = splitsLine ? "\n" : ""
@@ -880,10 +885,14 @@ package final class VimEditor {
         }
         var payload = unit.isEmpty ? "" : String(repeating: unit, count: count)
         if trimLastNewline { payload.removeLast() }
-        if visualKey == "p" { writeRegister(range, lastLine: lastLine) }
+        // Vim の範囲選択でレジスタを保持するのは P だけ。gP は gp と同じ。
+        if visualKey == "p" || movePast { writeRegister(range, lastLine: lastLine) }
         let start = range.lowerBound
-        replace(range, with: prefix + payload + suffix, linewiseStart: lastLine == nil ? nil : buffer.line(start))
-        if lastLine != nil || splitsLine {
+        let value = prefix + payload + suffix
+        replace(range, with: value, linewiseStart: lastLine == nil ? nil : buffer.line(start))
+        if movePast {
+            cursor = positionAfterPut(end: start + value.utf16.count, linewise: lastLine != nil || splitsLine)
+        } else if lastLine != nil || splitsLine {
             cursor = buffer.firstNonblank(buffer.line(start + prefix.utf16.count))
         } else {
             cursor = payload.contains("\n") || payload.isEmpty ? start : buffer.previous(start + payload.utf16.count)
@@ -939,7 +948,12 @@ package final class VimEditor {
         }
     }
 
-    private func paste(after: Bool, count: Int) {
+    private func positionAfterPut(end: Int, linewise: Bool) -> Int {
+        // 行単位では次の行頭へ。末尾に貼って次の行がないときは最終行の行頭になる。
+        linewise ? buffer.starts[buffer.line(end)] : end
+    }
+
+    private func paste(after: Bool, count: Int, movePast: Bool) {
         if let readRegister { register = readRegister() }
         guard !register.text.isEmpty else { return }
         let payload = EditorFile.normalizedNewlines(register.text)
@@ -951,19 +965,25 @@ package final class VimEditor {
             return
         }
         var value = String(repeating: payload, count: count)
+        let offset: Int
         if register.linewise {
-            let offset = after ? min(buffer.end, buffer.lineEnd(row) + 1) : buffer.starts[row]
-            var start = offset
-            if after && row == lineCount - 1 {
+            offset = after ? min(buffer.end, buffer.lineEnd(row) + 1) : buffer.starts[row]
+            if appendingLine {
                 if value.hasSuffix("\n") { value.removeLast() }
-                value = "\n" + value; start += 1
+                value = "\n" + value
             }
             replace(offset..<offset, with: value, startsOnNewLine: !appendingLine)
-            cursor = buffer.firstNonblank(buffer.line(start))
         } else {
-            let offset = after ? min(buffer.lineEnd(row), buffer.next(cursor)) : cursor
+            offset = after ? min(buffer.lineEnd(row), buffer.next(cursor)) : cursor
             replace(offset..<offset, with: value)
-            cursor = value.contains("\n") ? offset : buffer.previous(offset + value.utf16.count)
+        }
+        let end = offset + value.utf16.count
+        if movePast {
+            cursor = positionAfterPut(end: end, linewise: register.linewise)
+        } else if register.linewise {
+            cursor = buffer.firstNonblank(buffer.line(appendingLine ? offset + 1 : offset))
+        } else {
+            cursor = value.contains("\n") ? offset : buffer.previous(end)
         }
     }
 

@@ -339,6 +339,40 @@ func editorReplacesWithRegister(_ text: String, _ keys: String, _ result: String
 }
 
 @Test(arguments: [
+    ("yapgP", "  abc\ndef\n\n    xyz", "  abc\ndef\n\n  abc\ndef\n\n    xyz", 3, 0),
+    ("yip2gp", "  abc\ndef", "  abc\n  abc\ndef\n  abc\ndef\ndef", 5, 0),
+    ("yipGgp", "  abc\ndef\n\nxyz", "  abc\ndef\n\nxyz\n  abc\ndef", 5, 0),
+    ("ylj2gp", "🍎\nabc", "🍎\na🍎🍎bc", 1, 3),
+    ("yljgP", "🍎\nabc", "🍎\n🍎abc", 1, 1),
+    ("ylj$gp", "🍎\nabc", "🍎\nabc🍎", 1, 3),
+    ("vjygggp", "abc\ndef", "aabc\ndbc\ndef", 1, 1),
+])
+func editorMovesPastPut(_ keys: String, _ text: String, _ expected: String, _ row: Int, _ column: Int) {
+    let editor = VimEditor(text)
+    editor.type(keys)
+    #expect(editor.text == expected)
+    #expect(editor.row == row && editor.column == column)
+    editor.type("u")
+    #expect(editor.text == text)
+}
+
+@Test func editorRepeatsGPutAndResetsThePreferredColumn() {
+    let editor = VimEditor("one\n  two\nthree")
+    editor.type("yy$gp")
+    #expect(editor.row == 2 && editor.column == 0)
+    editor.type("j.")
+    #expect(editor.text == "one\none\n  two\nthree\none")
+    #expect(editor.row == 4 && editor.column == 0)
+    editor.type("u")
+    #expect(editor.row == 3 && editor.column == 0)
+}
+
+@Test(arguments: [
+    ("yiwjviwgp", "src\none two", "src\nsrc two", "one", false, 1, 3),
+    ("yyjviwgP", "src\none two", "src\n\nsrc\n two", "one", false, 3, 0),
+    ("yyjVgP", "src\none\n  last", "src\nsrc\n  last", "one\n", true, 2, 0),
+    ("yiwjVgp", "src\none", "src\nsrc", "one\n", true, 1, 0),
+    ("yiwjV2gp", "src\none\n  last", "src\nsrc\nsrc\n  last", "one\n", true, 3, 0),
     ("yiwWviwp", "src dst end", "src src end", "dst", false, 0, 6),
     ("yiwWviwP", "src dst end", "src src end", "src", false, 0, 6),
     ("yiwWviw2P", "src dst end", "src srcsrc end", "src", false, 0, 9),

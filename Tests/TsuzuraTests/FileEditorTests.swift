@@ -681,6 +681,28 @@ func fileEditorDrawsYanksAndClearsThemOnInputOrTimeout(_ appearance: NSAppearanc
     }
 }
 
+@Test @MainActor func fileEditorPutsParagraphAndLeavesCursorOnFollowingLine() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withBrowser(preview: PreviewController { nil }, pasteboard: board) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let paragraph = "一行目\n二行目\n\n"
+        let original = paragraph + "  次の段落"
+        try Data(original.utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("yapgP", in: window)
+        #expect(editor.model.text == paragraph + original)
+        #expect(editor.model.cursor == paragraph.utf16.count)
+        #expect(board.string(forType: .string) == paragraph)
+        try sendEditorKeys("u}gp", in: window)
+        #expect(editor.model.text == paragraph + original)
+        #expect(editor.model.cursor == 2 * paragraph.utf16.count)
+    }
+}
+
 @Test @MainActor func fileEditorUsesLinewisePasteOnlyWhileItOwnsTheClipboard() async throws {
     let board = NSPasteboard.withUniqueName()
     try await withBrowser(preview: PreviewController { nil }, pasteboard: board) { browser, window in
