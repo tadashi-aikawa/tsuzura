@@ -110,30 +110,47 @@ enum RowFeedbackStyle {
     /// 揺れの横の移動量。左右に3ptずつ2往復する。
     static let shakeOffsets: [CGFloat] = [0, -3, 3, -3, 3, 0]
 
-    /// 現れた行の中身の縦の位置。下端から10ptせり上がり、1.5ptだけ行き過ぎて止まる。下向きを正とする。
-    static let riseOffsets: [CGFloat] = [10, 2, -1.5, 0]
-    static let riseKeyTimes: [NSNumber] = [0, 0.66, 0.85, 1]
-    static let riseDuration: Duration = .milliseconds(150)
-    static var riseTiming: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1) }
-
-    /// ゴミ箱へ移した行の残像が沈む距離と時間。
-    static let sinkDistance: CGFloat = 12
-    static let sinkDuration: Duration = .milliseconds(140)
-    static var sinkTiming: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.32, 0, 0.67, 0) }
+    /// 行が開く・閉じる時間。
+    static let slideDuration: Duration = .milliseconds(150)
+    static var slideTiming: CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1) }
 }
 
-/// ゴミ箱へ移した行の残像。一覧はすでに詰まっており、元の位置に重ねて描くだけで当たり判定を持たない。
-final class RowGhostView: NSView {
-    private let content: NSImageView
+/// 行が開く・閉じる動き。一覧は先に確定しており、見えている行を元の位置から確定した位置へ滑らせる。
+/// 行の番号は確定した一覧のもの。
+struct RowSlide {
+    /// 消えた行が詰まった位置。昇順で、同じ位置に複数あれば重ねて持つ。
+    let gaps: [Int]
+    /// 現れた行。昇順。
+    let appeared: [Int]
+    /// 再読み込みで表示範囲の原点が下へ動いた量。
+    let originDelta: CGFloat
+    /// 行の送り幅。
+    let pitch: CGFloat
+    let until: ContinuousClock.Instant
+    let duration: Duration
 
+    func isAppeared(_ row: Int) -> Bool { appeared.contains(row) }
+
+    /// 行が見えていた位置から、確定した位置までの縦のずれ。下向きを正とする。
+    /// 上で消えた行の分だけ下から、上で現れた行の分だけ上から滑ってくる。
+    func startOffset(ofRow row: Int) -> CGFloat {
+        let closed = gaps.prefix { $0 <= row }.count
+        let opened = appeared.prefix { $0 < row }.count
+        return pitch * CGFloat(closed - opened) + originDelta
+    }
+}
+
+/// 行が開く・閉じる間に重ねる、行の姿。当たり判定を持たない。
+/// 中身は上端に留め、高さを縮めると下から切れ、広げると上から見えてくる。
+final class RowGhostView: NSView {
     init(image: NSImage, frame: NSRect) {
-        content = NSImageView(image: image)
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = true
-        content.frame = bounds
+        autoresizesSubviews = false
+        let content = NSImageView(image: image)
+        content.frame = NSRect(origin: .zero, size: image.size)
         content.imageScaling = .scaleAxesIndependently
-        content.wantsLayer = true
         addSubview(content)
     }
 
@@ -141,23 +158,4 @@ final class RowGhostView: NSView {
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    /// 行の中へ沈みながら薄れる。沈んだ分だけ、上から下の行が見えてくる。
-    func sink(duration: Duration) {
-        let seconds = duration / .seconds(1)
-        let move = CABasicAnimation(keyPath: "transform.translation.y")
-        move.fromValue = 0
-        move.toValue = RowFeedbackStyle.sinkDistance * (layer?.contentsAreFlipped() == true ? 1 : -1)
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1
-        fade.toValue = 0
-        for animation in [move, fade] {
-            animation.duration = seconds
-            animation.timingFunction = RowFeedbackStyle.sinkTiming
-            animation.isRemovedOnCompletion = false
-            animation.fillMode = .forwards
-        }
-        content.layer?.add(move, forKey: "sink")
-        content.layer?.add(fade, forKey: "fade")
-    }
 }

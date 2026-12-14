@@ -175,15 +175,25 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var historyGeneration: UInt64?
     /// 揺らしている行と、揺れの終わる時刻。行のビューの使い回しで別の行へ持ち越さないために持つ。
     private var shaking: (item: FileReference, until: ContinuousClock.Instant, duration: Duration)?
-    /// 中身をせり上げている行と、終わる時刻。揺れと同じく、行のビューの作り直しで続きから付け直す。
-    private var rising: (targets: FeedbackTargets, until: ContinuousClock.Instant, duration: Duration)?
-    /// 操作で消えた行の姿。再読み込みで一覧が届いてから、元の位置で沈める。
-    private var pendingSink: (ghosts: [(item: FileReference, image: NSImage, frame: NSRect)], generation: UInt64)?
+    /// 開く・閉じる動きの最中の行。揺れと同じく、行のビューの作り直しで続きから付け直す。
+    private var rowSlide: RowSlide?
+    /// 操作の完了時の一覧の姿。再読み込みで一覧が届いてから、ここから行を開く・閉じる。
+    private var pendingSlide: PendingSlide?
     private var ghostViews: [RowGhostView] = []
     private var ghostTask: Task<Void, Never>?
     /// 操作のあとの再読み込みを待って始める演出があるか。
     private var feedbackAwaitsListing = false
-    private static let riseKey = "tsuzura.rise"
+    private static let slideKey = "tsuzura.slide"
+    private static let slideHideKey = "tsuzura.slide.hide"
+
+    private struct PendingSlide {
+        /// 消える項目と、操作の完了時の一覧での行。
+        let removed: [(item: FileReference, row: Int)]
+        /// 見えていた消える行の姿。位置は表示範囲の原点からの相対。
+        let ghosts: [(row: Int, image: NSImage, frame: NSRect)]
+        let originY: CGFloat
+        let generation: UInt64
+    }
     /// 直前のキーがキーリピートか。不発の揺れは押し始めの1回だけ出す。
     var lastKeyWasRepeat = false
     /// 演出の時間の倍率。テストで演出を長くして途中の状態を確かめる。
@@ -456,7 +466,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let pending = pendingOperationReload {
             pendingOperationReload = nil
             if let request = state.beginReload(preferredPath: pending.focus?.path, afterRemoving: pending.removed) {
-                feedbackAwaitsListing = pendingReveal != nil || pendingSink != nil
+                feedbackAwaitsListing = pendingReveal != nil || pendingSlide != nil
                 load(request)
             }
         } else if let request = state.beginReload() { load(request) }
@@ -1793,9 +1803,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     showRowFeedback(RowFeedback(kind: .flash, items: result.flashed, scale: feedbackTimeScale))
                 }
                 if !result.revealed.isEmpty { pendingReveal = (result.revealed, generation) }
-                // 消えた行は、再読み込みで一覧が詰まる前に見えている姿を写しておく。
-                let ghosts = RowFeedbackStyle.reducesMotion ? [] : ghostSnapshots(of: result.removed)
-                if !ghosts.isEmpty { pendingSink = (ghosts, generation) }
+                // 再読み込みで一覧が変わる前に、消える行の位置と姿を控えておく。
+                if !RowFeedbackStyle.reducesMotion, !result.removed.isEmpty || !result.revealed.isEmpty {
+                    pendingSlide = slideSource(removing: result.removed, generation: generation)
+                }
                 if result.refused { refuse() }
             }
             reloadAfterOperation(focus: result.focus, removed: result.removed)
@@ -1821,12 +1832,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func invalidateFeedback() {
         feedbackGeneration &+= 1
         pendingReveal = nil
-        pendingSink = nil
+        pendingSlide = nil
         feedbackAwaitsListing = false
         removeGhosts()
-        if shaking != nil || rising != nil {
+        if shaking != nil || rowSlide != nil {
             shaking = nil
-            rising = nil
+            rowSlide = nil
             table.enumerateAvailableRowViews { rowView, row in self.applyMotion(to: rowView, entry: self.entry(atRow: row)) }
         }
         guard rowFeedback != nil || copiedText != nil else { return }
@@ -1849,67 +1860,104 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         startFeedbackTicker()
     }
 
-    /// 再読み込みで行が届いた時点から、消えた行を沈め、現れた行をせり上げて色を引かせる。
+    /// 再読み込みで行が届いた時点から、行を開く・閉じる。現れた行の色は、開き終えてから引かせる。
     private func startPendingFeedback() {
         guard feedbackAwaitsListing else { return }
         feedbackAwaitsListing = false
-        let sink = pendingSink
+        let slide = pendingSlide
         let reveal = pendingReveal
-        pendingSink = nil
+        pendingSlide = nil
         pendingReveal = nil
-        if let sink, sink.generation == feedbackGeneration {
-            // 届いた一覧にまだ残っている項目は消えていないので沈めない。
-            let remaining = FeedbackTargets(sink.ghosts.map(\.item)).matched(in: state.entries)
-            let gone = sink.ghosts.filter { ghost in !remaining.contains { $0.isSameItem(as: ghost.item) } }
-            showGhosts(gone)
-        }
-        guard let reveal, reveal.generation == feedbackGeneration else { return }
         // 届いた行と照合できた項目だけを光らせる。操作時のファイルIDを保ち、以後の再読み込みでも同じ実体を追う。
-        let listed = FeedbackTargets(reveal.items).matched(in: state.entries)
-        guard !listed.isEmpty else { return }
-        if !RowFeedbackStyle.reducesMotion {
-            let duration = RowFeedbackStyle.riseDuration * feedbackTimeScale
-            rising = (FeedbackTargets(listed), .now + duration, duration)
+        var listed: [FileReference] = []
+        if let reveal, reveal.generation == feedbackGeneration {
+            listed = FeedbackTargets(reveal.items).matched(in: state.entries)
         }
-        showRowFeedback(RowFeedback(kind: .reveal, items: listed, scale: feedbackTimeScale))
+        let sliding = slide.map { $0.generation == feedbackGeneration } ?? false
+        if !listed.isEmpty {
+            let delay = sliding ? RowFeedbackStyle.slideDuration * feedbackTimeScale : .zero
+            showRowFeedback(RowFeedback(kind: .reveal, items: listed, started: .now + delay, scale: feedbackTimeScale))
+        }
+        if let slide, sliding { startSlide(from: slide, appeared: listed) }
     }
 
-    /// 見えている行のうち `removed` に当たる行の姿を写す。
-    /// 位置は表示範囲の原点からの相対で持つ。末尾の行を消して一覧がスクロールしても、見えていた場所で沈める。
-    private func ghostSnapshots(of removed: [FileReference]) -> [(item: FileReference, image: NSImage, frame: NSRect)] {
-        guard !removed.isEmpty else { return [] }
+    /// 操作の完了時の一覧で、消える項目の行と、見えている消える行の姿を控える。
+    /// 姿の位置は表示範囲の原点からの相対で持つ。末尾の行を消して一覧がスクロールしても、見えていた場所から閉じる。
+    private func slideSource(removing removed: [FileReference], generation: UInt64) -> PendingSlide {
         let targets = FeedbackTargets(removed)
+        let rows = state.entries.indices.compactMap { index -> (item: FileReference, row: Int)? in
+            targets.matched(in: [state.entries[index]]).first.map { ($0, index) }
+        }
+        let origin = table.visibleRect.origin
         let visible = table.rows(in: table.visibleRect)
-        return (visible.lowerBound..<visible.upperBound).compactMap { row in
-            guard let entry = entry(atRow: row), let item = targets.matched(in: [entry]).first,
-                  let rowView = table.rowView(atRow: row, makeIfNecessary: false),
+        let ghosts = rows.compactMap { removed -> (row: Int, image: NSImage, frame: NSRect)? in
+            guard visible.contains(removed.row),
+                  let rowView = table.rowView(atRow: removed.row, makeIfNecessary: false),
                   let rep = rowView.bitmapImageRepForCachingDisplay(in: rowView.bounds) else { return nil }
             rowView.cacheDisplay(in: rowView.bounds, to: rep)
             let image = NSImage(size: rowView.bounds.size)
             image.addRepresentation(rep)
-            let origin = table.visibleRect.origin
-            return (item, image, rowView.frame.offsetBy(dx: -origin.x, dy: -origin.y))
+            return (removed.row, image, rowView.frame.offsetBy(dx: -origin.x, dy: -origin.y))
         }
+        return PendingSlide(removed: rows, ghosts: ghosts, originY: origin.y, generation: generation)
     }
 
-    private func showGhosts(_ ghosts: [(item: FileReference, image: NSImage, frame: NSRect)]) {
-        guard !ghosts.isEmpty else { return }
-        let duration = RowFeedbackStyle.sinkDuration * feedbackTimeScale
-        // 再読み込み直後の行のビューを先に配置し、残像をその前面へ重ねる。
+    /// 消えた行を閉じ、現れた行を開く。下の行は、見えていた位置から確定した位置へ滑る。
+    private func startSlide(from source: PendingSlide, appeared items: [FileReference]) {
+        // 届いた一覧にまだ残っている項目は消えていないので閉じない。
+        let remaining = FeedbackTargets(source.removed.map(\.item)).matched(in: state.entries)
+        let gone = source.removed.filter { removed in !remaining.contains { $0.isSameItem(as: removed.item) } }
+            .map(\.row).sorted()
+        let gaps = gone.enumerated().map { $0.element - $0.offset }
+        let appearedTargets = FeedbackTargets(items)
+        let appeared = state.entries.indices.filter { appearedTargets.contains(state.entries[$0]) }
+        guard !gaps.isEmpty || !appeared.isEmpty else { return }
+        // 再読み込み直後の行のビューを先に配置し、重ねる姿をその前面へ置く。
         table.layoutSubtreeIfNeeded()
         let origin = table.visibleRect.origin
-        for ghost in ghosts {
-            let view = RowGhostView(image: ghost.image, frame: ghost.frame.offsetBy(dx: origin.x, dy: origin.y))
+        let duration = RowFeedbackStyle.slideDuration * feedbackTimeScale
+        let slide = RowSlide(gaps: gaps, appeared: appeared, originDelta: origin.y - source.originY,
+                             pitch: table.rowHeight + table.intercellSpacing.height, until: .now + duration, duration: duration)
+        var views: [(view: RowGhostView, end: NSRect)] = []
+        // 現れた行は、色を付けた姿を高さ0から広げる。本物の行は開き終えるまで隠す。
+        let visible = table.rows(in: table.visibleRect)
+        for row in appeared where visible.contains(row) {
+            guard let rowView = table.rowView(atRow: row, makeIfNecessary: false),
+                  let rep = rowView.bitmapImageRepForCachingDisplay(in: rowView.bounds) else { continue }
+            rowView.cacheDisplay(in: rowView.bounds, to: rep)
+            let image = NSImage(size: rowView.bounds.size)
+            image.addRepresentation(rep)
+            let end = rowView.frame
+            let start = NSRect(x: end.minX, y: end.minY + slide.startOffset(ofRow: row), width: end.width, height: 0)
+            views.append((RowGhostView(image: image, frame: start), end))
+        }
+        // 消えた行は、見えていた位置から詰まった位置へ、高さ0まで閉じる。
+        let goneRows = Set(gone)
+        for ghost in source.ghosts where goneRows.contains(ghost.row) {
+            let start = ghost.frame.offsetBy(dx: origin.x, dy: origin.y)
+            let gap = ghost.row - gone.prefix { $0 < ghost.row }.count
+            let end = NSRect(x: start.minX, y: CGFloat(gap) * slide.pitch, width: start.width, height: 0)
+            views.append((RowGhostView(image: ghost.image, frame: start), end))
+        }
+        rowSlide = slide
+        table.enumerateAvailableRowViews { rowView, row in self.applySlide(to: rowView, row: row) }
+        for (view, _) in views {
             table.addSubview(view, positioned: .above, relativeTo: nil)
             view.layer?.zPosition = 1
-            view.sink(duration: duration)
             ghostViews.append(view)
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration / .seconds(1)
+            context.timingFunction = RowFeedbackStyle.slideTiming
+            for (view, end) in views { view.animator().frame = end }
         }
         ghostTask?.cancel()
         ghostTask = Task { [weak self] in
             try? await Task.sleep(for: duration)
-            guard !Task.isCancelled else { return }
-            self?.removeGhosts()
+            guard !Task.isCancelled, let self else { return }
+            rowSlide = nil
+            removeGhosts()
+            table.enumerateAvailableRowViews { rowView, row in self.applySlide(to: rowView, row: row) }
         }
     }
 
@@ -1935,8 +1983,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let now = ContinuousClock.now
         if let rowFeedback, rowFeedback.level(at: now) == nil { self.rowFeedback = nil }
         if let copiedText, !copiedText.isVisible(at: now) { self.copiedText = nil }
-        // せり上がりは色の演出より先に終わる。終わった対象を持ち続けない。
-        if let rising, now >= rising.until { self.rising = nil }
         applyFeedback()
         guard rowFeedback != nil || copiedText != nil else {
             feedbackTicker = nil
@@ -1965,47 +2011,47 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         applyMotion(to: fileRow, entry: entry)
     }
 
-    /// 揺れとせり上がりを、ペインの状態から行のビューへ反映する。
+    /// 揺れと、開く・閉じる動きを、ペインの状態から行のビューへ反映する。
     private func applyMotion(to rowView: NSTableRowView, entry: FileEntry?) {
         applyShake(to: rowView, entry: entry)
-        applyRise(to: rowView, entry: entry)
+        applySlide(to: rowView, row: table.row(for: rowView))
     }
 
-    /// 現れた行の中身を、行の中で下端からせり上げる。行の枠は動かさず、はみ出す分は行で切る。
-    /// 再読み込みで行のビューが作り直されたら続きから付け直し、別の項目に使い回されたら外す。
-    private func applyRise(to rowView: NSTableRowView, entry: FileEntry?) {
+    /// 開く・閉じる動きの間、行を見えていた位置から確定した位置へ滑らせる。現れた行は重ねた姿が広がり終えるまで隠す。
+    /// 再読み込みで行のビューが作り直されたら続きから付け直し、動きが終わったら外す。
+    private func applySlide(to rowView: NSTableRowView, row: Int) {
         let now = ContinuousClock.now
-        guard let rising, now < rising.until, let entry, rising.targets.contains(entry) else {
-            for view in rowView.subviews where view.layer?.animation(forKey: Self.riseKey) != nil {
-                view.layer?.removeAnimation(forKey: Self.riseKey)
-                view.layer?.removeAnimation(forKey: Self.riseKey + ".fade")
-            }
+        guard let rowSlide, now < rowSlide.until, row >= 0 else {
+            rowView.layer?.removeAnimation(forKey: Self.slideKey)
+            rowView.layer?.removeAnimation(forKey: Self.slideHideKey)
             return
         }
         rowView.wantsLayer = true
-        guard let rowLayer = rowView.layer else { return }
-        rowLayer.masksToBounds = true
-        let down: CGFloat = rowLayer.contentsAreFlipped() ? 1 : -1
-        let elapsed = rising.duration - (rising.until - now)
-        for view in rowView.subviews {
-            view.wantsLayer = true
-            guard let layer = view.layer, layer.animation(forKey: Self.riseKey) == nil else { continue }
-            let begin = layer.convertTime(CACurrentMediaTime(), from: nil) - elapsed / .seconds(1)
-            let rise = CAKeyframeAnimation(keyPath: "transform.translation.y")
-            rise.values = RowFeedbackStyle.riseOffsets.map { $0 * down }
-            rise.isAdditive = true
-            let fade = CAKeyframeAnimation(keyPath: "opacity")
-            fade.values = [0, 1, 1]
-            fade.keyTimes = [0, 0.66, 1]
-            rise.keyTimes = RowFeedbackStyle.riseKeyTimes
-            for animation in [rise, fade] {
-                animation.duration = rising.duration / .seconds(1)
-                animation.beginTime = begin
-                animation.timingFunction = RowFeedbackStyle.riseTiming
-            }
-            layer.add(rise, forKey: Self.riseKey)
-            layer.add(fade, forKey: Self.riseKey + ".fade")
+        guard let layer = rowView.layer else { return }
+        let remaining = (rowSlide.until - now) / .seconds(1)
+        if rowSlide.isAppeared(row) {
+            layer.removeAnimation(forKey: Self.slideKey)
+            guard layer.animation(forKey: Self.slideHideKey) == nil else { return }
+            // 動きの終わりに明示して外す。重ねた姿を外す前に本物が見えないよう、長めに取る。
+            let hide = CABasicAnimation(keyPath: "opacity")
+            hide.fromValue = 0
+            hide.toValue = 0
+            hide.duration = remaining + 0.5
+            layer.add(hide, forKey: Self.slideHideKey)
+            return
         }
+        layer.removeAnimation(forKey: Self.slideHideKey)
+        let offset = rowSlide.startOffset(ofRow: row)
+        guard offset != 0, layer.animation(forKey: Self.slideKey) == nil else { return }
+        let flipped = (layer.superlayer ?? table.layer)?.contentsAreFlipped() ?? true
+        let slide = CABasicAnimation(keyPath: "transform.translation.y")
+        slide.fromValue = offset * (flipped ? 1 : -1)
+        slide.toValue = 0
+        slide.isAdditive = true
+        slide.duration = rowSlide.duration / .seconds(1)
+        slide.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - (rowSlide.duration / .seconds(1) - remaining)
+        slide.timingFunction = RowFeedbackStyle.slideTiming
+        layer.add(slide, forKey: Self.slideKey)
     }
 
     private func entry(atRow row: Int) -> FileEntry? {

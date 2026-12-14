@@ -81,7 +81,12 @@ private func nameField(of row: FileRowView, in pane: PaneController) throws -> F
 @MainActor
 private func ghosts(in pane: PaneController) -> [RowGhostView] { pane.table.subviews.compactMap { $0 as? RowGhostView } }
 
-@Test @MainActor func pastedRowRisesInsideItsRowUntilTheNextKey() async throws {
+@MainActor
+private func slideOffset(of rowView: NSTableRowView) -> CGFloat? {
+    (rowView.layer?.animation(forKey: "tsuzura.slide") as? CABasicAnimation)?.fromValue as? CGFloat
+}
+
+@Test @MainActor func pastedRowOpensAndPushesTheRowsBelowUntilTheNextKey() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, _ in
         let pane = browser.activePane
         pane.feedbackTimeScale = 100
@@ -90,18 +95,26 @@ private func ghosts(in pane: PaneController) -> [RowGhostView] { pane.table.subv
         press("p", in: pane)
         try await waitFor { pane.rowFeedback?.kind == .reveal }
         let row = try fileRow(named: "0 2.txt", in: pane)
-        @MainActor func rising() -> Bool { row.subviews.contains { $0.layer?.animation(forKey: "tsuzura.rise") != nil } }
+        let index = pane.table.row(for: row)
+        let below = try #require(pane.table.rowView(atRow: index + 1, makeIfNecessary: false))
+        let above = try #require(pane.table.rowView(atRow: max(index - 1, 0), makeIfNecessary: false))
         // 「視差効果を減らす」が有効な環境では、色の演出だけになる。
-        guard !RowFeedbackStyle.reducesMotion else { #expect(!rising()); return }
-        #expect(rising())
-        #expect(row.layer?.masksToBounds == true)
-        #expect(!(try fileRow(named: "0.txt", in: pane)).subviews.contains { $0.layer?.animation(forKey: "tsuzura.rise") != nil })
+        guard !RowFeedbackStyle.reducesMotion else { #expect(ghosts(in: pane).isEmpty); return }
+        // 現れた行は、本物を隠して色を付けた姿を高さ0から広げる。下の行は1行分上から滑ってくる。
+        #expect(row.layer?.animation(forKey: "tsuzura.slide.hide") != nil)
+        let ghost = try #require(ghosts(in: pane).first)
+        #expect(ghosts(in: pane).count == 1)
+        #expect(ghost.frame == row.frame)
+        #expect(abs(slideOffset(of: below) ?? 0) == row.frame.height)
+        if index > 0 { #expect(slideOffset(of: above) == nil) }
         press("j", in: pane)
-        #expect(!rising())
+        #expect(ghosts(in: pane).isEmpty)
+        #expect(row.layer?.animation(forKey: "tsuzura.slide.hide") == nil)
+        #expect(slideOffset(of: below) == nil)
     }
 }
 
-@Test @MainActor func trashedRowSinksWhereItWasUntilTheNextKey() async throws {
+@Test @MainActor func trashedRowClosesAndPullsTheRowsBelowUntilTheNextKey() async throws {
     try await withTrashBrowser { browser, _, _ in
         let pane = browser.activePane
         pane.feedbackTimeScale = 100
@@ -109,16 +122,20 @@ private func ghosts(in pane: PaneController) -> [RowGhostView] { pane.table.subv
         press("dd", in: pane)
         try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
         guard !RowFeedbackStyle.reducesMotion else { #expect(ghosts(in: pane).isEmpty); return }
+        // 消えた行の姿は、詰まった位置で高さ0まで閉じる。下の行は1行分下から滑ってくる。
         let ghost = try #require(ghosts(in: pane).first)
         #expect(ghosts(in: pane).count == 1)
-        #expect(ghost.frame == frame)
+        #expect(ghost.frame == NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: 0))
         #expect(ghost.hitTest(NSPoint(x: frame.midX, y: frame.midY)) == nil)
+        let next = try #require(pane.table.rowView(atRow: 0, makeIfNecessary: false))
+        #expect(abs(slideOffset(of: next) ?? 0) == frame.height)
         press("j", in: pane)
         #expect(ghosts(in: pane).isEmpty)
+        #expect(slideOffset(of: next) == nil)
     }
 }
 
-@Test @MainActor func sinkingRowStaysInFrontOfTheNewCursorRowAndEndsByItself() async throws {
+@Test @MainActor func closingRowStaysInFrontOfTheNewCursorRowAndEndsByItself() async throws {
     try await withTrashBrowser { browser, _, _ in
         let pane = browser.activePane
         pane.feedbackTimeScale = 20
@@ -132,12 +149,13 @@ private func ghosts(in pane: PaneController) -> [RowGhostView] { pane.table.subv
         let cursorIndex = try #require(layers.firstIndex { $0 === cursorRow.layer })
         let ghostZ = try #require(ghost.layer?.zPosition), cursorZ = try #require(cursorRow.layer?.zPosition)
         #expect(ghostZ > cursorZ || (ghostZ == cursorZ && ghostIndex > cursorIndex))
-        // 次の入力がなくても、沈み終えたら残像を外す。
+        // 次の入力がなくても、閉じ終えたら姿と行の動きを外す。
         try await waitFor { ghosts(in: pane).isEmpty }
+        #expect(slideOffset(of: cursorRow) == nil)
     }
 }
 
-@Test @MainActor func sinkingLastRowStaysWhereItWasAfterTheListScrolls() async throws {
+@Test @MainActor func closingLastRowSlidesTheRowsAboveAfterTheListScrolls() async throws {
     try await withTrashBrowser { browser, window, _ in
         let pane = browser.activePane
         pane.feedbackTimeScale = 100
@@ -147,13 +165,17 @@ private func ghosts(in pane: PaneController) -> [RowGhostView] { pane.table.subv
         window.layoutIfNeeded()
         window.displayIfNeeded()
         #expect(pane.table.visibleRect.minY > 0)
-        let row = try #require(pane.table.rowView(atRow: last, makeIfNecessary: false))
-        let before = row.convert(row.bounds, to: nil)
+        let height = try #require(pane.table.rowView(atRow: last, makeIfNecessary: false)).frame.height
+        let originBefore = pane.table.visibleRect.minY
         press("dd", in: pane)
         try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
         guard !RowFeedbackStyle.reducesMotion else { return }
+        // 一覧が1行分スクロールしたので、上の行は見えていた位置から1行分下へ滑る。消えた行は末尾で閉じる。
+        #expect(pane.table.visibleRect.minY == originBefore - height)
+        let above = try #require(pane.table.rowView(atRow: last - 1, makeIfNecessary: false))
+        #expect(abs(slideOffset(of: above) ?? 0) == height)
         let ghost = try #require(ghosts(in: pane).first)
-        #expect(ghost.convert(ghost.bounds, to: nil) == before)
+        #expect(ghost.frame.minY == CGFloat(last) * height && ghost.frame.height == 0)
     }
 }
 
