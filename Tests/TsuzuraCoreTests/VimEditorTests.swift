@@ -24,6 +24,87 @@ private extension VimEditor {
     }
 }
 
+@Test func editorShiftsCountedLinesWithoutChangingTheRegister() {
+    let editor = VimEditor("一\n   二\n\n  \n五")
+    editor.type("yy2>2>")
+    #expect(editor.text == "    一\n       二\n\n      \n五")
+    #expect(editor.cursor == 4 && editor.register == .init("一\n", linewise: true))
+    editor.type("u")
+    #expect(!editor.dirty)
+    editor.type("\u{12}G<gg")
+    #expect(editor.text == "一\n   二\n\n  \n五")
+    #expect(editor.cursor == 0 && !editor.dirty)
+    editor.type("G99>>")
+    #expect(editor.text.hasSuffix("\n    五"))
+}
+
+@Test func editorShiftsRowsCoveredByMotionsAndObjects() {
+    let editor = VimEditor("{\n猫🐈\n魚\n}\n\n外")
+    editor.type(">i{")
+    #expect(editor.text == "{\n    猫🐈\n    魚\n}\n\n外" && editor.cursor == 6)
+    editor.type("u>%")
+    #expect(editor.text == "    {\n    猫🐈\n    魚\n    }\n\n外")
+    editor.type("<ip>/}\r")
+    #expect(editor.text == "    {\n    猫🐈\n    魚\n}\n\n外")
+    editor.type("u>w")
+    #expect(editor.text == "    {\n猫🐈\n魚\n}\n\n外")
+    editor.type("uj>b")
+    #expect(editor.text == "    {\n猫🐈\n魚\n}\n\n外")
+}
+
+@Test func editorShiftsVisualRowsAndRepeatsByLineCount() {
+    let editor = VimEditor("abcdef\nb\nc\nd\ne")
+    editor.type("jvk2>")
+    #expect(editor.mode == .normal && editor.cursor == 8)
+    editor.type("jj.")
+    #expect(editor.text == "        abcdef\n        b\n        c\n        d\ne")
+    editor.type("Vj2<")
+    #expect(editor.text == "        abcdef\n        b\nc\nd\ne")
+    editor.type("gg.")
+    #expect(!editor.dirty)
+}
+
+@Test func editorIgnoresBackwardWordShiftsAtTheStartOfTheBuffer() {
+    let editor = VimEditor("a\nb")
+    editor.type(">b>B")
+    #expect(!editor.dirty)
+    editor.type(">>0<b<Bj.")
+    #expect(editor.text == "    a\n    b")
+}
+
+@Test func editorRepeatsShiftsAndCancelsUnfinishedMotions() {
+    let editor = VimEditor("a\nb\nc\nd")
+    editor.type(">j2j2.")
+    #expect(editor.text == "    a\n    b\n    c\n    d")
+    editor.type("u<\u{1b}>fz")
+    #expect(editor.pending.isEmpty && editor.text == "    a\n    b\nc\nd")
+    editor.type("<<gg.")
+    #expect(editor.text == "a\n    b\nc\nd")
+}
+
+@Test func editorPreservesIndentTabsThatFitAndClampsAtColumnZero() {
+    let editor = VimEditor("\t\tx\n  \ty\n  z\n\tw")
+    editor.type(">G")
+    #expect(editor.text == "\t\t    x\n  \t    y\n      z\n\t    w")
+    editor.type("<G")
+    #expect(!editor.dirty)
+    editor.type("<G")
+    #expect(editor.text == "\t    x\n    y\nz\n    w")
+    editor.type("VG99999999999999999999999<")
+    #expect(editor.text == "x\ny\nz\nw")
+}
+
+@Test func editorRejectsOversizedIndentShiftsAtomically() {
+    let editor = VimEditor("a\nb")
+    editor.type("VG99999999999999999999999>")
+    #expect(!editor.dirty && editor.message.contains("1 MiB"))
+    let full = VimEditor("\tx\n" + String(repeating: "a", count: EditorFile.limit - 6) + "猫")
+    full.type("<<")
+    #expect(!full.dirty && full.message.contains("1 MiB"))
+    full.type(">G")
+    #expect(!full.dirty && full.message.contains("1 MiB"))
+}
+
 @Test func editorCompletesDistinctBufferWordsInSearchOrder() throws {
     let text = "CompOne compTwo compone compThree"
     let editor = VimEditor(text)

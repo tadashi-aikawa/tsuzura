@@ -514,7 +514,7 @@ final class EditorTextView: NSTextView {
             super.insertTab(sender)
             return
         }
-        insertText("    ", replacementRange: selectedRange())
+        insertText(String(repeating: " ", count: VimEditor.indentWidth), replacementRange: selectedRange())
     }
 
     override func insertNewline(_ sender: Any?) {

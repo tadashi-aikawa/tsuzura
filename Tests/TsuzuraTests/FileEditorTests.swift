@@ -1588,6 +1588,31 @@ func fileEditorIgnoresShiftArrowsInNormalAndVisualModes(right: Bool) async throw
     }
 }
 
+@Test @MainActor func fileEditorShiftsIndentAndSavesMixedLineEndings() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withBrowser(preview: PreviewController { nil }, pasteboard: board) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("一\r\n二\n三\r\n".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let changeCount = board.changeCount
+        try sendEditorKeys(">>", in: window)
+        #expect(editor.textView.string == "    一\n二\n三")
+        #expect(editor.textView.selectedRange().location == 4)
+        try sendEditorKeys("<<>j", in: window)
+        #expect(editor.textView.string == "    一\n    二\n三")
+        try sendEditorKeys("j<k", in: window)
+        #expect(!editor.model.dirty)
+        #expect(board.changeCount == changeCount)
+        try sendEditorKeys("u:wq\r", in: window)
+        try await waitFor { pane.fileEditor == nil }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "    一\r\n    二\n三\r\n")
+    }
+}
+
 @Test @MainActor func fileEditorInsertsFourSpacesForTabAndPreservesLiteralTabs() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane

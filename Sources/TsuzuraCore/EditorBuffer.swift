@@ -49,6 +49,43 @@ struct EditorBuffer {
         return p
     }
 
+    // 間の本文と改行をそのままつなぎ、複数行を一度に置換する。
+    func shiftedIndent(in rows: ClosedRange<Int>, by width: Int) -> (range: Range<Int>, text: String)? {
+        let available = max(0, EditorFile.limit - (string as String).utf8.count)
+        var growth = 0
+        var offset = starts[rows.lowerBound]
+        var result = ""
+        for row in rows {
+            let start = starts[row]
+            guard start < lineEnd(row) else { continue }
+            let end = firstNonblank(row)
+            var keep = end, spaces = width
+            if width > 0 {
+                guard width <= available - growth else { return nil }
+            } else {
+                guard end > start else { continue }
+                // 左へずらした後の桁に収まるタブを残し、タブの途中だけ空白で埋める。
+                let target = max(0, displayColumn(at: end) + width)
+                keep = start
+                var column = 0
+                while keep < end {
+                    let next = column + self.width(at: keep, column: column)
+                    if next > target { break }
+                    column = next
+                    keep += 1
+                }
+                spaces = target - column
+            }
+            result += slice(offset..<keep)
+            result += String(repeating: " ", count: spaces)
+            growth += spaces - (end - keep)
+            offset = end
+        }
+        // タブを空白に変えた行と短くなった行を合算する。
+        guard growth <= available else { return nil }
+        return (starts[rows.lowerBound]..<offset, result)
+    }
+
     mutating func replace(_ range: Range<Int>, with text: String, removingAllLines: Bool = false) {
         if removingAllLines || !range.isEmpty || !text.isEmpty { removedAllLines = removingAllLines }
         let row = line(range.lowerBound)
