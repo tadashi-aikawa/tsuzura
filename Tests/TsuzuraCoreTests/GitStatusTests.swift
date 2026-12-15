@@ -548,6 +548,21 @@ func gitStatusAndDescendantListingDoNotRunRepositoryCommands() async throws {
     }
 }
 
+@Test func gitFilterRetryKeepsEightKiBAndRetriesFourDifferentFilters() {
+    let filters = GitFilterRetry()
+    for index in 1...5 {
+        let message = Array("fatal: file: clean filter 'filter\(index)' failed\n".utf8)
+        filters.receive(Array(repeating: 0x78, count: 8 * 1024)[...])
+        filters.receive(message[...])
+        filters.receive(Array(repeating: 0x78, count: 8 * 1024 - message.count)[...])
+        #expect(filters.retry() == (index <= 4))
+    }
+    let outside = GitFilterRetry()
+    outside.receive(Array("fatal: file: clean filter 'old' failed\n".utf8)[...])
+    outside.receive(Array(repeating: 0x78, count: 8 * 1024)[...])
+    #expect(!outside.retry())
+}
+
 @Test(.enabled(if: GitWorktree.executable() != nil))
 func gitStatusRetriesDifferentRequiredFiltersWithoutRunningThem() async throws {
     try await withWorkspace { root, _, configurationHome in

@@ -1,0 +1,166 @@
+import Foundation
+
+package struct GitDiffFile: Sendable, Equatable, Encodable {
+    package enum Status: String, Encodable, Sendable {
+        case added, deleted, renamed, modified
+    }
+
+    package let path: String
+    package let oldPath: String?
+    // 置換文字を含む別のファイルと混同しないように、照合と選択の復元には元のバイト列を使う。
+    // 一覧を表示する間、status や diff の出力全体を保持しないよう、パスだけをコピーして渡す。
+    let rawPath: Data
+    package var worktreePath: String? { rawPath.elementsEqual(path.utf8) ? path : nil }
+    package let status: Status
+    // 未追跡は numstat に出ない。選んで本文を読むまで行数は未確定。
+    package let additions: Int?
+    package let deletions: Int
+    package let binary: Bool
+    let oldBlob: String?
+    let newBlob: String?
+    let workingCopy: Bool
+
+    private enum CodingKeys: CodingKey { case path, oldPath, status, additions, deletions, binary }
+
+    fileprivate static func treeOrder(_ files: [Self]) -> [Self] {
+        // 各階層でフォルダを先に並べる。a と a/b が同じ変更に含まれるときも別の行になる。
+        files.map { (file: $0, parts: $0.path.components(separatedBy: "/")) }.sorted { lhs, rhs in
+            for i in 0..<min(lhs.parts.count, rhs.parts.count) {
+                let leftFolder = i + 1 < lhs.parts.count
+                let rightFolder = i + 1 < rhs.parts.count
+                if leftFolder != rightFolder { return leftFolder }
+                let a = lhs.parts[i], b = rhs.parts[i]
+                if a.utf8.elementsEqual(b.utf8) { continue }
+                let comparison = a.localizedCompare(b)
+                if comparison == .orderedSame { return a.utf8.lexicographicallyPrecedes(b.utf8) }
+                return comparison == .orderedAscending
+            }
+            return false
+        }.map(\.file)
+    }
+}
+
+extension GitViewReader {
+    package static let repeatDelay: Duration = .milliseconds(150)
+
+    package func files(for selection: GitViewSelection, repeating: Bool = false) async throws -> [GitDiffFile] {
+        if repeating { try await Task.sleep(for: Self.repeatDelay) }
+        return try await read(bytes: limits.diffBytes) { read in
+            let common = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "--numstat", "-M", "-z"]
+            let files: [GitDiffFile]
+            switch selection {
+            case .commit(let hash):
+                guard GitViewRead.isHash(hash) else { throw GitViewError.invalidOutput }
+                let line = try read.line(["rev-list", "--parents", "-1", hash, "--"])
+                let ids = line.split(separator: " ").map(String.init)
+                guard ids.first == hash, ids.allSatisfy(GitViewRead.isHash) else { throw GitViewError.invalidOutput }
+                // diff-tree にマージだけを渡すと変更が出ない。ルートのときだけ空ツリーと比べる。
+                let range = ids.count > 1 ? [ids[1], hash] : ["--root", hash]
+                let data = try read.git(["diff-tree", "-r", "--no-commit-id"] + common + range + ["--"])
+                files = try GitViewRead.parseDiff(data, workingCopy: false)
+            case .uncommitted:
+                // 一覧の Git 表示と同じ dirty を使う。none ではサンドボックスが Git の子プロセスを
+                // 拒否し、cannot fork() で status ごと失敗して未追跡ファイルも取得できない。
+                let status = try read.git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z",
+                                           "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"])
+                let records = try GitViewRead.records(status)
+                let prefix = "# branch.oid ".utf8
+                guard let header = records.first(where: { $0.starts(with: prefix) }) else { throw GitViewError.invalidOutput }
+                var base = String(decoding: header.dropFirst(prefix.count), as: UTF8.self)
+                // HEAD の取得失敗を初回コミット前と混同しない。status が (initial) と明示した場合だけ空ツリー。
+                if base == "(initial)" { base = try read.line(["hash-object", "-t", "tree", "--stdin"]) }
+                guard GitViewRead.isHash(base) else { throw GitViewError.invalidOutput }
+                // diff も一覧と上の status にそろえる。none で件数を取る parliament と違い、
+                // サブモジュール内だけの編集は除き、gitlink の変更は残す。
+                let data = try read.git(["diff", "--ignore-submodules=dirty"] + common + [base, "--"])
+                var tracked = try GitViewRead.parseDiff(data, workingCopy: true)
+                var byPath = [Data: Int]()
+                for (i, file) in tracked.enumerated() { byPath[file.rawPath] = i }
+                for entry in records where entry.starts(with: "? ".utf8) && entry.last != 47 {
+                    let bytes = entry.dropFirst(2)
+                    let path = try GitViewRead.path(bytes)
+                    // ステージ済み削除のあとに同名で作り直したファイルは、HEAD と現在の本文を1行で比べる。
+                    let index = byPath[bytes]
+                    let old = index.flatMap { tracked[$0].oldBlob }
+                    let file = GitDiffFile(path: path, oldPath: nil, rawPath: bytes.withUnsafeBytes { Data($0) },
+                                           status: old == nil ? .added : .modified,
+                                           additions: nil, deletions: 0, binary: false,
+                                           oldBlob: old, newBlob: nil, workingCopy: true)
+                    if let index { tracked[index] = file } else { tracked.append(file) }
+                }
+                files = tracked
+            case .range: throw GitViewError.unsupportedSelection
+            }
+            try read.check()
+            return GitDiffFile.treeOrder(files)
+        }
+    }
+}
+
+extension GitViewRead {
+    static func path(_ data: Data) throws -> String {
+        let path = String(decoding: data, as: UTF8.self)
+        guard !path.split(separator: "/", omittingEmptySubsequences: false).contains(where: {
+            $0.isEmpty || $0 == "." || $0 == ".." || $0.lowercased() == ".git"
+        }) else { throw GitViewError.invalidOutput }
+        return path
+    }
+
+    // 同じプロセスから raw と numstat をこの順に受け取る。別々に読むと途中の保存で対応がずれる。
+    static func parseDiff(_ data: Data, workingCopy: Bool) throws -> [GitDiffFile] {
+        let records = try records(data)
+        var index = 0
+        func next() throws -> Data {
+            guard index < records.count else { throw GitViewError.invalidOutput }
+            defer { index += 1 }
+            return records[index]
+        }
+        struct Change {
+            let path: Data
+            let oldPath: Data?
+            let status: GitDiffFile.Status
+            let old: String?
+            let new: String?
+            let submodule: Bool
+        }
+        var changes: [Change] = []
+        while index < records.count, records[index].first == 58 {
+            let fields = try next().dropFirst().split(separator: 32).map { String(decoding: $0, as: UTF8.self) }
+            guard fields.count == 5, isHash(fields[2]), isHash(fields[3]) else { throw GitViewError.invalidOutput }
+            let status: GitDiffFile.Status
+            switch fields[4].first {
+            case "A": status = .added
+            case "D": status = .deleted
+            case "R": status = .renamed
+            case "M", "T": status = .modified
+            default: throw GitViewError.invalidOutput
+            }
+            let oldPath = status == .renamed ? try next() : nil
+            let path = try next()
+            let old = status == .added ? nil : fields[2]
+            let new = status == .deleted || workingCopy ? nil : fields[3]
+            changes.append(Change(path: path, oldPath: oldPath, status: status, old: old, new: new,
+                                  submodule: fields[0] == "160000" || fields[1] == "160000"))
+        }
+        var files: [GitDiffFile] = []
+        for change in changes {
+            let stats = try next().split(separator: 9, maxSplits: 2, omittingEmptySubsequences: false)
+            guard stats.count == 3 else { throw GitViewError.invalidOutput }
+            if let old = change.oldPath {
+                guard stats[2].isEmpty, try next() == old, try next() == change.path else { throw GitViewError.invalidOutput }
+            } else if stats[2] != change.path { throw GitViewError.invalidOutput }
+            let binary = stats[0].elementsEqual("-".utf8) && stats[1].elementsEqual("-".utf8)
+            func count(_ bytes: Data) throws -> Int {
+                if binary { return 0 }
+                guard let number = Int(String(decoding: bytes, as: UTF8.self)), number >= 0 else { throw GitViewError.invalidOutput }
+                return number
+            }
+            files.append(try GitDiffFile(path: path(change.path), oldPath: change.oldPath.map(path),
+                                         rawPath: change.path.withUnsafeBytes { Data($0) }, status: change.status,
+                                         additions: count(stats[0]), deletions: count(stats[1]), binary: binary || change.submodule,
+                                         oldBlob: change.old, newBlob: change.new, workingCopy: workingCopy))
+        }
+        guard index == records.count else { throw GitViewError.invalidOutput }
+        return files
+    }
+}

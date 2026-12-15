@@ -126,6 +126,28 @@ package struct GitWorktree {
               remainingBytes: inout Int, receiveError: ((ArraySlice<UInt8>) -> Void)? = nil,
               didStart: ((pid_t) -> Void)? = nil,
               visit: (Data) -> Bool) -> End {
+        var pending = Data()
+        let end = run(arguments, executable: executable, configurationHome: configurationHome, mode: mode,
+                      deadline: deadline, isCancelled: isCancelled, remainingBytes: &remainingBytes,
+                      receiveError: receiveError, didStart: didStart) { bytes, deadline in
+            pending.append(contentsOf: bytes)
+            guard let last = bytes.lastIndex(of: 0) else { return true }
+            let next = pending.endIndex - bytes.distance(from: last + 1, to: bytes.endIndex)
+            let beforeVisit = ContinuousClock.now
+            guard visit(pending[..<next]) else { return false }
+            // パスの種類を読む時間を応答待ちから除くのは、一覧を逐次処理するときだけ。
+            deadline += beforeVisit.duration(to: .now)
+            pending = Data(pending[next...])
+            return true
+        }
+        return end == .finished && !pending.isEmpty ? .unavailable : end
+    }
+
+    // cat-file の本文には NUL も含まれる。レコードの境界は呼び出し側だけが解釈する。
+    func run(_ arguments: [String], input: Data = Data(), executable: URL, configurationHome: URL?, mode: ReadMode,
+             deadline: ContinuousClock.Instant, isCancelled: () -> Bool, remainingBytes: inout Int,
+             receiveError: ((ArraySlice<UInt8>) -> Void)? = nil, didStart: ((pid_t) -> Void)? = nil,
+             receive: (ArraySlice<UInt8>, inout ContinuousClock.Instant) -> Bool) -> End {
         guard remainingBytes > 0 else { return .outputLimit }
         guard !isCancelled() else { return .stopped }
         let clock = ContinuousClock()
@@ -163,7 +185,15 @@ package struct GitWorktree {
         if mode == .descendants { environment["GIT_WORK_TREE"] = root.path }
         if receiveError != nil { environment["LC_ALL"] = "C" }
         process.environment = environment
-        process.standardInput = FileHandle.nullDevice
+        let inputPipe = input.isEmpty ? nil : Pipe()
+        let writer = inputPipe?.fileHandleForWriting
+        if let fd = writer?.fileDescriptor {
+            // Git が先に終了してもアプリへ SIGPIPE を送らない。満杯なら poll に戻って出力を読む。
+            guard fcntl(fd, F_SETNOSIGPIPE, 1) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
+                return .unavailable
+            }
+        }
+        process.standardInput = (inputPipe as Any?) ?? FileHandle.nullDevice
         process.standardError = (errorPipe as Any?) ?? FileHandle.nullDevice
         process.standardOutput = pipe
         do { try process.run() } catch { return .unavailable }
@@ -175,14 +205,19 @@ package struct GitWorktree {
             }
             try? output.close()
             try? errorOutput?.close()
+            try? writer?.close()
         }
         didStart?(process.processIdentifier)
 
         var readDeadline = deadline
-        var pending = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         var descriptors = [output.fileDescriptor, errorOutput?.fileDescriptor].compactMap { $0 }.map {
             pollfd(fd: $0, events: Int16(POLLIN), revents: 0)
+        }
+        let inputIndex = descriptors.count
+        var written = 0
+        if let writer {
+            descriptors.append(pollfd(fd: writer.fileDescriptor, events: Int16(POLLOUT), revents: 0))
         }
         var openPipes = descriptors.count
         while openPipes > 0, !isCancelled(), clock.now < readDeadline {
@@ -194,6 +229,21 @@ package struct GitWorktree {
             }
             if ready == 0 { continue }
             for index in descriptors.indices where descriptors[index].revents != 0 {
+                if index == inputIndex {
+                    let count = input.withUnsafeBytes { bytes in
+                        Darwin.write(descriptors[index].fd, bytes.baseAddress!.advanced(by: written),
+                                     min(bytes.count - written, 64 * 1024))
+                    }
+                    if count < 0, errno == EINTR || errno == EAGAIN { continue }
+                    guard count > 0 else { return .unavailable }
+                    written += count
+                    if written == input.count {
+                        try? writer?.close()
+                        descriptors[index].fd = -1
+                        openPipes -= 1
+                    }
+                    continue
+                }
                 let count = buffer.withUnsafeMutableBytes {
                     Darwin.read(descriptors[index].fd, $0.baseAddress,
                                 index == 0 ? min($0.count, remainingBytes) : $0.count)
@@ -213,15 +263,7 @@ package struct GitWorktree {
                     continue
                 }
                 remainingBytes -= count
-                pending.append(contentsOf: bytes)
-                if let end = bytes.lastIndex(of: 0) {
-                    let next = pending.endIndex - (count - end - 1)
-                    let beforeVisit = clock.now
-                    guard visit(pending[..<next]) else { return .stopped }
-                    // 受け取ったパスの種類を読む時間は、Gitの応答待ちと分ける。
-                    readDeadline = readDeadline.advanced(by: beforeVisit.duration(to: clock.now))
-                    pending = Data(pending[next...])
-                }
+                guard receive(bytes, &readDeadline) else { return .stopped }
                 if remainingBytes == 0 { return .outputLimit }
             }
         }
@@ -232,7 +274,7 @@ package struct GitWorktree {
         guard openPipes == 0, !process.isRunning else { return .timedOut }
         guard process.terminationReason == .exit else { return .unavailable }
         if process.terminationStatus != 0 { return receiveError == nil ? .unavailable : .failed }
-        return pending.isEmpty ? .finished : .unavailable
+        return .finished
     }
 
     static func hasWorktreeMarker(_ directory: URL) -> Bool {

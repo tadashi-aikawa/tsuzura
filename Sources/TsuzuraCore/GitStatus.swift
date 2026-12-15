@@ -285,8 +285,6 @@ package struct GitStatusReader: Sendable {
     private static let queue = DispatchQueue(label: "com.tadashi-aikawa.tsuzura.git-status",
                                              qos: .utility, attributes: .concurrent)
     private let outputLimit: Int
-    private static let errorTailLimit = 8 * 1024
-    private static let maximumFilterRetries = 4
     private let configurationHome: URL?
     private let timeLimit: Duration
 
@@ -388,20 +386,14 @@ package struct GitStatusReader: Sendable {
                           "--ignore-submodules=dirty", "--", Self.pathspec(for: relativeDirectory)]
         }
         var remainingBytes = outputLimit
-        var overrides: [String] = []
-        for attempt in 0...Self.maximumFilterRetries {
+        let filters = GitFilterRetry()
+        repeat {
             var output = Data()
-            var errorTail: [UInt8] = []
             // GIT_WORK_TREE を渡すと bare リポジトリでも status が成功する。ルートから pathspec で絞る。
-            let end = worktree.read(overrides + arguments, executable: executable,
+            let end = worktree.read(filters.overrides + arguments, executable: executable,
                                     configurationHome: configurationHome, mode: .status,
                                     deadline: deadline, isCancelled: isCancelled, remainingBytes: &remainingBytes,
-                                    receiveError: { bytes in
-                let tail = bytes.suffix(Self.errorTailLimit)
-                let discard = errorTail.count + tail.count - Self.errorTailLimit
-                if discard > 0 { errorTail.removeFirst(discard) }
-                errorTail.append(contentsOf: tail)
-            }, visit: { bytes in
+                                    receiveError: filters.receive, visit: { bytes in
                 output.append(bytes)
                 return true
             })
@@ -410,13 +402,43 @@ package struct GitStatusReader: Sendable {
                 let root = wholeWorktree ? worktree.rootForNavigation(from: directory, isCancelled: isCancelled) : worktree.root
                 return .success((output, root, relativeDirectory, end))
             }
-            guard end == .failed, attempt < Self.maximumFilterRetries,
-                  let name = Self.failedCleanFilter(in: errorTail) else { return .failure(.unavailable) }
-            let setting = "filter.\(name).required=false"
-            guard !overrides.contains(where: { $0.utf8.elementsEqual(setting.utf8) }) else { return .failure(.unavailable) }
-            overrides += ["-c", setting]
+            guard end == .failed, filters.retry() else { return .failure(.unavailable) }
+        } while true
+    }
+
+    private static func pathspec(for relativeDirectory: String) -> String {
+        guard !relativeDirectory.isEmpty else { return "./?*" }
+        var escaped = [UInt8]()
+        for byte in relativeDirectory.utf8 {
+            if byte == 0x2A || byte == 0x3F || byte == 0x5B || byte == 0x5C { escaped.append(0x5C) }
+            escaped.append(byte)
         }
-        return .failure(.unavailable)
+        return ":(top)" + String(decoding: escaped, as: UTF8.self) + "/?*"
+    }
+}
+
+// サンドボックスで起動できない必須フィルターの扱いを status と diff でそろえる。
+final class GitFilterRetry {
+    private static let errorTailLimit = 8 * 1024
+    private static let maximumFilterRetries = 4
+    private var errorTail: [UInt8] = []
+    private(set) var overrides: [String] = []
+
+    func receive(_ bytes: ArraySlice<UInt8>) {
+        let tail = bytes.suffix(Self.errorTailLimit)
+        let discard = errorTail.count + tail.count - Self.errorTailLimit
+        if discard > 0 { errorTail.removeFirst(discard) }
+        errorTail.append(contentsOf: tail)
+    }
+
+    func retry() -> Bool {
+        guard overrides.count / 2 < Self.maximumFilterRetries,
+              let name = Self.failedCleanFilter(in: errorTail) else { return false }
+        let setting = "filter.\(name).required=false"
+        guard !overrides.contains(where: { $0.utf8.elementsEqual(setting.utf8) }) else { return false }
+        overrides += ["-c", setting]
+        errorTail.removeAll()
+        return true
     }
 
     private static func failedCleanFilter(in diagnostics: [UInt8]) -> Substring? {
@@ -429,15 +451,5 @@ package struct GitStatusReader: Sendable {
         // stderr 由来の名前は filter 設定のサブセクションにだけ使い、値の区切りは受け付けない。
         guard !name.isEmpty, name.utf8.allSatisfy({ $0 >= 0x20 && $0 != 0x3D && $0 != 0x7F }) else { return nil }
         return name
-    }
-
-    private static func pathspec(for relativeDirectory: String) -> String {
-        guard !relativeDirectory.isEmpty else { return "./?*" }
-        var escaped = [UInt8]()
-        for byte in relativeDirectory.utf8 {
-            if byte == 0x2A || byte == 0x3F || byte == 0x5B || byte == 0x5C { escaped.append(0x5C) }
-            escaped.append(byte)
-        }
-        return ":(top)" + String(decoding: escaped, as: UTF8.self) + "/?*"
     }
 }

@@ -1,0 +1,132 @@
+import Foundation
+import os
+
+package enum GitViewError: Error, Equatable {
+    case noWorktree, unavailable, failed, invalidOutput, timedOut, outputLimit, cancelled, unsupportedSelection
+}
+
+package struct GitViewReader: Sendable {
+    // 上限の出典は parliament の docs/commit-graph.md と packages/server/src/commit-diff.ts（23bdd6d93e6134d804b59e83720d1c36f6947d08）。
+    struct Limits: Sendable {
+        var timeout: Duration = .seconds(10)
+        var graphBytes = 16 * 1024 * 1024
+        var commandBytes = 8 * 1024 * 1024
+        var detailTimeout: Duration = .milliseconds(750)
+        var detailBytes = 1024 * 1024
+        var refs = 512
+        var blobBytes = 512 * 1024
+        var diffBytes = 8 * 1024 * 1024
+    }
+
+    package let root: URL
+    let worktree: GitWorktree
+    let executable: URL
+    let configurationHome: URL?
+    var limits = Limits()
+
+    package static func open(in directory: URL) async throws -> Self {
+        try await background { cancelled in
+            // gs と同じく、Git には実体を、タブとファイル移動には利用者のパスを使う。
+            guard let tree = GitWorktree(containing: directory, isCancelled: cancelled),
+                  tree.relativeDirectory != nil else { throw GitViewError.noWorktree }
+            guard let git = GitWorktree.executable() else { throw GitViewError.unavailable }
+            return Self(root: tree.rootForNavigation(from: directory, isCancelled: cancelled),
+                        worktree: tree, executable: git, configurationHome: nil)
+        }
+    }
+
+    private static func background<T: Sendable>(
+        _ work: @escaping @Sendable (@escaping @Sendable () -> Bool) throws -> T
+    ) async throws -> T {
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let result = await withTaskCancellationHandler {
+            await FileIO.run { Result { try work { cancelled.withLock { $0 } } } }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+        }
+        try Task.checkCancellation()
+        return try result.get()
+    }
+
+    func read<T: Sendable>(bytes: Int, _ work: @escaping @Sendable (GitViewRead) throws -> T) async throws -> T {
+        try await Self.background { cancelled in
+            let read = GitViewRead(self, deadline: .now + limits.timeout, bytes: bytes, cancelled: cancelled)
+            let result = try work(read)
+            try read.check()
+            return result
+        }
+    }
+}
+
+// 読み込み1回につき1つ。複数の Git とフィルターの再試行で期限と出力量を共有する。
+final class GitViewRead {
+    private let reader: GitViewReader
+    private let deadline: ContinuousClock.Instant
+    private var remaining: Int
+    private let cancelled: @Sendable () -> Bool
+
+    init(_ reader: GitViewReader, deadline: ContinuousClock.Instant, bytes: Int,
+         cancelled: @escaping @Sendable () -> Bool) {
+        self.reader = reader
+        self.deadline = deadline
+        self.remaining = bytes
+        self.cancelled = cancelled
+    }
+
+    // タグと作業ツリーの状態は個別に打ち切れる。グラフ全体の期限は延ばさない。
+    func detail() -> GitViewRead {
+        GitViewRead(reader, deadline: min(deadline, .now + reader.limits.detailTimeout),
+                    bytes: reader.limits.detailBytes, cancelled: cancelled)
+    }
+
+    func check() throws {
+        if cancelled() { throw GitViewError.cancelled }
+        if ContinuousClock.now >= deadline { throw GitViewError.timedOut }
+    }
+
+    func git(_ arguments: [String], input: Data = Data()) throws -> Data {
+        let filters = GitFilterRetry()
+        repeat {
+            var data = Data()
+            let budget = min(remaining, reader.limits.commandBytes)
+            var left = budget
+            let end = reader.worktree.run(filters.overrides + arguments, input: input, executable: reader.executable,
+                                         configurationHome: reader.configurationHome, mode: .status,
+                                         deadline: deadline, isCancelled: cancelled, remainingBytes: &left,
+                                         receiveError: filters.receive) { bytes, _ in
+                data.append(contentsOf: bytes)
+                return true
+            }
+            remaining -= budget - left
+            // 一覧と違い、最後のレコードが完全でも、その後に変更がないとは言えない。
+            switch end {
+            case .finished: return data
+            case .outputLimit: throw GitViewError.outputLimit
+            case .timedOut: throw GitViewError.timedOut
+            case .stopped: throw GitViewError.cancelled
+            case .unavailable: throw GitViewError.unavailable
+            case .failed:
+                guard filters.retry() else { throw GitViewError.failed }
+            }
+        } while true
+    }
+
+    func line(_ arguments: [String]) throws -> String {
+        let data = try git(arguments)
+        guard data.last == 10, let text = String(data: data.dropLast(), encoding: .utf8),
+              !text.isEmpty, !text.contains("\n") else { throw GitViewError.invalidOutput }
+        return text
+    }
+
+    static func isHash(_ hash: String) -> Bool {
+        (hash.utf8.count == 40 || hash.utf8.count == 64) && hash.utf8.allSatisfy {
+            (48...57).contains($0) || (97...102).contains($0)
+        }
+    }
+
+    static func records(_ data: Data, separator: UInt8 = 0) throws -> [Data] {
+        if data.isEmpty { return [] }
+        guard data.last == separator else { throw GitViewError.invalidOutput }
+        return data.dropLast().split(separator: separator, omittingEmptySubsequences: false)
+    }
+}
