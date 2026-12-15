@@ -21,7 +21,17 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     var processTerminated: (() -> Void)?
     var responseTimeout: Duration = .seconds(5)
 
-    enum Content { case preview, gitGraph }
+    enum Content: Sendable {
+        case preview, gitGraph, gitDiff
+
+        var gitResource: String? {
+            switch self {
+            case .preview: nil
+            case .gitGraph: "git-graph"
+            case .gitDiff: "git-diff"
+            }
+        }
+    }
     private let content: Content
 
     init(content: Content = .preview) {
@@ -29,11 +39,11 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
-        config.setURLSchemeHandler(images, forURLScheme: "tsuzura-image")
+        if content == .preview { config.setURLSchemeHandler(images, forURLScheme: "tsuzura-image") }
         super.init(frame: .zero, configuration: config)
         navigationDelegate = self
         allowsLinkPreview = false
-        underPageBackgroundColor = content == .gitGraph ? PaneStyle.list : PaneStyle.preview
+        underPageBackgroundColor = content.gitResource == nil ? PaneStyle.preview : PaneStyle.list
         unregisterDraggedTypes()
         isHidden = true
     }
@@ -146,8 +156,8 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         try Task.checkCancellation()
         let (sources, stylesheet) = try await FileIO.run { [content] in
             Result {
-                if content == .gitGraph {
-                    return ([try Self.resource("git-graph.min.js")], try Self.resource("git-graph.css"))
+                if let base = content.gitResource {
+                    return ([try Self.resource(base + ".min.js")], try Self.resource(base + ".css"))
                 }
                 let names = ["markdown-it.min.js", "shiki.min.js", "markdown-preview.js"]
                 return (try names.map(Self.resource), try Self.resource("markdown-preview.css"))
@@ -162,9 +172,10 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             scripts.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd,
                                                forMainFrameOnly: true, in: .defaultClient))
         }
+        let imageSource = content == .preview ? "tsuzura-image:" : "'none'"
         let html = """
         <!doctype html><html><head><meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src tsuzura-image:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src \(imageSource); style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
         <style>\(palette(.aqua))
         @media (prefers-color-scheme: dark) { \(palette(.darkAqua)) }
         \(stylesheet)</style></head><body></body></html>
@@ -178,23 +189,24 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     }
 
     private func palette(_ name: NSAppearance.Name) -> String {
-        let colors: [(String, NSColor)] = content == .gitGraph ? [
+        let git = content.gitResource != nil
+        let colors: [(String, NSColor)] = git ? [
             ("tsz-list", PaneStyle.list), ("tsz-preview", PaneStyle.preview),
             ("tsz-divider", PaneStyle.tabDivider), ("tsz-inactive", PaneStyle.inactiveCursor),
             ("tsz-cursor", PaneStyle.cursor), ("tsz-on-cursor", .white),
             ("tsz-text", .labelColor), ("tsz-secondary", .secondaryLabelColor),
-            ("tsz-dim", PaneStyle.gitDim),
+            ("tsz-dim", PaneStyle.gitDim), ("tsz-blank", PaneStyle.gitBlank),
         ] : [
             ("background", PaneStyle.preview), ("text", .labelColor), ("secondary", .secondaryLabelColor),
             ("inset", PaneStyle.inactiveCursor), ("border", PaneStyle.divider), ("link", .linkColor),
             ("match", PaneStyle.selection),
         ]
-        var properties = content == .gitGraph ? "color-scheme:\(name == .darkAqua ? "dark" : "light");" : ""
+        var properties = git ? "color-scheme:\(name == .darkAqua ? "dark" : "light");" : ""
         NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
             for (key, color) in colors {
                 guard var rgb = color.usingColorSpace(.sRGB) else { continue }
                 // レーンの線と丸が重なる箇所でも同じ濃さにするため、ラベル色は一覧の背景に合成する。
-                if content == .gitGraph, rgb.alphaComponent < 1, let bg = PaneStyle.list.usingColorSpace(.sRGB) {
+                if git, rgb.alphaComponent < 1, let bg = PaneStyle.list.usingColorSpace(.sRGB) {
                     let a = rgb.alphaComponent
                     rgb = NSColor(srgbRed: rgb.redComponent * a + bg.redComponent * (1 - a),
                                   green: rgb.greenComponent * a + bg.greenComponent * (1 - a),

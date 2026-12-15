@@ -2,6 +2,11 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
+@Test func gitDiffContentKeepsNormalizationChangesAndEmptySides() {
+    #expect(GitDiffContent.text(old: nil, new: "が") != .text(old: nil, new: "か\u{3099}"))
+    #expect(GitDiffContent.text(old: "", new: nil) != .text(old: nil, new: ""))
+}
+
 @Test func gitViewKeysConsumeUnassignedKeysAndRestrictRepeats() {
     var keys = GitViewKeys()
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
@@ -91,6 +96,18 @@ import Testing
     #expect(state.file == nil)
     state.setFiles(files, for: state.revision)
     #expect(state.file == files[0])
+    let implicit = state.revision
+    state.setContent(.deferred, for: implicit)
+    state.requestDeferredContent()
+    state.setContent(.binary, for: implicit)
+    #expect(state.revision > implicit && state.content == nil)
+    state.setVisibleFiles([2])
+    state.moveFile(by: 1)
+    #expect(state.fileIndex == 2)
+    state.moveFile(by: -1)
+    #expect(state.fileIndex == 2)
+    state.setVisibleFiles([0, 1, 2])
+    state.selectFile(at: 0)
     let previous = state.revision
     state.moveFile(by: -1)
     #expect(state.revision == previous)

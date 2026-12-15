@@ -13,22 +13,29 @@ package struct GitViewState {
     package private(set) var fileIndex: Int?
     package var file: GitDiffFile? { fileIndex.map { files[$0] } }
     package private(set) var content: GitDiffContent?
+    package private(set) var visibleFiles: [Int]?
     // 同じ行へ戻った場合や r で読み直した場合も、古い要求の応答を受け取らない。
     package private(set) var revision = 0
     private var preferredPath: Data?
+    private var openedPaths = Set<Data>()
+    package var explicitlyOpened: Bool { file.map { openedPaths.contains($0.rawPath) } ?? false }
 
     package init() {}
 
-    package mutating func reload(_ graph: GitCommitGraph) {
+    package mutating func reload(_ graph: GitCommitGraph, keepingFiles: Bool = false) {
         rows = graph.rows
         let previous = selection
         if let previous, rows.contains(previous) {
+            // 自動更新で行が残ったときは、一覧の取得後に差し替えの要否を決める。
+            if keepingFiles { return }
             preferredPath = file?.rawPath ?? preferredPath
         } else {
             selection = graph.initialSelection
             preferredPath = nil
+            openedPaths.removeAll()
         }
         files = []
+        visibleFiles = nil
         fileIndex = nil
         content = nil
         revision += 1
@@ -37,8 +44,10 @@ package struct GitViewState {
     package mutating func select(_ row: GitViewSelection) {
         guard row != selection, rows.contains(row) else { return }
         selection = row
+        openedPaths.removeAll()
         preferredPath = nil
         files = []
+        visibleFiles = nil
         fileIndex = nil
         content = nil
         revision += 1
@@ -56,8 +65,10 @@ package struct GitViewState {
 
     package mutating func setFiles(_ listing: [GitDiffFile], for request: Int) {
         guard request == revision, selection != nil else { return }
+        let path = preferredPath ?? file?.rawPath
         files = listing
-        fileIndex = preferredPath.flatMap { path in files.firstIndex { $0.rawPath == path } }
+        visibleFiles = nil
+        fileIndex = path.flatMap { path in files.firstIndex { $0.rawPath == path } }
             ?? files.indices.first
         content = nil
         preferredPath = nil
@@ -71,15 +82,27 @@ package struct GitViewState {
         revision += 1
     }
 
-    package mutating func setContent(_ value: GitDiffContent, for request: Int) {
+    package mutating func setContent(_ value: GitDiffContent?, for request: Int) {
         guard request == revision, fileIndex != nil else { return }
         content = value
+    }
+
+    package mutating func requestDeferredContent() {
+        guard content == .deferred, let file else { return }
+        openedPaths.insert(file.rawPath)
+        content = nil
+        revision += 1
+    }
+
+    package mutating func setVisibleFiles(_ indices: [Int]) {
+        guard indices.allSatisfy(files.indices.contains) else { return }
+        visibleFiles = indices
     }
 
     // ツリーの開閉で隠れたファイルを飛ばす。添字は Core の一覧に対するもの。
     package mutating func moveFile(by offset: Int, visible: [Int]? = nil) {
         guard let index = fileIndex else { return }
-        guard let visible else { return selectFile(at: index + offset) }
+        guard let visible = visible ?? visibleFiles else { return selectFile(at: index + offset) }
         if let i = visible.firstIndex(of: index) {
             if visible.indices.contains(i + offset) { selectFile(at: visible[i + offset]) }
         } else if let next = offset > 0 ? visible.first(where: { $0 > index }) : visible.last(where: { $0 < index }) {

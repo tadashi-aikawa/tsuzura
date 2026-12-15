@@ -9,4 +9,7 @@ open .build/TSUZURA.app
 
 ## ライセンス
 
-アプリバンドルの `Contents/Resources/Licenses/` に、[TSUZURA](../LICENSE)、TOMLKit、toml++、markdown-it、Shikiとその文法・テーマ・依存ライブラリ、Gitビューで使うVueとOcticonsのライセンス文を6ファイルにまとめて同梱します。
+アプリバンドルの `Contents/Resources/Licenses/` に、[TSUZURA](../LICENSE)、TOMLKit、toml++、markdown-it、Shiki、Gitビューのライセンス文を6ファイルにまとめて同梱します。
+
+- Shikiには文法・テーマ・依存ライブラリを含みます。
+- GitビューにはVue、差分ライブラリ、Octicons、Material Icon Themeと依存ライブラリを含みます。

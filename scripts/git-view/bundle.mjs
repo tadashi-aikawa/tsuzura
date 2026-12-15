@@ -32,27 +32,40 @@ const vue = {
     },
 };
 
+const icons = {};
+for (const file of (await readdir("file-icons")).sort()) {
+    if (file.endsWith(".svg")) icons[basename(file, ".svg")] = await readFile("file-icons/" + file, "utf8");
+}
 const bundle = await build({
-    entryPoints: ["graph.js"], outfile: resources + "/git-graph.min.js", plugins: [vue],
+    entryPoints: { "git-graph.min": "graph.js", "git-diff.min": "diff.js" }, outdir: resources, plugins: [vue],
     format: "iife", platform: "browser", target: "safari26",
     bundle: true, minify: true, metafile: true, legalComments: "inline",
     define: {
+        FILE_ICONS: JSON.stringify(icons),
         "process.env.NODE_ENV": '"production"', __VUE_OPTIONS_API__: "true",
         __VUE_PROD_DEVTOOLS__: "false", __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: "false",
     },
 });
-const css = [...styles.keys()].sort().map(key => styles.get(key).trim());
-css.push(await readFile("tsuzura.css", "utf8"));
-await writeFile(resources + "/git-graph.css", css.join("\n\n"));
+for (const name of ["graph", "diff"]) {
+    const css = [];
+    if (name === "diff") css.push(await readFile("node_modules/@git-diff-view/vue/dist/css/diff-view.css", "utf8"));
+    for (const key of [...styles.keys()].sort()) {
+        if (key.startsWith("Diff") === (name === "diff")) css.push(styles.get(key).trim());
+    }
+    css.push(await readFile("tsuzura.css", "utf8"));
+    if (name === "diff") css.push(await readFile("diff.css", "utf8"));
+    await writeFile(resources + "/git-" + name + ".css", css.join("\n\n").replace(/[ \t]+$/gm, ""));
+}
 
 const packages = new Set();
 for (const output of Object.values(bundle.metafile.outputs)) {
     for (const [path, input] of Object.entries(output.inputs)) {
-        const name = /^node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(path)?.[1];
+        const name = /^node_modules\/((?:.*\/node_modules\/)?(?:@[^/]+\/)?[^/]+)\//.exec(path)?.[1];
         if (name && input.bytesInOutput) packages.add(name);
     }
 }
 const notices = ["Octicons — https://github.com/primer/octicons\n\n" + await readFile("octicons-LICENSE.txt", "utf8")];
+notices.push("Material Icon Theme — file-icons/LICENSE\n\n" + await readFile("file-icons/LICENSE", "utf8"));
 for (const name of [...packages].sort()) {
     const dir = "node_modules/" + name;
     const files = (await readdir(dir)).filter(file => /^(?:licen[cs]e|notice)(?:[.-]|$)/i.test(file)).sort();

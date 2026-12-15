@@ -744,9 +744,11 @@ class BrowserWindow: NSWindow {
     }
 
     private func hitsWebPreview(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {
-        guard let web = browser.activePane.gitView?.web ?? browser.preview.webPreview,
-              web.window === self, !web.isHiddenOrHasHiddenAncestor else { return false }
-        return web.bounds.contains(web.convert(event.locationInWindow, from: nil))
+        let views = browser.activePane.gitView.map { [$0.web, $0.diff] } ?? [browser.preview.webPreview].compactMap { $0 }
+        return views.contains { web in
+            web.window === self && !web.isHiddenOrHasHiddenAncestor
+                && web.bounds.contains(web.convert(event.locationInWindow, from: nil))
+        }
     }
 
     private func hitsWindowButton(at point: NSPoint) -> Bool {

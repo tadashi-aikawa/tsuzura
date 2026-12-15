@@ -1,0 +1,511 @@
+import AppKit
+import Testing
+import WebKit
+@testable import Tsuzura
+@testable import TsuzuraCore
+
+@MainActor
+private func readDiff(_ view: GitView, _ script: String) async throws -> String {
+    await view.diffLoading?.value
+    try #require(!view.diff.isHidden, "\(view.statusMessage)")
+    let value = try await view.diff.evaluateJavaScript(script)
+    return try #require(value as? String)
+}
+
+@Suite(.enabled(if: GitWorktree.executable() != nil))
+@MainActor struct GitDiffTests {
+    @Test func mergeAndLimitShowOnlyCompleteChanges() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try git(root, "switch", "-qc", "feature")
+            try Data("feature".utf8).write(to: root.appending(component: "0.rtf"))
+            try git(root, "commit", "-qam", "feature")
+            try git(root, "switch", "-q", "main")
+            try Data("main".utf8).write(to: root.appending(component: "1.rtf"))
+            try git(root, "commit", "-qam", "main")
+            try git(root, "merge", "-q", "--no-ff", "feature", "-m", "merge")
+            let view = try await openGraph(browser, window)
+            #expect(try await readDiff(view, "document.querySelector('.file.on').title") == "0.rtf")
+            #expect(view.state.files.count == 1 && view.state.content == .text(old: "text", new: "feature"))
+            var reader = view.reader
+            reader.limits.diffBytes = 1
+            let limited = GitView(reader: reader)
+            limited.frame = view.bounds
+            view.addSubview(limited)
+            defer { limited.stop(); limited.removeFromSuperview() }
+            limited.reload()
+            await limited.loading?.value
+            #expect(try await readDiff(limited, "document.querySelector('.state').textContent").contains("出力上限"))
+            #expect(limited.state.files.isEmpty && limited.state.content == nil)
+        }
+    }
+
+    @Test func clickStillWorksAfterGraphReplyFails() async throws {
+        try await withBrowser { browser, window in
+            _ = try repository(browser.activePane)
+            let view = try await openGraph(browser, window)
+            try await view.web.runScript("""
+                const load = gitGraph.load;
+                gitGraph.load = async (...args) => { await load(...args); throw Error("reply"); };
+                """, arguments: [:])
+            view.reload()
+            await view.loading?.value
+            #expect(!view.statusMessage.isEmpty)
+            _ = try await view.web.evaluateJavaScript("document.querySelectorAll('.history-row')[1].click()")
+            try await waitFor { view.index == 1 }
+            #expect(try await readDiff(view, "document.querySelector('.file.on').title") == "0.rtf")
+        }
+    }
+
+    @Test func repeatedDisplayPathsRemainSeparateRowsInCoreOrder() async throws {
+        let web = WebPreview(content: .gitDiff)
+        try await web.prepareIfNeeded()
+        try await web.runScript("""
+            const files = ["z", "a", "�", "�"].map(path => ({ path, status: "modified" }));
+            return gitDiff.select(JSON.stringify(files), 1, 3, 1);
+            """, arguments: [:])
+        let rows = try await web.evaluateJavaScript("[...document.querySelectorAll('.file')].map(f => f.title)")
+        let index = try await web.evaluateJavaScript("document.querySelector('.file.on').dataset.index")
+        #expect(rows as? [String] == ["z", "a", "�", "�"])
+        #expect(index as? String == "3")
+    }
+
+    @Test func selectionFollowsTreeAndSurvivesReload() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            for path in ["A/a.txt", "A/b.txt", "B/c.txt", "last.txt"] {
+                let url = root.appending(path: path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(path.utf8).write(to: url)
+            }
+            let view = try await openGraph(browser, window)
+            let selected = "document.querySelector('.file.on').title"
+            #expect(try await readDiff(view, selected) == "A/a.txt")
+            #expect(view.state.content == .text(old: nil, new: "A/a.txt"))
+            #expect(try await readDiff(view, "document.querySelector('.src').textContent").contains("A/a.txt"))
+            try sendEditorKeys("k", in: window)
+            #expect(view.state.fileIndex == 0)
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('summary').click()")
+            try await waitFor { view.state.visibleFiles == [2, 3] }
+            try sendEditorKeys("j", in: window)
+            #expect(try await readDiff(view, selected) == "B/c.txt")
+            try sendEditorKeys("kjjj", in: window)
+            #expect(try await readDiff(view, selected) == "last.txt")
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('[data-index=\"2\"]').click()")
+            try await waitFor { view.state.fileIndex == 2 }
+            try sendEditorKeys("r", in: window)
+            await view.loading?.value
+            #expect(try await readDiff(view, selected) == "B/c.txt")
+            try sendEditorKeys("J", in: window)
+            #expect(try await readDiff(view, "document.querySelector('.state').textContent").contains("変更のあるファイルはありません"))
+            try sendEditorKeys("J", in: window)
+            #expect(try await readDiff(view, selected) == "0.rtf")
+            #expect(view.state.content == .text(old: nil, new: "text"))
+            try sendEditorKeys("KK", in: window)
+            #expect(try await readDiff(view, selected) == "A/a.txt")
+            try send("j", code: 38, isARepeat: true, to: window)
+            let obsolete = try #require(view.diffLoading)
+            try sendEditorKeys("jjk", in: window)
+            await obsolete.value
+            #expect(obsolete.isCancelled)
+            #expect(try await readDiff(view, selected) == "B/c.txt")
+            #expect(view.state.content == .text(old: nil, new: "B/c.txt"))
+            try send("J", code: 38, modifiers: .shift, isARepeat: true, to: window)
+            let pending = try #require(view.diffLoading)
+            let revision = view.state.revision
+            try sendEditorKeys("q", in: window)
+            await pending.value
+            #expect(pending.isCancelled && view.state.revision == revision && view.state.files.isEmpty)
+        }
+    }
+
+    @Test func rowChangeKeepsOldTreeAndBodyUntilBothAreReady() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("before".utf8).write(to: root.appending(component: "a"))
+            try Data("other".utf8).write(to: root.appending(component: "b"))
+            let view = try await openGraph(browser, window)
+            let title = "document.querySelector('.file.on').title"
+            #expect(try await readDiff(view, title) == "a")
+            let old = view.state.revision
+            // WebKit の応答を止めて、旧ツリーが操作できない期間を確実に作る。
+            try await view.diff.runScript("""
+                const select = gitDiff.select;
+                gitDiff.select = async (...args) => {
+                    if (args[3] > old) {
+                        await new Promise(resolve => { globalThis.resumeTree = resolve; });
+                    }
+                    return select(...args);
+                };
+                """, arguments: ["old": old])
+            try send("J", code: 38, modifiers: .shift, isARepeat: true, to: window)
+            #expect(!view.diff.isHidden && view.diff.alphaValue < 1)
+            try await waitFor {
+                try await view.diff.evaluateJavaScript("String(document.body.inert)") as? String == "true"
+            }
+            try await view.diff.runScript("""
+                document.querySelectorAll('.file')[1].click();
+                await gitDiff.show(old, { message: 'obsolete' });
+                await gitDiff.select('[]', old, -1, old);
+                """, arguments: ["old": old])
+            let snapshot = try await view.diff.evaluateJavaScript("""
+                [document.querySelector('.file.on').title, document.querySelector('.src').textContent.includes('before')]
+                """)
+            #expect((snapshot as? [Any])?.first as? String == "a")
+            #expect((snapshot as? [Any])?.last as? Bool == true)
+            #expect(view.state.file == nil)
+            try await waitFor {
+                try await view.diff.callAsyncJavaScript("return !!globalThis.resumeTree", arguments: [:],
+                                                        in: nil, contentWorld: .defaultClient) as? Bool == true
+            }
+            try await view.diff.runScript("resumeTree()", arguments: [:])
+            #expect(try await readDiff(view, "document.querySelector('.state').textContent").contains("ありません"))
+            #expect(view.diff.alphaValue == 1)
+            #expect(try await readDiff(view, "String(document.body.inert)") == "false")
+        }
+    }
+
+    @Test func repeatedRowMovesRestoreTheLastTreeAndDiff() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            for name in ["target", "middle", "latest"] {
+                try Data("body-\(name)".utf8).write(to: root.appending(component: name))
+                try git(root, "add", name)
+                try git(root, "commit", "-qm", name)
+            }
+            try Data("working".utf8).write(to: root.appending(component: "dirty"))
+            let view = try await openGraph(browser, window)
+            let title = "document.querySelector('.file.on').title"
+            try #require(try await readDiff(view, title) == "dirty")
+            for _ in 0..<3 {
+                try send("J", code: 38, modifiers: .shift, isARepeat: true, to: window)
+                #expect(!view.diff.isHidden && view.diff.alphaValue < 1)
+            }
+            #expect(view.index == 3)
+            #expect(try await readDiff(view, title) == "target")
+            #expect(try await readDiff(view, "document.querySelector('.src').textContent").contains("body-target"))
+            #expect(view.state.file?.path == "target" && view.state.content == .text(old: nil, new: "body-target"))
+            #expect(view.diff.alphaValue == 1)
+            #expect(try await readDiff(view, "String(document.body.inert)") == "false")
+        }
+    }
+
+    @Test func automaticGraphChangeKeepsCommitTreeAndScroll() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try FileManager.default.createDirectory(at: root.appending(path: "dir"), withIntermediateDirectories: false)
+            try Data("short".utf8).write(to: root.appending(path: "dir/a"))
+            try Data(String(repeating: "line\n", count: 250).utf8).write(to: root.appending(path: "long.txt"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "files")
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            try sendEditorKeys("j", in: window)
+            await view.diffLoading?.value
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('summary').click()")
+            try await waitFor { view.state.visibleFiles == [1] }
+            try sendEditorKeys("G", in: window)
+            let offset = "String(document.querySelector('.body').scrollTop)"
+            let bottom = try await readDiff(view, offset)
+            try #require(bottom != "0")
+            try Data("dirty".utf8).write(to: root.appending(path: "other"))
+            view.reload(automatically: true)
+            await view.loading?.value
+            #expect(view.index == 1)
+            #expect(try await readDiff(view, offset) == bottom)
+            #expect(try await readDiff(view, "String(document.querySelector('details').open)") == "false")
+            #expect(view.state.visibleFiles == [1] && view.state.file?.path == "long.txt")
+        }
+    }
+
+    @Test func scrollAndReloadWithSameDirtyCount() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(component: "0.rtf")
+            let lines = String(repeating: "first\n", count: 250)
+            try Data(lines.utf8).write(to: file)
+            let view = try await openGraph(browser, window)
+            let offset = "String(document.querySelector('.body').scrollTop)"
+            #expect(try await readDiff(view, offset) == "0")
+            try sendEditorKeys("d", in: window)
+            let middle = try await readDiff(view, offset)
+            #expect(middle != "0")
+            try sendEditorKeys("u", in: window)
+            #expect(try await readDiff(view, offset) == "0")
+            try sendEditorKeys("G", in: window)
+            let bottom = try await readDiff(view, offset)
+            #expect(bottom != middle && bottom != "0")
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('.src').id = 'kept'")
+            view.reload(automatically: true)
+            await view.loading?.value
+            #expect(try await readDiff(view, offset) == bottom)
+            #expect(try await readDiff(view, "document.querySelector('.src').id") == "kept")
+            try sendEditorKeys("gg", in: window)
+            #expect(try await readDiff(view, offset) == "0")
+            try Data(lines.replacingOccurrences(of: "first", with: "second").utf8).write(to: file)
+            view.reload(automatically: true)
+            await view.loading?.value
+            #expect(try await readDiff(view, "document.querySelector('.src').textContent").contains("second"))
+        }
+    }
+
+    @Test func restrictedWebContentAndTheme() async throws {
+        let server = try PreviewHTTPProbe()
+        defer { server.stop() }
+        let probe = try await server.url()
+        _ = try await URLSession.shared.data(from: probe)
+        try await withBrowser { browser, window in
+            window.appearance = NSAppearance(named: .aqua)
+            let root = try repository(browser.activePane)
+            let path = "<img src=x onerror=alert(1)>.swift"
+            let source = "let text = \"<script>alert(1)</script><img src='\(probe.absoluteString)'>\"\n"
+            try Data(source.utf8).write(to: root.appending(component: path))
+            let view = try await openGraph(browser, window)
+            let web = view.diff
+            #expect(try await readDiff(view, "document.querySelector('.file.on').title") == path)
+            #expect(try await readDiff(view, "typeof gitDiff") == "undefined")
+            #expect(!web.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+            let checks = try await web.callAsyncJavaScript("""
+                const img = new Image();
+                img.src = url;
+                await img.decode().catch(() => {});
+                const policy = document.querySelector('meta[http-equiv]').content;
+                return [typeof gitDiff === 'object', policy.includes("default-src 'none'"),
+                    !policy.includes('unsafe-eval'), !document.querySelector('img,script'),
+                    document.querySelector('.src').textContent.includes('<script>alert(1)</script>'),
+                    !!document.querySelector('.file.on .tree-icon svg'),
+                    !!document.querySelector('[data-start][class*=hljs]'),
+                    document.querySelector('.file.on').clientHeight === 26];
+                """, arguments: ["url": probe.absoluteString], in: nil, contentWorld: .defaultClient)
+            #expect(checks as? [Bool] == Array(repeating: true, count: 8))
+            #expect(server.requests == 1)
+            let theme = "document.querySelector('.diff-tailwindcss-wrapper').dataset.theme"
+            #expect(try await readDiff(view, theme) == "light")
+            window.appearance = NSAppearance(named: .darkAqua)
+            try await waitFor { try await readDiff(view, theme) == "dark" }
+            #expect(try await readDiff(view, "String(document.querySelectorAll('.bar button').length)") == "0")
+        }
+    }
+
+    @Test func fileKindsAndExplicitCalculation() async throws {
+        try await withBrowser { browser, window in
+            // 同じ内容の削除が2件あると Git はどちらも改名元にできる。
+            try Data("rename".utf8).write(to: URL(filePath: browser.activePane.directoryPath).appending(component: "1.rtf"))
+            let root = try repository(browser.activePane)
+            try git(root, "mv", "1.rtf", "renamed.txt")
+            try git(root, "rm", "-q", "0.rtf")
+            try Data([0, 1]).write(to: root.appending(component: "binary"))
+            try Data(repeating: 65, count: 600_000).write(to: root.appending(component: "huge"))
+            try FileManager.default.createSymbolicLink(atPath: root.appending(component: "link").path,
+                                                       withDestinationPath: "2.rtf")
+            try Data(String(repeating: "line\n", count: 5001).utf8).write(to: root.appending(component: "many"))
+            let view = try await openGraph(browser, window)
+            let reason = "document.querySelector('.state').textContent"
+            await view.diffLoading?.value
+            #expect(view.state.file?.status == .deleted)
+            #expect(view.state.content == .text(old: "text", new: nil))
+            try sendEditorKeys("e", in: window)
+            let pane = browser.activePane
+            try await waitFor { (try? status(pane)) == "作業ツリーにありません" }
+            try sendEditorKeys("j", in: window)
+            #expect(try await readDiff(view, reason).contains("バイナリ"))
+            var external: URL?
+            pane.openExternally = { external = $0 }
+            try sendEditorKeys("\r", in: window)
+            await pane.fileRead?.value
+            #expect(try status(pane) == "このファイルはエディターで開けません")
+            #expect(external == nil && pane.fileEditor == nil)
+            try sendEditorKeys("j", in: window)
+            #expect(try await readDiff(view, reason).contains("大きすぎる"))
+            try sendEditorKeys("j", in: window)
+            #expect(try await readDiff(view, reason).contains("読み取れません"))
+            try sendEditorKeys("e", in: window)
+            await pane.fileRead?.value
+            #expect(try status(pane).contains("シンボリックリンク"))
+            #expect(external == nil && pane.fileEditor == nil)
+            try sendEditorKeys("j", in: window)
+            #expect(try await readDiff(view, reason).contains("表示する"))
+            let previous = view.state.revision
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('.body-open').click()")
+            try await waitFor { view.state.revision > previous }
+            #expect(try await readDiff(view, "String(document.querySelectorAll('tr.diff-line[data-state=diff]').length)") == "5001")
+            try sendEditorKeys("j", in: window)
+            #expect(try await readDiff(view, reason).contains("名前だけ"))
+            #expect(view.state.file?.oldPath == "1.rtf")
+        }
+    }
+
+    @Test func gitEditorRejectsLinksOutsideWorktreeAndNonText() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let manager = FileManager.default
+            let outside = manager.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            try manager.createDirectory(at: outside, withIntermediateDirectories: false)
+            defer { try? manager.removeItem(at: outside) }
+            let target = outside.appending(component: "file")
+            try Data("outside".utf8).write(to: target)
+            let folder = root.appending(component: "folder", directoryHint: .isDirectory)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data("inside".utf8).write(to: folder.appending(component: "file"))
+            try manager.createSymbolicLink(at: root.appending(component: "link"), withDestinationURL: target)
+            try Data([0xff]).write(to: root.appending(component: "test.command"))
+            try Data(repeating: 65, count: EditorFile.limit + 1).write(to: root.appending(component: "too-large"))
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            await view.diffLoading?.value
+            try manager.moveItem(at: folder, to: outside.appending(component: "original"))
+            try manager.createSymbolicLink(at: folder, withDestinationURL: outside)
+            var external: URL?
+            pane.openExternally = { external = $0 }
+            for (index, path) in ["folder/file", "link", "test.command", "too-large"].enumerated() {
+                if index > 0 { try sendEditorKeys("j", in: window) }
+                try #require(view.state.file?.path == path)
+                try sendEditorKeys(index.isMultiple(of: 2) ? "\r" : "e", in: window)
+                await pane.fileRead?.value
+                #expect(try status(pane).contains(index < 2 ? "シンボリックリンク" : "エディターで開けません"))
+                #expect(pane.fileEditor == nil && external == nil)
+            }
+        }
+    }
+
+    @Test func enterOpensAfterListingWhileWebKitRepliesArePending() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("first".utf8).write(to: root.appending(component: "0.rtf"))
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            await view.diffLoading?.value
+            // グラフと差分の応答を両方止め、描画のタイムアウトで開けた場合も区別する。
+            for (web, method) in [(view.web, "gitGraph.load"), (view.diff, "gitDiff.select")] {
+                try await web.runScript("""
+                    const draw = \(method);
+                    \(method) = async (...args) => {
+                        await new Promise(resolve => { globalThis.resumeDraw = resolve; });
+                        return draw(...args);
+                    };
+                    """, arguments: [:])
+            }
+            try Data("second".utf8).write(to: root.appending(component: "1.rtf"))
+            view.reload(automatically: true)
+            try sendEditorKeys("\r", in: window)
+            for web in [view.web, view.diff] {
+                try await waitFor {
+                    try await web.callAsyncJavaScript("return !!globalThis.resumeDraw", arguments: [:],
+                                                      in: nil, contentWorld: .defaultClient) as? Bool == true
+                }
+            }
+            await pane.fileRead?.value
+            #expect(view.state.files.count == 2)
+            #expect(pane.fileEditor?.model.text == "first")
+            #expect(view.loading != nil && !view.diff.isHidden && view.diff.alphaValue < 1)
+            for web in [view.web, view.diff] { try await web.runScript("resumeDraw()", arguments: [:]) }
+            await view.loading?.value
+            await view.diffLoading?.value
+            #expect(view.statusMessage.isEmpty && view.diff.alphaValue == 1)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func openDuringAutomaticRefresh(changed: Bool) async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(component: "0.rtf")
+            try Data("first".utf8).write(to: file)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            await view.diffLoading?.value
+            try Data("second".utf8).write(to: root.appending(component: "1.rtf"))
+            if changed { try Data("text".utf8).write(to: file) }
+            try sendEditorKeys("\r", in: window)
+            view.reload(automatically: true)
+            await pane.fileRead?.value
+            await view.loading?.value
+            await view.diffLoading?.value
+            if changed {
+                #expect(view.state.file?.path == "1.rtf" && pane.fileEditor == nil)
+                #expect(try status(pane).contains("選択中のファイルが変わった"))
+            } else {
+                #expect(view.state.files.count == 2 && pane.fileEditor?.model.text == "first")
+            }
+        }
+    }
+
+    @Test(arguments: [":q\r", ":wq\r", ":x\r", "ZZ", "ZQ", ":q!\r"])
+    func editorReturnsToSameFile(close: String) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(component: "1.txt")
+            try Data("other".utf8).write(to: root.appending(component: "0.txt"))
+            try Data("current".utf8).write(to: file)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            await view.diffLoading?.value
+            try sendEditorKeys("j", in: window)
+            await view.diffLoading?.value
+            let previous = pane.fileRead
+            try send("e", code: 14, isARepeat: true, to: window)
+            #expect(pane.fileRead == previous)
+            try send("\r", code: 36, isARepeat: true, to: window)
+            #expect(pane.fileRead == previous)
+            try sendEditorKeys(close == ":q\r" ? "e" : "\r", in: window)
+            #expect(pane.fileRead != previous)
+            try await waitFor { pane.fileEditor != nil }
+            #expect(pane.fileEditor?.model.text == "current" && view.isHidden)
+            for (key, code) in [("v", UInt16(9)), ("s", UInt16(1))] {
+                try command(key, code: code, in: window)
+                #expect(try status(pane).contains("Gitビューは分割できません"))
+            }
+            if close != ":q\r" { try sendEditorKeys("x", in: window) }
+            try sendEditorKeys(close, in: window)
+            try await waitFor { pane.fileEditor == nil }
+            await view.loading?.value
+            await view.diffLoading?.value
+            #expect(!view.isHidden && window.firstResponder === view)
+            #expect(view.state.selection == .uncommitted && view.state.file?.path == "1.txt")
+            let saved = [":wq\r", ":x\r", "ZZ"].contains(close)
+            #expect(view.state.content == .text(old: "text", new: saved ? "urrent" : "current"))
+        }
+    }
+
+    @Test func editingCommitOpensCurrentVersionAndExternalPathsUseOtherTabs() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(component: "0.txt")
+            try Data("current".utf8).write(to: file)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            try sendEditorKeys("JJ", in: window)
+            await view.diffLoading?.value
+            let selection = view.state.selection
+            #expect(view.state.content == .text(old: nil, new: "text"))
+            try sendEditorKeys("e", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            let editor = try #require(pane.fileEditor)
+            #expect(editor.model.text == "current")
+            try sendEditorKeys("x:tabc\r", in: window)
+            #expect(pane.editorDirty && browser.activePane === pane && browser.panes.count == 2)
+            browser.open(.edit(file.path))
+            await pane.externalOpenTask?.value
+            #expect(browser.activePane === pane && pane.fileEditor === editor && browser.panes.count == 2)
+            for edit in [true, false] {
+                let other = root.appending(component: "2.txt").path
+                browser.open(edit ? .edit(other) : .reveal(other))
+                await pane.externalOpenTask?.value
+                let next = browser.activePane
+                try #require(next !== pane && browser.panes.count == 3)
+                try await waitFor { !next.isLoading && (next.fileEditor != nil) == edit }
+                #expect(pane.fileEditor === editor && pane.editorDirty)
+                try sendEditorKeys(":tabc\r", in: window)
+                #expect(browser.activePane === pane)
+            }
+            try sendEditorKeys("ZQ", in: window)
+            #expect(view.state.selection == selection && view.state.file?.path == "0.txt")
+            try sendEditorKeys("gt\r", in: window)
+            let original = browser.activePane
+            try await waitFor { original.fileEditor != nil }
+            try sendEditorKeys("xgte", in: window)
+            try await waitFor { browser.activePane === original }
+            #expect(original.editorDirty && pane.fileEditor == nil)
+        }
+    }
+}

@@ -33,7 +33,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var togglePreview: (() -> Void)?
     var openExternally: (URL) -> Void = { if !NSWorkspace.shared.open($0) { NSSound.beep() } }
     private(set) var fileEditor: FileEditorView?
-    private var fileRead: Task<Void, Never>?
+    private(set) var fileRead: Task<Void, Never>?
+    private var gitEditorPath: String?
     private(set) var savingEditor = false
     var editorDirty: Bool { fileEditor?.model.dirty == true }
     var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
@@ -478,6 +479,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             gitView.statusChanged = { [weak self] in self?.updateStatus() }
             gitView.rowClicked = { [weak self] in
                 self?.cancelExternalOpen()
+                self?.fileRead?.cancel()
                 self?.statusMessage = ""
             }
             gitView.reload()
@@ -488,6 +490,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func leaveGitView() {
         guard let gitView else { return }
+        fileRead?.cancel()
         gitView.stop()
         gitView.statusChanged = nil
         gitView.rowClicked = nil
@@ -505,8 +508,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let editor = fileEditor, !editorDirty, !savingEditor {
             fileRead?.cancel()
             let previous = editor.file
-            fileRead = Task { [weak self, fs = state.fileSystem] in
-                let file = await FileIO.run { try? fs.readEditorFile(previous.url) }
+            fileRead = Task { [weak self, fs = state.fileSystem, reader = gitView?.reader, gitEditorPath] in
+                let file = await FileIO.run {
+                    if let reader, let gitEditorPath { return try? reader.readEditorFile(path: gitEditorPath) }
+                    return try? fs.readEditorFile(previous.url)
+                }
                 guard let self, !Task.isCancelled, fileEditor === editor, !editorDirty, !savingEditor,
                       previous.sameVersion(editor.file) else { return }
                 guard let file else { setStatus("ファイルを読み直せません"); return }
@@ -828,12 +834,24 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             gitView.clearError()
             defer { if self.gitView === gitView { updateStatus() } }
             switch command {
-            case .moveRow(let step): gitView.move(by: step)
+            case .moveRow(let step):
+                fileRead?.cancel()
+                gitView.move(by: step, repeating: lastKeyWasRepeat)
+            case .moveFile(let step):
+                fileRead?.cancel()
+                gitView.moveFile(by: step, repeating: lastKeyWasRepeat)
+            case .halfPage(let step): gitView.scrollDiff(step)
+            case .top: gitView.scrollDiff("top")
+            case .bottom: gitView.scrollDiff("bottom")
+            case .open:
+                guard let file = gitView.state.file else { break }
+                guard let path = file.worktreePath else { setStatus("作業ツリーにありません"); break }
+                openGitEditor(path, in: gitView)
             case .reload: gitView.reload()
             case .tab(let action): workspace?.tabCommand?(action)
             case .layout(let action): layoutCommand?(action)
             case .close: workspace?.closeGitView?()
-            case .moveFile, .halfPage, .top, .bottom, .open, .consumed: break
+            case .consumed: break
             }
             return true
         }
@@ -1023,6 +1041,40 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         updateStatus()
     }
 
+    private func openGitEditor(_ path: String, in view: GitView) {
+        fileRead?.cancel()
+        fileRead = Task { [weak self] in
+            // 自動更新は同じパスでも revision を進める。更新が重なったら最後の一覧で判定する。
+            while !Task.isCancelled {
+                if view.isReadingFileList { await view.waitForFileList(); continue }
+                let revision = view.state.revision
+                guard view.state.file?.worktreePath?.utf8.elementsEqual(path.utf8) == true else {
+                    self?.setStatus("選択中のファイルが変わったため開けません")
+                    return
+                }
+                let result = await FileIO.run { [reader = view.reader] in
+                    Result { try reader.readEditorFile(path: path) }
+                }
+                guard let self, !Task.isCancelled, !isClosed, isActivePane, gitView === view, fileEditor == nil else { return }
+                guard !view.isReadingFileList, revision == view.state.revision else { continue }
+                // 他のブランチのファイルを既定のアプリで実行しない。既存のエディターも検査後に探す。
+                switch result {
+                case .success(let file):
+                    if focusOpenEditor?(file.url, file) != nil { return }
+                    gitEditorPath = path
+                    _ = showEditor(file)
+                case .failure(let error as POSIXError) where error.code == .ENOENT || error.code == .ENOTDIR:
+                    setStatus("作業ツリーにありません")
+                case .failure(let error as POSIXError) where error.code == .ELOOP:
+                    setStatus("Gitビューではシンボリックリンクをたどれません")
+                case .failure:
+                    setStatus("このファイルはエディターで開けません")
+                }
+                return
+            }
+        }
+    }
+
     /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
     private func openEditor(_ url: URL, grepOffset: Int? = nil, openingExternally: Bool = true) {
         func position(_ editor: FileEditorView?) {
@@ -1039,7 +1091,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileRead = Task { [weak self, fs = state.fileSystem] in
             let file = await FileIO.run { try? fs.readEditorFile(url) }
             guard let self, !Task.isCancelled, !isClosed, isActivePane, fileEditor == nil,
-                  state.cursorPath == url.path, state.inputMode == .navigation, !state.isSelecting else { return }
+                  gitView == nil, state.cursorPath == url.path,
+                  state.inputMode == .navigation, !state.isSelecting else { return }
             guard let file else {
                 if grepOffset == nil && openingExternally { openExternally(url) }
                 return
@@ -1048,21 +1101,25 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 position(existing.fileEditor)
                 return
             }
-            let editor = FileEditorView(file: file, board: clipboard.board)
-            fileEditor = editor
-            editor.statusChanged = { [weak self] in self?.updateStatus() }
-            editor.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(editor, positioned: .above, relativeTo: scroll)
-            NSLayoutConstraint.activate([
-                editor.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
-                editor.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-                editor.topAnchor.constraint(equalTo: scroll.topAnchor),
-                editor.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
-            ])
-            render()
-            view.window?.makeFirstResponder(editor.textView)
-            position(editor)
+            position(showEditor(file))
         }
+    }
+
+    private func showEditor(_ file: EditorFile) -> FileEditorView {
+        let editor = FileEditorView(file: file, board: clipboard.board)
+        fileEditor = editor
+        editor.statusChanged = { [weak self] in self?.updateStatus() }
+        editor.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(editor, positioned: .above, relativeTo: scroll)
+        NSLayoutConstraint.activate([
+            editor.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            editor.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            editor.topAnchor.constraint(equalTo: scroll.topAnchor),
+            editor.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+        ])
+        render()
+        view.window?.makeFirstResponder(editor.textView)
+        return editor
     }
 
     private func leaveEditor(force: Bool) {
@@ -1071,11 +1128,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         removeFileEditor(editor)
         setStatus("")
         render()
-        if isActivePane { view.window?.makeFirstResponder(table) }
+        if isActivePane { view.window?.makeFirstResponder(preferredResponder) }
+        if gitView?.state.selection == .uncommitted { gitView?.reload(automatically: true) }
     }
 
     private func removeFileEditor(_ editor: FileEditorView) {
         fileRead?.cancel()
+        gitEditorPath = nil
         fileEditor = nil
         editor.removeFromSuperview()
         if let index = state.entries.firstIndex(where: { $0.path == editor.file.url.path }) { state.placeCursor(at: index) }
@@ -1100,8 +1159,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             editor.model.markSaved(file)
             setStatus("保存しました")
             // 一覧の再読み込みでリンク先も照合する。先にプレビューを消すとMarkdownのスクロール位置を失う。
-            reloadAfterOperation(focus: file.url, removed: [])
-            operations.reloadPeers(of: self, in: [state.directory, file.target.deletingLastPathComponent()])
+            if gitView != nil { reload() }
+            else { reloadAfterOperation(focus: file.url, removed: []) }
+            operations.reloadPeers(of: self, in: [file.url.deletingLastPathComponent(), file.target.deletingLastPathComponent()])
             return true
         case .failure(let error):
             setStatus(error.localizedDescription)
@@ -2243,6 +2303,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func render(keepingJump: Bool = false) {
         if !keepingJump { workspace?.cancelJump() }
+        if let gitView {
+            // 一覧のカーソルや初回読み込みを動かさず、同じタブでエディターだけを切り替える。
+            gitView.isHidden = fileEditor != nil
+            pathField.isHidden = fileEditor == nil
+            if fileEditor != nil { updatePath() }
+            updateStatus()
+            return
+        }
         // reloadDataによる一時的な選択変更が、Coreで復元したカーソルを上書きしないようにする。
         isRendering = true
         defer { isRendering = false }

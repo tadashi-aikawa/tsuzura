@@ -4,7 +4,7 @@ import WebKit
 @testable import Tsuzura
 @testable import TsuzuraCore
 
-private func git(_ root: URL, _ arguments: String...) throws {
+func git(_ root: URL, _ arguments: String...) throws {
     let process = Process()
     process.executableURL = try #require(GitWorktree.executable())
     process.currentDirectoryURL = root
@@ -17,7 +17,7 @@ private func git(_ root: URL, _ arguments: String...) throws {
 }
 
 @MainActor
-private func repository(_ pane: PaneController) throws -> URL {
+func repository(_ pane: PaneController) throws -> URL {
     let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
     try git(root, "init", "-q", "-b", "main")
     try git(root, "add", ".")
@@ -28,12 +28,13 @@ private func repository(_ pane: PaneController) throws -> URL {
 }
 
 @MainActor
-private func openGraph(_ browser: BrowserWindowController, _ window: NSWindow) async throws -> GitView {
+func openGraph(_ browser: BrowserWindowController, _ window: NSWindow) async throws -> GitView {
     try sendEditorKeys("gl", in: window)
     try await waitFor { browser.activePane.gitView != nil }
     let view = try #require(browser.activePane.gitView)
     if ProcessInfo.processInfo.environment["TSUZURA_GRAPH_BENCHMARK"] != nil {
         view.web.configuration.preferences.inactiveSchedulingPolicy = .none
+        view.diff.configuration.preferences.inactiveSchedulingPolicy = .none
     }
     window.contentView?.layoutSubtreeIfNeeded()
     await view.loading?.value
@@ -373,6 +374,7 @@ private func position(_ pane: PaneController) throws -> String {
             #expect(try status(pane) == "main")
             try sendEditorKeys("J", in: window)
             #expect(try status(pane) == "main")
+            await view.diffLoading?.value
             let revision = view.state.revision
             await task.value
             #expect(try await loads() == 0)
@@ -402,6 +404,7 @@ private func position(_ pane: PaneController) throws -> String {
             try git(root, "commit", "-qm", "変更")
             let delegate = AppDelegate(browser: browser)
             let active = Notification(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            await view.diffLoading?.value
             let revision = view.state.revision
             delegate.applicationDidBecomeActive(active)
             let old = try #require(view.loading)
@@ -410,7 +413,9 @@ private func position(_ pane: PaneController) throws -> String {
             await old.value
             await view.loading?.value
             let head = try #require(view.graph?.head)
-            #expect(view.state.revision == revision + 1)
+            await view.diffLoading?.value
+            // グラフと、新しい行のファイル一覧の確定で1回ずつ進む。
+            #expect(view.state.revision == revision + 2)
             #expect(view.graph?.dirtyCount == 0 && view.graph?.commits.count == 3)
             #expect(view.state.selection == .commit(head))
             #expect(browser.activePane.gitView == nil)
@@ -430,6 +435,7 @@ private func position(_ pane: PaneController) throws -> String {
             let view = try await openGraph(browser, window)
             try sendEditorKeys("Jgt", in: window)
             let selected = view.state.selection
+            await view.diffLoading?.value
             for (key, dirty) in [("dd", 1), ("u", 0), ("redo", 1)] {
                 let revision = view.state.revision
                 if key == "redo" { try send("r", code: 15, modifiers: .control, to: window) }
@@ -437,7 +443,8 @@ private func position(_ pane: PaneController) throws -> String {
                 try await waitFor { !pane.isOperating && !pane.isLoading }
                 await view.loading?.value
                 #expect(view.graph?.dirtyCount == dirty)
-                #expect(view.state.revision == revision + 1)
+                await view.diffLoading?.value
+                #expect(view.state.revision == revision)
                 #expect(view.state.selection == selected)
             }
         }
@@ -544,15 +551,14 @@ private func position(_ pane: PaneController) throws -> String {
             await view.drawing?.value
             window.appearance = NSAppearance(named: .darkAqua)
             var colors: [String] = []
-            for _ in 0..<50 {
+            try await waitFor {
                 let result = try await web.evaluateJavaScript("""
                     [getComputedStyle(document.body).backgroundColor,
                      getComputedStyle(document.querySelector('[aria-current=true]')).backgroundColor,
                      getComputedStyle(document.querySelector('.ref.tag')).borderTopColor]
                     """)
                 colors = result as? [String] ?? []
-                if colors.first == "rgb(30, 30, 30)" { break }
-                try await Task.sleep(for: .milliseconds(20))
+                return colors.first == "rgb(30, 30, 30)"
             }
             #expect(colors == ["rgb(30, 30, 30)", "rgb(63, 123, 55)", "rgb(112, 112, 112)"])
         }
@@ -564,7 +570,7 @@ private func position(_ pane: PaneController) throws -> String {
 private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWindow,
                              objects: String, head: String) async throws -> GitView {
     let pane = browser.activePane
-    let root = URL(filePath: pane.directoryPath).appending(component: "history", directoryHint: .isDirectory)
+    let root = URL(filePath: pane.directoryPath).appending(component: "tsuzura", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
     try git(root, "init", "-q", "-b", "main")
     try Data((objects + "\n").utf8).write(to: root.appending(path: ".git/objects/info/alternates"))
@@ -587,28 +593,122 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
         _ = try await view.web.takeSnapshot(configuration: nil)
         let layout = try #require(ASCIIKeyboardLayout())
         let key = try #require(layout.keyCode(for: "j"))
-        for lap in 1...3 {
+        let root = view.reader.root
+        let sample = root.appending(component: "benchmark.ts")
+        for lines in [0, 500, 5000, 100] {
+            let files = lines == 100
+            if lines > 0 {
+                let source = (0..<(files ? 1 : lines)).map { "const value\($0) = \($0);\n" }.joined()
+                try Data(source.utf8).write(to: sample)
+                if files {
+                    for i in 1..<100 {
+                        try Data(source.utf8).write(to: root.appending(component: "benchmark\(i).ts"))
+                    }
+                }
+                // グラフを先頭に戻し、未コミット変更を選んでから長押しを始める。
+                view.reload()
+                await view.loading?.value
+                view.move(by: -(try #require(view.index)))
+                await view.drawing?.value
+                await view.diffLoading?.value
+                try #require(view.state.selection == .uncommitted && view.graph?.commits.count == 2_000)
+                let count = try await view.diff.evaluateJavaScript("document.querySelectorAll('tr.diff-line[data-state=diff]').length")
+                try #require(count as? Int == (files ? 1 : lines))
+                if files { try #require(view.state.files.count == 100) }
+            } else {
+                await view.diffLoading?.value
+                view.diff.isHidden = true
+            }
             let origin = ContinuousClock.now
-            var replies: [Task<Double, Never>] = []
+            var replies: [Task<Double, Error>] = []
             for step in 0..<200 {
+                if files, step > 0, step.isMultiple(of: 99) {
+                    // 端で止まる打鍵を計測に入れず、次の打鍵までに先頭へ戻す。
+                    try await view.fileDrawing?.value
+                    view.moveFile(by: -99, repeating: true)
+                    try await view.fileDrawing?.value
+                }
                 try await Task.sleep(until: origin + .milliseconds(30 * step), clock: .continuous)
                 let sent = ContinuousClock.now
-                try send("J", code: key, modifiers: .shift, isARepeat: true, to: window)
-                let draw = try #require(view.drawing)
+                try send(files ? "j" : "J", code: key, modifiers: files ? [] : .shift, isARepeat: true, to: window)
+                let graphDraw = view.drawing
+                let fileDraw = view.fileDrawing
                 replies.append(Task { @MainActor in
-                    await draw.value
+                    if files { try await fileDraw?.value }
+                    else { await graphDraw?.value }
                     let elapsed = sent.duration(to: .now).components
                     return Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
                 })
             }
             var durations: [Double] = []
-            for reply in replies { durations.append(await reply.value) }
+            for reply in replies { durations.append(try await reply.value) }
             durations.sort()
-            let hash = try await view.web.evaluateJavaScript("document.querySelector('[aria-current=true]').dataset.hash")
-            let expected = try #require(view.graph).commits[lap * 200].hash
-            try #require(hash as? String == expected && view.index == lap * 200)
-            print("GRAPH lap=\(lap) median=\((durations[99] + durations[100]) / 2) p95=\(durations[189])"
-                  + " max=\(durations[199]) over30=\(durations.filter { $0 > 30 }.count)")
+            if files {
+                let index = try await view.diff.evaluateJavaScript("document.querySelector('.file.on').dataset.index")
+                try #require(index as? String == "2" && view.state.fileIndex == 2)
+            } else {
+                let hash = try await view.web.evaluateJavaScript("document.querySelector('[aria-current=true]').dataset.hash")
+                let expected = try #require(hash as? String)
+                try #require(view.index == 200 && view.state.selection == .commit(expected))
+            }
+            print("GRAPH \(files ? "j files" : "J lines")=\(lines) median=\((durations[99] + durations[100]) / 2)"
+                  + " p95=\(durations[189]) max=\(durations[199]) over30=\(durations.filter { $0 > 30 }.count)")
+        }
+    }
+}
+
+// 非表示の AppKit の描画には WebKit の別プロセスの内容が入らないため、同じ位置に重ねる。
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TSUZURA_GRAPH_SHOTS"] != nil))
+@MainActor func gitViewSnapshots() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let output = URL(filePath: try #require(env["TSUZURA_GRAPH_SHOTS"]), directoryHint: .isDirectory)
+    let objects = try #require(env["TSUZURA_GRAPH_OBJECTS"])
+    let head = try #require(env["TSUZURA_GRAPH_HEAD"])
+    let encoder = try #require(env["TSUZURA_CWEBP"])
+    for theme in ["light", "dark"] {
+        try await withBrowser { browser, window in
+            window.appearance = NSAppearance(named: theme == "light" ? .aqua : .darkAqua)
+            window.setFrame(NSRect(x: 0, y: 0, width: 1120, height: 700), display: false)
+            let view = try await isolatedHistory(browser, window, objects: objects, head: head)
+            let root = view.reader.root
+            let frame = try #require(window.contentView?.superview)
+            for kind in ["commit", "uncommitted"] {
+                if kind == "uncommitted" {
+                    let file = try #require(view.state.file?.worktreePath)
+                    try git(root, "restore", "--source=HEAD^", "--worktree", "--", file)
+                    view.reload()
+                    await view.loading?.value
+                    view.move(by: -1)
+                    await view.drawing?.value
+                }
+                await view.diffLoading?.value
+                frame.layoutSubtreeIfNeeded()
+                try #require(!window.isVisible && !view.diff.isHidden && !view.web.isHidden)
+                try #require(view.state.selection == (kind == "commit" ? .commit(head) : .uncommitted))
+                let actual = try await view.diff.evaluateJavaScript("document.querySelector('.diff-tailwindcss-wrapper').dataset.theme")
+                try #require(actual as? String == theme)
+                let bitmap = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
+                frame.cacheDisplay(in: frame.bounds, to: bitmap)
+                for web in [view.diff, view.web] {
+                    let image = try await web.takeSnapshot(configuration: nil)
+                    var rect = web.convert(web.bounds, to: frame)
+                    if frame.isFlipped { rect.origin.y = frame.bounds.height - rect.maxY }
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+                    image.draw(in: rect)
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                let source = root.appending(component: "capture.tiff")
+                try #require(bitmap.tiffRepresentation).write(to: source)
+                let process = Process()
+                process.executableURL = URL(filePath: encoder)
+                let target = output.appending(component: "stage3-\(kind)-\(theme).webp")
+                process.arguments = ["-quiet", "-q", "92", source.path, "-o", target.path]
+                try process.run()
+                process.waitUntilExit()
+                try #require(process.terminationStatus == 0)
+                try FileManager.default.removeItem(at: source)
+            }
         }
     }
 }

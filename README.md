@@ -70,6 +70,7 @@ TSUZURAを終了するには ⌘Q を使います。
 
 - [一覧とファイル操作](docs/files.md) — 並べ替え、複数選択、ペイン分割、タブ、取り消し
 - [ファイルの検索](docs/search.md) — フォルダ履歴 `z`、全文検索 `F`、Gitの変更 `gs`
+- [Gitビュー](docs/git-view.md) — コミットグラフ、未コミット変更、ソース差分
 - [プレビュー](docs/preview.md) — Markdown、画像、ソースコード
 - [エディター](docs/editor.md) — Vimのキー操作、本文の検索、保存
 - [設定と外部アプリとの連携](docs/settings.md) — グローバルホットキー、ripgrep、URLスキーム

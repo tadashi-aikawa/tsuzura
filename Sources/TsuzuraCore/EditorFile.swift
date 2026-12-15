@@ -199,6 +199,17 @@ enum EditorFileBackup {
     }
 }
 
+extension GitViewReader {
+    package func readEditorFile(path: String) throws -> EditorFile {
+        let handle = try Self.openWorkFile(root: worktree.root, path: path)
+        defer { try? handle.close() }
+        let target = worktree.root.appending(path: path, directoryHint: .notDirectory)
+        let file = try LocalFileSystem.readText(handle, target: target)
+        return EditorFile(url: root.appending(path: path, directoryHint: .notDirectory), target: target,
+                          raw: file.raw, hasBOM: file.hasBOM, info: file.info)
+    }
+}
+
 extension LocalFileSystem {
     public func readEditorFile(_ url: URL) throws -> EditorFile {
         let file = try readText(url)
@@ -255,6 +266,13 @@ extension LocalFileSystem {
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
+        return try Self.readText(handle, target: target, previewByteLimit: previewByteLimit)
+    }
+
+    fileprivate static func readText(_ handle: FileHandle, target: URL, previewByteLimit: Int? = nil) throws
+        -> (target: URL, raw: String, hasBOM: Bool, info: stat, truncated: Bool) {
+        let fd = handle.fileDescriptor
+        var before = stat()
         guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG,
               previewByteLimit != nil || before.st_size <= EditorFile.limit else { throw CocoaError(.fileReadUnsupportedScheme) }
         var data = Data()

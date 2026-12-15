@@ -574,10 +574,18 @@ func clipboardChangeRestoresCutRowOpacity(onReload: Bool) async throws {
 @MainActor
 func waitFor(sourceLocation: SourceLocation = #_sourceLocation, comment: @autoclosure () -> Comment? = nil,
              _ ready: () -> Bool) async throws {
+    try await waitFor(sourceLocation: sourceLocation, comment: comment()) { () async -> Bool in ready() }
+}
+
+@MainActor
+func waitFor(sourceLocation: SourceLocation = #_sourceLocation, comment: @autoclosure () -> Comment? = nil,
+             _ ready: @MainActor () async throws -> Bool) async throws {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: .seconds(15))
-    while !ready(), clock.now < deadline { try await Task.sleep(for: .milliseconds(15)) }
-    try #require(ready(), comment(), sourceLocation: sourceLocation)
+    while try await !ready() {
+        try #require(clock.now < deadline, comment(), sourceLocation: sourceLocation)
+        try await Task.sleep(for: .milliseconds(15))
+    }
 }
 
 @MainActor

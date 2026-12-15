@@ -4,6 +4,20 @@ import Foundation
 package enum GitDiffContent: Equatable, Sendable {
     case text(old: String?, new: String?)
     case binary, tooLarge, unreadable, deferred
+
+    // Swift の文字列比較では正規化形だけが変わった本文を見落とす。
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        func sameBytes(_ left: String?, _ right: String?) -> Bool {
+            guard let left, let right else { return left == nil && right == nil }
+            return left.utf8.elementsEqual(right.utf8)
+        }
+        switch (lhs, rhs) {
+        case (.text(let a, let b), .text(let c, let d)):
+            return sameBytes(a, c) && sameBytes(b, d)
+        case (.binary, .binary), (.tooLarge, .tooLarge), (.unreadable, .unreadable), (.deferred, .deferred): return true
+        default: return false
+        }
+    }
 }
 
 extension GitViewReader {
@@ -44,6 +58,24 @@ extension GitViewReader {
 
 private enum BlobError: Error { case binary, unreadable, tooLarge }
 
+extension GitViewReader {
+    // 差分とエディターで同じ fd の開き方を使う。パスを事前に検査してから開き直すと、
+    // その間に途中のフォルダがリンクへ変わった場合に作業ツリー外を読んでしまう。
+    static func openWorkFile(root: URL, path: String) throws -> FileHandle {
+        // 区切りに結合文字が続いても、openat と同じバイト単位で相対パスを確かめる。
+        guard !path.utf8.contains(0), !path.utf8.split(separator: 47, omittingEmptySubsequences: false).contains(where: {
+            $0.isEmpty || $0.elementsEqual(".".utf8) || $0.elementsEqual("..".utf8)
+        }) else { throw GitViewError.invalidOutput }
+        // macOS の /var などルートより上のリンクは許す。
+        let directory = Darwin.open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directory >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        defer { close(directory) }
+        let fd = openat(directory, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+}
+
 private extension GitViewRead {
     func blobs(_ ids: [String], limit: Int) throws -> [String: Data] {
         guard !ids.isEmpty else { return [:] }
@@ -76,15 +108,10 @@ private extension GitViewRead {
     }
 
     func workFile(root: URL, path: String, limit: Int) throws -> Data {
-        // macOS の /var などルートより上のリンクは許す。ルートから先は、一覧の取得後に
-        // 途中のフォルダがリンクに変わっても作業ツリー外を開かない。
-        let directory = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard directory >= 0 else { throw BlobError.unreadable }
-        defer { close(directory) }
+        guard let handle = try? GitViewReader.openWorkFile(root: root, path: path) else { throw BlobError.unreadable }
+        defer { try? handle.close() }
         // FIFO に差し替わった場合も open で待たず、開いた fd が通常ファイルかを調べる。
-        let fd = openat(directory, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
-        guard fd >= 0 else { throw BlobError.unreadable }
-        defer { close(fd) }
+        let fd = handle.fileDescriptor
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw BlobError.unreadable }
         var bytes = Data()
