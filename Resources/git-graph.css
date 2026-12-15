@@ -1,0 +1,187 @@
+.history-list[data-v-commithistory] { container-type: inline-size; min-height: 0; overflow: auto; padding-block: 6px; flex: 1;
+}
+.history-row[data-v-commithistory], .history-end[data-v-commithistory] {
+  --visible-lanes: min(var(--lane-width), 30cqw);
+  display: grid; align-items: center; gap: 7px; white-space: nowrap;
+  grid-template-columns: 52px 108px 18px 100px var(--visible-lanes) minmax(120px, 1fr) auto;
+  width: calc(100% - 6px); min-width: calc(470px + var(--visible-lanes)); box-sizing: border-box; padding-inline: 10px 6px;
+  text-align: left; color: var(--fg);
+}
+.history-row[data-v-commithistory] {
+  height: 28px; background-color: transparent; border: 0;
+  border-radius: 0 5px 5px 0; font: inherit; font-size: 13px; cursor: pointer;
+}
+.history-row[data-v-commithistory]:hover { background-color: var(--card-2); --lane-background: var(--card-2);
+}
+.history-row[aria-current=true][data-v-commithistory] {
+  --tracking-ahead: var(--ahead-ink); --tracking-behind: var(--behind-ink);
+  --ref-fill-ahead: var(--ahead); --ref-fill-behind: var(--behind);
+}
+.history-row[aria-current=true][data-v-commithistory] :is(time, code, .author-name, .tree-name) { color: inherit;
+}
+.author-name[data-v-commithistory] { overflow: hidden; text-overflow: ellipsis;
+}
+.author-name[data-v-commithistory] { color: var(--fg-mid); font-size: 12px;
+}
+.summary[data-v-commithistory] { overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px;
+}
+.subject[data-v-commithistory] { min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+.summary[data-v-commithistory] .ref-list { max-width: 62%; overflow-x: auto; scrollbar-width: none;
+}
+time[data-v-commithistory], code[data-v-commithistory] { color: var(--fg-mid); font-size: 11px;
+}
+time[data-v-commithistory], code[data-v-commithistory] { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+/* 何の名前かをアイコンで言う。ブランチ一覧と同じ記号で、ブランチならgit-branch、detached HEADならディレクトリ */
+.tree-name[data-v-commithistory] { display: inline-flex; align-items: center; gap: 3px; min-width: 0; color: var(--fg-mid);
+}
+.tree-name > span[data-v-commithistory] { overflow: hidden; text-overflow: ellipsis;
+}
+.history-end[data-v-commithistory] { font-size: 12px;
+}
+.history-end[data-v-commithistory] > :last-child { grid-column: 6; justify-self: start;
+}
+.empty[data-v-commithistory] { margin: 8px 12px; font-size: 12px;
+}
+
+.ref-list[data-v-commitreflabels] { position: relative; display: inline-flex; flex: none; align-items: center; gap: 3px; font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.ref[data-v-commitreflabels] { display: inline-flex; flex: none; align-items: stretch; box-sizing: border-box; height: 17px; border: 1px solid var(--fg-mid); border-radius: 8px;
+}
+.ref-name[data-v-commitreflabels], .upstream[data-v-commitreflabels] { display: inline-flex; align-items: center; gap: 3px; padding: 0 5px;
+}
+.ref.primary[data-v-commitreflabels] { font-weight: bold; border-color: currentColor;
+}
+.ref.tag[data-v-commitreflabels] { border-radius: 2px; border: 1px dashed var(--fg-dim);
+}
+.ref.remote[data-v-commitreflabels], .ref.detached[data-v-commitreflabels] { border-color: var(--fg-dim); color: var(--remote-ref-color, var(--fg-mid));
+}
+.ref.checked-out[data-v-commitreflabels] { border-color: var(--ref-fill, var(--fg));
+}
+.checked-out .ref-name[data-v-commitreflabels] {
+  background: var(--ref-fill, var(--fg)); color: var(--ref-fill-text, var(--card)); border-radius: 6px;
+  --tracking-ahead: var(--ref-fill-ahead, var(--ahead-ink));
+  --tracking-behind: var(--ref-fill-behind, var(--behind-ink));
+}
+.checked-out.paired .ref-name[data-v-commitreflabels] { border-radius: 6px 0 0 6px;
+}
+.upstream[data-v-commitreflabels] { border-left: 1px solid var(--fg-dim); color: var(--remote-ref-color, var(--fg-mid)); font-weight: normal;
+}
+.checked-out .upstream[data-v-commitreflabels] { border-color: var(--ref-fill, var(--fg));
+}
+.count[data-v-commitreflabels] { font: 600 11px system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+.measure[data-v-commitreflabels] { position: absolute; visibility: hidden; pointer-events: none;
+}
+
+.graph-ref-icon[data-v-graphreficon] { width: 1em; height: 1em; flex: none;
+}
+
+.ahead[data-v-graphtrackingcounts] { color: var(--tracking-ahead, var(--ahead));
+}
+.behind[data-v-graphtrackingcounts] { color: var(--tracking-behind, var(--behind));
+}
+
+.lane-cell[data-v-historylane] {
+  --lane-overflow: clamp(0px, round(up, var(--row-end) - var(--visible-lanes), 9px), 9px);
+  --lane-clip-edge: calc(100% - var(--lane-overflow));
+  position: relative; grid-column: 5;
+}
+/* 色は線を追うための枝の識別。リモートにあるかは色ではなく丸の塗りで言う */
+.trunk[data-v-historylane] { --tint: var(--lane-stroke, var(--fg-mid));
+}
+.tint-a[data-v-historylane] { --tint: var(--lane-a);
+}
+.tint-b[data-v-historylane] { --tint: var(--lane-b);
+}
+.tint-c[data-v-historylane] { --tint: var(--lane-c);
+}
+.tint-d[data-v-historylane] { --tint: var(--lane-d);
+}
+.lanes[data-v-historylane] { display: block; width: 100%; overflow: hidden; stroke-width: 1.6;
+}
+.lanes[data-v-historylane] :is(path, line, circle) { stroke: var(--tint);
+}
+/* 幹の線。色は灰色のまま、太さで遠目にも幹と分かるようにする。
+   幹の上の未pushの中抜きの丸は縁を線とそろえ、輪が線より細く見えないようにする */
+.lanes :is(path, line, circle).thick[data-v-historylane] { stroke-width: 2.2;
+}
+path[data-v-historylane] { fill: none;
+}
+/* 切れ目は行の背景と同じ色。ホバー・選択中の行では --lane-background が変わる */
+.lanes path.gap[data-v-historylane] { stroke: var(--lane-background, var(--bg)); stroke-width: 4.4;
+}
+.lanes path.head[data-v-historylane] { fill: var(--tint); stroke: none;
+}
+circle[data-v-historylane] { fill: var(--lane-background, var(--bg));
+}
+/* リモートにあるコミット(と未pushと判じない行)の丸は、枝の色で塗る。未pushと未コミット変更は中抜きのまま */
+circle.filled[data-v-historylane] { fill: var(--tint);
+}
+/* 列幅はドラッグ中もCSSで変わる。線か丸が列からはみ出す行だけ右端に印を出す。 */
+.lanes[data-v-historylane] {
+  clip-path: polygon(
+    0 0, 100% 0, 100% calc(50% - 7px), var(--lane-clip-edge) calc(50% - 7px),
+    var(--lane-clip-edge) calc(50% + 7px), 100% calc(50% + 7px), 100% 100%, 0 100%
+  );
+}
+.lane-cell[data-v-historylane]::after {
+  content: "›"; position: absolute; right: 0; top: calc(50% - 7px); height: 14px; overflow: hidden;
+  width: var(--lane-overflow);
+  text-align: center; font: 600 15px/14px system-ui;
+}
+/* 丸が列の右端で切れてもリモートに無いと分かるよう、未pushの行は印を中抜きの三角にし、枝の色にする */
+.lane-cell.pending[data-v-historylane]::after { content: "▹"; color: var(--tint);
+}
+
+:root {
+  --ahead: light-dark(#0c6542, #4cba8a);
+  --behind: light-dark(#a5392f, #e88d84);
+  --ahead-ink: light-dark(#4cba8a, #0c6542);
+  --behind-ink: light-dark(#e88d84, #a5392f);
+  --lane-a: light-dark(#3466d6, #6f9cf2);
+  --lane-b: light-dark(#bd5f14, #e8954a);
+  --lane-c: light-dark(#8a4fd6, #b597f5);
+  --lane-d: light-dark(#b3367f, #e67dbd);
+  --bg: var(--tsz-list);
+  --card: var(--tsz-list);
+  --card-2: var(--tsz-preview);
+  --line: var(--tsz-divider);
+  --line-soft: var(--tsz-inactive);
+  --fg: var(--tsz-text);
+  --fg-mid: var(--tsz-secondary);
+  --fg-dim: var(--tsz-dim);
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+body { display: flex; flex-direction: column; height: 100vh; user-select: none; }
+
+/* 顔絵の列を外した分だけレーンと件名を左へ移す。 */
+.history-row[data-v-commithistory], .history-end[data-v-commithistory] {
+  grid-template-columns: 52px 108px 100px var(--visible-lanes) minmax(120px, 1fr) auto;
+}
+.history-row .lane-cell[data-v-historylane], .history-end .lane-cell[data-v-historylane] { grid-column: 4; }
+.history-end[data-v-commithistory] > :last-child { grid-column: 5; }
+
+.history-row.history-row[data-v-commithistory] {
+  width: calc(100% - 16px); margin-inline: 8px; border-radius: 6px;
+}
+.history-row.history-row[data-v-commithistory][aria-current=true] {
+  background-color: var(--tsz-cursor); color: var(--tsz-on-cursor);
+  --lane-background: var(--tsz-cursor); --lane-stroke: var(--tsz-on-cursor); --remote-ref-color: var(--tsz-on-cursor);
+  /* レーンの色は白へ寄せて色相だけ残す。緑の背景の上でも線を追える */
+  --lane-a: #c9d8f7; --lane-b: #f5d5b8; --lane-c: #ddcdf7; --lane-d: #f3c8e1;
+  --ref-fill: var(--tsz-on-cursor); --ref-fill-text: var(--tsz-cursor);
+}

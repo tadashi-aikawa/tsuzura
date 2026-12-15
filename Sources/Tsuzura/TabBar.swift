@@ -59,6 +59,8 @@ final class TabBar: NSView {
 
     private final class Tab: NSView {
         let label = NSTextField(labelWithString: "")
+        let branch = NSImageView()
+        var iconWidth: CGFloat { branch.isHidden ? 0 : 18 }
         let button = CloseButton(frame: .zero)
         private var selected = false
 
@@ -67,7 +69,9 @@ final class TabBar: NSView {
             label.lineBreakMode = .byTruncatingTail
             label.usesSingleLineMode = true
             label.setAccessibilityElement(false)
+            branch.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Gitビュー")
             addSubview(label)
+            addSubview(branch)
             button.target = self
             button.action = #selector(closeTab)
             addSubview(button)
@@ -79,15 +83,17 @@ final class TabBar: NSView {
 
         required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-        func update(title: String, selected: Bool) {
+        func update(title: String, selected: Bool, git: Bool) {
             self.selected = selected
             let color: NSColor = selected ? .labelColor : .secondaryLabelColor
             label.stringValue = title
             label.font = selected ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: 13)
             label.textColor = color
+            branch.isHidden = !git
+            branch.contentTintColor = color
             button.normalColor = color
             button.setAccessibilityLabel("\(title)を閉じる")
-            setAccessibilityLabel(title)
+            setAccessibilityLabel(git ? "Gitビュー　\(title)" : title)
             setAccessibilitySelected(selected)
             needsDisplay = true
         }
@@ -140,7 +146,7 @@ final class TabBar: NSView {
         for tab in tabs { tab.button.updateHover(at: point) }
     }
 
-    func update(titles: [String], selectedIndex: Int) {
+    func update(titles: [String], selectedIndex: Int, gitTabs: IndexSet = []) {
         if tabs.count != titles.count { press = nil }
         isHidden = titles.count < 2
         setAccessibilityElement(!isHidden)
@@ -153,7 +159,7 @@ final class TabBar: NSView {
                 addSubview(tab)
                 tabs.append(tab)
             }
-            tabs[index].update(title: title, selected: index == selectedIndex)
+            tabs[index].update(title: title, selected: index == selectedIndex, git: gitTabs.contains(index))
         }
         setAccessibilityTabs(tabs)
         setAccessibilityValue(tabs[selectedIndex])
@@ -165,7 +171,7 @@ final class TabBar: NSView {
     override func layout() {
         super.layout()
         let size = CloseButton.size
-        let widths = tabs.map { max(132, ceil($0.label.intrinsicContentSize.width) + 2 * padding + gap + size) }
+        let widths = tabs.map { max(132, ceil($0.label.intrinsicContentSize.width) + $0.iconWidth + 2 * padding + gap + size) }
         let equalWidth = widths.reduce(0, +) > bounds.width ? bounds.width / CGFloat(widths.count) : nil
         var x: CGFloat = 0
         for (tab, width) in zip(tabs, widths) {
@@ -180,8 +186,11 @@ final class TabBar: NSView {
             tab.button.isHidden = tab.bounds.width < size
             let label = tab.label
             let height = label.intrinsicContentSize.height
-            label.frame = NSRect(x: padding, y: floor((bounds.height - height) / 2),
-                                 width: max(0, buttonX - gap - padding), height: height)
+            let leftInset = padding + tab.iconWidth
+            tab.branch.frame = NSRect(x: padding, y: floor((bounds.height - 13) / 2),
+                                      width: min(13, max(0, buttonX - gap - padding)), height: 13)
+            label.frame = NSRect(x: leftInset, y: floor((bounds.height - height) / 2),
+                                 width: max(0, buttonX - gap - leftInset), height: height)
         }
         updateCloseButtonHover()
         needsDisplay = true

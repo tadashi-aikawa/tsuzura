@@ -4,7 +4,7 @@ import Testing
 @testable import TsuzuraCore
 @testable import Tsuzura
 
-@MainActor private func tabMouse(_ type: NSEvent.EventType, _ bar: TabBar, x: CGFloat, y: CGFloat = 13) throws {
+@MainActor func tabMouse(_ type: NSEvent.EventType, _ bar: TabBar, x: CGFloat, y: CGFloat = 13) throws {
     let window = try #require(bar.window)
     let point = bar.convert(NSPoint(x: x, y: y), to: nil)
     window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],

@@ -10,6 +10,7 @@ final class PaneOperations {
     var pathCopyTask: Task<Void, Never>?
     private(set) var isReplayingHistory = false
     var isOperating: Bool { panes.allObjects.contains(where: \.isOperating) }
+    var hasOpenEditor: Bool { panes.allObjects.contains { $0.fileEditor != nil } }
 
     func cancelPathCopy() {
         pathCopyTask?.cancel()
@@ -27,7 +28,10 @@ final class PaneOperations {
     func reloadPeers(of initiator: PaneController, in folders: [URL]) {
         let paths = Set(folders.map { Data($0.path.utf8) })
         for pane in panes.allObjects where pane !== initiator {
-            if paths.contains(Data(pane.directoryPath.utf8)) {
+            // グラフは下位フォルダの変更も含む。別名のパスからの操作もあるため、全タブで読み直す。
+            if pane.gitView != nil {
+                pane.reload()
+            } else if paths.contains(Data(pane.directoryPath.utf8)) {
                 pane.reloadAfterOperation(focus: nil, removed: [])
             } else if let entry = pane.previewEntry, entry.isDirectory, paths.contains(Data(entry.path.utf8)) {
                 pane.refreshFolderPreview()

@@ -97,6 +97,8 @@ package struct GitViewKeys {
     private var prefix = PanePrefixKeys()
     private var pendingG = false
     package var commandLine: String? { prefix.commandLine }
+    // 一覧と同じく、メニューのショートカットを消費するのは : と Ctrl+W の途中だけ。
+    package var awaitingPrefixKey: Bool { prefix.isPending }
     package var isPending: Bool { pendingG || prefix.isPending }
     package init() {}
 

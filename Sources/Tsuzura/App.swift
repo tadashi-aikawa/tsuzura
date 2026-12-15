@@ -87,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate()
             if let request = pendingOpen {
                 pendingOpen = nil
-                open(request, in: browser)
+                browser.open(request)
             }
 
             let config = await FileIO.run {
@@ -108,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// `open -a TSUZURA <パス>` や `tsuzura://edit?path=<絶対パス>` で渡されたパスを、操作中のペインで開く。
+    /// `open -a TSUZURA <パス>` や `tsuzura://edit?path=<絶対パス>` で渡されたパスを開く。
     /// 複数なら読める先頭の1件だけを使う。
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let request = urls.lazy.compactMap(ExternalOpenRequest.init(url:)).first else { return }
@@ -116,18 +116,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingOpen = request
             return
         }
-        open(request, in: browser)
+        browser.open(request)
         globalHotKey?.showWindowIfNeeded()
         NSApp.activate()
-    }
-
-    private func open(_ request: ExternalOpenRequest, in browser: BrowserWindowController) {
-        // 前の依頼を確かめている間にペインを移っていても、後の依頼だけを開く。
-        browser.panes.forEach { $0.cancelExternalOpen() }
-        switch request {
-        case .reveal(let path): browser.activePane.open(path: path)
-        case .edit(let path): browser.activePane.open(path: path, edit: true)
-        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

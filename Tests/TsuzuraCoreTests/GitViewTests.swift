@@ -316,7 +316,10 @@ struct GitViewTests {
             try repo.commit("local")
             let graph = try await repo.reader.graph()
             let tip = try #require(graph.head)
-            #expect(graph.unpushed == [tip])
+            let mark = try #require(graph.unpushed.first)
+            #expect(mark.name == "main" && mark.kind == .tracked)
+            #expect(mark.commitIndices.map { graph.commits[$0].hash } == [tip])
+            try repo.run("branch", "topic")
             let branch = try #require(graph.refs.first { $0.ref == "refs/heads/main" })
             #expect(branch.ahead == 1 && branch.behind == 0)
             try repo.run("switch", "-q", "--detach")
@@ -325,7 +328,9 @@ struct GitViewTests {
             let next = try await repo.reader.graph()
             let detached = try #require(next.head)
             #expect(next.commits.first?.hash == detached)
-            #expect(next.unpushed == [tip, detached])
+            #expect(next.unpushed.count == 3)
+            #expect(next.unpushed.contains { $0.name == "topic" && $0.kind == .noUpstream && $0.commitIndices == [1] })
+            #expect(next.unpushed.contains { $0.name == root.lastPathComponent && $0.kind == .detached && $0.commitIndices == [0, 1] })
             #expect(next.branch == nil)
         }
     }

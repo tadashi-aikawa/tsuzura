@@ -32,7 +32,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private var isDispatchingPaneClick = false
     private var isPreviewEnabled: Bool { !defaults.bool(forKey: hiddenKey) }
     private var shouldShowPreview: Bool {
-        guard isPreviewEnabled else { return false }
+        guard isPreviewEnabled, activePane.gitView == nil else { return false }
         guard let editor = activePane.fileEditor else { return true }
         return PreviewController.showsPreviewWhileEditing(editor.file.target)
     }
@@ -122,6 +122,24 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         }
         tab.closeTabOrHide = { [weak self] in self?.closeTabOrHide() }
         tab.tabCommand = { [weak self] command in self?.handleTab(command) }
+        tab.openListingTab = { [weak self, weak tab] in
+            guard let self, workspace === tab else { return nil }
+            handleTab(.new)
+            return activePane
+        }
+        tab.openGitView = { [weak self, weak tab] reader in
+            guard let self, workspace === tab else { return }
+            handleTab(.new, gitReader: reader)
+        }
+        tab.closeGitView = { [weak self, weak tab] in
+            guard let self, workspace === tab else { return }
+            if tabs.items.count > 1 { handleTab(.close) }
+            else {
+                activePane.leaveGitView()
+                focusActivePane()
+                updatePreview(immediately: true)
+            }
+        }
         tab.focusOpenEditor = { [weak self] url, file in self?.focusOpenEditor(url, file: file) }
     }
 
@@ -136,19 +154,28 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         return nil
     }
 
+    func open(_ request: ExternalOpenRequest) {
+        // 前の依頼を確かめている間にペインを移っていても、後の依頼だけを開く。
+        panes.forEach { $0.cancelExternalOpen() }
+        switch request {
+        case .reveal(let path): activePane.open(path: path)
+        case .edit(let path): activePane.open(path: path, edit: true)
+        }
+    }
+
     fileprivate func closeTabOrHide() {
         if tabs.items.count == 1 { hideApplication?() }
         else { handleTab(.close) }
     }
 
-    fileprivate func handleTab(_ command: TabCommand) {
+    fileprivate func handleTab(_ command: TabCommand, gitReader: GitViewReader? = nil) {
         if tabs.items.count == 1 && command != .new { return }
         tabBar.cancelPress()
         let previous = workspace
         if command != .close { previous.cancelInputForTabChange() }
         switch command {
         case .new:
-            let tab = PaneWorkspace(pane: activePane.splitCopy())
+            let tab = PaneWorkspace(pane: activePane.splitCopy(gitReader: gitReader))
             configure(tab)
             tabs.insert(tab)
         case .next: tabs.next()
@@ -230,7 +257,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         let title = activePane.directoryTitle
         window?.title = title
         titleBar.label.stringValue = title
-        tabBar.update(titles: tabs.items.map { $0.activePane.directoryTitle }, selectedIndex: tabs.selectedIndex)
+        tabBar.update(titles: tabs.items.map { $0.activePane.directoryTitle }, selectedIndex: tabs.selectedIndex,
+                      gitTabs: IndexSet(tabs.items.indices.filter { tabs.items[$0].activePane.gitView != nil }))
     }
 
     private func updatePreview(immediately: Bool = false) {
@@ -716,7 +744,8 @@ class BrowserWindow: NSWindow {
     }
 
     private func hitsWebPreview(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {
-        guard let web = browser.preview.webPreview, !web.isHiddenOrHasHiddenAncestor else { return false }
+        guard let web = browser.activePane.gitView?.web ?? browser.preview.webPreview,
+              web.window === self, !web.isHiddenOrHasHiddenAncestor else { return false }
         return web.bounds.contains(web.convert(event.locationInWindow, from: nil))
     }
 

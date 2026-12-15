@@ -44,7 +44,8 @@ test -f "$EXTRACTED_APP/Contents/Resources/Licenses/TOMLKit.txt"
 test -f "$EXTRACTED_APP/Contents/Resources/Licenses/tomlplusplus.txt"
 test -s "$EXTRACTED_APP/Contents/Resources/Licenses/markdown-it.txt"
 test -s "$EXTRACTED_APP/Contents/Resources/Licenses/shiki.txt"
-for file in markdown-it.min.js markdown-preview.js markdown-preview.css shiki.min.js; do
+test -s "$EXTRACTED_APP/Contents/Resources/Licenses/git-view.txt"
+for file in markdown-it.min.js markdown-preview.js markdown-preview.css shiki.min.js git-graph.min.js git-graph.css; do
   test -s "$EXTRACTED_APP/Contents/Resources/$file"
 done
 codesign --verify --deep --strict "$EXTRACTED_APP"

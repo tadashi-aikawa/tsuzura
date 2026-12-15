@@ -1,0 +1,33 @@
+/* 差分とファイルツリーの組み込み時に tsuzura.css へ移す。グラフ単独のバンドルには含めない。 */
+:root {
+  --tsz-blank: light-dark(#ececea, var(--tsz-list));
+}
+
+.side, .grip { background: var(--card); }
+.pane, .bar { background: var(--card-2); }
+.bar { border-bottom-color: var(--line); padding-inline: 16px; }
+.bar .path { font: 13px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; color: var(--fg-mid); }
+.bar .path .leaf { color: var(--fg); font-weight: 700; }
+.jump { display: none; }
+
+.body .src[data-v-diffsourceview] .diff-tailwindcss-wrapper[data-theme] .diff-style-root.diff-style-root {
+  --diff-plain-content--: var(--card-2);
+  --diff-plain-lineNumber--: var(--card-2);
+  --diff-plain-lineNumber-color--: var(--fg-dim);
+  --diff-empty-content--: var(--tsz-blank);
+  --diff-expand-content--: var(--tsz-blank);
+  --diff-expand-lineNumber--: var(--tsz-blank);
+  --diff-expand-lineNumber-color--: var(--fg-mid);
+  --diff-hunk-content--: var(--tsz-blank);
+  --diff-hunk-lineNumber--: var(--tsz-blank);
+  --diff-hunk-content-color--: var(--fg-mid);
+}
+.body .src .diff-tailwindcss-wrapper .diff-line-hunk-action { color: var(--fg-mid); }
+
+.file.on[data-v-difffiletree] { background: var(--tsz-cursor); color: var(--tsz-on-cursor); font-weight: 400; }
+.file.on[data-v-difffiletree] :is(.badge, .add, .del),
+.file.on[data-v-difffiletree] .tree-icon { color: var(--tsz-on-cursor); }
+.file[data-v-difffiletree] { height: 26px; padding: 0 8px; font-size: 13px; gap: 6px; }
+.dir[data-v-difffiletree] { height: 26px; padding: 0 8px; font-size: 12px; }
+.tree-icon[data-v-difftreeicon], .tree-icon[data-v-difftreeicon] svg { width: 16px; height: 16px; }
+.nums[data-v-difffiletree] { font-size: 11px; }

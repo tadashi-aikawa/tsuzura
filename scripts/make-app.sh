@@ -21,12 +21,17 @@ cp "$BIN_DIR/Tsuzura" "$APP/Contents/MacOS/TSUZURA"
 cp "$ROOT/Resources/tsuzura.icns" "$ROOT/Resources/tsuzura.png" "$APP/Contents/Resources/"
 cp "$ROOT/Resources/markdown-it.min.js" "$ROOT/Resources/markdown-preview."{js,css} "$APP/Contents/Resources/"
 cp "$ROOT/Resources/shiki.min.js" "$APP/Contents/Resources/"
+cp "$ROOT/Resources/git-graph."{min.js,css} "$APP/Contents/Resources/"
 sed "s/0\.0\.0-development/$VERSION/" "$ROOT/Resources/Info.plist" > "$APP/Contents/Info.plist"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/Licenses/TSUZURA.txt"
 cp "$ROOT/.build/checkouts/TOMLKit/LICENSE" "$APP/Contents/Resources/Licenses/TOMLKit.txt"
 cp "$ROOT/Resources/tomlplusplus-LICENSE.txt" "$APP/Contents/Resources/Licenses/tomlplusplus.txt"
 cp "$ROOT/Resources/markdown-it-LICENSE.txt" "$APP/Contents/Resources/Licenses/markdown-it.txt"
 cp "$ROOT/Resources/shiki-NOTICE.txt" "$APP/Contents/Resources/Licenses/shiki.txt"
+cp "$ROOT/Resources/git-view-NOTICE.txt" "$APP/Contents/Resources/Licenses/git-view.txt"
+for file in git-graph.min.js git-graph.css Licenses/git-view.txt; do
+  test -s "$APP/Contents/Resources/$file"
+done
 
 # フォルダのアクセス許可を再ビルド後も引き継げるよう、専用の証明書を優先する。
 # 自己署名証明書も対象にするため、find-identityを有効な証明書だけに絞らない。

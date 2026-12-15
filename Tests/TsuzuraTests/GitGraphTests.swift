@@ -1,0 +1,614 @@
+import AppKit
+import Testing
+import WebKit
+@testable import Tsuzura
+@testable import TsuzuraCore
+
+private func git(_ root: URL, _ arguments: String...) throws {
+    let process = Process()
+    process.executableURL = try #require(GitWorktree.executable())
+    process.currentDirectoryURL = root
+    process.environment = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"]
+    process.arguments = ["-c", "core.hooksPath=/dev/null", "-c", "user.name=テスト",
+                         "-c", "user.email=test@example.invalid"] + arguments
+    try process.run()
+    process.waitUntilExit()
+    try #require(process.terminationStatus == 0)
+}
+
+@MainActor
+private func repository(_ pane: PaneController) throws -> URL {
+    let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+    try git(root, "init", "-q", "-b", "main")
+    try git(root, "add", ".")
+    try git(root, "commit", "-qm", "最初")
+    try git(root, "tag", "v1")
+    try git(root, "commit", "--allow-empty", "-qm", "<img src=x> & 件名")
+    return root
+}
+
+@MainActor
+private func openGraph(_ browser: BrowserWindowController, _ window: NSWindow) async throws -> GitView {
+    try sendEditorKeys("gl", in: window)
+    try await waitFor { browser.activePane.gitView != nil }
+    let view = try #require(browser.activePane.gitView)
+    if ProcessInfo.processInfo.environment["TSUZURA_GRAPH_BENCHMARK"] != nil {
+        view.web.configuration.preferences.inactiveSchedulingPolicy = .none
+    }
+    window.contentView?.layoutSubtreeIfNeeded()
+    await view.loading?.value
+    try #require(!view.web.isHidden, "\(view.statusMessage)")
+    return view
+}
+
+@MainActor
+private func position(_ pane: PaneController) throws -> String {
+    let label = pane.view.subviews.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "カーソル位置" }
+    return try #require(label).stringValue
+}
+
+@Suite(.enabled(if: GitWorktree.executable() != nil))
+@MainActor struct GitGraphTests {
+    @Test func outsideWorktreeAndSelectionDoNotOpenTabs() async throws {
+        try await withBrowser { browser, window in
+            let original = browser.activePane
+            try sendEditorKeys("gl", in: window)
+            try await waitFor { original.statusMessage == "Gitの作業ツリーが見つかりません" }
+            _ = try repository(original)
+            try sendEditorKeys("vgl", in: window)
+            #expect(try status(original).contains("選択モード"))
+            #expect(browser.panes.count == 1)
+            #expect(browser.activePane === original)
+        }
+    }
+
+    @Test func insertsToRightNavigatesAndClosesToLeft() async throws {
+        try await withBrowser { browser, window in
+            let original = browser.activePane
+            let root = try repository(original)
+            try sendEditorKeys("t", in: window)
+            let right = browser.activePane
+            try sendEditorKeys("gT", in: window)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            #expect(browser.panes.count == 3)
+            #expect(browser.panes[1] === pane && browser.panes[2] === right)
+            #expect(browser.preview.view.window == nil)
+            #expect(window.title == root.lastPathComponent)
+            #expect(window.firstResponder === view)
+            let tabs = try #require(browser.tabBar.accessibilityTabs() as? [NSView])
+            let label = try #require(tabs[1].subviews.first as? NSTextField)
+            let icon = try #require(tabs[1].subviews.compactMap { $0 as? NSImageView }.first)
+            #expect(label.stringValue == root.lastPathComponent && !icon.isHidden && icon.image != nil)
+            #expect(try status(pane) == "main")
+            #expect(try position(pane) == "1 / 2")
+            let head = try #require(view.graph?.head)
+            #expect(view.state.selection == .commit(head))
+            try sendEditorKeys("JJ", in: window)
+            #expect(try position(pane) == "2 / 2")
+            try sendEditorKeys("KK", in: window)
+            #expect(try position(pane) == "1 / 2")
+            try sendEditorKeys(":t", in: window)
+            #expect(try status(pane) == ":t")
+            try send("\u{1b}", code: 53, to: window)
+            for (key, code) in [("v", UInt16(9)), ("s", UInt16(1))] {
+                try command(key, code: code, in: window)
+                #expect(try status(pane) == "Gitビューは分割できません")
+                #expect(browser.panes.count == 3)
+            }
+            try sendEditorKeys("gt", in: window)
+            #expect(browser.activePane === right)
+            try sendEditorKeys("gTq", in: window)
+            #expect(browser.activePane === original && browser.panes.count == 2)
+            #expect(browser.preview.view.window === window)
+        }
+    }
+
+    @Test(arguments: [false, true]) func externalOpenKeepsGraphToTheLeft(edit: Bool) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            try sendEditorKeys("t", in: window)
+            let right = browser.activePane
+            try sendEditorKeys("gT", in: window)
+            let view = try await openGraph(browser, window)
+            try sendEditorKeys("J", in: window)
+            let selected = view.state.selection
+            let file = root.appending(component: "7.txt")
+            var url = URLComponents(string: "tsuzura://edit")
+            url?.queryItems = [URLQueryItem(name: "path", value: file.path)]
+            let request = try #require(url?.url)
+            AppDelegate(browser: browser).application(NSApp, open: [edit ? request : file])
+            #expect(browser.activePane.gitView === view && browser.panes.count == 3)
+            await browser.activePane.externalOpenTask?.value
+            let opened = browser.activePane
+            try #require(browser.panes.count == 4)
+            #expect(browser.panes[1].gitView === view && browser.panes[2] === opened && browser.panes[3] === right)
+            try await waitFor { !opened.isLoading && opened.previewEntry?.path == file.path && (!edit || opened.fileEditor != nil) }
+            #expect(opened.gitView == nil)
+            #expect(opened.fileEditor?.file.url.path == (edit ? file.path : nil))
+            try sendEditorKeys("gT", in: window)
+            #expect(browser.activePane.gitView === view && view.state.selection == selected)
+        }
+    }
+
+    @Test func missingOrCancelledExternalPathLeavesOnlyTheGraphAndOriginalTab() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let delegate = AppDelegate(browser: browser)
+            delegate.application(NSApp, open: [root.appending(component: "missing")])
+            delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+            await pane.externalOpenTask?.value
+            await view.loading?.value
+            #expect(try status(pane) == "パスが見つかりません")
+            #expect(browser.activePane === pane && browser.panes.count == 2)
+            delegate.application(NSApp, open: [root])
+            let task = try #require(pane.externalOpenTask)
+            try sendEditorKeys("J", in: window)
+            await task.value
+            #expect(task.isCancelled && view.index == 1)
+            #expect(browser.activePane === pane && browser.panes.count == 2)
+        }
+    }
+
+    @Test(arguments: [false, true]) func editURLReusesEditorWithoutCreatingATab(throughLink: Bool) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let original = browser.activePane
+            let root = try repository(original)
+            let file = root.appending(component: "0.txt")
+            let link = root.appending(component: "link.txt")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+            let view = try await openGraph(browser, window)
+            try sendEditorKeys("gt\r", in: window)
+            try await waitFor { original.fileEditor != nil }
+            let editor = try #require(original.fileEditor)
+            try sendEditorKeys("xgt", in: window)
+            let graphPane = browser.activePane
+            try #require(graphPane.gitView === view && original.editorDirty)
+            var url = URLComponents(string: "tsuzura://edit")
+            url?.queryItems = [URLQueryItem(name: "path", value: (throughLink ? link : file).path)]
+            AppDelegate(browser: browser).application(NSApp, open: [try #require(url?.url)])
+            await graphPane.externalOpenTask?.value
+            #expect(browser.activePane === original && original.fileEditor === editor && original.editorDirty)
+            #expect(browser.panes.count == 2 && graphPane.gitView === view)
+            #expect(window.firstResponder === editor.textView)
+        }
+    }
+
+    @Test func externalPathDuringFileOperationsAndHistoryReportsOnGraph() async throws {
+        try await withTrashBrowser { browser, window, _ in
+            let original = browser.activePane
+            let root = try repository(original)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            for key in ["dd", "u", "redo"] {
+                try sendEditorKeys("gt", in: window)
+                if key == "redo" { try send("r", code: 15, modifiers: .control, to: window) }
+                else { try sendEditorKeys(key, in: window) }
+                try #require(original.isOperating)
+                #expect(original.operations.isReplayingHistory == (key != "dd"))
+                try sendEditorKeys("gt", in: window)
+                try #require(browser.activePane === pane)
+                browser.open(.reveal(root.path))
+                #expect(pane.externalOpenTask == nil)
+                #expect(try status(pane) == "ファイル操作中は移動できません")
+                try await waitFor { !original.isOperating && !original.isLoading }
+                await view.loading?.value
+                #expect(try status(pane) == "ファイル操作中は移動できません")
+                #expect(browser.activePane === pane && browser.panes.count == 2)
+            }
+        }
+    }
+
+    @Test func editorIgnoresGLAndTabClickCancelsPendingLookup() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let original = browser.activePane
+            _ = try repository(original)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { original.fileEditor != nil }
+            try sendEditorKeys("gl", in: window)
+            #expect(original.gitRootTask == nil && original.fileEditor != nil && browser.panes.count == 1)
+            try sendEditorKeys("ZQtgl", in: window)
+            let lookup = try #require(browser.activePane.gitRootTask)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try tabMouse(.leftMouseDown, browser.tabBar, x: 20)
+            try tabMouse(.leftMouseUp, browser.tabBar, x: 20)
+            #expect(lookup.isCancelled)
+            await lookup.value
+            #expect(browser.activePane === original && browser.panes.count == 2)
+        }
+    }
+
+    @Test func menuShortcutsPassThroughGButCancelLayoutAndCommandLine() async throws {
+        try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+            let original = browser.activePane
+            _ = try repository(original)
+            let view = try await openGraph(browser, window)
+            let close = try editorKeyEvent("w", .command, "w", in: window)
+            let quit = try editorKeyEvent("q", .command, "q", in: window)
+            for event in [quit, close] {
+                try sendEditorKeys(":ta", in: window)
+                #expect(window.performKeyEquivalent(with: event))
+                #expect(!view.keys.isPending)
+                try send("w", code: 13, modifiers: .control, to: window)
+                #expect(window.performKeyEquivalent(with: event))
+                #expect(!view.keys.isPending)
+                try sendEditorKeys("g", in: window)
+                #expect(!window.performKeyEquivalent(with: event))
+                if event === quit { try send("\u{1b}", code: 53, to: window) }
+            }
+            let menu = TsuzuraApp.makeMainMenu()
+            let file = try #require(menu.items.compactMap(\.submenu).first { $0.title == "ファイル" })
+            let item = try #require(file.item(withTitle: "閉じる"))
+            item.target = window
+            #expect(file.performKeyEquivalent(with: close))
+            #expect(browser.activePane === original && browser.panes.count == 1)
+        }
+    }
+
+    @Test func holdingQuitClosesOnlyTheFirstGraph() async throws {
+        try await withBrowser { browser, window in
+            _ = try repository(browser.activePane)
+            _ = try await openGraph(browser, window)
+            try sendEditorKeys("gT", in: window)
+            let remaining = try await openGraph(browser, window)
+            try sendEditorKeys("gtq", in: window)
+            let repeated = try editorKeyEvent("q", [], "q", isARepeat: true, in: window)
+            window.sendEvent(repeated)
+            #expect(browser.activePane.gitView === remaining)
+            #expect(browser.panes.count == 2)
+        }
+    }
+
+    @Test func uncommittedReloadAndFileKeysStayInGraph() async throws {
+        let board = NSPasteboard.withUniqueName()
+        try await withTrashBrowser(pasteboard: board) { browser, window, trash in
+            let original = browser.activePane
+            // p と u が両方漏れても相殺されないよう、取り消せるコピーを先に作る。
+            try sendEditorKeys("yy", in: window)
+            try await waitFor { !original.isOperating && !original.isLoading }
+            try sendEditorKeys("p", in: window)
+            try await waitFor { !original.isOperating && !original.isLoading && original.table.numberOfRows == 36 }
+            let change = board.changeCount
+            let root = try repository(original)
+            let extra = root.appending(component: "new")
+            try Data("変更".utf8).write(to: extra)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            #expect(view.state.selection == .uncommitted)
+            #expect(try position(pane) == "1 / 3")
+            let before = try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+            try #require(FileDrop.accepts(board))
+            #expect(!pane.acceptDrop(board, from: nil, mask: .copy))
+            for key in ["J", "d", "d", "r", "p", "u", "o", "x"] {
+                try sendEditorKeys(key, in: window)
+                #expect(!pane.operations.isOperating, "キー \(key)")
+                await view.loading?.value
+                #expect(pane.inputMode == .navigation && original.inputMode == .navigation)
+                #expect(window.firstResponder === view && pane.fileEditor == nil)
+                #expect(board.changeCount == change)
+                var history = pane.operations.history
+                #expect(history.takeLast() != nil && history.takeLast() == nil)
+                #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == before)
+                #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
+            }
+            #expect(try position(pane) == "2 / 3")
+            #expect(try status(pane) == "main")
+            try git(root, "add", "new")
+            try git(root, "commit", "-qm", "変更")
+            try sendEditorKeys("r", in: window)
+            await view.loading?.value
+            #expect(view.graph?.dirtyCount == 0 && view.graph?.commits.count == 3)
+            #expect(try position(pane) == "2 / 3")
+            try sendEditorKeys("gtq", in: window)
+            #expect(browser.activePane === pane && browser.tabBar.isHidden)
+            try sendEditorKeys(":q", in: window)
+            try send("\r", code: 36, to: window)
+            try await waitFor { pane.gitView == nil && !pane.isLoading }
+            #expect(pane.directoryPath == root.path)
+            #expect(pane.table.numberOfRows > 0 && window.firstResponder === pane.table)
+            #expect(browser.preview.view.window === window)
+        }
+    }
+
+    @Test func tabCommandsAndLastQuitFromSubdirectory() async throws {
+        try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let folder = root.appending(component: "sub", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            pane.open(path: folder.path)
+            try await waitFor { pane.directoryPath == folder.path && !pane.isLoading }
+            try sendEditorKeys(".", in: window)
+            try await waitFor { !pane.isLoading }
+            try #require(!pane.previewFolderSource.showsHiddenFiles)
+            let view = try await openGraph(browser, window)
+            #expect(view.reader.root.path == root.path)
+            let new = try editorKeyEvent("t", .command, "t", in: window)
+            #expect(window.performKeyEquivalent(with: new))
+            #expect(browser.activePane.gitView == nil && !browser.activePane.previewFolderSource.showsHiddenFiles)
+            try sendEditorKeys("q", in: window)
+            try sendEditorKeys(":tabnew", in: window)
+            try send("\r", code: 36, to: window)
+            #expect(browser.activePane.gitView == nil && browser.activePane.directoryPath == root.path)
+            #expect(!browser.activePane.previewFolderSource.showsHiddenFiles)
+            try send("\t", code: 48, modifiers: [.control, .shift], to: window)
+            #expect(browser.activePane.gitView === view)
+            try sendEditorKeys(":tabc", in: window)
+            try send("\r", code: 36, to: window)
+            #expect(browser.activePane === pane)
+            try sendEditorKeys("gtq", in: window)
+            let last = try await openGraph(browser, window)
+            try sendEditorKeys("gtq", in: window)
+            #expect(browser.activePane.gitView === last)
+            try sendEditorKeys("q", in: window)
+            try await waitFor { browser.activePane.gitView == nil && !browser.activePane.isLoading }
+            #expect(browser.activePane.directoryPath == root.path)
+            #expect(!browser.activePane.previewFolderSource.showsHiddenFiles)
+            #expect(window.firstResponder === browser.activePane.table)
+        }
+    }
+
+    @Test func automaticReloadSkipsUnchangedGraphWithoutShowingProgress() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let delegate = AppDelegate(browser: browser)
+            let active = Notification(name: NSApplication.didBecomeActiveNotification)
+            // 行の再利用だけでは履歴の再送を検出できないので、WebKit側の呼び出しを直接数える。
+            try await view.web.runScript("""
+                const load = gitGraph.load;
+                globalThis.loadCount = 0;
+                gitGraph.load = (...args) => { ++globalThis.loadCount; return load(...args); };
+                """, arguments: [:])
+            @MainActor func loads() async throws -> Int {
+                let result = try await view.web.callAsyncJavaScript("return globalThis.loadCount",
+                    arguments: [:], in: nil, contentWorld: .defaultClient)
+                return try #require(result as? Int)
+            }
+            delegate.applicationDidBecomeActive(active)
+            let task = try #require(view.loading)
+            #expect(try status(pane) == "main")
+            try sendEditorKeys("J", in: window)
+            #expect(try status(pane) == "main")
+            let revision = view.state.revision
+            await task.value
+            #expect(try await loads() == 0)
+            #expect(view.state.revision == revision && view.index == 1)
+            // HEADと件数が同じでも、タグだけの変更は描画する。
+            try git(root, "tag", "v2")
+            delegate.applicationDidBecomeActive(active)
+            #expect(try status(pane) == "main")
+            await view.loading?.value
+            #expect(try await loads() == 1)
+            #expect(view.graph?.tags.count == 2 && view.index == 1)
+            try sendEditorKeys("r", in: window)
+            #expect(try status(pane) == "コミットを取得中…")
+            await view.loading?.value
+            #expect(try await loads() == 2)
+        }
+    }
+
+    @Test func activationReloadsBackgroundGraphAndFallsBackToHead() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try Data().write(to: root.appending(component: "new"))
+            let view = try await openGraph(browser, window)
+            try #require(view.state.selection == .uncommitted)
+            try sendEditorKeys("gt", in: window)
+            try git(root, "add", "new")
+            try git(root, "commit", "-qm", "変更")
+            let delegate = AppDelegate(browser: browser)
+            let active = Notification(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            let revision = view.state.revision
+            delegate.applicationDidBecomeActive(active)
+            let old = try #require(view.loading)
+            delegate.applicationDidBecomeActive(active)
+            #expect(old.isCancelled)
+            await old.value
+            await view.loading?.value
+            let head = try #require(view.graph?.head)
+            #expect(view.state.revision == revision + 1)
+            #expect(view.graph?.dirtyCount == 0 && view.graph?.commits.count == 3)
+            #expect(view.state.selection == .commit(head))
+            #expect(browser.activePane.gitView == nil)
+        }
+    }
+
+    @Test func operationsInSubdirectoryRefreshBackgroundGraphAndKeepSelection() async throws {
+        try await withTrashBrowser { browser, window, _ in
+            let pane = browser.activePane
+            let root = URL(filePath: pane.directoryPath)
+            let folder = root.appending(component: "sub", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data().write(to: folder.appending(component: "tracked"))
+            _ = try repository(pane)
+            pane.open(path: folder.path)
+            try await waitFor { pane.previewEntry?.name == "tracked" && !pane.isLoading }
+            let view = try await openGraph(browser, window)
+            try sendEditorKeys("Jgt", in: window)
+            let selected = view.state.selection
+            for (key, dirty) in [("dd", 1), ("u", 0), ("redo", 1)] {
+                let revision = view.state.revision
+                if key == "redo" { try send("r", code: 15, modifiers: .control, to: window) }
+                else { try sendEditorKeys(key, in: window) }
+                try await waitFor { !pane.isOperating && !pane.isLoading }
+                await view.loading?.value
+                #expect(view.graph?.dirtyCount == dirty)
+                #expect(view.state.revision == revision + 1)
+                #expect(view.state.selection == selected)
+            }
+        }
+    }
+
+    @Test func operationsAndEditorSavesOutsideWorktreeAlsoRefreshGraph() async throws {
+        try await withTrashBrowser { browser, window, _ in
+            let pane = browser.activePane
+            let parent = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+            let root = parent.appending(component: "repo", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            try Data().write(to: root.appending(component: "tracked"))
+            pane.open(path: root.path)
+            try await waitFor { pane.previewEntry?.name == "tracked" && !pane.isLoading }
+            _ = try repository(pane)
+            let view = try await openGraph(browser, window)
+            try sendEditorKeys("gt", in: window)
+            pane.open(path: parent.appending(component: "0.txt").path)
+            try await waitFor { pane.previewEntry?.name == "0.txt" && !pane.isLoading }
+            // 作業ツリーの外での操作はグラフに現れない。別途追加したタグで再取得を確かめる。
+            try git(root, "tag", "outside")
+            try sendEditorKeys("dd", in: window)
+            try await waitFor { !pane.isOperating && !pane.isLoading }
+            await view.loading?.value
+            #expect(view.graph?.tags.count == 2)
+            pane.open(path: parent.appending(component: "1.txt").path, edit: true)
+            try await waitFor { pane.fileEditor != nil }
+            try git(root, "tag", "saved")
+            try sendEditorKeys("x:w\r", in: window)
+            try await waitFor { !pane.savingEditor && !pane.editorDirty }
+            await view.loading?.value
+            #expect(view.graph?.tags.count == 3 && view.graph?.dirtyCount == 0)
+            #expect(browser.activePane === pane && browser.panes.count == 2)
+        }
+    }
+
+    @Test func movementDuringReloadKeepsProgressAndLatestSelection() async throws {
+        try await withBrowser { browser, window in
+            _ = try repository(browser.activePane)
+            let view = try await openGraph(browser, window)
+            let selected = view.state.rows.last
+            try sendEditorKeys("rJ", in: window)
+            #expect(try status(browser.activePane) == "コミットを取得中…")
+            #expect(try position(browser.activePane) == "2 / 2")
+            await view.loading?.value
+            #expect(view.state.selection == selected)
+            #expect(try status(browser.activePane) == "main")
+        }
+    }
+
+    @Test func reloadReportsTheFirstDiagnosticAndKeepsTheLastGraph() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let view = try await openGraph(browser, window)
+            let config = root.appending(path: ".git/config")
+            let previous = try Data(contentsOf: config)
+            try Data("[invalid\n".utf8).write(to: config)
+            try sendEditorKeys("r", in: window)
+            await view.loading?.value
+            let diagnostic = try status(browser.activePane)
+            #expect(diagnostic.contains("config") && !diagnostic.contains("\n"))
+            #expect(view.state.rows.count == 2 && !view.web.isHidden)
+            try previous.write(to: config)
+            try sendEditorKeys("r", in: window)
+            await view.loading?.value
+            #expect(try status(browser.activePane) == "main")
+        }
+    }
+
+    @Test func clickAppearanceAndWebIsolation() async throws {
+        let server = try PreviewHTTPProbe()
+        defer { server.stop() }
+        let probe = try await server.url()
+        _ = try await URLSession.shared.data(from: probe)
+        try await withBrowser { browser, window in
+            window.appearance = NSAppearance(named: .aqua)
+            let root = try repository(browser.activePane)
+            try git(root, "switch", "--detach", "-q")
+            let view = try await openGraph(browser, window)
+            let web = view.web
+            let head = try #require(view.graph?.head)
+            #expect(try status(browser.activePane) == String(head.prefix(12)))
+            #expect(!web.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+            let page = try await web.evaluateJavaScript("typeof gitGraph")
+            #expect(page as? String == "undefined")
+            let check = try await web.callAsyncJavaScript("""
+                const row = document.querySelector('.history-row');
+                const csp = document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+                const img = new Image();
+                img.src = url;
+                await img.decode().catch(() => {});
+                return [csp.includes("default-src 'none'") && !csp.includes('unsafe-eval'),
+                    typeof gitGraph === 'object', row.clientHeight === 28,
+                    row.querySelector('.subject').textContent === '<img src=x> & 件名',
+                    !document.querySelector('img,input,.face,.history-head'),
+                    getComputedStyle(document.querySelector('.ref.tag')).borderTopColor === 'rgb(163, 163, 163)',
+                    !!row.querySelector('.lanes path'),
+                    getComputedStyle(row).backgroundColor === 'rgb(61, 122, 53)'];
+                """, arguments: ["url": probe.absoluteString], in: nil, contentWorld: .defaultClient)
+            #expect(check as? [Bool] == Array(repeating: true, count: 8))
+            #expect(server.requests == 1)
+            _ = try await web.evaluateJavaScript("document.querySelectorAll('.history-row')[1].click()")
+            try await waitFor { view.index == 1 }
+            await view.drawing?.value
+            window.appearance = NSAppearance(named: .darkAqua)
+            var colors: [String] = []
+            for _ in 0..<50 {
+                let result = try await web.evaluateJavaScript("""
+                    [getComputedStyle(document.body).backgroundColor,
+                     getComputedStyle(document.querySelector('[aria-current=true]')).backgroundColor,
+                     getComputedStyle(document.querySelector('.ref.tag')).borderTopColor]
+                    """)
+                colors = result as? [String] ?? []
+                if colors.first == "rgb(30, 30, 30)" { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(colors == ["rgb(30, 30, 30)", "rgb(63, 123, 55)", "rgb(112, 112, 112)"])
+        }
+    }
+}
+
+// 計測対象のコミット以外から到達する履歴や、元の作業ツリーの変更を混ぜない。
+@MainActor
+private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWindow,
+                             objects: String, head: String) async throws -> GitView {
+    let pane = browser.activePane
+    let root = URL(filePath: pane.directoryPath).appending(component: "history", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    try git(root, "init", "-q", "-b", "main")
+    try Data((objects + "\n").utf8).write(to: root.appending(path: ".git/objects/info/alternates"))
+    try git(root, "checkout", "-q", "-B", "main", head)
+    try #require(!window.isVisible)
+    pane.open(path: root.path)
+    try await waitFor { pane.directoryPath == root.path && !pane.isLoading }
+    return try await openGraph(browser, window)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TSUZURA_GRAPH_BENCHMARK"] != nil))
+@MainActor func gitGraphHoldJ() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let objects = try #require(environment["TSUZURA_GRAPH_BENCHMARK"])
+    let head = try #require(environment["TSUZURA_GRAPH_HEAD"])
+    try await withBrowser { browser, window in
+        let view = try await isolatedHistory(browser, window, objects: objects, head: head)
+        try #require(!window.isVisible && view.state.rows.count == 2_000 && view.index == 0)
+        // 非表示の計測中だけWebKitの休止を避ける。キーの送信は描画完了を待たずに行う。
+        _ = try await view.web.takeSnapshot(configuration: nil)
+        let layout = try #require(ASCIIKeyboardLayout())
+        let key = try #require(layout.keyCode(for: "j"))
+        for lap in 1...3 {
+            let origin = ContinuousClock.now
+            var replies: [Task<Double, Never>] = []
+            for step in 0..<200 {
+                try await Task.sleep(until: origin + .milliseconds(30 * step), clock: .continuous)
+                let sent = ContinuousClock.now
+                try send("J", code: key, modifiers: .shift, isARepeat: true, to: window)
+                let draw = try #require(view.drawing)
+                replies.append(Task { @MainActor in
+                    await draw.value
+                    let elapsed = sent.duration(to: .now).components
+                    return Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15
+                })
+            }
+            var durations: [Double] = []
+            for reply in replies { durations.append(await reply.value) }
+            durations.sort()
+            let hash = try await view.web.evaluateJavaScript("document.querySelector('[aria-current=true]').dataset.hash")
+            let expected = try #require(view.graph).commits[lap * 200].hash
+            try #require(hash as? String == expected && view.index == lap * 200)
+            print("GRAPH lap=\(lap) median=\((durations[99] + durations[100]) / 2) p95=\(durations[189])"
+                  + " max=\(durations[199]) over30=\(durations.filter { $0 > 30 }.count)")
+        }
+    }
+}

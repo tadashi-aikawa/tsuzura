@@ -14,7 +14,7 @@ public enum PaneEffect {
     case none
     case open(URL)
     case read(DirectoryRead)
-    case findGitRoot, gitChanges
+    case findGitRoot, gitChanges, gitView
     case readHistory(DirectoryHistoryRead), noPreviousDirectory, noNextDirectory
     case copy([FileReference])
     case copyPath(PathCopyFormat, [FileReference])
@@ -302,6 +302,7 @@ public struct PaneState {
             return .read(navigate(to: directory.deletingLastPathComponent(), preferredPath: child))
         case .gitRoot: return .findGitRoot
         case .gitChanges: return isSelecting ? .none : .gitChanges
+        case .gitView: return isSelecting ? .none : .gitView
         case .open:
             guard let index = cursorIndex else { break }
             let entry = entries[index]

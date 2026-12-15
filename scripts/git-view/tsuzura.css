@@ -1,0 +1,50 @@
+:root {
+  --ahead: light-dark(#0c6542, #4cba8a);
+  --behind: light-dark(#a5392f, #e88d84);
+  --ahead-ink: light-dark(#4cba8a, #0c6542);
+  --behind-ink: light-dark(#e88d84, #a5392f);
+  --lane-a: light-dark(#3466d6, #6f9cf2);
+  --lane-b: light-dark(#bd5f14, #e8954a);
+  --lane-c: light-dark(#8a4fd6, #b597f5);
+  --lane-d: light-dark(#b3367f, #e67dbd);
+  --bg: var(--tsz-list);
+  --card: var(--tsz-list);
+  --card-2: var(--tsz-preview);
+  --line: var(--tsz-divider);
+  --line-soft: var(--tsz-inactive);
+  --fg: var(--tsz-text);
+  --fg-mid: var(--tsz-secondary);
+  --fg-dim: var(--tsz-dim);
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+body { display: flex; flex-direction: column; height: 100vh; user-select: none; }
+
+/* 顔絵の列を外した分だけレーンと件名を左へ移す。 */
+.history-row[data-v-commithistory], .history-end[data-v-commithistory] {
+  grid-template-columns: 52px 108px 100px var(--visible-lanes) minmax(120px, 1fr) auto;
+}
+.history-row .lane-cell[data-v-historylane], .history-end .lane-cell[data-v-historylane] { grid-column: 4; }
+.history-end[data-v-commithistory] > :last-child { grid-column: 5; }
+
+.history-row.history-row[data-v-commithistory] {
+  width: calc(100% - 16px); margin-inline: 8px; border-radius: 6px;
+}
+.history-row.history-row[data-v-commithistory][aria-current=true] {
+  background-color: var(--tsz-cursor); color: var(--tsz-on-cursor);
+  --lane-background: var(--tsz-cursor); --lane-stroke: var(--tsz-on-cursor); --remote-ref-color: var(--tsz-on-cursor);
+  /* レーンの色は白へ寄せて色相だけ残す。緑の背景の上でも線を追える */
+  --lane-a: #c9d8f7; --lane-b: #f5d5b8; --lane-c: #ddcdf7; --lane-d: #f3c8e1;
+  --ref-fill: var(--tsz-on-cursor); --ref-fill-text: var(--tsz-cursor);
+}

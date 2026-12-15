@@ -47,6 +47,7 @@ enum PaneStyle {
     static let gitIgnoredMark = color("GitIgnoredMark", 0x7b7b7b, 0x898989)
     static let gitIgnoredMarkOnCursor = color("GitIgnoredMarkOnCursor", 0xd6d6d6, 0xd6d6d6)
     static let gitBranch = color("GitBranch", 0x404040, 0xd1d1d1)
+    static let gitDim = color("GitDim", 0xa3a3a3, 0x707070)
     static let jumpLabel = color("JumpLabel", 0xffcf54, 0xffcf54)
     static let jumpEnterBackground = color("JumpEnterBackground", 0x4e340c, 0xc5ffff)
     static let jumpEnterForeground = color("JumpEnterForeground", 0xffcf54, 0x000000)
@@ -66,6 +67,9 @@ final class PaneWorkspace: NSView {
     var widthForSplitting: ((CGFloat) -> CGFloat)?
     var closeTabOrHide: (() -> Void)?
     var tabCommand: ((TabCommand) -> Void)?
+    var openListingTab: (() -> PaneController?)?
+    var openGitView: ((GitViewReader) -> Void)?
+    var closeGitView: (() -> Void)?
     var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
     var panes: [PaneController] { arrangement.panes.compactMap { controllers[$0] } }
     var activePane: PaneController { controllers[arrangement.active]! }
@@ -110,6 +114,10 @@ final class PaneWorkspace: NSView {
         defer { if activePane !== original { updateFocus(from: original) } }
         switch command {
         case .split(let axis):
+            guard original.gitView == nil else {
+                refuse(original, "Gitビューは分割できません")
+                return
+            }
             let id = UUID()
             var splitBounds = bounds
             splitBounds.size.width = widthForSplitting?(bounds.width) ?? bounds.width

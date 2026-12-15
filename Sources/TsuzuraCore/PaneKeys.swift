@@ -3,7 +3,7 @@ public enum PathCopyFormat: Equatable, Sendable {
 }
 
 public enum PaneCommand: Equatable, Sendable {
-    case down, up, first, last, parent, gitRoot, gitChanges, open, back, forward
+    case down, up, first, last, parent, gitRoot, gitChanges, gitView, open, back, forward
     case copy, cut, paste, trash, rename, create, undo, redo
     case copyPath(PathCopyFormat)
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
@@ -13,7 +13,7 @@ public enum PaneCommand: Equatable, Sendable {
 
     var canRunWhileLoading: Bool {
         switch self {
-        case .parent, .gitRoot, .gitChanges, .back, .forward, .undo, .redo, .togglePreview,
+        case .parent, .gitRoot, .gitChanges, .gitView, .back, .forward, .undo, .redo, .togglePreview,
              .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants, .grep,
              .closeOrHide, .jump, .cancelSelection, .sort, .tab: true
         default: false
@@ -66,6 +66,7 @@ public enum PaneKeys {
         [KeyStroke("h")]: .parent, [KeyStroke("-")]: .parent,
         [KeyStroke("g"), KeyStroke("r")]: .gitRoot,
         [KeyStroke("g"), KeyStroke("s")]: .gitChanges,
+        [KeyStroke("g"), KeyStroke("l")]: .gitView,
         [KeyStroke("t")]: .tab(.new),
         [KeyStroke("g"), KeyStroke("t")]: .tab(.next),
         [KeyStroke("g"), KeyStroke("t", modifiers: .shift)]: .tab(.previous),

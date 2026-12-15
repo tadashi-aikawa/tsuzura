@@ -2,7 +2,8 @@ import Foundation
 import os
 
 package enum GitViewError: Error, Equatable {
-    case noWorktree, unavailable, failed, invalidOutput, timedOut, outputLimit, cancelled, unsupportedSelection
+    case failed(String)
+    case noWorktree, unavailable, invalidOutput, timedOut, outputLimit, cancelled, unsupportedSelection
 }
 
 package struct GitViewReader: Sendable {
@@ -90,10 +91,17 @@ final class GitViewRead {
             var data = Data()
             let budget = min(remaining, reader.limits.commandBytes)
             var left = budget
+            var diagnostic: [UInt8] = []
             let end = reader.worktree.run(filters.overrides + arguments, input: input, executable: reader.executable,
                                          configurationHome: reader.configurationHome, mode: .status,
                                          deadline: deadline, isCancelled: cancelled, remainingBytes: &left,
-                                         receiveError: filters.receive) { bytes, _ in
+                                         receiveError: { bytes in
+                filters.receive(bytes)
+                // 再試行の判定は末尾を見る。利用者には最後の試行の先頭行だけを返す。
+                if diagnostic.count < 1024 {
+                    diagnostic.append(contentsOf: bytes.prefix(1024 - diagnostic.count))
+                }
+            }) { bytes, _ in
                 data.append(contentsOf: bytes)
                 return true
             }
@@ -106,7 +114,10 @@ final class GitViewRead {
             case .stopped: throw GitViewError.cancelled
             case .unavailable: throw GitViewError.unavailable
             case .failed:
-                guard filters.retry() else { throw GitViewError.failed }
+                guard filters.retry() else {
+                    let text = String(decoding: diagnostic, as: UTF8.self)
+                    throw GitViewError.failed(String(text.prefix { !$0.isNewline }))
+                }
             }
         } while true
     }

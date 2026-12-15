@@ -1,7 +1,7 @@
 import Foundation
 
-package struct GitCommitGraph: Sendable, Encodable {
-    package struct Commit: Sendable, Encodable {
+package struct GitCommitGraph: Sendable, Encodable, Equatable {
+    package struct Commit: Sendable, Encodable, Equatable {
         package let hash: String
         package let parents: [String]
         package let at: String
@@ -9,10 +9,11 @@ package struct GitCommitGraph: Sendable, Encodable {
         package let subject: String
     }
 
-    package struct Ref: Sendable, Encodable {
+    package struct Ref: Sendable, Encodable, Equatable {
         package let ref: String
         package let hash: String
         package var upstream: String?
+        package var remote: String?
         package var ahead: Int?
         package var behind: Int?
 
@@ -26,7 +27,14 @@ package struct GitCommitGraph: Sendable, Encodable {
     package let hasMore: Bool
     package let refs: [Ref]
     package let remoteRefsTruncated: Bool
-    package let unpushed: Set<String>
+    // 同じコミットを複数のブランチが含んでも、長いブランチ名を行ごとにWebKitへ送らない。
+    package struct UnpushedMark: Sendable, Encodable, Equatable {
+        package enum Kind: String, Sendable, Encodable { case tracked, noUpstream, detached }
+        package let name: String
+        package let kind: Kind
+        package let commitIndices: [Int]
+    }
+    package let unpushed: [UnpushedMark]
     package let tags: [Ref]
     package let tagsTruncated: Bool
     package let tagsUnavailable: Bool
@@ -76,7 +84,8 @@ extension GitViewReader {
                 if hasMore { commits.removeLast() }
             }
             let unpushed = try read.unpushed(commits: commits, refs: &refs, tips: tips,
-                                             detached: branch == nil ? head : nil, truncated: truncated)
+                                             detached: branch == nil ? head : nil, rootName: root.lastPathComponent,
+                                             truncated: truncated)
             let dirty = try? read.detail().dirtyCount()
             let tags = try? read.detail().tags(limit: limits.refs)
             let primary = ["refs/heads/main", "refs/heads/master"].first { tips[$0] != nil }
@@ -94,18 +103,19 @@ private extension GitViewRead {
 
     func branches(limit: Int) throws -> ([Ref], Bool) {
         let data = try git(["for-each-ref", "--sort=refname", "--sort=-committerdate",
-                            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)",
+                            "--format=%(refname)%00%(objectname)%00%(upstream)%00%(symref)%00%(upstream:remotename)",
                             "refs/heads", "refs/remotes"])
         var refs: [Ref] = []
         var aliases = Set<String>()
         for record in try Self.records(data, separator: 10) {
             let fields = record.split(separator: 0, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
-            guard fields.count == 4, Self.isHash(fields[1]) else { throw GitViewError.invalidOutput }
+            guard fields.count == 5, Self.isHash(fields[1]) else { throw GitViewError.invalidOutput }
             let name = fields[0]
             if !fields[3].isEmpty, name.hasSuffix("/HEAD"), name.split(separator: "/").count == 4 {
                 aliases.insert(name)
             }
-            refs.append(Ref(ref: name, hash: fields[1], upstream: fields[2].isEmpty ? nil : fields[2]))
+            refs.append(Ref(ref: name, hash: fields[1], upstream: fields[2].isEmpty ? nil : fields[2],
+                            remote: fields[4].isEmpty ? nil : fields[4]))
         }
         let locals = refs.filter(\.local)
         guard locals.count <= limit else { throw GitViewError.outputLimit }
@@ -169,7 +179,7 @@ private extension GitViewRead {
     }
 
     func unpushed(commits: [Commit], refs: inout [Ref], tips: [String: String],
-                  detached: String?, truncated: Bool) throws -> Set<String> {
+                  detached: String?, rootName: String, truncated: Bool) throws -> [GitCommitGraph.UnpushedMark] {
         // --date-order は子が親より先。表示範囲内の祖先だけを順にたどれば別の枝の行が混ざらない。
         func reachable(_ starts: Set<String>) -> Set<String> {
             var pending = starts
@@ -181,15 +191,23 @@ private extension GitViewRead {
             return visible
         }
 
-        var result = Set<String>()
-        var localOnly = Set<String>()
-        if let detached { localOnly.insert(detached) }
+        var result: [GitCommitGraph.UnpushedMark] = []
+        func mark(_ name: String, _ kind: GitCommitGraph.UnpushedMark.Kind, _ hashes: Set<String>) {
+            guard !hashes.isEmpty else { return }
+            let indices = commits.indices.filter { hashes.contains(commits[$0].hash) }
+            result.append(.init(name: name, kind: kind, commitIndices: indices))
+        }
+        // 追跡先なしと detached HEAD は全リモートの履歴を確認できたときだけ推定する。
+        let remote = Set(refs.filter { !$0.local && !$0.ref.hasSuffix("/HEAD") }.map(\.hash))
+        let canInfer = !truncated && !remote.isEmpty
+        let published = reachable(remote)
         var counts = try trackingCounts(refs, tips: tips)
-        var marked = Set<String>()
         for i in refs.indices where refs[i].local {
+            try check()
             let hash = refs[i].hash
+            let name = String(refs[i].ref.dropFirst("refs/heads/".count))
             guard let upstream = refs[i].upstream else {
-                localOnly.insert(hash)
+                if canInfer { mark(name, .noUpstream, reachable([hash]).subtracting(published)) }
                 continue
             }
             guard let base = tips[upstream] else { continue }
@@ -205,14 +223,12 @@ private extension GitViewRead {
             }
             refs[i].ahead = counts[range]?.0
             refs[i].behind = counts[range]?.1
-            if let ahead = refs[i].ahead, ahead > 0, marked.insert(range).inserted {
-                result.formUnion(reachable([hash]).subtracting(reachable([base])))
+            if let ahead = refs[i].ahead, ahead > 0 {
+                mark(name, .tracked, reachable([hash]).subtracting(reachable([base])))
             }
         }
-        // 追跡先なしと detached HEAD は、観測したリモートがあり、かつ全件あるときだけ推定する。
-        let remote = Set(refs.filter { !$0.local }.map(\.hash))
-        if !truncated, !remote.isEmpty {
-            result.formUnion(reachable(localOnly).subtracting(reachable(remote)))
+        if canInfer, let detached {
+            mark(rootName, .detached, reachable([detached]).subtracting(published))
         }
         return result
     }

@@ -247,6 +247,27 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     }
 }
 
+@Test func gitViewKeySurvivesLoadingButNotTextEntryOrSelection() throws {
+    let g = KeyStroke("g"), l = KeyStroke("l")
+    #expect(PaneKeys.interpret(l, after: [g], mode: .textEntry) == .unhandled)
+    try withFolder { root in
+        try Data().write(to: root.appending(component: "file"))
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        let loading = try pane.requireReload()
+        #expect(pane.interpret(g) == .pending([g]))
+        #expect(pane.interpret(l) == .command(.gitView))
+        guard case .gitView = pane.handle(.gitView) else {
+            Issue.record("読み込み中にGitビューを開けない")
+            return
+        }
+        #expect(pane.interpret(g) == .pending([g]))
+        pane.apply(loading.load())
+        #expect(pane.interpret(l) == .command(.gitView))
+        pane.setSelected(true, path: root.appending(component: "file").path)
+        guard case .none = pane.handle(.gitView) else { Issue.record("選択モードでGitビューが開く"); return }
+    }
+}
+
 @Test func gitChangesKeyIsSeparateFromJumpAndSurvivesLoading() throws {
     let g = KeyStroke("g")
     let s = KeyStroke("s")
