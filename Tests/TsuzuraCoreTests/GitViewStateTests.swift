@@ -7,6 +7,56 @@ import Testing
     #expect(GitDiffContent.text(old: "", new: nil) != .text(old: nil, new: ""))
 }
 
+// parliament の diff-view.spec.ts の本文の見積もりと同じ場面を確かめる。
+@Test func gitDiffContentMarksSlowBodiesByLinesAndCharacters() {
+    func file(_ additions: Int?, _ deletions: Int) -> GitDiffFile {
+        GitDiffFile(path: "a.md", oldPath: nil, rawPath: Data("a.md".utf8), status: .modified, additions: additions,
+                    deletions: deletions, binary: false, oldBlob: nil, newBlob: nil, workingCopy: false)
+    }
+    let small = GitDiffContent.text(old: "a", new: "b")
+    // 増減の合計で段階を分け、上限ちょうどはまだ待たずに描く。
+    #expect(!small.isSlow(for: file(500, 500)))
+    #expect(small.isSlow(for: file(501, 500)))
+    #expect(small.isSlow(for: file(2500, 2500)))
+    // 1行だけ変えた巨大なファイルを字数で拾う。片側だけなら上限に届かない。
+    let big = String(repeating: "x", count: 130 * 1024)
+    #expect(GitDiffContent.text(old: big, new: big).isSlow(for: file(1, 1)))
+    #expect(!GitDiffContent.text(old: big, new: nil).isSlow(for: file(1, 1)))
+    // 字数は UTF-16 で数える。BMP外の文字は2つと数える(JavaScript の length と同じ)。
+    let emoji = String(repeating: "🦉", count: 128 * 1024)
+    #expect(!GitDiffContent.text(old: nil, new: emoji).isSlow(for: file(1, 0)))
+    #expect(GitDiffContent.text(old: nil, new: emoji + "🦉").isSlow(for: file(1, 0)))
+    // 本文を持たないものは増減によらず待たない。未追跡は新しい本文の行数で数える。
+    #expect(!GitDiffContent.tooLarge.isSlow(for: file(9000, 9000)))
+    let lines = String(repeating: "a\n", count: 1001)
+    #expect(GitDiffContent.text(old: nil, new: lines).isSlow(for: file(nil, 0)))
+    #expect(!GitDiffContent.text(old: nil, new: String(lines.dropFirst(2))).isSlow(for: file(nil, 0)))
+}
+
+@Test func gitDiffContentBlocksMarkdownRenderByLineLengthAndLines() {
+    // 1行の字数はUTF-16で数え、16,384までは描く。改行は字数に入れない。どちらの側でも断る。
+    let edge = String(repeating: "x", count: 16_384)
+    #expect(GitDiffContent.text(old: edge, new: edge + "\n" + edge + "\n").markdownRenderBlock == nil)
+    #expect(GitDiffContent.text(old: edge + "x", new: "a").markdownRenderBlock == .longLine)
+    #expect(GitDiffContent.text(old: nil, new: "a\n" + edge + "x\nb").markdownRenderBlock == .longLine)
+    #expect(GitDiffContent.text(old: nil, new: String(repeating: "🦉", count: 8_192)).markdownRenderBlock == nil)
+    #expect(GitDiffContent.text(old: nil, new: String(repeating: "🦉", count: 8_192) + "x").markdownRenderBlock == .longLine)
+    // CRLFの \r は描画差分が行へ分ける前に外すので数えない。改行に続かない \r は行に残るので数える。
+    #expect(GitDiffContent.text(old: nil, new: edge + "\r\n" + edge + "\r\n").markdownRenderBlock == nil)
+    #expect(GitDiffContent.text(old: nil, new: edge + "\r").markdownRenderBlock == .longLine)
+    #expect(GitDiffContent.text(old: nil, new: edge + "\rx\n").markdownRenderBlock == .longLine)
+    #expect(GitDiffContent.text(old: nil, new: String(repeating: "x", count: 16_383) + "\r\r\n").markdownRenderBlock == nil)
+    #expect(GitDiffContent.text(old: nil, new: String(repeating: "x", count: 16_384) + "\r\r\n").markdownRenderBlock == .longLine)
+    // 行数は片側ごとに数える。末尾の改行は次の行に数えない。
+    let lines = String(repeating: "a\n", count: 50_000)
+    #expect(GitDiffContent.text(old: lines, new: lines).markdownRenderBlock == nil)
+    #expect(GitDiffContent.text(old: lines, new: lines + "b").markdownRenderBlock == .manyLines)
+    #expect(GitDiffContent.text(old: String(repeating: "\n", count: 50_001), new: nil).markdownRenderBlock == .manyLines)
+    // 長い行は行数より先に理由にする。本文を持たないものは断らない。
+    #expect(GitDiffContent.text(old: lines + edge + "x", new: nil).markdownRenderBlock == .longLine)
+    #expect(GitDiffContent.tooLarge.markdownRenderBlock == nil)
+}
+
 @Test func gitViewKeysConsumeUnassignedKeysAndRestrictRepeats() {
     var keys = GitViewKeys()
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
@@ -24,7 +74,9 @@ import Testing
         #expect(keys.interpret(key) == command)
         #expect(keys.interpret(key, isRepeat: true) == .consumed)
     }
-    for key in ["]", "[", "t", "/", "b", "f", "h", "y", "p", "?", "v", "x", "l"] {
+    #expect(keys.interpret(KeyStroke("t")) == .toggleRendered)
+    #expect(keys.interpret(KeyStroke("t"), isRepeat: true) == .consumed)
+    for key in ["]", "[", "/", "b", "f", "h", "y", "p", "?", "v", "x", "l"] {
         #expect(keys.interpret(KeyStroke(key)) == .consumed)
         #expect(!keys.isPending)
     }
@@ -66,6 +118,124 @@ import Testing
         #expect(keys.interpret(KeyStroke("w", modifiers: .control)) == .consumed)
         #expect(keys.interpret(KeyStroke(key)) == .layout(.split(axis)))
     }
+}
+
+@Test func gitViewRenderedMarkdownTogglesOnlyOnMarkdownAndSurvivesMoves() {
+    let commits = [GitCommitGraph.Commit(hash: "head", parents: [], at: "", author: "", subject: "")]
+    let graph = GitCommitGraph(head: "head", branch: nil, defaultBranch: nil, commits: commits, hasMore: false,
+                               refs: [], remoteRefsTruncated: false, unpushed: [], tags: [], tagsTruncated: false,
+                               tagsUnavailable: false, dirtyCount: 1)
+    let files = ["README.MD", "docs/a.markdown", "main.swift", "notes.md.txt"].map {
+        GitDiffFile(path: $0, oldPath: nil, rawPath: Data($0.utf8), status: .modified, additions: 1, deletions: 1,
+                    binary: false, oldBlob: nil, newBlob: nil, workingCopy: true)
+    }
+    var state = GitViewState()
+    #expect(state.prefersRenderedMarkdown && !state.fileIsMarkdown)
+    // ファイルを選ぶ前は切り替えない。
+    #expect(!state.toggleRenderedMarkdown() && state.prefersRenderedMarkdown)
+    state.reload(graph)
+    state.setFiles(files, for: state.revision)
+    #expect(state.fileIsMarkdown)
+    let revision = state.revision
+    #expect(state.toggleRenderedMarkdown() && !state.prefersRenderedMarkdown)
+    // 本文を取り直さないので、古い要求の判定に使う番号も進めない。
+    #expect(state.revision == revision)
+    state.selectFile(at: 1)
+    #expect(state.fileIsMarkdown && !state.prefersRenderedMarkdown)
+    for index in [2, 3] {
+        state.selectFile(at: index)
+        #expect(!state.fileIsMarkdown && !state.toggleRenderedMarkdown() && !state.prefersRenderedMarkdown)
+    }
+    state.moveRow(by: 1)
+    #expect(state.selection == .commit("head"))
+    state.setFiles(files, for: state.revision)
+    #expect(state.fileIsMarkdown && !state.prefersRenderedMarkdown)
+    #expect(state.toggleRenderedMarkdown() && state.prefersRenderedMarkdown)
+}
+
+@Test func gitViewExpandedFoldsBelongToTheShownMarkdownBody() {
+    let commits = [GitCommitGraph.Commit(hash: "head", parents: [], at: "", author: "", subject: "")]
+    let graph = GitCommitGraph(head: "head", branch: nil, defaultBranch: nil, commits: commits, hasMore: false,
+                               refs: [], remoteRefsTruncated: false, unpushed: [], tags: [], tagsTruncated: false,
+                               tagsUnavailable: false, dirtyCount: 1)
+    let files = ["a.md", "b.md", "main.swift"].map {
+        GitDiffFile(path: $0, oldPath: nil, rawPath: Data($0.utf8), status: .modified, additions: 1, deletions: 1,
+                    binary: false, oldBlob: nil, newBlob: nil, workingCopy: true)
+    }
+    var state = GitViewState()
+    func expand(_ key: String, document: Int? = nil, expanded: Int? = nil) -> Bool {
+        state.expandFold(key, document: document ?? state.document, expanded: expanded ?? state.expandedFolds.count)
+    }
+    state.reload(graph)
+    state.setFiles(files, for: state.revision)
+    // 本文が届く前のクリックは受け取らない。
+    #expect(!expand("3"))
+    state.setContent(.text(old: "a", new: "b"), for: state.revision)
+    // 替わる前の文書へのクリックと、同じキーの2回目は断る。
+    #expect(!expand("3", document: state.document - 1))
+    // 続けてクリックした2つ目の区間は、1つ目が開く前の開き方で上限を数えているので断る(2段目のレビューの6)。
+    let judged = state.expandedFolds.count
+    #expect(expand("3", expanded: judged))
+    #expect(!expand("4:0", expanded: judged))
+    #expect(state.expandedFolds == ["3"])
+    #expect(expand("4:0"))
+    #expect(!expand("3"))
+    #expect(state.expandedFolds == ["3", "4:0"])
+    // t でソース差分にしても保つ。ソース差分の間は開かない。描き方が替わると文書の番号は進む。
+    let rendered = state.document
+    let toSource = state.toggleRenderedMarkdown()
+    #expect(toSource && state.expandedFolds == ["3", "4:0"] && state.document > rendered)
+    #expect(!expand("5"))
+    let toRendered = state.toggleRenderedMarkdown()
+    #expect(toRendered)
+    // 同じ本文の読み直しでは保ち、文書の番号も進めない。本文が替わると捨てる。
+    let sameBody = state.document
+    state.setContent(.text(old: "a", new: "b"), for: state.revision)
+    #expect(state.expandedFolds == ["3", "4:0"] && state.document == sameBody)
+    state.setContent(.text(old: "a", new: "c"), for: state.revision)
+    #expect(state.expandedFolds.isEmpty && state.document > sameBody)
+    #expect(!expand("3", document: sameBody, expanded: 0))
+    #expect(expand("3"))
+    state.selectFile(at: 1)
+    #expect(state.expandedFolds.isEmpty)
+    // Markdownでないファイルでは開かない。
+    state.selectFile(at: 2)
+    state.setContent(.text(old: "a", new: "b"), for: state.revision)
+    #expect(!expand("3"))
+}
+
+// 2段目のレビュー(2周目)の2・3: 一覧も開いた区間も同じまま本文だけが替わっても、文書の番号は進む。
+// 開いた区間が空から空に変わる場合も、替わる前の本文で数えた開く要求を受けない。
+@Test func gitViewDocumentAdvancesWhenOnlyTheBodyChanges() {
+    let commits = [GitCommitGraph.Commit(hash: "head", parents: [], at: "", author: "", subject: "")]
+    let graph = GitCommitGraph(head: "head", branch: nil, defaultBranch: nil, commits: commits, hasMore: false,
+                               refs: [], remoteRefsTruncated: false, unpushed: [], tags: [], tagsTruncated: false,
+                               tagsUnavailable: false, dirtyCount: 1)
+    let files = [GitDiffFile(path: "a.md", oldPath: nil, rawPath: Data("a.md".utf8), status: .modified, additions: 1,
+                             deletions: 1, binary: false, oldBlob: nil, newBlob: nil, workingCopy: true)]
+    var state = GitViewState()
+    state.reload(graph)
+    let listed = state.document
+    state.setFiles(files, for: state.revision)
+    #expect(state.document > listed)
+    let empty = state.document
+    state.setContent(.text(old: "x0", new: "x1"), for: state.revision)
+    let first = state.document
+    #expect(first > empty && state.expandedFolds.isEmpty)
+    // 自動更新で一覧も行とファイルも同じ(GitViewは一覧を渡し直さない)。本文だけが替わる。
+    let revision = state.revision
+    state.setContent(.text(old: "x0", new: "x2"), for: state.revision)
+    #expect(state.revision == revision && state.document > first && state.expandedFolds.isEmpty)
+    let stale = state.expandFold("1", document: first, expanded: 0)
+    #expect(!stale)
+    let current = state.expandFold("1", document: state.document, expanded: 0)
+    #expect(current)
+    // 行とファイルを移っても進む。
+    let before = state.document
+    state.selectFile(at: 0)
+    state.moveRow(by: 0)
+    state.reload(graph)
+    #expect(state.document > before)
 }
 
 @Test func gitViewSelectionFollowsVisibleOrderAndDiscardsStaleRequests() {

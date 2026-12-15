@@ -24,7 +24,11 @@ final class GitView: NSView {
     private(set) var diffLoading: Task<Void, Never>?
     private(set) var fileDrawing: Task<Void, Error>?
     private var treeRevision: Int?
-    private(set) var state = GitViewState()
+    private(set) var state = GitViewState() {
+        // 文書(本文・行とファイル・描画かソースか)が替わったら、画像の読み込みを取り消して数え直す。
+        // 画像の無い文書やソース差分へ移ったときも、待っている読み込みを残さない。
+        didSet { if state.document != images.document { beginImageDocument() } }
+    }
     private(set) var graph: GitCommitGraph?
     private(set) var loading: Task<Void, Never>?
     private(set) var drawing: Task<Void, Never>?
@@ -38,6 +42,23 @@ final class GitView: NSView {
     private var displayedRevision: Int?
     // 応答待ちを打ち切っても、同じ世代のグラフが遅れて描けたらクリックを受け取る。
     private var submittedRevision: Int?
+    // 描画差分の画像。一覧を取得した時点の比較元から読み、本文と画像を同じ版にそろえる。
+    // 文書と側ごとの世代は読み込み役が持つ(`GitImageLoader`)。
+    private let images = GitImageLoader()
+    private var listingBase: GitDiffBase?
+    // 今の文書の画像を読む比較元。文書が替わると最新の一覧の比較元にし、同じ文書のまま比較元が替わったら
+    // 世代を進めてからそろえる。自動更新が途中で取り消されても、次の自動更新で食い違いに気づける。
+    private var imageBase: GitDiffBase?
+    // 未コミット変更で作業ツリーから読んだ画像の、読む前のファイルの状態(無ければ nil)。キーはパスのバイト列。
+    // 自動更新で本文と一覧が同じでも、画像だけが替わったかを確かめる。今の文書と新しい側の世代の分だけを持つ。
+    private var servedStamps: [Data: GitWorkStamp?] = [:]
+    // 名前で引く索引(`GitImageNames`)。画像の数だけGitを起こさないよう、版ごとに1回だけ取る。
+    // コミットとツリーはhashごとに直近の数件を文書をまたいで使い回す。作業ツリーは文書と新しい側の世代ごとに取り直す。
+    private var treeNames: [(tree: String, names: Task<GitImageNames?, Never>)] = []
+    private var workNames: (document: Int, generation: Int, names: Task<GitImageNames?, Never>)?
+    private static let treeNamesKept = 4
+    // Webへ反映した画像の基準のURL。自動更新が途中で取り消されても、次の自動更新で食い違いに気づいて送り直す。
+    private var shownImages: [String: String]?
     private static let loadingMessage = "コミットを取得中…"
     var keys = GitViewKeys()
     // 自動更新の完了時に、外から渡されたパスを開けなかった理由を消さない。
@@ -57,6 +78,10 @@ final class GitView: NSView {
         addSubview(diff)
         diff.configuration.userContentController.add(SelectionHandler(self), contentWorld: .defaultClient,
                                                      name: "diffAction")
+        // 描画差分の画像は、今の文書と画像の世代から読む。文書が替わったあとに届いた古い要求には返さない。
+        diff.loadGitImage = { [weak self] request in
+            await self?.loadImage(request)
+        }
         diff.processTerminated = { [weak self] in
             self?.stopDiff()
             self?.statusMessage = "差分の表示が終了しました。rで読み直せます"
@@ -71,6 +96,105 @@ final class GitView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    private func beginImageDocument() {
+        images.begin(state.document)
+        imageBase = listingBase
+        servedStamps = [:]
+        resetWorkNames()
+        shownImages = nil
+    }
+
+    private func resetWorkNames() {
+        workNames?.names.cancel()
+        workNames = nil
+    }
+
+    /// 要求の版の名前の索引。同じ版の間は1回だけ取る。
+    private func imageNames(_ request: GitImageRequest, base: GitDiffBase) async -> GitImageNames? {
+        guard images.isCurrent(request) else { return nil }
+        if request.side == .new, base.new == nil {
+            if let work = workNames, work.document == request.document, work.generation == request.generation {
+                return await work.names.value
+            }
+            workNames?.names.cancel()
+            let names = Task { [reader] in try? await reader.imageNames(side: .new, base: base) }
+            workNames = (request.document, request.generation, names)
+            return await names.value
+        }
+        guard let tree = request.side == .old ? base.old : base.new else { return nil }
+        if let index = treeNames.firstIndex(where: { $0.tree == tree }) { return await treeNames[index].names.value }
+        let names = Task { [reader] in try? await reader.imageNames(side: request.side, base: base) }
+        treeNames.append((tree, names))
+        if treeNames.count > Self.treeNamesKept { treeNames.removeFirst() }
+        return await names.value
+    }
+
+    /// その版でのMarkdownのルートからのパス。名前で引く候補を、そのフォルダからの近さで並べる。
+    private func markdownPath(_ side: GitImageSide) -> String? {
+        guard let file = state.file else { return nil }
+        return side == .old ? (file.oldPath ?? file.path) : file.path
+    }
+
+    /// 画像を読む文書か。描画差分でMarkdownの本文を表示している間だけ読む。
+    private var readsImages: Bool {
+        state.fileIsMarkdown && state.prefersRenderedMarkdown && state.content != nil
+    }
+
+    // 一覧を取得した時点の比較元から読む。待ちから戻ったときと読み終えたときも、今の文書と世代の要求かを照らす。
+    private func loadImage(_ request: GitImageRequest) async -> Data? {
+        guard images.isCurrent(request), readsImages, let base = imageBase,
+              let markdown = markdownPath(request.side) else { return nil }
+        let worktree = request.side == .new && base.new == nil
+        let data = await images.load(request, locate: { [weak self, reader] in
+            let lookup = try? await reader.locateImage(request, markdown: markdown, base: base, names: { [weak self] in
+                await self?.imageNames(request, base: base)
+            })
+            // 作業ツリーの画像は、読む前の状態を控える。読んだあとに替わっても、次の自動更新で気づける。
+            if worktree, let self, let lookup, images.isCurrent(request) {
+                for (path, stamp) in lookup.examined { servedStamps[path] = stamp }
+            }
+            return lookup?.location
+        }, read: { [reader] location in
+            try? await reader.readImage(location)
+        })
+        return images.isCurrent(request) ? data : nil
+    }
+
+    // 自動更新で一覧と本文が同じだったとき、画像だけを読み直すかを決めて世代を進める。
+    // 比較元が替わった(一覧のあとに HEAD が動いた)ときは両側を、未コミット変更で作業ツリーの画像が
+    // 替わったときは新しい側だけを進める。進めない側の数と大きさは引き継ぐ。
+    private func advanceImageGenerations(request: Int) async {
+        if imageBase != listingBase {
+            imageBase = listingBase
+            images.advance(.old)
+            images.advance(.new)
+            servedStamps = [:]
+            resetWorkNames()
+            return
+        }
+        // 名前で引いた画像は、試した候補と見つけたファイルの状態を控えてある。同じ名前のファイルが増えたか減ったかは
+        // 確かめなくてよい。追跡と未追跡のファイルの出入りは一覧(未追跡と削除を含む)に出て、一覧が替われば文書が進む。
+        guard !servedStamps.isEmpty else { return }
+        let document = state.document
+        let generation = images.generation(.new)
+        let paths = Array(servedStamps.keys)
+        let now = await reader.workStamps(paths)
+        guard state.revision == request, state.document == document, images.generation(.new) == generation,
+              paths.contains(where: { now[$0] != servedStamps[$0] ?? nil }) else { return }
+        images.advance(.new)
+        servedStamps = [:]
+        resetWorkNames()
+    }
+
+    private func imageBases(for file: GitDiffFile) -> [String: String] {
+        var bases: [String: String] = [:]
+        bases["old"] = GitImageRequest.base(document: state.document, generation: images.generation(.old), side: .old,
+                                            markdown: file.oldPath ?? file.path)
+        bases["new"] = GitImageRequest.base(document: state.document, generation: images.generation(.new), side: .new,
+                                            markdown: file.path)
+        return bases
+    }
 
     override func layout() {
         super.layout()
@@ -193,6 +317,10 @@ final class GitView: NSView {
     private func stopDiff() {
         diffLoading?.cancel()
         diffLoading = nil
+        // 画像の読み込みも取り消す。WebKitが要求を取り消しても、読み込み役が始めた読み込みと待ちは残るため。
+        // 世代が進むので、表示し直すときは画像の基準を送り直す。
+        images.stop()
+        shownImages = nil
         readingFiles = false
         fileDrawing?.cancel()
         treeRevision = nil
@@ -217,10 +345,13 @@ final class GitView: NSView {
         diffLoading = Task { [weak self, reader, diff, selection = state.selection] in
             do {
                 let files: [GitDiffFile]
+                var base: GitDiffBase?
                 var message = "変更のあるファイルはありません"
                 do {
                     if let selection {
-                        files = try await reader.files(for: selection, repeating: repeating)
+                        let listing = try await reader.listing(for: selection, repeating: repeating)
+                        files = listing.files
+                        base = listing.base
                     } else {
                         files = []
                     }
@@ -230,12 +361,28 @@ final class GitView: NSView {
                     message = (error as? GitViewError)?.status ?? "ファイルの一覧を取得できません"
                 }
                 guard let self, !Task.isCancelled, state.revision == request else { return }
-                if refresh, treeRevision != nil, state.files == files, let file = state.file {
+                if refresh, treeRevision != nil, state.files == files, let file = state.file, let base {
                     readingFiles = false
                     // 本文が同じときは WebKit を呼ばず、展開した行とスクロール位置も残す。
-                    try await readContent(file, request: request, previous: state.content)
+                    // 本文が替われば文書が進み、画像はこの一覧の比較元から、新しい文書の番号で読み直される。
+                    listingBase = base
+                    let drew = try await readContent(file, request: request, previous: state.content)
+                    guard !drew, !Task.isCancelled, state.revision == request else { return }
+                    // 一覧と本文が同じでも、比較元か作業ツリーの画像が替わっていれば画像だけを読み直す。
+                    await advanceImageGenerations(request: request)
+                    // Webへ反映済みの基準と比べて送る。前の自動更新が世代を進めたあとで取り消されていても、ここで追いつく。
+                    let document = state.document
+                    guard !Task.isCancelled, state.revision == request, readsImages, let shown = shownImages,
+                          case let bases = imageBases(for: file), bases != shown else { return }
+                    diff.callAsyncJavaScript("return gitDiff.images(bases, document)",
+                                             arguments: ["bases": bases, "document": document],
+                                             in: nil, in: .defaultClient) { [weak self] result in
+                        guard let self, case .success(let applied) = result, applied as? Bool == true, state.document == document else { return }
+                        shownImages = bases
+                    }
                     return
                 }
+                listingBase = base
                 state.setFiles(files, for: request)
                 invalidateTree()
                 readingFiles = false
@@ -300,22 +447,25 @@ final class GitView: NSView {
         ])
     }
 
+    // 差分を描き直したら true。本文が前と同じで描き直さなかったときと、古い要求のときは false。
+    @discardableResult
     private func readContent(_ file: GitDiffFile, request: Int, repeating: Bool = false,
-                             previous: GitDiffContent? = nil, tree: String? = nil) async throws {
+                             previous: GitDiffContent? = nil, tree: String? = nil) async throws -> Bool {
         let content: GitDiffContent
         do {
             content = try await reader.content(of: file, explicit: state.explicitlyOpened, repeating: repeating)
         } catch {
-            guard !Task.isCancelled, state.revision == request else { return }
+            guard !Task.isCancelled, state.revision == request else { return false }
             // 次の自動更新で同じ本文を取得できたときも、エラーのままにしない。
             state.setContent(nil, for: request)
             try await show(["message": (error as? GitViewError)?.status ?? "ファイルを読み取れません"],
                            request: request, tree: tree)
-            return
+            return true
         }
-        guard !Task.isCancelled, state.revision == request, content != previous else { return }
+        guard !Task.isCancelled, state.revision == request, content != previous else { return false }
         state.setContent(content, for: request)
         let data: [String: Any]
+        var sentImages: [String: String]?
         switch content {
         case .binary: data = ["message": "バイナリファイルです"]
         case .tooLarge: data = ["message": "ファイルが大きすぎるため差分を表示できません"]
@@ -326,29 +476,80 @@ final class GitView: NSView {
             } ?? "変更が5,000行を超えるため、本文はまだ表示していません"
             data = ["message": message, "deferred": true]
         case .text(let old, let new):
-            if (old ?? "").utf8.elementsEqual((new ?? "").utf8) {
-                data = ["message": file.oldPath == nil ? "中身は変わっていません" : "名前だけが変わりました"]
+            // 改名だけと空ファイルの追加・削除は、その版に無い側と空の本文を同じ中身とみなす(parliamentと同じ)。
+            let unchanged = (old ?? "").utf8.elementsEqual((new ?? "").utf8)
+                ? file.oldPath == nil ? "中身は変わっていません" : "名前だけが変わりました" : nil
+            if let unchanged, !state.fileIsMarkdown {
+                data = ["message": unchanged]
             } else {
-                data = ["oldText": old ?? "", "newText": new ?? ""]
+                // 描画差分は、その版に無い側を空の本文と区別する。空にすると存在しない1行目を描くため。
+                // 中身が同じMarkdownでも本文を渡す。描画差分は一言に続けて本文を描き、ソース差分は一言だけにする。
+                var text: [String: Any] = [
+                    "oldText": old ?? "", "newText": new ?? "", "markdown": state.fileIsMarkdown,
+                    "oldMissing": old == nil, "newMissing": new == nil, "slow": content.isSlow(for: file),
+                ]
+                if let unchanged { text["unchanged"] = unchanged }
+                // 開いた区間は本文が替わると空になる。同じ本文を描き直すときに開いたまま描かせる。
+                text["expanded"] = state.expandedFolds
+                // 開く要求と画像の知らせは、この番号の文書にだけ効かせる。
+                text["document"] = state.document
+                // 長すぎる行や行数のMarkdownは、描画差分を計算させずに理由だけを出させる。
+                if state.fileIsMarkdown, let block = content.markdownRenderBlock { text["renderBlock"] = block.rawValue }
+                // 画像の書かれたパスは、それぞれの版のMarkdownのフォルダを基準に解決させる。
+                // `/` で始まるパスは、作業ツリーのルートとホームで読み方を見分けさせる(写した元と同じ)。
+                if state.fileIsMarkdown {
+                    let bases = imageBases(for: file)
+                    text["imageBase"] = bases
+                    text["repoRoot"] = reader.root.path
+                    text["homeDir"] = FileManager.default.homeDirectoryForCurrentUser.path
+                    sentImages = bases
+                }
+                data = text
             }
         }
-        try await show(data, request: request, tree: tree)
+        let document = state.document
+        let applied = try await show(data, request: request, tree: tree)
+        if applied, let sentImages, state.document == document { shownImages = sentImages }
+        return true
     }
 
-    private func show(_ data: [String: Any], request: Int, tree: String?) async throws {
+    // Webが本文を受け取ったら true。古い要求として断られたら false。
+    @discardableResult
+    private func show(_ data: [String: Any], request: Int, tree: String?) async throws -> Bool {
+        let render = state.prefersRenderedMarkdown
         guard let tree else {
-            try await diff.runScript("return gitDiff.show(revision, data)", arguments: ["revision": request, "data": data])
-            return
+            return try await diff.runScriptApplied("return gitDiff.show(revision, data, render)",
+                                                   arguments: ["revision": request, "data": data, "render": render])
         }
         // ツリーだけ先に差し替えると本文の取得中に空白が見える。両方を同じ描画で更新する。
         treeRevision = request
-        try await diff.runScript("return gitDiff.select(json, revision, index, revision, data)", arguments: [
-            "json": tree, "revision": request, "index": state.fileIndex ?? -1, "data": data,
-        ])
+        let applied = try await diff.runScriptApplied(
+            "return gitDiff.select(json, revision, index, revision, data, render)", arguments: [
+                "json": tree, "revision": request, "index": state.fileIndex ?? -1, "data": data, "render": render,
+            ])
         // 同じツリー内のファイル移動で取得タスクだけが取り消されても、薄い表示を解除する。
-        guard treeRevision == request else { return }
+        guard treeRevision == request else { return applied }
         diff.alphaValue = 1
         diff.isHidden = false
+        return applied
+    }
+
+    // 本文は取り直さず、表示中の本文の描き方だけを替える。描き方が替わると文書の番号が進み、
+    // ソース差分へ移ると画像の読み込みを取り消す。描画差分へ戻ると、新しい番号の基準で画像を読み直させる。
+    // 薄い表示の間や本文の取得中は、Web側が要求番号で断り、次の select・show が Core の状態で描く。
+    func toggleRenderedMarkdown() {
+        guard state.toggleRenderedMarkdown() else { return }
+        var arguments: [String: Any] = [
+            "render": state.prefersRenderedMarkdown, "revision": state.revision, "document": state.document,
+        ]
+        let bases = state.file.map(imageBases(for:))
+        arguments["bases"] = bases ?? NSNull()
+        let document = state.document
+        diff.callAsyncJavaScript("return gitDiff.view(render, revision, document, bases)", arguments: arguments,
+                                 in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, case .success(let applied) = result, applied as? Bool == true, state.document == document else { return }
+            shownImages = bases
+        }
     }
 
     func scrollDiff(_ pages: Any) {
@@ -374,6 +575,21 @@ final class GitView: NSView {
         } else if action["explicit"] as? Int == state.revision, state.content == .deferred {
             state.requestDeferredContent()
             updateFile()
+        } else if let key = action["expand"] as? String, let document = action["document"] as? Int {
+            // 替わる前の文書へのクリックと、上限を数えた時点より後に別の区間が開いていれば断る。
+            // 断ったときも今の開いた区間を返し、Webはそれで描き直すだけにする(次のクリックで数え直させる)。
+            _ = state.expandFold(key, document: document, expanded: action["expanded"] as? Int ?? -1)
+            guard document == state.document else { return }
+            diff.callAsyncJavaScript("gitDiff.expand(keys, document)",
+                                     arguments: ["keys": state.expandedFolds, "document": state.document],
+                                     in: nil, in: .defaultClient, completionHandler: nil)
+        } else if action["refuse"] as? Int == state.document {
+            // 描く要素の数の上限(markdown/drawn-elements.ts)。全文はソース差分で読める。
+            // 本文が同じ(改名だけなど)ときは、ソース差分も一言だけなので案内しない。
+            var unchanged = false
+            if case .text(let old, let new) = state.content { unchanged = (old ?? "").utf8.elementsEqual((new ?? "").utf8) }
+            statusMessage = unchanged ? "開くと本文が長すぎるため、この区間は開きません"
+                : "開くと本文が長すぎるため、この区間は開きません。t でソース差分を表示できます"
         }
     }
 

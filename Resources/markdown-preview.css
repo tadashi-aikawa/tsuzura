@@ -1,44 +1,84 @@
+/* markdown-tokens:start
+   Markdownの見た目の値。Gitビューの描画差分も同じ値で描く(scripts/git-view/bundle.mjs がこの区画を
+   git-diff.css へ写す)。色の --border・--inset・--link・--secondary はSwiftの WebPreview が渡す。 */
+:root {
+    --md-font-size: 13px;
+    --md-line-height: 1.6;
+    --md-heading-line-height: 1.35;
+    --md-heading-margin: 12px 0 6px;
+    --md-heading-rule: 4px;
+    --md-h1: 1.55em;
+    --md-h2: 1.35em;
+    --md-h3: 1.15em;
+    --md-h4: 1em;
+    --md-block-gap: 8px;
+    --md-mono: ui-monospace, Menlo, monospace;
+    --md-code-size: .94em;
+    --md-code-line-height: 1.5;
+    --md-code-padding: 8px 10px;
+    --md-code-radius: 4px;
+    --md-inline-code-padding: 1px 3px;
+    --md-inline-code-radius: 3px;
+    --md-quote-rule: 3px;
+    --md-quote-indent: 9px;
+    --md-table-size: .95em;
+    --md-cell-padding: 2px 7px;
+    --md-callout-padding: 6px 10px;
+    --md-callout-radius: 4px;
+    --md-callout-note: light-dark(#0969da, #58a6ff);
+    --md-callout-tip: light-dark(#1a7f37, #3fb950);
+    --md-callout-important: light-dark(#8250df, #bc8cff);
+    --md-callout-warning: light-dark(#805600, #e3b341);
+    --md-callout-danger: light-dark(#cf222e, #ff7b72);
+}
+/* markdown-tokens:end */
 :root { color-scheme: light dark; }
 html { background: var(--background); color: var(--text); }
 body {
     margin: 0;
     padding: 4px 2px 12px;
-    font: 13px/1.6 -apple-system, sans-serif;
+    font: var(--md-font-size)/var(--md-line-height) -apple-system, sans-serif;
     overflow-wrap: anywhere;
     -webkit-user-select: none;
 }
 body > :first-child { margin-top: 0; }
-h1, h2, h3, h4, h5, h6 { line-height: 1.35; margin: 12px 0 6px; }
-h1, h2 { padding-bottom: 4px; border-bottom: 1px solid var(--border); }
-h1 { font-size: 1.55em; }
-h2 { font-size: 1.35em; }
-h3 { font-size: 1.15em; }
-h4, h5, h6 { font-size: 1em; }
-p, pre, table, blockquote, ul, ol { margin: 0 0 8px; }
+h1, h2, h3, h4, h5, h6 { line-height: var(--md-heading-line-height); margin: var(--md-heading-margin); }
+h1, h2 { padding-bottom: var(--md-heading-rule); border-bottom: 1px solid var(--border); }
+h1 { font-size: var(--md-h1); }
+h2 { font-size: var(--md-h2); }
+h3 { font-size: var(--md-h3); }
+h4, h5, h6 { font-size: var(--md-h4); }
+p, pre, table, blockquote, ul, ol { margin: 0 0 var(--md-block-gap); }
 ul, ol { padding-inline-start: 1.7em; }
 li > :is(ul, ol), li > p:last-child { margin-bottom: 0; }
 li.task { list-style: none; }
 .task input { margin: 0 5px 0 -1.4em; vertical-align: middle; }
-pre, code { font-family: ui-monospace, Menlo, monospace; font-size: .94em; }
+pre, code { font-family: var(--md-mono); font-size: var(--md-code-size); }
 pre, :not(pre) > code, th { background: var(--inset); }
-:not(pre) > code { border-radius: 3px; padding: 1px 3px; }
-pre { padding: 8px 10px; border-radius: 4px; line-height: 1.5; overflow-x: auto; }
+:not(pre) > code { border-radius: var(--md-inline-code-radius); padding: var(--md-inline-code-padding); }
+pre {
+    padding: var(--md-code-padding); border-radius: var(--md-code-radius);
+    line-height: var(--md-code-line-height); overflow-x: auto;
+}
 pre code { font-size: inherit; }
 .front-matter, blockquote { color: var(--secondary); }
-table { display: block; overflow-x: auto; border-collapse: collapse; font-size: .95em; }
-td, th { border: 1px solid var(--border); padding: 2px 7px; overflow-wrap: normal; }
-blockquote { margin-inline: 0; padding-inline-start: 9px; border-inline-start: 3px solid var(--border); }
-.callout {
-    --accent: light-dark(#0969da, #58a6ff);
-    margin: 0 0 8px;
-    padding: 6px 10px;
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--background));
-    border-radius: 4px;
+table { display: block; overflow-x: auto; border-collapse: collapse; font-size: var(--md-table-size); }
+td, th { border: 1px solid var(--border); padding: var(--md-cell-padding); overflow-wrap: normal; }
+blockquote {
+    margin-inline: 0; padding-inline-start: var(--md-quote-indent);
+    border-inline-start: var(--md-quote-rule) solid var(--border);
 }
-.callout.tip { --accent: light-dark(#1a7f37, #3fb950); }
-.callout.important { --accent: light-dark(#8250df, #bc8cff); }
-.callout.warning { --accent: light-dark(#805600, #e3b341); }
-.callout.danger { --accent: light-dark(#cf222e, #ff7b72); }
+.callout {
+    --accent: var(--md-callout-note);
+    margin: 0 0 var(--md-block-gap);
+    padding: var(--md-callout-padding);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--background));
+    border-radius: var(--md-callout-radius);
+}
+.callout.tip { --accent: var(--md-callout-tip); }
+.callout.important { --accent: var(--md-callout-important); }
+.callout.warning { --accent: var(--md-callout-warning); }
+.callout.danger { --accent: var(--md-callout-danger); }
 .callout > :first-child { color: var(--accent); font-weight: 600; }
 .callout-icon {
     display: inline-block;
@@ -60,7 +100,7 @@ hr { border: 0; border-top: 1px solid var(--border); }
 img { max-width: 100%; -webkit-user-drag: none; }
 img:not([height]) { height: auto; }
 svg { max-width: 100%; }
-kbd { font: .9em ui-monospace, Menlo, monospace; border: 1px solid var(--border); border-radius: 3px; padding: 0 3px; }
+kbd { font: .9em var(--md-mono); border: 1px solid var(--border); border-radius: 3px; padding: 0 3px; }
 .source {
     padding: 0; margin: 0; border-radius: 0; background: transparent;
     font: 12px/1.45 ui-monospace, Menlo, monospace; tab-size: 8; white-space: normal;

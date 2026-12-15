@@ -2,10 +2,32 @@ import { createApp, h, nextTick, shallowRef } from "vue";
 import DiffFileTree from "./DiffFileTree.vue";
 import DiffSourceView from "./DiffSourceView.vue";
 import { tree } from "./diff-tree";
+import MarkdownDiffView from "./markdown/MarkdownDiffView.vue";
+import { renderMarkdownDiff } from "./markdown/render-diff";
 
 const nodes = shallowRef([]);
 const selected = shallowRef(-1);
 const content = shallowRef({});
+// Markdownを描画差分で見せるか。決めるのはCoreの GitViewState で、ここは受け取った値で描くだけ。
+const rendered = shallowRef(true);
+// 重い本文(Coreが slow と見積もったもの)の差分を計算する前に、待ちの表示を塗っている間か。
+const waiting = shallowRef(false);
+// 描画差分が上限で本文を描かなかったか。MarkdownDiffView が今の本文について知らせ、本文が替わると捨てる。
+const limited = shallowRef(false);
+// 描画差分で開いた区間のキー(markdown/fold-code.ts)。持つのはCoreの GitViewState で、select・show・expand が運ぶ。
+const expanded = shallowRef([]);
+// 表示している文書の番号(Coreの GitViewState.document)。本文・行とファイル・描画かソースかが替わるたびに
+// Coreが進める。開く要求に添えて返し、画像の基準のURLにも入っている。expand・images は今の番号にだけ効く。
+let shownDocument = 0;
+// 埋め込み画像を結ぶ文脈(markdown/render-diff.ts の EmbedContext)。本文が替わるときに作る。
+let embeds = null;
+// 画像を読む基準のURL(markdown/image-source.ts)。本文と一緒に届き、画像の世代が進むと images で替わる。
+const imageBases = shallowRef(null);
+// 描画の番。新しい描画と pending が進め、待ちを抜けた古い描画はこれで止まる。
+let drawing = 0;
+// t で描き直す前のスクロール位置。待ちの表示の間に t が続いても、待ちの表示の位置で上書きしない。
+// 描き直しが済むか、select・show・pending で本文が替わるときに捨てる。
+let keptTop = null;
 const dark = matchMedia("(prefers-color-scheme: dark)");
 const theme = shallowRef(dark.matches ? "dark" : "light");
 dark.addEventListener("change", () => { theme.value = dark.matches ? "dark" : "light"; });
@@ -25,6 +47,32 @@ function render() {
   const leaf = path.lastIndexOf("/") + 1;
   const title = file?.oldPath ? file.oldPath + " → " + path : path;
   const data = content.value;
+  const text = file && data.newText !== undefined;
+  const markdown = text && data.markdown === true;
+  let view;
+  if (text && waiting.value) {
+    view = h("div", { class: "state" }, "表示しています…");
+  } else if (markdown && rendered.value) {
+    view = h(MarkdownDiffView, { key: renderID, unchanged: data.unchanged, blocked: data.renderBlock,
+      oldText: data.oldMissing ? null : data.oldText, newText: data.newMissing ? null : data.newText,
+      expanded: expanded.value, imageBases: imageBases.value, embeds,
+      onLimit: value => { limited.value = value; },
+      // 開くかはCoreが決め、開いた区間は expand で戻ってくる。文書の番号で替わる前の本文へのクリックを、
+      // 開いた区間の数で、上限を数えたあとに別の区間が開いた要求を断らせる。
+      onExpand: (key, count) => post({ expand: key, document: shownDocument, expanded: count }),
+      onRefuse: () => post({ refuse: shownDocument }) });
+  } else if (text && data.unchanged) {
+    // 中身が同じMarkdownのソース差分はフェーズ1と同じ一言だけを出す。
+    view = h("div", { class: "state" }, data.unchanged);
+  } else if (text) {
+    view = h(DiffSourceView, { key: renderID, oldPath: file.oldPath ?? path, newPath: path,
+      oldText: data.oldText, newText: data.newText, theme: theme.value });
+  } else {
+    view = h("div", { class: "state" }, [
+      data.message,
+      data.deferred && h("button", { class: "body-open", onClick: () => post({ explicit: request }) }, "表示する"),
+    ]);
+  }
   return h("div", { class: "main" }, [
     h("nav", { class: "side" }, [
       h("div", { class: "side-scroll" }, [
@@ -37,16 +85,18 @@ function render() {
         h("p", { class: "path", title }, [
           file.oldPath ? file.oldPath + " → " : "", path.slice(0, leaf), h("span", { class: "leaf" }, path.slice(leaf)),
         ]),
+        // 今どちらで見ているかと、切り替えるキーを示す。押して切り替える経路は持たない。
+        // 本文が同じで描画差分も上限で本文を描かないときは、どちらも一言だけなので t を案内しない
+        // (MarkdownDiffView の本文の案内と同じ条件)。
+        markdown && h("p", {
+          class: "view-mode",
+          title: data.unchanged && (data.renderBlock || limited.value) ? undefined : "t で描画差分とソース差分を切り替えます",
+        }, [
+          h("span", { class: rendered.value ? "on" : "" }, "描画"),
+          h("span", { class: rendered.value ? "" : "on" }, "ソース"),
+        ]),
       ]),
-      h("div", { class: "body" }, [
-        file && data.newText !== undefined
-          ? h(DiffSourceView, { key: renderID, oldPath: file.oldPath ?? path, newPath: path,
-              ...data, theme: theme.value })
-          : h("div", { class: "state" }, [
-              data.message,
-              data.deferred && h("button", { class: "body-open", onClick: () => post({ explicit: request }) }, "表示する"),
-            ]),
-      ]),
+      h("div", { class: "body" }, [view]),
     ]),
   ]);
 }
@@ -68,14 +118,60 @@ document.addEventListener("toggle", event => {
   post({ visible });
 }, true);
 
+// 塗った後に解決する。隠れたウィンドウでは requestAnimationFrame が来ないので時間でも拾う(parliamentと同じ)。
+const afterNextPaint = () => new Promise(resolve => {
+  requestAnimationFrame(() => setTimeout(resolve, 0));
+  setTimeout(resolve, 200);
+});
+
+// 本文を描く。重い本文は待ちの表示を先に塗ってから計算する(parliamentの diffBodyCost の slow 段)。
+// 途中で次の要求が来たら、古い描画はそこで止める。
+async function draw(data) {
+  const turn = ++drawing;
+  waiting.value = data.slow === true && data.newText !== undefined;
+  // t で同じ本文を描き直すときは残す。ソース差分の間も、描画差分で知った上限をツールチップに使う。
+  // 本文が同じMarkdownをソース差分で開いたときは、描画差分をまだ描いていないので、ここで上限に当たるかを数える
+  // (ツールチップが t を案内したまま、描画差分では本文を描かない食い違いを避ける)。
+  if (data !== content.value) {
+    // 埋め込み画像を結ぶ変更ファイル一覧と、新旧のMarkdownのパス。本文ごとに1回だけ作る
+    // (描画差分は受け取ったものが同じ間、解析と整列をやり直さない)。
+    const file = files[selected.value];
+    embeds = file ? { files, oldPath: file.oldPath ?? file.path, newPath: file.path,
+      repoRoot: data.repoRoot ?? null, homeDir: data.homeDir ?? null } : null;
+    limited.value = !rendered.value && data.markdown === true && data.unchanged !== undefined && !data.renderBlock
+      && renderMarkdownDiff(data.oldMissing ? null : data.oldText, data.newMissing ? null : data.newText,
+        undefined, undefined, embeds).limit !== undefined;
+  }
+  // 開いた区間はCoreが本文と一緒に渡す。本文が替わればCoreが空にしている。
+  if (data !== content.value) {
+    expanded.value = data.expanded ?? [];
+    shownDocument = data.document ?? -1;
+    imageBases.value = data.imageBase ?? null;
+  }
+  renderID++;
+  content.value = data;
+  await nextTick();
+  if (!waiting.value) return true;
+  await afterNextPaint();
+  if (turn !== drawing) return false;
+  waiting.value = false;
+  await nextTick();
+  return turn === drawing;
+}
+
 globalThis.gitDiff = {
+  // 行を移った直後。古い本文の待ちが明けても描かないよう、描画の番も進める
+  // (薄い表示のまま古い本文の差分を計算すると、次の select の描画がその分遅れる)。
   pending(revision) {
     if (revision < request) return;
     request = revision;
+    drawing++;
+    keptTop = null;
     document.body.inert = true;
   },
-  async select(json, generation, index, revision, data = {}) {
+  async select(json, generation, index, revision, data = {}, render = rendered.value) {
     if (revision < request || (json === null && generation !== version)) return;
+    rendered.value = render;
     if (json !== null) {
       files = JSON.parse(json);
       version = generation;
@@ -84,20 +180,58 @@ globalThis.gitDiff = {
     }
     selected.value = index;
     request = revision;
-    renderID++;
-    content.value = data;
+    keptTop = null;
+    // ファイルツリーの選択行は、本文の描画の完了を待たずに表示範囲へ移す。
+    // 待ちの表示の間の t で本文の描画が差し替わっても、選択行はこの select のものだから。
+    const drawn = draw(data);
     await nextTick();
-    if (request !== revision) return;
-    body().scrollTop = 0;
-    document.querySelector(".file.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (request === revision) {
+      document.querySelector(".file.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    // 本文を受け取ったら true(Coreは、Webへ反映した画像の基準をそれで控える)。
+    if (await drawn && request === revision) body().scrollTop = 0;
+    return true;
   },
-  async show(revision, data) {
-    if (document.body.inert || request !== revision) return;
-    renderID++;
-    content.value = data;
-    await nextTick();
-    if (request !== revision) return;
-    body().scrollTop = 0;
+  async show(revision, data, render = rendered.value) {
+    if (document.body.inert || request !== revision) return false;
+    rendered.value = render;
+    keptTop = null;
+    if (await draw(data) && request === revision) body().scrollTop = 0;
+    return true;
+  },
+  // t の切り替え。本文は取り直さず、スクロール位置も触らない(parliamentの描画・ソースのタブと同じ)。
+  // 薄い表示の間と、表示中の要求より新しい選択には効かせない。Coreの状態は次の select・show が運ぶ。
+  // 描画とソースの切り替えでCoreの文書の番号が進む。画像の基準のURLも、その番号で作り直して届く。
+  // 受け取ったら true。
+  async view(render, revision, doc, bases) {
+    if (document.body.inert || request !== revision) return false;
+    if (doc !== undefined) {
+      shownDocument = doc;
+      imageBases.value = bases ?? null;
+    }
+    if (rendered.value === render) return true;
+    rendered.value = render;
+    if (!content.value.slow) return true;
+    // 待ちの表示の間の t は、最初の t の前の位置を使う(待ちの表示の位置は0)
+    keptTop ??= body().scrollTop;
+    const top = keptTop;
+    if (!await draw(content.value)) return true;
+    keptTop = null;
+    body().scrollTop = top;
+    return true;
+  },
+  // 畳んだ区間を開いたあと。本文は描き直さず、畳みだけを計算し直す(スクロール位置はそのまま)。
+  // Coreが要求を断ったときも、今の開いた区間で呼ばれ、それで描き直すだけにする。別の文書へは効かせない。
+  expand(keys, doc) {
+    if (document.body.inert || doc !== shownDocument) return;
+    expanded.value = keys;
+  },
+  // 同じ本文のまま、画像だけを読み直す(未コミット変更で、作業ツリーの画像か比較元が替わった)。
+  // 本文は描き直さず、画像のURLの世代だけを替える。別の文書へは効かせない。受け取ったら true。
+  images(bases, doc) {
+    if (document.body.inert || doc !== shownDocument) return false;
+    imageBases.value = bases;
+    return true;
   },
   scroll(pages) {
     const panel = body();

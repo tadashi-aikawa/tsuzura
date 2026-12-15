@@ -99,6 +99,11 @@
 .bar .path { font: 13px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; color: var(--fg-mid); }
 .bar .path .leaf { color: var(--fg); font-weight: 700; }
 
+/* Markdownの描画差分とソース差分のどちらを見ているか。押せないので、枠を付けずに字の濃さで示す */
+.view-mode { display: flex; flex: none; gap: 2px; margin: 0; font-size: 11.5px; }
+.view-mode span { padding: 1px 8px; border-radius: 5px; color: var(--fg-dim); }
+.view-mode span.on { background: var(--card); color: var(--fg); font-weight: 600; }
+
 
 .body .src[data-v-diffsourceview] .diff-tailwindcss-wrapper[data-theme] .diff-style-root.diff-style-root {
   --diff-plain-content--: var(--card-2);

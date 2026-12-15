@@ -891,6 +891,1638 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
   height: 14px;
 }
 
+/*
+ * バーは右端の border。**`equal` でも幅を持つ**(透明)── 持たせないと、
+ * 変わった行だけ本文が3px右へずれる。
+ *
+ * 太さは変数(`--mdd-band`)で**常に同じ**。同じ太さを `padding-left` にも置くのは、
+ * 記号を**22pxの列の真ん中**に固定するため ── バーだけを太くすると内側の箱が右から削れて、
+ * 太くなった瞬間に記号が1px左へ動く(栞で太さを変えていた頃に踏んだ)。
+ */
+.mdd-gutter[data-v-diffgutter] {
+  --mdd-band: 3px;
+  padding-top: 0.1em;
+  padding-left: var(--mdd-band);
+  border-right: var(--mdd-band) solid transparent;
+  color: var(--fg-dim);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  text-align: center;
+  user-select: none;
+}
+.mdd-gutter.is-added[data-v-diffgutter] {
+  border-right-color: var(--diff-add);
+  color: var(--diff-add);
+}
+.mdd-gutter.is-removed[data-v-diffgutter] {
+  border-right-color: var(--diff-del);
+  color: var(--diff-del);
+}
+
+/*
+ * 書き換えは**無彩色**。1つのブロックの中に足したものと消したものが同居するので、
+ * バーを緑か赤のどちらかに寄せると、その行の中身より先に片側の印象が来る。
+ */
+.mdd-gutter.is-modified[data-v-diffgutter] {
+  border-right-color: var(--fg-dim);
+}
+
+/*
+ * **この列は栞に関与しない**。いま居るかたまりでもバーの色は変わらない。
+ *
+ * ガターの外側にもう1本の線を立てると列が増えて差分が見にくくなる。
+ * **この列が言うのは「何が変わったか」だけ**(緑=足した /
+ * 赤=消した / 無彩色=書き換えた)で、「いまどこに居るか」は本文の上の印(`MarkdownDiffBody`)
+ * が1つで言う。
+ *
+ * 役を位置で分けたので、**現在地のかたまりでも状態の色が1pxも欠けない**。
+ * 22pxの細い列に2つ目の意味を入れると、列そのものが読み物になる。
+ */
+
+/*
+ * **薄く・小さく・等幅**。10px・`--fg-dim` の55%で、本文より確実に後ろへ沈む
+ * ── 濃い列が増えると差分が見にくくなる。
+ * 番号は本文でも差分の印でもなく、**文書の外側にある目盛り**なので、
+ * 濃さで本文と競ってはいけない。
+ *
+ * TSUZURA: 色は `--fg-mid`(macOSの secondaryLabelColor)にした。TSUZURAの `--fg-dim` は一覧のGitの
+ * 薄い印の色で、その55%では白地で約1.6:1、ダークで約1.9:1しかなく読めない。`--fg-mid` は白地で約4:1、
+ * ダークで約6:1。本文より小さい10pxの等幅なので、この濃さでも本文の後ろへ沈む。
+ *
+ * 等幅と `tabular-nums`・右寄せは**桁を縦に揃える**ため。揃っていない数の列は
+ * 読むたびに目が頭を拾い直す。
+ *
+ * 丈は本文の1行目に合わせる(`padding-top`・`line-height`)。複数行のブロック
+ * (引用・コード塊・テーブル)では**先頭の行の横**に1つだけ出る ── 中の行ごとの
+ * 番号は出さない(そこまで出すと、細い列が本文と同じ密度の読み物になる)。
+ */
+.mdd-num[data-v-difflineno] {
+  padding-top: 0.1em;
+  padding-right: 4px;
+  color: var(--fg-mid);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.75;
+  text-align: right;
+  user-select: none;
+}
+
+.html-li[data-v-htmllistitem] {
+  display: block;
+  padding-left: var(--bullet-hang, 0);
+}
+
+/* `.bullet-mark`(`styles/markdown.css`)と同じ置き方。CSSを共有しないのは、検索のスニペットなど
+   `markdown.css` を読まないコンテナにも行内のトークンは置かれるから */
+.html-li-mark[data-v-htmllistitem] {
+  display: inline-block;
+  width: var(--bullet-hang, 0);
+  margin-left: calc(-1 * var(--bullet-hang, 0));
+  color: var(--fg-dim);
+  white-space: pre;
+}
+
+/* 足した・消した項目の記号。行内の印(`MarkedRuns` の `.mark-ins` / `.mark-del`)と同じ背景 */
+.html-li-mark.is-ins[data-v-htmllistitem],
+.html-li-mark.is-del[data-v-htmllistitem] {
+  border-radius: 2px;
+  color: var(--fg);
+}
+.html-li-mark.is-ins[data-v-htmllistitem] {
+  background: var(--diff-add-strong);
+}
+.html-li-mark.is-del[data-v-htmllistitem] {
+  background: var(--diff-del-strong);
+}
+
+/*
+ * 1行 = 1つのグリッド。**ガターは本文の外**(22px の独立した列)で、
+ * 本文側の左端は1pxも動かさない ── 本文の行頭は既に箇条書きの記号と引用の縦線で埋まっている。
+ *
+ * 左右の組を2つ並べ、**間に境の列を1つ挟む**。旧と新に `1fr` ずつ配るので
+ * 半分ずつになり、**同じ整列行の高さは行トラックが揃える**(JSで測らない)。
+ */
+.mdd-row[data-v-markdowndiffbody] {
+  display: grid;
+  grid-template-columns: var(--mdd-split-columns);
+  align-items: stretch;
+}
+
+/*
+ * 行番号の列の幅。**4桁 + 右の空きが収まる最小**。
+ * 行ごとにグリッドが別なので、`auto` にすると行ごとに列の幅が変わって番号が縦に揃わない。
+ */
+.mdd[data-v-markdowndiffbody] {
+  --mdd-num: 28px;
+  --mdd-unified-columns: var(--mdd-num) var(--mdd-num) 22px minmax(0, 1fr);
+  --mdd-split-columns: var(--mdd-num) 22px minmax(0, 1fr) 18px var(--mdd-num) 22px minmax(0, 1fr);
+}
+
+/* テーブル・コードブロックの行。列の組を持つのは中のコンテナのほうなので、ここは1列だけ渡す */
+.mdd .mdd-row.is-inner[data-v-markdowndiffbody] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.mdd-inner-marker[data-v-markdowndiffbody] {
+  grid-column: 1 / -1;
+  pointer-events: none;
+  min-width: 0;
+}
+
+/* 旧と新の境。**線1本だけ** ── 左右に分かれていることは2つの本文が並んでいる時点で見えている */
+.mdd-divide[data-v-markdowndiffbody] {
+  margin: 0 9px;
+  border-left: 1px solid var(--line);
+}
+.mdd-fold[data-v-markdowndiffbody] {
+  padding: 2px 8px;
+  margin-left: 9px;
+  border-radius: 4px;
+  background: var(--diff-del-soft);
+  color: var(--fg-dim);
+  font-size: 11.5px;
+}
+.mdd-fold-empty[data-v-markdowndiffbody] {
+  margin-left: 9px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fg-dim) 8%, transparent);
+}
+
+/*
+ * 1つのコードブロック = 1枚のグリッド。列の組は行のグリッドと同じ変数から取る
+ * (`MarkdownDiffTable` と同じ並び)。外側の上下の余白は `.msg-code` の `margin` と同じ。
+ */
+.mdd-code[data-v-markdowndiffcode] {
+  display: grid;
+  grid-template-columns: var(--mdd-split-columns);
+  margin: 5px 0;
+}
+.mdd-code.is-unified[data-v-markdowndiffcode] {
+  grid-template-columns: var(--mdd-unified-columns);
+}
+
+/*
+ * 列の割り当て。左右は 1=旧の行番号 / 2=旧のガター / 3=旧のコード / 4=境 /
+ * 5=新の行番号 / 6=新のガター / 7=新のコード。1列は 1=旧の行番号 / 2=新の行番号 / 3=ガター / 4=コード。
+ */
+.mdd-num.is-side-old[data-v-markdowndiffcode] { grid-column: 1;
+}
+.mdd-code-gutter.is-side-old[data-v-markdowndiffcode] { grid-column: 2;
+}
+.mdd-code-side.is-side-old[data-v-markdowndiffcode],
+.mdd-code-absent.is-side-old[data-v-markdowndiffcode] { grid-column: 3;
+}
+.mdd-divide[data-v-markdowndiffcode] { grid-column: 4;
+}
+.mdd-num.is-side-new[data-v-markdowndiffcode] { grid-column: 5;
+}
+.mdd-code-gutter.is-side-new[data-v-markdowndiffcode] { grid-column: 6;
+}
+.mdd-code-side.is-side-new[data-v-markdowndiffcode],
+.mdd-code-absent.is-side-new[data-v-markdowndiffcode] { grid-column: 7;
+}
+.is-unified > .mdd-num.is-unified-old[data-v-markdowndiffcode] { grid-column: 1;
+}
+.is-unified > .mdd-num.is-side-new[data-v-markdowndiffcode] { grid-column: 2;
+}
+.is-unified > .mdd-code-gutter.is-side-new[data-v-markdowndiffcode] { grid-column: 3;
+}
+.is-unified > .mdd-code-side.is-side-new[data-v-markdowndiffcode] { grid-column: 4;
+}
+
+/* 行番号は箱の先頭(余白 + 1行目)に1つだけ。中の行ごとには出さない */
+.mdd-num[data-v-markdowndiffcode] { grid-row: 1 / span 2;
+}
+
+/* 箱と境は全行にまたがる。ガターは行ごと */
+.mdd-code-side[data-v-markdowndiffcode],
+.mdd-code-absent[data-v-markdowndiffcode],
+.mdd-divide[data-v-markdowndiffcode] {
+  grid-row: 1 / -1;
+}
+.mdd-divide[data-v-markdowndiffcode] {
+  margin: 0 9px;
+  border-left: 1px solid var(--line);
+}
+
+/*
+ * 片側のコード。**行トラックは親から借りる**(`subgrid`)── これだけで左右の同じ整列行が
+ * 同じ高さになる。字・地・角丸は `.msg-code` のまま、上下の余白と枠だけを置き換える
+ * (上下の余白は空の行トラック、枠は丈を持たない `box-shadow`。理由は冒頭)。
+ */
+.msg-code.mdd-code-side[data-v-markdowndiffcode] {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  margin: 0 0 0 9px;
+  /* TSUZURA: 枠を持たず、横の余白はMarkdownプレビューの `pre` と同じ。上下は空の行トラック(`PAD`) */
+  padding: 0 10px;
+  border: 0;
+}
+
+/*
+ * コードの1行。空行が高さゼロに潰れないよう `min-height` を持たせる(本文の空行と同じ理由)。
+ * 幅は列いっぱい。長い行は折り返した高さごと塗られる。
+ */
+.mdd-code-line[data-v-markdowndiffcode] {
+  display: block;
+  min-width: 0;
+  min-height: 1lh;
+}
+.mdd-code-line.is-added[data-v-markdowndiffcode] {
+  background: var(--diff-add-soft);
+}
+.mdd-code-line.is-removed[data-v-markdowndiffcode] {
+  background: var(--diff-del-soft);
+}
+
+/*
+ * 反対側にしか無い行。**状態の色を持たない**(空のフェイスと同じ無彩色のオーバーレイ)
+ * ── 何が起きたかは真横の緑 / 赤が既に語っている。丈は反対側の行が決める。
+ * 選択・コピーに入れない(空行として写ると、コピーしたコードに無い行が混ざる)。
+ */
+.mdd-code-line.is-absent[data-v-markdowndiffcode] {
+  background: color-mix(in srgb, var(--fg-dim) 8%, transparent);
+  user-select: none;
+}
+
+/*
+ * TSUZURA: 畳んだ行のバー。左右の箱にまたがって重ね、箱の中の同じ行トラックの空の行が丈を取る。
+ * 見た目は節の畳みのバー(`MarkdownDiffBody` の `.mdd-gap`)を使い、ここは置き場所だけを決める
+ */
+.mdd-code-fold[data-v-markdowndiffcode] {
+  grid-column: 1 / -1;
+  z-index: 1;
+  margin: 2px 0;
+}
+.mdd-code-line.is-fold[data-v-markdowndiffcode] {
+  min-height: calc(1lh + 10px);
+  user-select: none;
+}
+
+/* 片側にしか無いコードブロックの反対側。`MarkdownDiffFace` の `is-absent` と同じオーバーレイ */
+.mdd-code-absent[data-v-markdowndiffcode] {
+  margin-left: 9px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fg-dim) 8%, transparent);
+}
+
+/*
+ * 栞の規則はここに無い。行トラックへ本文側の row スロットを置き、
+ * 通常行と同じ囲いとバッジをコードの上へ重ねる。ガターのバーは栞に関与しない。
+ */
+
+/*
+ * parliament(`packages/web/src/styles/markdown.css`、commit 23bdd6d)から写した本文のコンテナのCSS。
+ * 色の変数のうちGitビューに無いもの(見出しの藍・calloutの種別色・タスクの印)は、
+ * 写した元の値をここで定義する。段2で `Resources/markdown-preview.css` へそろえる。
+ */
+:root {
+  --heading-accent: light-dark(#6a4fbf, #a08bf0);
+  --adm-note: light-dark(#6a4fbf, #a08bf0);
+  --adm-note-line: light-dark(rgb(106 79 191 / 45%), rgb(160 139 240 / 45%));
+  --adm-note-soft: light-dark(rgb(106 79 191 / 12%), rgb(160 139 240 / 12%));
+  --adm-tip: light-dark(#14a97a, #34d19c);
+  --adm-tip-line: light-dark(rgb(20 169 122 / 45%), rgb(52 209 156 / 45%));
+  --adm-tip-soft: light-dark(rgb(20 169 122 / 13%), rgb(52 209 156 / 13%));
+  --adm-warning: light-dark(#c07a00, #ffb020);
+  --adm-warning-line: light-dark(rgb(192 122 0 / 45%), rgb(255 176 32 / 38%));
+  --adm-warning-soft: light-dark(rgb(255 176 32 / 16%), rgb(255 176 32 / 13%));
+  --adm-caution: light-dark(#c0392b, #ff7a6b);
+  --adm-caution-line: light-dark(rgb(192 57 43 / 42%), rgb(255 122 107 / 40%));
+  --adm-caution-soft: light-dark(rgb(192 57 43 / 11%), rgb(255 122 107 / 14%));
+  --task-check: light-dark(#7c63d0, #8776cc);
+}
+
+/* 脚注は本文より一段小さくし、文末の全件を常時読めるようにする。 */
+.msg-footnote {
+  display: grid;
+  grid-template-columns: 2em minmax(0, 1fr);
+  column-gap: 8px;
+  padding: 3px 0;
+  border-top: 1px solid var(--line-soft);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.msg-footnote-number {
+  color: var(--fg-dim);
+  text-align: end;
+}
+.msg-footnote-content {
+  min-width: 0;
+}
+.msg-footnote-source {
+  color: var(--fg-dim);
+  font-size: 11px;
+}
+
+/*
+ * 本文のコンテナのCSS(`MarkdownBody` と `MarkdownDiffBody` の**共有の単一情報源**)。
+ *
+ * SFCの `\3c style scoped>` から出したのは、**同じ本文を描くコンテナが2つになった**ため。
+ * scoped のままだと片方のCSSはもう片方の要素に
+ * 一切当たらないので、コンテナの見た目を作る規則をもう1本書き写すことになる ──
+ * それは `MessageTokens` を切り出したときに避けたのとまったく同じ食い違い
+ * (「差分のときだけテーブルが出ない」「hashの見た目が違う」)を、
+ * 今度はCSSの側で作ることになる。
+ *
+ * **使うのは `\3c style src="../styles/markdown.css">\3c /style>` の形**(scopedを付けない)。
+ * 2つのSFCが同じファイルを指すので、束ねられるのは1回きり。
+ * ここに書いてよいのは `.msg-*` / `.bullet-mark` ── **本文のコンテナ**だけで、
+ * 差分の印(ガター・塗り・`ins`/`del`)は `MarkdownDiffBody` の scoped 側に置く。
+ *
+ * 色・寸法の判断の来歴は各規則のコメントにそのまま残してある(移設で失わない)。
+ */
+
+/*
+ * 1行。**`pre-wrap` はコンテナではなくここに置く** ── コンテナに置くと、要素を積むテンプレートの
+ * 改行とインデントがそのまま余白として画面に出る(構造描画に変えた時点でそうなる)。
+ * 行頭のインデントや箇条書き記号は地の文として届くので、ここで潰さないことが要る。
+ *
+ * **空行も1行ぶんの高さを持たせる**(`min-height`)。中身が無い行は高さゼロに潰れ、
+ * 段落の切れ目が消えて長い本文が一続きの塊になる。
+ */
+.msg-line {
+  min-height: 1lh;
+  white-space: pre-wrap;
+}
+
+/*
+ * 見出し。**レベルの差は「サイズ・行頭の印・前後の空き」の3つを一緒に動かす**。
+ * どれか1つだけで語ると、隣り合うレベルの差が細くなって結局読み分けられない。
+ *
+ * 色は状態の印に使う色相を避け、藍を `--heading-accent` として見出しに充てる。
+ * 藍を置くのは**h1・h2の2レベルだけ**で、濃度は**面積の広いところほど薄い**
+ * ── 罫線の頭(28px)=実色 > 頭文字=60% > 罫線全体=30%。h3以下は無彩色のままにして、
+ * **色そのものを「上の2レベル」の印**として使う(全部に塗ると色がレベルを語らなくなる)。
+ *
+ * サイズは本文13.5pxから**1.5px刻みで4段階**(13 / 14.5 / 16 / 17.5)。刻みを細かくすると
+ * 隣り合うレベルが同じ大きさに見え、粗くすると狭いコンテナでh1が暴れる。
+ *
+ * **空きは上を厚く、下を薄く**。見出しの下に来る空行は1行ぶん(約23px)の高さで届くので、
+ * それに任せると上下の空きが逆転する。
+ *
+ * だから**見出しの直後の空行だけを落とし**(`.msg-head-block + .msg-blank`)、
+ * 下の空きは見出し自身が持つ。**比率はおよそ 2:1** ── 見出しは下に続く本文のものなので、
+ * 上下が同じだとどちらの段落の見出しなのかが読めなくなる。
+ *
+ * **下は「線から本文まで」で測る**。h1・h2・h3 は罫線やアンダーラインを持つので、
+ * `margin-bottom` を字の下から数えると**線のぶんだけ実際の空きが痩せる**。
+ */
+.msg-heading {
+  margin: 7px 0 5px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--fg-mid);
+}
+
+/*
+ * 見出しの直後の空行。**高さを持たせない** ── ここだけは「空行も1行ぶんの高さを持つ」の
+ * 例外にする。見出しと本文の間隔を決めるのは見出しの `margin-bottom` の側で、
+ * 両方が効くと**書き手が空行を1つ置いただけでレベルの設計が崩れる**。
+ */
+.msg-head-block + .msg-blank {
+  display: none;
+}
+
+/* 先頭の見出しはコンテナの余白の上に乗るだけ。**コンテナの padding と二重に空けない** */
+.msg-block:first-child .msg-heading {
+  margin-top: 0;
+}
+
+/*
+ * **行頭の図形は原則として置かない**。この本文には既に中黒(`・`)と引用の縦線があり、
+ * 行頭の小さな図形は箇条書きの記号として、行頭の縦棒は引用の縦線として読まれる。
+ * **原則の目的は「先客と紛らわしい印を増やさない」ことで、図形の数を減らすことではない**。
+ * 罫線・サイズ・濃度・上の空きでレベルが作れるなら、そちらで作る。
+ *
+ * 図形を持つのは h1(縦棒)と h4(`▶`)の2つ。h4 は印が無いとただの太字に見える。
+ * 例外の根拠は**装飾を1つも持たない唯一のレベルだから**。
+ * 先客とはぶつかっていない: `▶` は中黒より小さく形が違い、**見出しの行にしか出ない**
+ * (light/dark のフィクスチャで箇条書き・引用と同じ画面に並べて確認)。
+ *
+ * レベルの関係は**積み上げ**で、h2の下罫線に縦棒と大きい文字が足されてh1になる。
+ * ばらばらの意匠を当てるより、足し引きにしたほうが上下がどちらか一目で分かる。
+ */
+.msg-h1,
+.msg-h2 {
+  position: relative;
+}
+
+/* 縦棒を持つレベルだけ字下げする(それ以外は本文と同じ左端から始める) */
+.msg-h1 {
+  padding-left: 12px;
+}
+
+/*
+ * 行頭の縦棒。**絶対配置で置き、行の高さいっぱいに伸ばす** ── 文字として置くと
+ * `pre-wrap` の折返しで2行目の頭にも回り込み、印が本文の一部に見える。
+ */
+.msg-h1::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  border-radius: 1px;
+}
+
+/*
+ * 下罫線。**`border-bottom` ではなく絶対配置で引く** ── borderは字下げ(`padding-left`)の
+ * 内側から始まるので、線の左端だけが本文より12px右へ入る。線はコンテナの幅を横切るものなので、
+ * **文字が字下げされていても左端0から引く**。
+ */
+.msg-h1::after,
+.msg-h2::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 1px;
+}
+
+/*
+ * h1。**h2の罫線に縦棒を足したレベル** ── 章の切れ目なので、横一本で「ここから下は別の話」を
+ * 言い切ったうえで、行頭の棒でもう一段強くする。罫線はh2より濃い無彩色。
+ *
+ * **線には藍を入れない**(頭文字だけ藍にする)。h1は罫線に加えて縦棒と大きい字を持つので、
+ * ここまで色を足すと**h2より弱く見えるほど装飾が渋滞する** ── 藍はh2の側の
+ * 「罫線しか無いレベル」を持ち上げるために入れた色で、h1には持ち上げる必要が無い。
+ */
+.msg-h1 {
+  margin: 20px 0 11px;
+  padding-bottom: 5px;
+  font-size: 17.5px;
+  font-weight: 700;
+  color: var(--fg);
+}
+.msg-h1::before {
+  top: 0.12em;
+  /* 罫線ぶん(`padding-bottom`)を戻して、棒の下端を**文字の下**へ合わせる */
+  bottom: calc(5px + 0.12em);
+  width: 4px;
+  background: var(--fg-mid);
+}
+.msg-h1::after {
+  background: var(--fg-dim);
+}
+
+/*
+ * h2。ノートの主役のレベル。**印は罫線の"頭"に置く**
+ * ── 行頭の記号を別に足すのではなく、
+ * **下罫線の左端だけを太く濃くする**。線と一体なので浮かず、行頭に図形を置いたときの
+ * 「箇条書きに見える」も起きない。文字は字下げせず本文の左端から始める。
+ */
+.msg-h2 {
+  margin: 18px 0 10px;
+  padding-bottom: 5px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+/*
+ * 全幅の罫線。**藍を30%だけ混ぜる** ── コンテナの幅いっぱいに走る
+ * いちばん面積の広い装飾なので、実色で引くと本文の上に色の帯が渡って主張しすぎる。
+ * 混ぜる相手は `--fg-dim` ではなく **`--line`**(罫線の色)で、
+ * **無彩色のときの濃さを保ったまま色相だけ乗せる**形にしている。
+ */
+.msg-h2::after {
+  background: color-mix(in srgb, var(--heading-accent) 30%, var(--line));
+}
+
+/*
+ * 罫線の頭。**下端を罫線と揃える**(bottom: 0 で重ねる)ので、1本の線が頭だけ太くなって見える。
+ * **ここだけ藍の実色** ── 28px×2px と面積が小さいので、
+ * 実色でようやく「色が付いている」と読める。線の残りが30%混色なので、
+ * 同じ1本の線が**頭から先へ向かって色が抜けていく**形になる。
+ */
+.msg-h2::before {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 28px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--heading-accent);
+}
+
+/*
+ * h1・h2の**1文字目だけ藍の実色**。罫線は行の下端にあるので、
+ * 折り返しの長い見出しや、隣のレベルと続けて置かれたときに**字の側に手がかりが無い**
+ * ── 頭文字へ色を置くと、行の先頭を見るだけで上のレベルだと分かる。
+ * `--fg` との混色にすると、本文サイズの1文字では**印として立たない**。
+ *
+ * **`::first-letter` は行のコンテナ(`.msg-h1` / `.msg-h2`)へ当てる**。この擬似要素は
+ * ブロックコンテナにしか効かないので、文字を包む `.msg-line-body`(素の inline)側に
+ * 書くと**無言で何も起きない**。パーサもDOMも変えずにCSSだけで済む。
+ *
+ * **先頭がリンクやコードでも除外しない**(`:not(:has(...))` を当てていない)。
+ * この本文の**リンクは色相を持たない**設計(`MessageTokens` の `.tok-link` は
+ * `--fg` + 下線)なので、`[[ノートリンク]]` 始まりの見出しでも
+ * 起きるのは地の文と同じ「1文字目が藍」で、色の奪い合いにならない。
+ * 等幅の枠を持つ `.tok-code` 始まりも、レベルの印としては同じ意味に読める
+ * ── **除外の条件を足すと「なぜここだけ頭文字が無いのか」を読む側が推理する**ことになる。
+ */
+.msg-h1::first-letter,
+.msg-h2::first-letter {
+  color: var(--heading-accent);
+}
+
+/*
+ * h3。**文字幅のアンダーライン**。
+ *
+ * 行頭の点は箇条書きに、縦棒は引用に見え、装飾なしでは引用と紛らわしい。
+ * この本文の行頭は既に中黒(箇条書き)と縦線(引用)で埋まっているので、
+ * **レベルの印は行頭から下へ移す**。
+ *
+ * h2 も下に罫線を持つが、**あちらはコンテナの全幅・藍・こちらは文字幅・無彩色**なので、
+ * 長さと色の2つで別物として読める
+ * (レベルの見分けは h1=縦棒+全幅罫線+藍の頭文字 / h2=藍の罫線と頭+藍の頭文字 /
+ * h3=文字幅の実線 / h4=`▶` / h5=小さく薄く)。
+ */
+.msg-h3 {
+  margin: 14px 0 9px;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+/*
+ * **`inline-block` にして線を1本に保つ**。素の `inline` だと折り返した行それぞれに線が引かれ、
+ * 長い見出しで**下線が2本並ぶ**(50字を超える `###` は実在する)。
+ *
+ * **実線・1px・`--fg-dim`**。2pxの実線はh2の全幅罫線と紛らわしい。
+ *
+ * 戻せたのは**h2の側に藍が入った**から。線種を分けていたのはh2と見分けるためで、
+ * いまはh2が「色付き・全幅」・こちらが「無彩色・文字幅」と**色と長さの2つで別物**なので、
+ * 線種まで割く必要が無い ── 破線は同じ色でも実線の半分ほどしか面積が無く、
+ * 見えるようにするために `--fg-mid` まで濃くする必要があった。
+ * 実線に戻したぶんを**色で払い戻して `--fg-dim` へ落とす**と、面積と濃度の積が釣り合う
+ * ── コントラスト比×塗り率で light 2.79→2.93 / dark 3.10→3.34 と、薄くならずに済んでいる。
+ */
+.msg-h3 .msg-line-body {
+  display: inline-block;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--fg-dim);
+}
+
+/*
+ * h4の印。**h4 だけが行頭に記号を持つ**。原則(行頭の図形は置かない)と、h4 が例外である
+ * 根拠(装飾を1つも持たない唯一のレベルで、印が無いとただの太字に見える)は上を参照。
+ *
+ * 印を固定文字にしたので、**実際のレベルを DOM へ運ぶ必要は無い**
+ * (`attr(data-heading)` と `headingLabel()` は廃止済み)。h5 以降は印を持たない。
+ */
+.msg-h4::before {
+  content: "▶";
+  margin-right: 7px;
+  color: var(--fg-dim);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+/* h4本体。**最小のレベル**(太字と一段落とした濃度、それに印だけ)。基底の `.msg-heading` のまま */
+
+/*
+ * h5以降。**基底から文字を一段小さく・色を一段薄く**するだけ(装飾も印も足さない)。
+ * 目的は「h4 と見分けがつくこと」だけで、ほとんど使われないレベルを作り込まない。
+ *
+ * アンダーラインを持たないので、h3 の `.msg-line-body` のような折返し対策は要らない。
+ */
+.msg-h5 {
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+/*
+ * 引用。**縦線1本と文字色の後退だけ**で「ここは誰かの言葉」を語る。
+ * 連続する引用行は1つのコンテナに入って届くので、**縦線は行の切れ目で途切れない**
+ * (行ごとにコンテナを作っていた場合の、破線のように見える縦線を避けている)。
+ *
+ * 背景色は敷かない ── コンテナ(`--card-2`)の中でもう一段の背景を作ると、
+ * コードブロックの枠と competing して「どちらが囲みか」が読めなくなる。
+ */
+.msg-quote {
+  margin: 4px 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  color: var(--fg-dim);
+}
+
+/* 複合引用の端だけ外余白を除く。各レベルの線と内側余白は従来の寸法を使う。 */
+.msg-quote-composite > :first-child {
+  margin-top: 0;
+}
+.msg-quote-composite > :last-child {
+  margin-bottom: 0;
+}
+
+/*
+ * admonition / callout のコンテナ(`MarkdownBody` / `MarkdownDiffFace`)。
+ * MkDocsの `!!! type "題"` と Obsidianの `> [!type] 題` が**同じここへ来る**
+ * ── 書かれ方の違いは画面に出さない。
+ *
+ * **色は題の行だけ**に置く。背景全体に色を敷く形と比べて、次の点で読みやすい:
+ *
+ * - **色の面積が小さい**。題の行だけなら面積が1/4以下になり、ほかの色の印と競わない
+ * - **中のコードブロック・テーブルが浮かない**。`.msg-code` の地は `--card` なので、
+ *   色の背景の上に白い箱が乗る。本文を素の地のままにすればコンテナと競合しない
+ *   (引用が背景を敷かなかった判断をそのまま継いでいる)
+ * - **差分の背景と二重に塗られない**。`--diff-add-soft` の緑の上にコンテナの色が重なると濁り、
+ *   「足された行」なのか「note のコンテナ」なのかが背景から読めなくなる
+ *
+ * 種別の色は `--adm-*`(このファイルの先頭で定義)。
+ * 既定は無彩色 ── **知らない種別に色を当てない**。
+ */
+.msg-callout {
+  --adm-ink: var(--fg-dim);
+  --adm-line: var(--line);
+  --adm-soft: color-mix(in srgb, var(--fg-dim) 8%, transparent);
+
+  margin: 6px 0;
+  border-left: 3px solid var(--adm-line);
+}
+.msg-callout.is-note,
+.msg-callout.is-important {
+  --adm-ink: var(--adm-note);
+  --adm-line: var(--adm-note-line);
+  --adm-soft: var(--adm-note-soft);
+}
+.msg-callout.is-tip {
+  --adm-ink: var(--adm-tip);
+  --adm-line: var(--adm-tip-line);
+  --adm-soft: var(--adm-tip-soft);
+}
+.msg-callout.is-warning {
+  --adm-ink: var(--adm-warning);
+  --adm-line: var(--adm-warning-line);
+  --adm-soft: var(--adm-warning-soft);
+}
+.msg-callout.is-caution {
+  --adm-ink: var(--adm-caution);
+  --adm-line: var(--adm-caution-line);
+  --adm-soft: var(--adm-caution-soft);
+}
+
+/*
+ * 題の行。**この画面でコンテナが色を持つ唯一の場所**。
+ * 字そのものは `--fg` のまま ── 色付きの文字にすると、状態チップの
+ * 「色で意味を語る」語彙に入る(検索ヒットが採ったのと同じ逃げ方)。
+ *
+ * `align-items: baseline` は、題が折り返してもアイコンが1行目の字に揃うため。
+ */
+.msg-callout-title {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 2px 10px 3px;
+  border-radius: 0 5px 0 0;
+  background: var(--adm-soft);
+  color: var(--fg);
+  font-weight: 700;
+}
+
+/* アイコンは `currentColor` の線画。色はここで種別色へ落とす(字は落とさない) */
+.msg-callout-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  transform: translateY(2px);
+  color: var(--adm-ink);
+}
+.msg-callout-icon svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+
+/*
+ * 題が書かれていないときに出す種別名。**字を落として本題と混ぜない**
+ * ── これは本文ではなく「種別がこう書かれていた」という申告なので、
+ * 題として書かれた字と同じ濃さで並べない。
+ */
+.msg-callout-kind {
+  color: var(--fg-dim);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+.msg-callout-body {
+  margin-top: 1px;
+  padding: 4px 10px 1px;
+}
+
+/* 引用の薄い文字色をcalloutの本文へ持ち込まない。子の引用は自分の色を持つ。 */
+.msg-quote .msg-callout-body {
+  color: var(--fg);
+}
+
+/*
+ * 中身の最初と最後。コンテナの余白と中のブロックの余白が**二重に空かない**ようにする
+ * (`.msg-code` は5px、`.msg-quote` は4px、`.msg-svg` は7pxを自分で持っている)。
+ */
+.msg-callout-body > :first-child {
+  margin-top: 0;
+}
+.msg-callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+/*
+ * 箇条書きの1項目。**ぶら下げインデント**にするのが要点で、折り返した2行目が記号の下へ
+ * 回り込むと、どこまでが1項目なのかが読めなくなる(記号を文字として残していた頃の姿)。
+ *
+ * レベルの字下げはコンテナ(`.msg-block`)側の `margin-inline-start` が持つ ── 行に持たせると、
+ * ぶら下げの基準そのものが動いて記号と本文の間隔がレベルごとに変わる。
+ */
+.msg-bullet {
+  padding-left: var(--bullet-hang, 0);
+}
+
+/*
+ * 記号は**本文と同じ行のインライン**に置き、行の余白へ同じ幅だけ戻す(`bullet-hang.ts`)。
+ * flexで並べていた頃は、選んでコピーすると記号の後ろに改行が入った(`"1.\n本文"`)。
+ * 中身は記号と空白1つで、`pre` で折り返さない。見積もりより記号が長ければ本文側へはみ出すだけ。
+ */
+.bullet-mark {
+  display: inline-block;
+  width: var(--bullet-hang, 0);
+  margin-left: calc(-1 * var(--bullet-hang, 0));
+  color: var(--fg-dim);
+  white-space: pre;
+}
+
+/* 番号付きのタスクリストは、番号と丸の間にも同じ空きを置く */
+.bullet-mark > .after-marker {
+  margin-left: 0.35em;
+}
+
+/*
+ * 箇条書きの行頭の「ラベル: 」(`bullet-label.ts`)。
+ *
+ * 1段目は**灰の塗りに白抜きの字**。太字・字の色・全階層を淡い背景にする案は退けた ── 太字はMarkdownの太字と、
+ * 全階層の淡い背景はインラインコードと見分けがつかない(子だけの淡い塗りは下の `.is-nested`)。
+ * 塗りは記号・見出しと同じ灰色の系統(`--fg-mid`)で、
+ * 状態の語彙の色相を使わない。白抜きの字は**カードの背景色のトークン**(`--card`)で抜くので、
+ * ダークテーマでは塗りが明るく字が暗く反転する。
+ *
+ * 親のラベルだけ本文の字の色(`--fg`)まで濃くする形は、濃すぎるので採らない。
+ *
+ * `:` は字として残し、大きさ0で見せない。選んでコピーした文字列は `理由: …` のまま
+ * (後ろの空白は本文の側の字)。折り返しでラベルが割れないよう `pre`(長いラベルは下の `.is-long`)。
+ * `nowrap` でなく `pre` にするのは、ラベルの中の連続した空白をコピーで畳まないため。
+ */
+.bullet-label {
+  margin-right: 0.2em;
+  padding: 1px 0.45em;
+  border-radius: 4px;
+  background: var(--fg-mid);
+  color: var(--card);
+  font-size: 0.86em;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: pre;
+}
+
+/*
+ * 2段目以降のラベルは**淡い塗りに本文の字の色**。3段目以降も同じ。
+ * 親の「案A」と子の「理由」「長所」が同じ濃さだと、親だけを縦に拾うときに子の塗りで目が止まる。
+ *
+ * 白抜きのまま子を薄めると字が読めない(灰62%でライト2.65:1)ので、子は字の側を濃くする。
+ * 字と塗りのコントラスト比はライト11.6・ダーク8.9(計算)。インラインコードとは、枠が無いことと
+ * 等幅でない太めの字で見分ける。
+ */
+.bullet-label.is-nested {
+  background: color-mix(in srgb, var(--fg-mid) 24%, var(--card));
+  color: var(--fg);
+}
+
+/*
+ * 13字以上のラベル(`docs/credits.md を新設` 等)は折り返してよい。
+ * `pre` のままだと狭いウィンドウで行からはみ出す。折り返した各行にも角丸と余白を付ける。
+ * 空白の無い長い英字(`VeryLongUnbrokenLabel`)も途中で折る。描画差分には折り返しの継承元が無い。
+ */
+.bullet-label.is-long {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.bullet-label-colon {
+  font-size: 0;
+}
+
+/* flexの子は既定で内容幅より縮まないので、長いURLを折り返せるように下限を外す */
+.msg-line-body {
+  min-width: 0;
+}
+
+/*
+ * コードブロック。**コンテナに収まらなければ折り返す**。
+ *
+ * **横に流すと1行を読むたびに視点が左右する** ── 折り返しても改行とインデントは残るので、
+ * 失うのは折り返し位置だけ。
+ *
+ * `anywhere` は**折り返せない1語**(base64・長いURL・パス)のため。
+ * これが無いと、その1語だけがコンテナを突き破って横スクロールが復活する。
+ */
+.msg-code {
+  margin: 5px 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/*
+ * コピーボタンを右上に重ねるコードブロック(`CodeCopyButton.vue`)。
+ * **右に箱1つぶん空ける**ので、1行目の字がボタンの下へ潜らない。
+ */
+.msg-code.has-copy {
+  position: relative;
+  padding-right: 34px;
+}
+
+/* 普段は薄いボタンを、ブロックに乗ったら濃くする */
+.msg-code.has-copy:hover > .code-copy {
+  opacity: 1;
+}
+
+/*
+ * テーブル。**既定は折り返し**なのはコードブロックと違うところ ── 数百文字のセルも
+ * あるので、折らずに描くと数千px幅の横スクロールになり、コードと違って**行の形に意味が無い**ぶん
+ * ただ読めなくなる。本文幅に畳んで、横に流すのは折っても収まらないときだけにする。
+ */
+/*
+ * 表の**寸法だけ**は変数へ出す。左右に並べた差分の表(`MarkdownDiffTable`)は
+ * 行を揃えるために `<table>` ではなくグリッドで組むので、ここの規則を当てられない
+ * ── それでも**字の大きさ・行送り・セルの余白は1本**にしておかないと、
+ * 本文の表と差分の表で見え方が食い違う。
+ */
+:root {
+  --table-font-size: 12.5px;
+  --table-line-height: 1.55;
+  --table-cell-padding: 4px 7px;
+}
+
+/*
+ * コンテナ。**`overflow-x: auto` は残す**(最後の逃げ道)── 表は本文幅に畳むので普段は出ないが、
+ * 列数が多いと**折りきっても min-content の合計が本文幅を超える**ことがある。
+ * そのときスクロールが無いと、はみ出した先はモーダルや本文の外側になる。
+ */
+.msg-table-wrap {
+  margin: 5px 0;
+  overflow-x: auto;
+}
+
+/*
+ * **幅は内容なり。コンテナいっぱいには広げない**。
+ * `width: auto` + `max-width: 100%` なら、`table-layout: auto` が
+ * **各列の自然幅(ヘッダとボディの最大)+セル余白**で組み、短い表は本文幅より狭く左に寄る。
+ * 自然幅の合計が本文幅を超えたときだけ本文幅へ畳み、セルの中で折り返す。
+ *
+ * `min-width: 100%` を下限にすると、**短い表まで必ず本文幅へ引き伸ばされる**。
+ */
+.msg-table {
+  width: auto;
+  max-width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+  font-size: var(--table-font-size);
+  line-height: var(--table-line-height);
+}
+
+/*
+ * 列の幅は**ブラウザの内容比の配分に任せる**(`table-layout: auto` の既定のまま)。
+ *
+ * **セルへ一律の `min-width` は置かない**。下限を一律で置く限り必ず全列が同じ幅になり、
+ * 1文字の `#` 列も見出し語の列も揃って、広げるほど無駄な余白が増える。
+ * 「潰れすぎ」を下限で殴るのではなく、**長いセルの頭打ちだけを決めて残りは配分に委ねる**。
+ *
+ * `max-width` の **22em(≒日本語22文字)**なら大多数のセルは1〜2行で収まり、
+ * 長いセルだけが縦に伸びる。ここを外すと長いセルが1列を独り占めして、他の列が1文字幅まで潰れる。
+ *
+ * **長い語も折り返す**(`overflow-wrap: anywhere`)。URLのような切れ目の無い語があると、
+ * それが表の下限になって本文幅を超える ── 折ればコンテナの中に収まるものを横スクロールへ回さない。
+ */
+.msg-table th,
+.msg-table td {
+  max-width: 22em;
+  padding: var(--table-cell-padding);
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+/*
+ * **短いセルとリンクの字は折らない**。
+ * 上の `anywhere` は、日本語の2字のセル(「重さ」「注目」)まで1字ずつ折り、
+ * `BleepingComputer` のようなリンクの字も語の途中で折っていた。
+ * - 短いセル: 空白を含まない16字以下。`nowrap` で1行に保つ(日本語は字の間でも折れるため、`overflow-wrap` だけでは止まらない)
+ * - 短いリンク: 24字以下。空白では折れるが、語の途中では折らない。長いURLをそのまま字にしたリンクは従来どおり折る
+ */
+.msg-table .cell-short {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.msg-table .tok-short-link {
+  overflow-wrap: normal;
+}
+/* ジョブの本文で、セルの先頭の値を描くバッジ(`MarkdownBody` の `valueChoices`)。続く地の文と少し離す */
+.msg-table .msg-value {
+  margin-right: 2px;
+}
+
+/* ヘッダは塗りで言う(色相は足さない ── 差分の色と競わせない) */
+.msg-table th {
+  background: var(--card);
+  font-weight: 650;
+}
+
+/*
+ * TSUZURA: 写した元にあったインラインSVG・mermaidの図とその拡大の規則は写していない。
+ * 描画差分はSVGをソースの文字として、mermaidをコードブロックとして描く。
+ */
+
+/*
+ * TSUZURA: 見出し・引用・コードブロック・表・コールアウトを、Markdownプレビュー
+ * (`Resources/markdown-preview.css`)と同じ見た目にする。同じファイルがプレビューと差分で
+ * 別物に見えないようにするため。
+ *
+ * - 値はプレビューのCSSの `markdown-tokens` 区画の変数(`--md-*`)から読み、ここに数を書かない。
+ *   区画は `bundle.mjs` が `git-diff.css` へ写す
+ * - 色の `--border`・`--inset`・`--secondary`・`--background` はSwiftの `WebPreview` が
+ *   プレビューと同じ `PaneStyle` から渡す
+ * - 写した元の規則は上に残し、ここで上書きする。parliamentの更新を写すときに突き合わせられるように
+ * - 差分の色(追加・削除の背景とガター)はparliamentのまま
+ */
+.msg-heading {
+  margin: var(--md-heading-margin);
+  padding-left: 0;
+  color: var(--fg);
+  font-size: var(--md-h4);
+  font-weight: 700;
+  line-height: var(--md-heading-line-height);
+}
+.msg-h1,
+.msg-h2 {
+  padding-bottom: var(--md-heading-rule);
+  border-bottom: 1px solid var(--border);
+}
+.msg-h1 {
+  font-size: var(--md-h1);
+}
+.msg-h2 {
+  font-size: var(--md-h2);
+}
+.msg-h3 {
+  font-size: var(--md-h3);
+}
+.msg-h5 {
+  font-size: var(--md-h4);
+  color: var(--fg);
+}
+
+/* プレビューの見出しは行頭の印・罫線の頭・色付きの頭文字・下線を持たない */
+.msg-h1::before,
+.msg-h1::after,
+.msg-h2::before,
+.msg-h2::after,
+.msg-h4::before {
+  content: none;
+}
+.msg-h1::first-letter,
+.msg-h2::first-letter {
+  color: inherit;
+}
+.msg-h3 .msg-line-body {
+  display: inline;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.msg-quote {
+  padding-left: var(--md-quote-indent);
+  border-left: var(--md-quote-rule) solid var(--border);
+  color: var(--secondary);
+}
+.msg-code {
+  padding: var(--md-code-padding);
+  border: 0;
+  border-radius: var(--md-code-radius);
+  background: var(--inset);
+  font-family: var(--md-mono);
+  font-size: var(--md-code-size);
+  line-height: var(--md-code-line-height);
+}
+:root {
+  --table-font-size: var(--md-table-size);
+  --table-line-height: var(--md-line-height);
+  --table-cell-padding: var(--md-cell-padding);
+}
+.msg-table th,
+.msg-table td {
+  border-color: var(--border);
+}
+.msg-table th {
+  background: var(--inset);
+}
+
+/*
+ * コールアウト。プレビューと同じく、種別の色の枠で囲み、題の行の字を種別の色にする。
+ * 知らない種別はプレビューと同じくnoteの色(`callout.ts`)
+ */
+.msg-callout,
+.msg-callout.is-note {
+  --adm-ink: var(--md-callout-note);
+}
+.msg-callout.is-tip {
+  --adm-ink: var(--md-callout-tip);
+}
+.msg-callout.is-important {
+  --adm-ink: var(--md-callout-important);
+}
+.msg-callout.is-warning {
+  --adm-ink: var(--md-callout-warning);
+}
+.msg-callout.is-caution {
+  --adm-ink: var(--md-callout-danger);
+}
+.msg-callout {
+  margin: 0 0 var(--md-block-gap);
+  padding: var(--md-callout-padding);
+  border: 1px solid color-mix(in srgb, var(--adm-ink) 45%, var(--background));
+  border-radius: var(--md-callout-radius);
+}
+.msg-callout-title {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--adm-ink);
+  font-weight: 600;
+}
+.msg-callout-kind {
+  color: inherit;
+  font-weight: inherit;
+  letter-spacing: normal;
+}
+.msg-callout-body {
+  margin-top: 6px;
+  padding: 0;
+}
+
+/*
+ * 畳んだ変更なしの区間のバー。parliamentの `MarkdownDiffBody.vue` の `.mdd-gap` を写した。
+ * 節の畳み(`MarkdownDiffBody`)とコードブロックの中の畳み(`MarkdownDiffCode`)の両方が使うので、
+ * 部品のscopedに置かずここに置く。
+ * TSUZURA: 字は `--fg-mid`、破線は `--fg-dim` にした。TSUZURAの `--fg-dim` と `--line` は一覧のGitの
+ * 薄い印と区切り線の色で、字は白地で約2.5:1、破線はほぼ背景に溶けていた。
+ */
+.mdd-gap {
+  display: block;
+  width: 100%;
+  margin: 5px 0;
+  padding: 3px 8px;
+  border: 0;
+  border-top: 1px dashed var(--fg-dim);
+  border-bottom: 1px dashed var(--fg-dim);
+  background: color-mix(in srgb, var(--fg-dim) 8%, transparent);
+  color: var(--fg-mid);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: center;
+  cursor: pointer;
+}
+.mdd-gap:hover {
+  background: color-mix(in srgb, var(--fg-dim) 10%, transparent);
+  color: var(--fg);
+}
+
+
+/* 本文。ガターとの間の空きは、本文の左端が動かない範囲で最小に */
+.mdd-body[data-v-markdowndiffface] {
+  min-width: 0;
+  padding-left: 9px;
+}
+
+/*
+ * calloutの中のフェイス。**ガター列の外に居ないので左の余白を持たない**
+ * ── コンテナ(`.msg-callout-body`)が既に自分の余白を持っている。
+ */
+.mdd-body.is-nested[data-v-markdowndiffface] {
+  padding-left: 0;
+}
+
+/* 中身の最初と最後はコンテナの余白と二重に空かない(素の本文では `.msg-callout-body` の規則が担う) */
+.mdd-body.is-nested[data-v-markdowndiffface]:first-child > :first-child {
+  margin-top: 0;
+}
+.mdd-body.is-nested[data-v-markdowndiffface]:last-child > :last-child {
+  margin-bottom: 0;
+}
+
+/*
+ * ブロックの背景。**まるごとその状態のときだけ**(`added` / `removed`)。
+ * `modified` に背景を敷かないのは、変わったのがブロックの一部だから
+ * ── 全体を塗ると、行内の `ins` / `del` が背景に飲まれて「どこが」が消える。
+ */
+.mdd-body.is-added[data-v-markdowndiffface],
+.mdd-body.is-removed[data-v-markdowndiffface] {
+  border-radius: 4px;
+}
+.mdd-body.is-added[data-v-markdowndiffface] {
+  background: var(--diff-add-soft);
+}
+.mdd-body.is-removed[data-v-markdowndiffface] {
+  background: var(--diff-del-soft);
+}
+
+/*
+ * 空のフェイス(左右のときだけ)。**状態の色を持たない** ── 何が起きたかは反対側の
+ * 緑 / 赤が既に語っているので、ここは「並べる相手が居ない」ことだけを言う。
+ *
+ * 無彩色の薄いオーバーレイ(`--fg-dim` を8%)にするのは、**light と dark で同じ意味に見せる**ため
+ * ── `--card-2` の背景を敷くと light では地(`--bg`)より明るくて何も見えず、
+ * dark では逆に持ち上がって「そこに何かある」と読める。オーバーレイなら light では沈み、
+ * dark では霞み、どちらも「使われていない場所」として届く。
+ */
+.mdd-body.is-absent[data-v-markdowndiffface] {
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fg-dim) 8%, transparent);
+}
+
+/*
+ * コードフェンスの中の行。**`display: block` で1行を占める**(`pre` の中なので
+ * 改行文字は要らない)。空行が高さゼロに潰れないよう `min-height` を持たせるのは、
+ * 本文の空行(`.msg-line`)と同じ理由。
+ *
+ * **幅は指定しない**。コードブロックはコンテナの幅で折り返す(`.msg-code`)ので、
+ * blockの既定幅のまま背景がコンテナいっぱいに届き、長い行は折り返した高さごと塗られる。
+ * `width: max-content` を置くと折り返さずにコンテナを突き破る。
+ */
+.mdd-code-line[data-v-markdowndiffface] {
+  display: block;
+  min-height: 1lh;
+}
+.mdd-code-line.is-added[data-v-markdowndiffface] {
+  background: var(--diff-add-soft);
+}
+.mdd-code-line.is-removed[data-v-markdowndiffface] {
+  background: var(--diff-del-soft);
+}
+
+/* 引用の中の行。**縦線は切らない**ので、塗るのは行の背景だけ */
+.msg-line.is-added[data-v-markdowndiffface] {
+  background: var(--diff-add-soft);
+}
+.msg-line.is-removed[data-v-markdowndiffface] {
+  background: var(--diff-del-soft);
+}
+
+/*
+ * テーブルの行とセル。**行まるごとの追加・削除は行を塗り、書き換えはセルを塗る**
+ * ── 表は列の位置に意味があるので、行を塗ってしまうと「どの列が変わったか」が消える。
+ */
+tr.is-added > th[data-v-markdowndiffface],
+tr.is-added > td[data-v-markdowndiffface] {
+  background: var(--diff-add-soft);
+}
+tr.is-removed > th[data-v-markdowndiffface],
+tr.is-removed > td[data-v-markdowndiffface] {
+  background: var(--diff-del-soft);
+}
+th.is-cell-ins[data-v-markdowndiffface],
+td.is-cell-ins[data-v-markdowndiffface] {
+  background: var(--diff-add-soft);
+}
+th.is-cell-del[data-v-markdowndiffface],
+td.is-cell-del[data-v-markdowndiffface] {
+  background: var(--diff-del-soft);
+}
+
+/*
+ * **栞の規則はここに無い**。いま居るかたまりの印は、行の上に1枚重ねるオーバーレイ
+ * (`MarkdownDiffBody`)とガターのバーの色(`DiffGutter`)で、**本文の背景は1つも塗り替えない**。
+ *
+ * 初版はこのフェイスが自前で敷いた不透明な地の上へ沈みを1枚重ねていた
+ * ── フェイスを1つ足すたびに、その一覧へ足し忘れないという約束が要った。
+ * 印を行の上のオーバーレイへ出した時点で、その約束ごと消えている。
+ */
+
+/*
+ * 1つの表 = 1枚のグリッド。**列の組は行のグリッドと同じ変数**から取る
+ * ── 別に書くと、境の縦線が表の行だけ横へずれて、ページの縦の線が途切れる。
+ * 字の大きさ・行送りは `.msg-table` と同じ変数(差分でない本文の表と食い違わせない)。
+ */
+.mdd-table[data-v-markdowndifftable] {
+  display: grid;
+  grid-template-columns: var(--mdd-split-columns);
+  margin: 5px 0;
+  font-size: var(--table-font-size);
+  line-height: var(--table-line-height);
+}
+.mdd-table.is-unified[data-v-markdowndifftable] {
+  grid-template-columns: var(--mdd-unified-columns);
+}
+.is-unified > .mdd-num.is-unified-old[data-v-markdowndifftable] { grid-column: 1;
+}
+.is-unified > .mdd-num.is-side-new[data-v-markdowndifftable] { grid-column: 2;
+}
+.is-unified > .mdd-table-gutter.is-side-new[data-v-markdowndifftable] { grid-column: 3;
+}
+.is-unified > .mdd-side.is-side-new[data-v-markdowndifftable] {
+  grid-column: 4;
+  overflow-x: auto;
+}
+
+/* anywhereはmin-contentも1文字まで縮めるため、1列では通常の改行機会に戻す。 */
+.is-unified .mdd-cell[data-v-markdowndifftable] { overflow-wrap: normal;
+}
+
+/* 表と境だけは全行にまたがる。ガターは行ごと、番号は先頭だけ。 */
+.mdd-side[data-v-markdowndifftable],
+.mdd-divide[data-v-markdowndifftable] {
+  grid-row: 1 / -1;
+}
+.mdd-num[data-v-markdowndifftable] { grid-row: 1;
+}
+
+/*
+ * 列の割り当ては**行のグリッドと同じ並び**(`--mdd-split-columns`)
+ * ── 1=旧の行番号 / 2=旧のガター / 3=旧の表 / 4=境 / 5=新の行番号 / 6=新のガター / 7=新の表。
+ */
+.mdd-num.is-side-old[data-v-markdowndifftable] {
+  grid-column: 1;
+}
+.mdd-table-gutter.is-side-old[data-v-markdowndifftable] {
+  grid-column: 2;
+}
+.mdd-side.is-side-old[data-v-markdowndifftable] {
+  grid-column: 3;
+}
+.mdd-divide[data-v-markdowndifftable] {
+  grid-column: 4;
+  margin: 0 9px;
+  border-left: 1px solid var(--line);
+}
+.mdd-num.is-side-new[data-v-markdowndifftable] {
+  grid-column: 5;
+}
+.mdd-table-gutter.is-side-new[data-v-markdowndifftable] {
+  grid-column: 6;
+}
+.mdd-side.is-side-new[data-v-markdowndifftable] {
+  grid-column: 7;
+}
+
+
+/*
+ * 片側の表。**行トラックは親から借りる**(`subgrid`)── これだけで左右の同じ整列行が
+ * 同じ高さになる。左の空きはガターのバーからの9pxで、`MarkdownDiffFace` の本文と同じ。
+ *
+ * **余った幅は列へ配らない**(`justify-content: start`)── 既定の stretch だと
+ * `auto` の列トラックが余白を吸って**短い表でも必ず片側いっぱいに広がる**。
+ * 本文の `<table>`(`.msg-table` の `max-width: 100%`)と同じく、内容幅で左に寄せる。
+ */
+.mdd-side[data-v-markdowndifftable] {
+  display: grid;
+  grid-template-rows: subgrid;
+  justify-content: start;
+  min-width: 0;
+  margin-left: 9px;
+}
+
+/*
+ * 行。**列トラックは表から借りる**(`subgrid`)ので、行が箱を持っていても
+ * 列の幅は表で1本に決まる ── `display: contents` で箱ごと消す手もあるが、
+ * あれは行として名乗る要素をアクセシビリティの木から落とすブラウザがある
+ * (`role="row"` が消えるとセルが表の直下に並んで構造が壊れる)。
+ */
+.mdd-tr[data-v-markdowndifftable] {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  min-width: 0;
+}
+
+/*
+ * セル。罫線は**上と左だけ**を持ち、右端と下端は端の行・端の列が閉じる
+ * (`border-collapse` の代わり。グリッドには罫線を畳む仕組みが無い)。
+ *
+ * **長い語も折り返す**。1枚の `<table>` なら横に流して見せられるが、
+ * 左右に分けたここではコンテナからはみ出す先が反対側の表になる。
+ */
+.mdd-cell[data-v-markdowndifftable] {
+  min-width: 0;
+  padding: var(--table-cell-padding);
+  /*
+   * **四辺すべてを宣言してから太さだけを足す**。`border-top` だけを書くと、
+   * 残りの辺は太さが `medium` のまま `style: none` で消えているだけなので、
+   * 空の行で `border-style` を破線へ変えた瞬間に**3pxの罫線が生えてくる**。
+   */
+  /* TSUZURA: 罫線の色はMarkdownプレビューの表と同じ `--border` */
+  border: 0 solid var(--border);
+  border-top-width: 1px;
+  border-left-width: 1px;
+  overflow-wrap: anywhere;
+}
+.mdd-cell[data-v-markdowndifftable]:last-child {
+  border-right-width: 1px;
+}
+.mdd-tr:last-child .mdd-cell[data-v-markdowndifftable] {
+  border-bottom-width: 1px;
+}
+
+/*
+ * 見出しは塗りで言う(色相は足さない ── この画面の色は状態のために取ってある)。
+ * TSUZURA: 背景はMarkdownプレビューの `th` と同じ `--inset`
+ */
+.mdd-cell.is-head[data-v-markdowndifftable] {
+  background: var(--inset);
+  font-weight: 650;
+}
+
+/*
+ * 行まるごとの追加・削除は**行を塗り**、書き換えは**セルを塗る**
+ * ── 表は列の位置に意味があるので、行を塗ると「どの列が変わったか」が消える。
+ */
+.mdd-cell.is-added[data-v-markdowndifftable],
+.mdd-cell.is-cell-ins[data-v-markdowndifftable] {
+  background: var(--diff-add-soft);
+}
+.mdd-cell.is-removed[data-v-markdowndifftable],
+.mdd-cell.is-cell-del[data-v-markdowndifftable] {
+  background: var(--diff-del-soft);
+}
+
+/*
+ * 空の行。**状態の色を持たない** ── 何が起きたかは真横の緑 / 赤が既に語っている。
+ * 無彩色の斜線にするのは、地を塗るだけだと**中身が空のセル**と見分けが付かないため。
+ * 罫線を破線に変えて、**表の枠は続いているが、この行はこちら側に無い**と読ませる。
+ */
+.mdd-cell.is-absent[data-v-markdowndifftable] {
+  border-style: dashed;
+  background: repeating-linear-gradient(
+    135deg,
+    transparent 0 5px,
+    color-mix(in srgb, var(--fg-dim) 28%, transparent) 5px 6px
+  );
+}
+
+/*
+ * 空の行が抱えている中身は**列の幅を決めるためだけ**のもの。
+ *
+ * - `display: none` にしない ── 消すと列の幅への効き目まで一緒に消える
+ * - `visibility: hidden` で見せない(選択・コピー・タブ移動・読み上げのどれにも入らない)
+ * - **丈は持たせない**(`block-size: 0`)。持たせると、抱えた中身の折り返しが
+ *   行の高さを決めることがあり、**反対側の実物より高い行**ができる
+ *
+ * ここで消せないのは**要素そのもの**(画像やリンクのDOMは作られる)。同じ中身は
+ * 反対側にも立っているので取得は増えないが、**幅を測るためだけに1組ぶん増える**
+ * ── 空の行は片側にしか無い行の数だけなので、この代償で列の幅を揃える。
+ * ただし表全体が片側に無ければ揃える列も無いため、中身を複製せず空の行だけ残す。
+ */
+.mdd-cell.is-absent > .mdd-cell-body[data-v-markdowndifftable] {
+  display: block;
+  visibility: hidden;
+  block-size: 0;
+  overflow: hidden;
+}
+
+/*
+ * 栞の規則はここに無い。行トラックへ本文側の row スロットを置き、
+ * 通常行と同じ囲いとバッジをセルの上へ重ねる。ガターのバーは栞に関与しない。
+ */
+
+/* 空の行の下端も破線で受ける(四辺が破線で閉じて、1行ぶんの空きとして読める) */
+.mdd-tr:has(> .mdd-cell.is-absent) + .mdd-tr .mdd-cell[data-v-markdowndifftable] {
+  border-top-style: dashed;
+}
+
+/* 外側の余白はソース差分と同じく `.body` が持つ */
+.mdd-view[data-v-markdowndiffview] {
+  color: var(--fg);
+  /* 本文の字の大きさと行の高さはMarkdownプレビューと同じ(`markdown-tokens`) */
+  font-size: var(--md-font-size);
+  line-height: var(--md-line-height);
+}
+.mdd-quiet[data-v-markdowndiffview] {
+  margin: 0 0 14px 10px;
+  color: var(--fg-dim);
+  font-size: 11.5px;
+}
+
+/* ソース差分の `.state` と同じ置き方。本文の代わりに理由だけを出す */
+.mdd-limit[data-v-markdowndiffview] {
+  margin: 24px 10px;
+  color: var(--fg-dim);
+  text-align: center;
+}
+.mdd-meta[data-v-markdowndiffview] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  margin: 0 0 14px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--card-2);
+  font-size: 11.5px;
+}
+.mdd-meta dt[data-v-markdowndiffview] {
+  color: var(--fg-dim);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.mdd-meta dd[data-v-markdowndiffview] {
+  margin: 0;
+  color: var(--fg-mid);
+  overflow-wrap: anywhere;
+}
+.meta-equal[data-v-markdowndiffview] {
+  color: var(--fg-dim);
+  white-space: pre-wrap;
+}
+.meta-value[data-v-markdowndiffview] {
+  display: block;
+  padding: 2px 6px;
+  border-radius: 3px;
+  white-space: pre-wrap;
+}
+.meta-sign[data-v-markdowndiffview] {
+  display: inline-block;
+  width: 1.4em;
+  font-weight: 700;
+}
+.meta-old[data-v-markdowndiffview] {
+  background: var(--diff-del-soft);
+  color: var(--fg);
+}
+.meta-new[data-v-markdowndiffview] {
+  background: var(--diff-add-soft);
+  color: var(--fg);
+}
+.meta-old .meta-emphasis[data-v-markdowndiffview] {
+  background: var(--diff-del-strong);
+}
+.meta-new .meta-emphasis[data-v-markdowndiffview] {
+  background: var(--diff-add-strong);
+}
+.meta-empty[data-v-markdowndiffview] {
+  color: var(--fg-dim);
+}
+
+/*
+ * 行内の印。**背景は `--diff-*-strong`、文字は `--fg`**。
+ * 背景の上へ `--diff-add` / `--diff-del` を乗せると、いちばん読ませたい箇所が読みにくくなる。
+ *
+ * **下線も取り消し線も引かない**。`<ins>` の既定の下線はリンクと、`<del>` の取り消し線は
+ * 原文に書かれた `~~取り消し~~` と同じ形になるので、差分の印は背景だけで語る。
+ */
+.mark-ins[data-v-markedruns],
+.mark-del[data-v-markedruns] {
+  border-radius: 2px;
+  color: var(--fg);
+  text-decoration: none;
+}
+.mark-ins[data-v-markedruns] {
+  background: var(--diff-add-strong);
+}
+.mark-del[data-v-markedruns] {
+  background: var(--diff-del-strong);
+}
+
+/* インラインコードは差分色を主にしてコードの背景を少し混ぜ、コードの箱と差分種別を同時に語る */
+.mark-ins[data-v-markedruns] .tok-code {
+  border-color: color-mix(in srgb, var(--diff-add) 58%, var(--diff-add-strong));
+  background: color-mix(in srgb, var(--diff-add-strong) 65%, var(--card));
+}
+.mark-del[data-v-markedruns] .tok-code {
+  border-color: color-mix(in srgb, var(--diff-del) 58%, var(--diff-del-strong));
+  background: color-mix(in srgb, var(--diff-del-strong) 65%, var(--card));
+}
+
+/* TSUZURA: 画像の大きさの扱いはMarkdownプレビューの `img` と同じ */
+.tok-img[data-v-messageimage] {
+  max-width: 100%;
+  -webkit-user-drag: none;
+}
+.tok-img[data-v-messageimage]:not([height]) {
+  height: auto;
+}
+
+/* 画像の代わりの字。画像を読まないことを、字の前の印で言う */
+.tok-image[data-v-messageimage] {
+  color: var(--fg-dim);
+}
+.tok-image-mark[data-v-messageimage] {
+  margin-right: 0.3em;
+  padding: 0 4px;
+  border: 1px solid var(--line-soft);
+  border-radius: 4px;
+  font-size: 0.8em;
+}
+
+/* TSUZURA: 地・角丸・書体はMarkdownプレビューの `:not(pre) > code` にそろえる(`markdown-tokens`) */
+.tok-code[data-v-messagetokens] {
+  padding: var(--md-inline-code-padding);
+  border-radius: var(--md-inline-code-radius);
+  background: var(--inset);
+  font-family: var(--md-mono);
+  font-size: var(--md-code-size);
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/*
+ * TSUZURA: Markdownプレビューのリンクと同じ色にする。プレビューも遷移を無効にしたまま
+ * リンクの色で描くので、押せないことは同じ
+ */
+.tok-link[data-v-messagetokens] {
+  color: var(--link);
+  text-decoration: underline;
+}
+.tok-footnote[data-v-messagetokens] {
+  color: var(--fg-dim);
+  font-size: 0.75em;
+}
+
+.task-check[data-v-taskcheckbox] {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+/*
+ * **丸い輪郭 + 済みは塗って白い鉤**。
+ * nativeの角ばった箱をやめ、`appearance: none` で自前の図形にする ──
+ * OS既定の箱は本文の書体・線幅と無関係に描かれるので、字の並びの中で
+ * そこだけ「フォームの部品」に見える。丸は字の流れに馴染む。
+ *
+ * **寸法はすべて em**。本文のフォントサイズは置かれる場所で変わるので、
+ * px固定にすると字と印の大きさの比が場所ごとにずれる。
+ *
+ * **`font-size: inherit` が em の前提**。`input` はフォントを継承しない要素で、
+ * 指定しないと em の基準がブラウザ既定(13.33px)に据え置かれ、
+ * 18pxの本文でも12pxの本文でも同じ大きさの丸が出る。
+ *
+ * disabledの既定opacityでは輪郭が背景へ溶けるため濃度だけ戻す。
+ */
+.task-checkbox[data-v-taskcheckbox] {
+  appearance: none;
+  position: relative;
+  width: 0.95em;
+  height: 0.95em;
+  margin: 0.28em 0 0;
+  border: 0.12em solid var(--fg-dim);
+  border-radius: 50%;
+  background: var(--card);
+  font-size: inherit;
+  opacity: 1;
+}
+.task-checkbox[data-v-taskcheckbox]:checked {
+  border-color: var(--task-check);
+  background: var(--task-check);
+}
+
+/*
+ * 鉤は擬似要素の2辺を回して描く。**寸法の比**は内寸に対して 幅0.57 / 高さ0.29 / 線0.14
+ * ── 小さい印は鉤の太さと丸の内寸の比で見え方が決まる。
+ */
+.task-checkbox[data-v-taskcheckbox]:checked::after {
+  content: "";
+  position: absolute;
+  top: 0.2em;
+  left: 0.15em;
+  width: 0.39em;
+  height: 0.2em;
+  border-bottom: 0.1em solid #fff;
+  border-left: 0.1em solid #fff;
+  transform: rotate(-45deg);
+}
+
+/* 見た目は増やさず、スクリーンリーダーへ状態を1度だけ伝える */
+.sr-only[data-v-taskcheckbox] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  user-select: none;
+}
+
 :root {
   --ahead: light-dark(#0c6542, #4cba8a);
   --behind: light-dark(#a5392f, #e88d84);
@@ -942,6 +2574,41 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
   --ref-fill: var(--tsz-on-cursor); --ref-fill-text: var(--tsz-cursor);
 }
 
+
+/* markdown-tokens:start
+   Markdownの見た目の値。Gitビューの描画差分も同じ値で描く(scripts/git-view/bundle.mjs がこの区画を
+   git-diff.css へ写す)。色の --border・--inset・--link・--secondary はSwiftの WebPreview が渡す。 */
+:root {
+    --md-font-size: 13px;
+    --md-line-height: 1.6;
+    --md-heading-line-height: 1.35;
+    --md-heading-margin: 12px 0 6px;
+    --md-heading-rule: 4px;
+    --md-h1: 1.55em;
+    --md-h2: 1.35em;
+    --md-h3: 1.15em;
+    --md-h4: 1em;
+    --md-block-gap: 8px;
+    --md-mono: ui-monospace, Menlo, monospace;
+    --md-code-size: .94em;
+    --md-code-line-height: 1.5;
+    --md-code-padding: 8px 10px;
+    --md-code-radius: 4px;
+    --md-inline-code-padding: 1px 3px;
+    --md-inline-code-radius: 3px;
+    --md-quote-rule: 3px;
+    --md-quote-indent: 9px;
+    --md-table-size: .95em;
+    --md-cell-padding: 2px 7px;
+    --md-callout-padding: 6px 10px;
+    --md-callout-radius: 4px;
+    --md-callout-note: light-dark(#0969da, #58a6ff);
+    --md-callout-tip: light-dark(#1a7f37, #3fb950);
+    --md-callout-important: light-dark(#8250df, #bc8cff);
+    --md-callout-warning: light-dark(#805600, #e3b341);
+    --md-callout-danger: light-dark(#cf222e, #ff7b72);
+}
+/* markdown-tokens:end */
 
 :root {
   --diff-add: light-dark(#11724c, #4cba8a);
@@ -1043,6 +2710,11 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 .bar { border-bottom-color: var(--line); padding-inline: 16px; }
 .bar .path { font: 13px -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; color: var(--fg-mid); }
 .bar .path .leaf { color: var(--fg); font-weight: 700; }
+
+/* Markdownの描画差分とソース差分のどちらを見ているか。押せないので、枠を付けずに字の濃さで示す */
+.view-mode { display: flex; flex: none; gap: 2px; margin: 0; font-size: 11.5px; }
+.view-mode span { padding: 1px 8px; border-radius: 5px; color: var(--fg-dim); }
+.view-mode span.on { background: var(--card); color: var(--fg); font-weight: 600; }
 
 
 .body .src[data-v-diffsourceview] .diff-tailwindcss-wrapper[data-theme] .diff-style-root.diff-style-root {

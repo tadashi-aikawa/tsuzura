@@ -10,7 +10,8 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             [
               {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
               {"trigger":{"url-filter":"^about:blank$"},"action":{"type":"ignore-previous-rules"}},
-              {"trigger":{"url-filter":"^tsuzura-image://local/","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}
+              {"trigger":{"url-filter":"^tsuzura-image://local/","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}},
+              {"trigger":{"url-filter":"^tsuzura-git-image://d[0-9]+-[0-9]+-[a-z]+/","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}
             ]
             """
     private var pageLoad: ((Result<Void, Error>) -> Void)?
@@ -18,6 +19,12 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     private var ready = false
     private var preparation: Task<Void, Error>?
     private let images = PreviewImageHandler()
+    private let gitImages = GitImageHandler()
+    /// 描画差分の画像を読む。Gitビューが今の文書と画像の世代から読み、文書か世代が古ければ `nil` を返す。
+    var loadGitImage: ((GitImageRequest) async -> Data?)? {
+        get { gitImages.load }
+        set { gitImages.load = newValue }
+    }
     var processTerminated: (() -> Void)?
     var responseTimeout: Duration = .seconds(5)
 
@@ -40,6 +47,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         if content == .preview { config.setURLSchemeHandler(images, forURLScheme: "tsuzura-image") }
+        if content == .gitDiff { config.setURLSchemeHandler(gitImages, forURLScheme: GitImageRequest.scheme) }
         super.init(frame: .zero, configuration: config)
         navigationDelegate = self
         allowsLinkPreview = false
@@ -75,8 +83,8 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     }
 
     // WebKitが完了通知を返さなくても、次の選択の読み込みを解放する。遅れて届いた通知は破棄する。
-    private func waitForWebKit(_ start: (@escaping @MainActor (Result<Void, Error>) -> Void) -> Void) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    private func waitForWebKit<T: Sendable>(_ start: (@escaping @MainActor (Result<T, Error>) -> Void) -> Void) async throws -> T {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
             var waiting = true
             let timeout = Task {
                 try await Task.sleep(for: responseTimeout)
@@ -94,9 +102,18 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     }
 
     func runScript(_ script: String, arguments: [String: Any]) async throws {
-        try await waitForWebKit { finish in
+        try await waitForWebKit { (finish: @escaping @MainActor (Result<Void, Error>) -> Void) in
             callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { result in
                 finish(result.map { _ in () })
+            }
+        }
+    }
+
+    /// ページの関数が受け取って反映したら true を返す呼び出し。古い要求として断られたら false。
+    func runScriptApplied(_ script: String, arguments: [String: Any]) async throws -> Bool {
+        try await waitForWebKit { (finish: @escaping @MainActor (Result<Bool, Error>) -> Void) in
+            callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { result in
+                finish(result.map { $0 as? Bool == true })
             }
         }
     }
@@ -172,7 +189,11 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             scripts.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd,
                                                forMainFrameOnly: true, in: .defaultClient))
         }
-        let imageSource = content == .preview ? "tsuzura-image:" : "'none'"
+        let imageSource = switch content {
+        case .preview: "tsuzura-image:"
+        case .gitDiff: "\(GitImageRequest.scheme):"
+        case .gitGraph: "'none'"
+        }
         let html = """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src \(imageSource); style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -196,6 +217,9 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             ("tsz-cursor", PaneStyle.cursor), ("tsz-on-cursor", .white),
             ("tsz-text", .labelColor), ("tsz-secondary", .secondaryLabelColor),
             ("tsz-dim", PaneStyle.gitDim), ("tsz-blank", PaneStyle.gitBlank),
+            // 描画差分はMarkdownプレビューと同じ名前の色で描く(markdown-preview.css の markdown-tokens)。
+            ("secondary", .secondaryLabelColor), ("inset", PaneStyle.inactiveCursor),
+            ("border", PaneStyle.divider), ("link", .linkColor), ("background", PaneStyle.list),
         ] : [
             ("background", PaneStyle.preview), ("text", .labelColor), ("secondary", .secondaryLabelColor),
             ("inset", PaneStyle.inactiveCursor), ("border", PaneStyle.divider), ("link", .linkColor),
@@ -250,6 +274,39 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         ready = false
         pageLoad?(.failure(error))
         pageLoad = nil
+    }
+}
+
+// 描画差分の画像。Markdownプレビューと同じくスキームのハンドラーで渡し、通信の遮断は外さない。
+@MainActor
+private final class GitImageHandler: NSObject, WKURLSchemeHandler {
+    private var reads: [ObjectIdentifier: Task<Void, Never>] = [:]
+    var load: ((GitImageRequest) async -> Data?)?
+
+    func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+        guard let url = task.request.url, let request = GitImageRequest(url),
+              let type = request.candidates.first.flatMap({ UTType(filenameExtension: ($0 as NSString).pathExtension) }),
+              type.conforms(to: .image), let mime = type.preferredMIMEType, let load else {
+            task.didFailWithError(URLError(.unsupportedURL))
+            return
+        }
+        let id = ObjectIdentifier(task)
+        reads[id] = Task {
+            defer { reads[id] = nil }
+            let data = await load(request)
+            guard !Task.isCancelled else { return }
+            guard let data else {
+                task.didFailWithError(URLError(.fileDoesNotExist))
+                return
+            }
+            task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
+            task.didReceive(data)
+            task.didFinish()
+        }
+    }
+
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        reads.removeValue(forKey: ObjectIdentifier(task))?.cancel()
     }
 }
 

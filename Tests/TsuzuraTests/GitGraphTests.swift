@@ -594,12 +594,33 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
         let layout = try #require(ASCIIKeyboardLayout())
         let key = try #require(layout.keyCode(for: "j"))
         let root = view.reader.root
-        let sample = root.appending(component: "benchmark.ts")
-        for lines in [0, 500, 5000, 100] {
+        // TSUZURA_GRAPH_MARKDOWN を付けると、未コミット変更にMarkdownの描画差分を表示した状態で J を長押しする。
+        // 1回の実行で5件目以降の計測は、差分の種類によらず遅く出る(実測)。描画差分は別の実行で測る。
+        let markdownOnly = environment["TSUZURA_GRAPH_MARKDOWN"] != nil
+        let cases = markdownOnly ? [(500, true), (5000, true)] : [(0, false), (500, false), (5000, false), (100, false)]
+        for (lines, markdown) in cases {
             let files = lines == 100
+            let sample = root.appending(component: markdown ? "benchmark.md" : "benchmark.ts")
             if lines > 0 {
-                let source = (0..<(files ? 1 : lines)).map { "const value\($0) = \($0);\n" }.joined()
-                try Data(source.utf8).write(to: sample)
+                let source = (0..<(files ? 1 : lines)).map {
+                    markdown ? "- 項目 \($0) の **説明** と `code`\n" : "const value\($0) = \($0);\n"
+                }.joined()
+                // ツリーの先頭を benchmark.md にして、未コミット変更を選んだときに描画差分を開く。
+                if markdown { try? FileManager.default.removeItem(at: root.appending(component: "benchmark.ts")) }
+                if !markdown { try? FileManager.default.removeItem(at: root.appending(component: "benchmark.md")) }
+                if markdown {
+                    // 描く要素の数の上限があるので、5,000行を追加した本文は描かない。5,000行の本文をコミットし、
+                    // 100行ごとに1行を書き換えた未コミット変更を、変わらない区間を畳んだ描画差分で開く。
+                    try Data(source.utf8).write(to: sample)
+                    try git(root, "add", "benchmark.md")
+                    try git(root, "commit", "-qm", "benchmark \(lines)")
+                    let edited = (0..<lines).map {
+                        "- 項目 \($0) の **説明** と `code`\($0.isMultiple(of: 100) ? " を直す" : "")\n"
+                    }.joined()
+                    try Data(edited.utf8).write(to: sample)
+                } else {
+                    try Data(source.utf8).write(to: sample)
+                }
                 if files {
                     for i in 1..<100 {
                         try Data(source.utf8).write(to: root.appending(component: "benchmark\(i).ts"))
@@ -612,8 +633,23 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
                 await view.drawing?.value
                 await view.diffLoading?.value
                 try #require(view.state.selection == .uncommitted && view.graph?.commits.count == 2_000)
-                let count = try await view.diff.evaluateJavaScript("document.querySelectorAll('tr.diff-line[data-state=diff]').length")
-                try #require(count as? Int == (files ? 1 : lines))
+                if markdown, let index = view.state.files.firstIndex(where: { $0.path == "benchmark.md" }),
+                   view.state.fileIndex != index {
+                    // 前の計測で選んだファイルが残るので、描画差分を開くファイルを選び直す。
+                    _ = try await view.diff.evaluateJavaScript("document.querySelector('[data-index=\"\(index)\"]').click()")
+                    try await waitFor { view.state.fileIndex == index }
+                    await view.diffLoading?.value
+                }
+                if markdown {
+                    // 書き換えた行に印があり、変わらない区間を畳んだ描画差分を描いている。
+                    let drawn = try await view.diff.evaluateJavaScript(
+                        "[document.querySelectorAll('.mdd-gutter.is-modified').length, document.querySelectorAll('.mdd-gap').length].join(' ')")
+                    let counts = (drawn as? String ?? "").split(separator: " ").compactMap { Int($0) }
+                    try #require(counts.count == 2 && counts[0] >= lines / 100 && counts[1] > 0, "\(counts)")
+                } else {
+                    let count = try await view.diff.evaluateJavaScript("document.querySelectorAll('tr.diff-line[data-state=diff]').length")
+                    try #require(count as? Int == (files ? 1 : lines))
+                }
                 if files { try #require(view.state.files.count == 100) }
             } else {
                 await view.diffLoading?.value
@@ -651,7 +687,7 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
                 let expected = try #require(hash as? String)
                 try #require(view.index == 200 && view.state.selection == .commit(expected))
             }
-            print("GRAPH \(files ? "j files" : "J lines")=\(lines) median=\((durations[99] + durations[100]) / 2)"
+            print("GRAPH \(files ? "j files" : markdown ? "J markdown" : "J lines")=\(lines) median=\((durations[99] + durations[100]) / 2)"
                   + " p95=\(durations[189]) max=\(durations[199]) over30=\(durations.filter { $0 > 30 }.count)")
         }
     }
@@ -672,7 +708,36 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
             let view = try await isolatedHistory(browser, window, objects: objects, head: head)
             let root = view.reader.root
             let frame = try #require(window.contentView?.superview)
-            for kind in ["commit", "uncommitted"] {
+            // TSUZURA_GRAPH_MARKDOWN_SOURCE に README.md が今と異なるコミットを渡すと、その版との描画差分も撮る。
+            // TSUZURA_GRAPH_MARKDOWN_FILE で対象のパスを変え、TSUZURA_GRAPH_MARKDOWN_TEXT にはコミットの代わりに
+            // 新しい本文のファイルを渡せる。TSUZURA_GRAPH_MARKDOWN_NAME を付けると、描画差分だけをその名前で撮る。
+            let markdownSource = env["TSUZURA_GRAPH_MARKDOWN_SOURCE"]
+            let markdownText = env["TSUZURA_GRAPH_MARKDOWN_TEXT"]
+            let markdownFile = env["TSUZURA_GRAPH_MARKDOWN_FILE"] ?? "README.md"
+            let markdownName = env["TSUZURA_GRAPH_MARKDOWN_NAME"]
+            let markdown = markdownSource != nil || markdownText != nil
+            for kind in (markdownName == nil ? ["commit", "uncommitted"] : []) + (markdown ? ["markdown"] : []) {
+                if kind == "markdown" {
+                    if let markdownSource {
+                        try git(root, "restore", "--source=\(markdownSource)", "--worktree", "--", markdownFile)
+                    } else if let markdownText {
+                        try Data(contentsOf: URL(filePath: markdownText)).write(to: root.appending(path: markdownFile))
+                    }
+                    view.reload()
+                    await view.loading?.value
+                    await view.diffLoading?.value
+                    if view.state.selection != .uncommitted {
+                        view.move(by: -(try #require(view.index)))
+                        await view.drawing?.value
+                        await view.diffLoading?.value
+                    }
+                    let index = try #require(view.state.files.firstIndex { $0.path == markdownFile })
+                    _ = try await view.diff.evaluateJavaScript("document.querySelector('[data-index=\"\(index)\"]').click()")
+                    try await waitFor { view.state.fileIndex == index }
+                    await view.diffLoading?.value
+                    let rendered = try await view.diff.evaluateJavaScript("document.querySelectorAll('.mdd-gutter').length")
+                    try #require((rendered as? Int ?? 0) > 0)
+                }
                 if kind == "uncommitted" {
                     let file = try #require(view.state.file?.worktreePath)
                     try git(root, "restore", "--source=HEAD^", "--worktree", "--", file)
@@ -685,8 +750,9 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
                 frame.layoutSubtreeIfNeeded()
                 try #require(!window.isVisible && !view.diff.isHidden && !view.web.isHidden)
                 try #require(view.state.selection == (kind == "commit" ? .commit(head) : .uncommitted))
-                let actual = try await view.diff.evaluateJavaScript("document.querySelector('.diff-tailwindcss-wrapper').dataset.theme")
-                try #require(actual as? String == theme)
+                // 先頭のファイルがMarkdownなら描画差分を表示するので、テーマはソース差分のときだけ確かめる。
+                let actual = try await view.diff.evaluateJavaScript("document.querySelector('.diff-tailwindcss-wrapper')?.dataset.theme ?? (document.querySelector('.mdd-gutter') ? 'rendered' : null)")
+                try #require(actual as? String == theme || actual as? String == "rendered")
                 let bitmap = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
                 frame.cacheDisplay(in: frame.bounds, to: bitmap)
                 for web in [view.diff, view.web] {
@@ -702,7 +768,8 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
                 try #require(bitmap.tiffRepresentation).write(to: source)
                 let process = Process()
                 process.executableURL = URL(filePath: encoder)
-                let target = output.appending(component: "stage3-\(kind)-\(theme).webp")
+                let target = output.appending(component: kind == "markdown"
+                    ? "\(markdownName.map { "\($0)-tsuzura" } ?? "p2-rendered")-\(theme).webp" : "stage3-\(kind)-\(theme).webp")
                 process.arguments = ["-quiet", "-q", "92", source.path, "-o", target.path]
                 try process.run()
                 process.waitUntilExit()

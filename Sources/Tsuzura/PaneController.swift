@@ -848,6 +848,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 guard let path = file.worktreePath else { setStatus("作業ツリーにありません"); break }
                 openGitEditor(path, in: gitView)
             case .reload: gitView.reload()
+            case .toggleRendered: gitView.toggleRenderedMarkdown()
             case .tab(let action): workspace?.tabCommand?(action)
             case .layout(let action): layoutCommand?(action)
             case .close: workspace?.closeGitView?()

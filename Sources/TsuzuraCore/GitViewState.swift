@@ -12,15 +12,49 @@ package struct GitViewState {
     package private(set) var files: [GitDiffFile] = []
     package private(set) var fileIndex: Int?
     package var file: GitDiffFile? { fileIndex.map { files[$0] } }
-    package private(set) var content: GitDiffContent?
+    package private(set) var content: GitDiffContent? {
+        // 開いた区間のキーは本文の上の位置なので、本文が替わったら捨てる(parliamentも差分を移ると捨てる)。
+        didSet {
+            if content != oldValue {
+                expandedFolds = []
+                document += 1
+            }
+        }
+    }
+    // 描画差分で開いた、変更の無い区間のキー。キーの形はWebの markdown/fold-code.ts が決め、Coreは中を見ない。
+    // t でソース差分へ切り替えても保つ。parliamentも描画とソースのタブの切り替えでは捨てない。
+    // 1つの文書の中では増えるだけなので、その数が文書の中での開き方の版になる。
+    package private(set) var expandedFolds: [String] = []
     package private(set) var visibleFiles: [Int]?
     // 同じ行へ戻った場合や r で読み直した場合も、古い要求の応答を受け取らない。
-    package private(set) var revision = 0
+    package private(set) var revision = 0 {
+        didSet { document += 1 }
+    }
+    // 表示する文書の番号。新旧の本文・選んだ行とファイル・描画かソースかのどれかが替わるたびに進む。
+    // 開いた区間が空のままでも、本文が替われば進む。描画差分の画像の数と大きさの勘定、読み込みの取り消し、
+    // 畳んだ区間を開く要求、Webへの画像と開いた区間の知らせは、どれもこの番号で今の文書かを照らす。
+    // 自動更新で一覧が同じでも、本文が替われば進むので、`revision` だけでは足りない。
+    package private(set) var document = 0
     private var preferredPath: Data?
     private var openedPaths = Set<Data>()
     package var explicitlyOpened: Bool { file.map { openedPaths.contains($0.rawPath) } ?? false }
+    // Markdownを描画差分で見るか。行やファイルを移っても保ち、Gitビューを閉じると捨てる。
+    // ソース差分で読み進めている途中に、次のファイルで描画差分へ戻されないようにするため。
+    package private(set) var prefersRenderedMarkdown = true
+    // プレビューとエディターと同じく、拡張子 md と markdown を大文字小文字を区別せずに判定する。
+    package var fileIsMarkdown: Bool {
+        file.map { FileTextPreview.isMarkdown(URL(fileURLWithPath: $0.path)) } ?? false
+    }
 
     package init() {}
+
+    // Markdownでないファイルでは切り替えず、false を返す。
+    package mutating func toggleRenderedMarkdown() -> Bool {
+        guard fileIsMarkdown else { return false }
+        prefersRenderedMarkdown.toggle()
+        document += 1
+        return true
+    }
 
     package mutating func reload(_ graph: GitCommitGraph, keepingFiles: Bool = false) {
         rows = graph.rows
@@ -87,6 +121,16 @@ package struct GitViewState {
         content = value
     }
 
+    // 描画差分の畳んだ区間を開く。替わる前の文書へのクリックと、描画差分を出していないときは断る。
+    // 開いて上限を超えるかはWebが数えてから送るので、ここでは数えない。数えた時点の開いた区間の数
+    // (`expanded`)が今と違えば、別の区間が先に開いているので断る。
+    package mutating func expandFold(_ key: String, document: Int, expanded: Int) -> Bool {
+        guard document == self.document, expanded == expandedFolds.count, content != nil, fileIsMarkdown,
+              prefersRenderedMarkdown, !key.isEmpty, !expandedFolds.contains(key) else { return false }
+        expandedFolds.append(key)
+        return true
+    }
+
     package mutating func requestDeferredContent() {
         guard content == .deferred, let file else { return }
         openedPaths.insert(file.rawPath)
@@ -114,7 +158,7 @@ package struct GitViewState {
 package struct GitViewKeys {
     package enum Command: Equatable {
         case moveRow(Int), moveFile(Int), halfPage(Int), top, bottom, reload, open, close
-        case tab(TabCommand), layout(LayoutCommand), consumed
+        case toggleRendered, tab(TabCommand), layout(LayoutCommand), consumed
     }
 
     private var prefix = PanePrefixKeys()
@@ -156,6 +200,8 @@ package struct GitViewKeys {
         case KeyStroke("g"): pendingG = true; return .consumed
         case KeyStroke("g", modifiers: .shift): return .bottom
         case KeyStroke("r"): return .reload
+        // 長押しでは切り替えない。キーリピートは上の movement だけを通す。
+        case KeyStroke("t"): return .toggleRendered
         case KeyStroke("e"), KeyStroke("\r"): return .open
         case KeyStroke("q"): return .close
         default: return .consumed

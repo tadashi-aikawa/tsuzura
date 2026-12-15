@@ -86,6 +86,16 @@ final class GitViewRead {
     }
 
     func git(_ arguments: [String], input: Data = Data()) throws -> Data {
+        try git(arguments, input: input, keepsPartial: false).data
+    }
+
+    /// 出力の上限で打ち切られても、それまでに受け取った出力を返す。打ち切ったら `truncated` が true。
+    /// レコードの途中で切れうるので、呼び出し側は最後の完全なレコードまでを使う。
+    func gitPrefix(_ arguments: [String]) throws -> (data: Data, truncated: Bool) {
+        try git(arguments, input: Data(), keepsPartial: true)
+    }
+
+    private func git(_ arguments: [String], input: Data, keepsPartial: Bool) throws -> (data: Data, truncated: Bool) {
         let filters = GitFilterRetry()
         repeat {
             var data = Data()
@@ -108,8 +118,10 @@ final class GitViewRead {
             remaining -= budget - left
             // 一覧と違い、最後のレコードが完全でも、その後に変更がないとは言えない。
             switch end {
-            case .finished: return data
-            case .outputLimit: throw GitViewError.outputLimit
+            case .finished: return (data, false)
+            case .outputLimit:
+                if keepsPartial { return (data, true) }
+                throw GitViewError.outputLimit
             case .timedOut: throw GitViewError.timedOut
             case .stopped: throw GitViewError.cancelled
             case .unavailable: throw GitViewError.unavailable

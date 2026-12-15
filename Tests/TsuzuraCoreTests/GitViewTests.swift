@@ -259,6 +259,421 @@ struct GitViewTests {
         }
     }
 
+    @Test func markdownImagesAreReadFromTheirOwnVersionWithinTheBodyLimit() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            // 画像はNULを含んでも読む。本文と同じ片側512 KiBまで。
+            try repo.write("docs/logo.png", "\0初版")
+            try repo.write("face.webp", "\0ルート")
+            try repo.write("docs/big.png", String(repeating: "x", count: 512 * 1024 + 1))
+            try FileManager.default.createSymbolicLink(atPath: root.appending(path: "docs/link.png").path,
+                                                       withDestinationPath: "logo.png")
+            try repo.commit("root")
+            let first = try #require(try await repo.reader.graph().head)
+            try repo.write("docs/logo.png", "\0次の版")
+            try repo.commit("second")
+            let second = try #require(try await repo.reader.graph().head)
+            try repo.write("docs/logo.png", "\0作業ツリー")
+
+            let reader = repo.reader
+            // 比較元は一覧を取得した時点のものを使う。
+            var bases: [String: GitDiffBase] = [:]
+            for selection in [GitViewSelection.commit(first), .commit(second), .uncommitted] {
+                bases["\(selection)"] = try await reader.listing(for: selection).base
+            }
+            #expect(bases["\(GitViewSelection.commit(first))"] == GitDiffBase(old: nil, new: first))
+            #expect(bases["\(GitViewSelection.commit(second))"] == GitDiffBase(old: first, new: second))
+            #expect(bases["\(GitViewSelection.uncommitted)"] == GitDiffBase(old: second, new: nil))
+            func read(_ paths: [String], _ side: GitImageSide, _ selection: GitViewSelection) async throws -> String? {
+                try await reader.image(paths, side: side, base: try #require(bases["\(selection)"]))
+                    .map { String(decoding: $0.dropFirst(), as: UTF8.self) }
+            }
+            #expect(try await read(["docs/logo.png"], .new, .commit(second)) == "次の版")
+            #expect(try await read(["docs/logo.png"], .old, .commit(second)) == "初版")
+            #expect(try await read(["docs/logo.png"], .old, .commit(first)) == nil)
+            #expect(try await read(["docs/logo.png"], .new, .uncommitted) == "作業ツリー")
+            #expect(try await read(["docs/logo.png"], .old, .uncommitted) == "次の版")
+            // 先に見つかった候補を使う。見つからない・大きすぎる・リンク・作業ツリーの外は読まない。
+            #expect(try await read(["docs/face.webp", "face.webp"], .new, .commit(second)) == "ルート")
+            #expect(try await read(["docs/face.webp", "face.webp"], .new, .uncommitted) == "ルート")
+            #expect(try await read(["docs/big.png"], .new, .commit(second)) == nil)
+            #expect(try await read(["docs/big.png"], .new, .uncommitted) == nil)
+            #expect(try await read(["docs/link.png"], .new, .commit(second)) == nil)
+            #expect(try await read(["docs/link.png"], .new, .uncommitted) == nil)
+            #expect(try await read(["../outside.png", "docs/../docs/logo.png", "docs", "docs/*.png"], .new, .commit(second)) == nil)
+            // 一覧のあとに HEAD が動いても、未コミット変更の旧側は一覧を取得した時点の版から読む(2段目のレビューの7)。
+            try repo.write("docs/logo.png", "\0三版")
+            try repo.commit("third")
+            #expect(try await read(["docs/logo.png"], .old, .uncommitted) == "次の版")
+            #expect(try await reader.listing(for: .uncommitted).base.old != second)
+            // .git の下は、Gitのツリーからも作業ツリーからも読まない。
+            #expect(try await read([".git/HEAD"], .new, .uncommitted) == nil)
+            #expect(try await read([".GIT/HEAD"], .new, .uncommitted) == nil)
+
+            // 2段目のレビュー(2周目)の1: 中身を読む前に大きさを知る。読むのは見つけたときの大きさまで。
+            let third = try #require(try await reader.graph().head)
+            let committed = GitDiffBase(old: second, new: third)
+            let blob = try #require(try await reader.locateImage(["docs/logo.png"], side: .new, base: committed).location)
+            #expect(blob.size == "\0三版".utf8.count)
+            #expect(try await reader.readImage(blob).map { String(decoding: $0.dropFirst(), as: UTF8.self) } == "三版")
+            let work = GitDiffBase(old: third, new: nil)
+            let lookup = try await reader.locateImage(["docs/none.png", "docs/logo.png"], side: .new, base: work)
+            let file = try #require(lookup.location)
+            #expect(file.size == "\0三版".utf8.count)
+            #expect(lookup.examined.map(\.path) == [Data("docs/none.png".utf8), Data("docs/logo.png".utf8)])
+            #expect(lookup.examined.map { $0.stamp == nil } == [true, false])
+            // 見つけたあとに大きくなったら読まない。
+            try repo.write("docs/logo.png", "\0三版のあとに伸びた")
+            #expect(try await reader.readImage(file) == nil)
+            // 3周目の4: 画像は、開いた fd の大きさが確保した大きさを超えていたら1バイトも読まずに断る。
+            // 本文はバイナリか大きすぎるかを見分けるため、上限を超えても先頭だけ読む。
+            #expect(GitViewReader.workReadLength(size: 101, limit: 100, allowsBinary: true) == nil)
+            #expect(GitViewReader.workReadLength(size: 100, limit: 100, allowsBinary: true) == 101)
+            #expect(GitViewReader.workReadLength(size: 20_000, limit: 10_000, allowsBinary: false) == 8_000)
+            #expect(GitViewReader.workReadLength(size: 101, limit: 100, allowsBinary: false) == 101)
+            #expect(try await reader.locateImage(["docs/big.png"], side: .new, base: committed).location == nil)
+
+            // 2段目のレビュー(2周目)の8: Gitのパスはバイト列で照らす。NFCとNFDだけが違う名前を混同しない。
+            let nfc = "docs/caf\u{e9}.png", nfd = "docs/cafe\u{301}.png"
+            try repo.write(nfd, "\0アクセント")
+            try repo.commit("accent")
+            let fourth = try #require(try await reader.graph().head)
+            let accent = GitDiffBase(old: third, new: fourth)
+            let stored = try #require(try await reader.listing(for: .commit(fourth)).files.first?.rawPath)
+            let storedName = String(decoding: stored, as: UTF8.self)
+            let other = storedName.utf8.elementsEqual(nfc.utf8) ? nfd : nfc
+            #expect(storedName == other, "Swiftの文字列としては同じ名前")
+            #expect(try await reader.locateImage([storedName], side: .new, base: accent).location != nil)
+            #expect(try await reader.locateImage([other], side: .new, base: accent).location == nil)
+        }
+    }
+
+    @Test func markdownImageRequestCarriesDocumentGenerationSideAndCandidates() throws {
+        let base = try #require(GitImageRequest.base(document: 12, generation: 2, side: .old, markdown: "docs/読み方.md"))
+        #expect(base == "tsuzura-git-image://d12-2-old/docs/%E8%AA%AD%E3%81%BF%E6%96%B9.md")
+        let request = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d12-2-old/docs/%E7%94%BB.png")!))
+        #expect(request == GitImageRequest(URL(string: "tsuzura-git-image://d12-2-old/docs/画.png".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!)!))
+        #expect(request.document == 12 && request.generation == 2 && request.side == .old && request.candidates == ["docs/画.png"])
+        let wiki = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d3-0-new/docs/a.png?wiki=a.png")!))
+        #expect(wiki.candidates == ["docs/a.png", "a.png"])
+        // 候補のうち読めないパスだけを外す。すべて外れたら要求にしない。
+        let mixed = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d3-0-new/.git/a.png?wiki=a.png")!))
+        #expect(mixed.candidates == ["a.png"])
+        for text in ["tsuzura-image://d3-0-new/a.png", "tsuzura-git-image://d3-0-both/a.png",
+                     "tsuzura-git-image://d3-new/a.png", "tsuzura-git-image://3-0-new/a.png",
+                     "tsuzura-git-image://r3-0-new/a.png",
+                     "tsuzura-git-image://d3-0-new/", "tsuzura-git-image://d3-0-new/a/%00.png",
+                     "tsuzura-git-image://d3-0-new/.Git/config.png", "tsuzura-git-image://d3-x-new/a.png"] {
+            #expect(GitImageRequest(URL(string: text)!) == nil)
+        }
+        // 2段目のレビュー(2周目)の8: NFCとNFDだけが違うパスは別の要求(1本にまとめない)。
+        let nfc = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d3-0-new/caf%C3%A9.png")!))
+        let nfd = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d3-0-new/cafe%CC%81.png")!))
+        #expect(nfc.candidates == nfd.candidates, "Swiftの文字列としては同じ")
+        #expect(nfc != nfd && Set([nfc, nfd]).count == 2)
+        // Wikiリンクのパスも、正規化だけが違えば別の候補として残す。
+        let both = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d3-0-new/caf%C3%A9.png?wiki=cafe%CC%81.png")!))
+        #expect(both.candidateBytes == [Data("caf\u{e9}.png".utf8), Data("cafe\u{301}.png".utf8)])
+    }
+
+    /// Webと共有するURLの表(`scripts/git-view/markdown/image-url-cases.json`)。Webの `image-source.spec.ts` が同じ表を作る。
+    private struct ImageURLCases: Decodable {
+        struct Case: Decodable {
+            let written: String
+            let url: String
+            let candidates: [String]
+            /// 候補のパスに無く、名前で引いて決まるファイル。
+            let found: String?
+        }
+
+        let names: [String]
+        let cases: [Case]
+
+        static func load() throws -> Self {
+            let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appending(path: "scripts/git-view/markdown/image-url-cases.json")
+            return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
+        }
+    }
+
+    // 2段目のレビュー(3周目)の1: Webが作ったURLを、Swiftが元の名前のバイト列へ戻す。空白は `+` にならず、`%20` は `%2520` にならない。
+    @Test func markdownImageURLsMadeByTheWebDecodeToTheOriginalBytes() throws {
+        let table = try ImageURLCases.load()
+        // 表のNFDの名前が、読み込みでNFCへ変わっていない
+        #expect(table.names.contains { Data($0.utf8) == Data("cafe\u{301}.webp".utf8) })
+        #expect(table.cases.count == table.names.count * 9)
+        for item in table.cases {
+            let url = try #require(URL(string: item.url), "\(item.written)")
+            let request = try #require(GitImageRequest(url), "\(item.written)")
+            #expect(request.candidateBytes == item.candidates.map { Data($0.utf8) }, "\(item.written)")
+            // 名前で引く要求は、引く名前を持つ。結び先のある要求は持たない。
+            if let found = item.found {
+                let name = try #require(found.utf8.split(separator: 47).last)
+                #expect(request.name == Data(name), "\(item.written)")
+            } else if !item.url.contains("?") {
+                #expect(request.name == nil, "\(item.written)")
+            }
+        }
+    }
+
+    // 2段目のレビュー(3周目)の1: 表のURLで、コミットからも作業ツリーからも同じ画像を読む(実物の例は owlery の Another Quick Switcher.webp)。
+    @Test func markdownImageURLsMadeByTheWebFindTheImageInGitAndTheWorkingTree() async throws {
+        let table = try ImageURLCases.load()
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            // NFDの名前をNFDのまま記録する(macOSの既定ではGitがNFCへそろえる)。
+            try repo.run("config", "core.precomposeunicode", "false")
+            for name in table.names {
+                let url = root.appending(path: "shared/images/projects").appending(component: name)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("\0\(name)".utf8).write(to: url)
+            }
+            try repo.commit("images")
+            let head = try #require(try await repo.reader.graph().head)
+            let stored = try await repo.reader.listing(for: .commit(head)).files.map(\.rawPath)
+            #expect(stored.contains(Data("shared/images/projects/cafe\u{301}.webp".utf8)))
+            let committed = GitDiffBase(old: nil, new: head)
+            let work = GitDiffBase(old: head, new: nil)
+            for item in table.cases {
+                let url = try #require(URL(string: item.url), "\(item.written)")
+                let request = try #require(GitImageRequest(url), "\(item.written)")
+                let path = try #require(item.found ?? item.candidates.last)
+                let name = try #require(path.split(separator: "/").last)
+                let expected = Data("\0\(name)".utf8)
+                for base in [committed, work] {
+                    let reader = repo.reader
+                    let lookup = try await reader.locateImage(request, markdown: "shared/projects/note.md", base: base,
+                                                              names: { try? await reader.imageNames(side: .new, base: base) })
+                    let location = try #require(lookup.location, "\(item.written) \(base)")
+                    #expect(try await reader.readImage(location) == expected, "\(item.written) \(base)")
+                }
+            }
+        }
+    }
+
+    /// 名前で引いて読んだ画像の中身。見つからなければ nil。
+    private func readByName(_ reader: GitViewReader, _ url: String, markdown: String, base: GitDiffBase) async throws -> String? {
+        let request = try #require(GitImageRequest(URL(string: url)!), "\(url)")
+        let lookup = try await reader.locateImage(request, markdown: markdown, base: base,
+                                                  names: { try? await reader.imageNames(side: request.side, base: base) })
+        guard let location = lookup.location else { return nil }
+        return try await reader.readImage(location).map { String(decoding: $0.dropFirst(), as: UTF8.self) }
+    }
+
+    // 実機確認の不具合: Wikiリンクの短縮形の画像が、Markdownのフォルダにもルートにも無いと出なかった。
+    // その版のツリーから同じ名前のファイルを、Markdownプレビューと同じ順で引く。
+    @Test func wikiImagesAreFoundByNameInTheirOwnVersion() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("agents/obsidia/note.md", "本文\n")
+            try repo.write("shared/images/members/face.webp", "\0コミット1")
+            // 同じ名前が複数あれば、Markdownのフォルダから階層の移動が少ないもの。同じ距離ならパスのバイト順。
+            try repo.write("agents/b/near.webp", "\0b")
+            try repo.write("agents/a/near.webp", "\0a")
+            try repo.write("x/y/z/near.webp", "\0遠い")
+            try repo.write("agents/obsidia/sub/deep.webp", "\0下の階層")
+            try repo.write("deep.webp", "\0ルート")
+            // ドットで始まるフォルダとシンボリックリンクは引かない(プレビューと同じ)。
+            try repo.write(".hidden/secret.webp", "\0隠し")
+            try repo.write("target.webp", "\0リンク先")
+            try FileManager.default.createDirectory(at: root.appending(path: "links"), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(atPath: root.appending(path: "links/linked.webp").path,
+                                                       withDestinationPath: "../target.webp")
+            try repo.commit("first")
+            let first = try #require(try await repo.reader.graph().head)
+            try repo.write("shared/images/members/face.webp", "\0コミット2")
+            try repo.write("shared/images/members/added.webp", "\0追加")
+            try repo.commit("second")
+            let second = try #require(try await repo.reader.graph().head)
+            // 作業ツリーでは、未追跡の画像も引く。無視された画像は引かない。
+            try repo.write("shared/images/members/face.webp", "\0作業ツリー")
+            try repo.write(".gitignore", "ignored/\n")
+            try repo.write("shared/untracked/new.webp", "\0未追跡")
+            try repo.write("ignored/only.webp", "\0無視")
+
+            let reader = repo.reader
+            let md = "agents/obsidia/note.md"
+            let commit2 = try await reader.listing(for: .commit(second)).base
+            let work = try await reader.listing(for: .uncommitted).base
+            func url(_ name: String, _ side: String) -> String {
+                let encoded = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+                return "tsuzura-git-image://d1-0-\(side)/agents/obsidia/\(encoded)?wiki=\(encoded)"
+            }
+            // コミットの行はそのコミットのツリー、旧側は親のツリーから引く。
+            #expect(try await readByName(reader, url("face.webp", "new"), markdown: md, base: commit2) == "コミット2")
+            #expect(try await readByName(reader, url("face.webp", "old"), markdown: md, base: commit2) == "コミット1")
+            // その版に無い画像は出さない。
+            #expect(try await readByName(reader, url("added.webp", "new"), markdown: md, base: commit2) == "追加")
+            #expect(try await readByName(reader, url("added.webp", "old"), markdown: md, base: commit2) == nil)
+            #expect(try await readByName(reader, url("new.webp", "new"), markdown: md, base: commit2) == nil)
+            // 未コミット変更は、新しい側を作業ツリー、旧側をHEADから引く。
+            #expect(try await readByName(reader, url("face.webp", "new"), markdown: md, base: work) == "作業ツリー")
+            #expect(try await readByName(reader, url("face.webp", "old"), markdown: md, base: work) == "コミット2")
+            #expect(try await readByName(reader, url("new.webp", "new"), markdown: md, base: work) == "未追跡")
+            #expect(try await readByName(reader, url("new.webp", "old"), markdown: md, base: work) == nil)
+            #expect(try await readByName(reader, url("only.webp", "new"), markdown: md, base: work) == nil)
+            #expect(try await readByName(reader, url("secret.webp", "new"), markdown: md, base: work) == nil)
+            #expect(try await readByName(reader, url("secret.webp", "new"), markdown: md, base: commit2) == nil)
+            #expect(try await readByName(reader, url("linked.webp", "new"), markdown: md, base: work) == nil)
+            #expect(try await readByName(reader, url("linked.webp", "new"), markdown: md, base: commit2) == nil)
+            // 近い順。距離が同じなら UTF-8 のバイト順。
+            // ルートの同名は名前で引く前の候補なので、Markdownのフォルダの下より先(今の順のあとへ足した)。
+            for base in [commit2, work] {
+                #expect(try await readByName(reader, url("near.webp", "new"), markdown: md, base: base) == "a")
+                #expect(try await readByName(reader, url("deep.webp", "new"), markdown: md, base: base) == "ルート")
+            }
+            // 書かれたパスにあれば、名前では引かない(今の順のあとへ足した)。
+            try repo.write("agents/obsidia/face.webp", "\0同じフォルダ")
+            #expect(try await readByName(reader, url("face.webp", "new"), markdown: md, base: work) == "同じフォルダ")
+            // 絶対パスのWikiリンクも、末尾の名前で同じ順に引く。
+            #expect(try await readByName(reader, "tsuzura-git-image://d1-0-new/foo/near.webp?wiki=%2Ffoo%2Fnear.webp",
+                                         markdown: md, base: commit2) == "a")
+            // 大文字小文字とNFC・NFDは区別する(名前はUTF-8のバイトで照らす)。
+            #expect(try await readByName(reader, url("FACE.webp", "new"), markdown: md, base: commit2) == nil)
+            _ = first
+        }
+    }
+
+    // 実機確認の不具合: サイトの `base` と公開フォルダを挟む `/` で始まる画像が出なかった。
+    // そのパスに無ければ、末尾から一致する要素が最も多いファイルを引く(Markdownプレビューと同じ)。
+    @Test func rootedImagesAreFoundByTheLongestMatchingTail() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("site/src/content/docs/docs/online-meetings.md", "本文\n")
+            try repo.write("site/public/captures/earphones.webp", "\0公開")
+            // 名前だけの一致より、末尾の2要素が一致するほうを先にする。名前だけなら近いほう。
+            try repo.write("site/src/content/docs/docs/earphones.webp", "\0名前だけ")
+            try repo.write("other/captures/unique.webp", "\0名前だけで1件")
+            try repo.commit("first")
+            let head = try #require(try await repo.reader.graph().head)
+            let reader = repo.reader
+            let md = "site/src/content/docs/docs/online-meetings.md"
+            let commit = try await reader.listing(for: .commit(head)).base
+            let work = try await reader.listing(for: .uncommitted).base
+            for base in [commit, work] {
+                #expect(try await readByName(reader, "tsuzura-git-image://d1-0-new/kikigaki/captures/earphones.webp?site",
+                                             markdown: md, base: base) == "公開", "\(base)")
+                #expect(try await readByName(reader, "tsuzura-git-image://d1-0-new/kikigaki/img/unique.webp?site",
+                                             markdown: md, base: base) == "名前だけで1件", "\(base)")
+                // そのパスにあればそれを読む。
+                #expect(try await readByName(reader, "tsuzura-git-image://d1-0-new/site/public/captures/earphones.webp?site",
+                                             markdown: md, base: base) == "公開", "\(base)")
+                // `?site` の無い相対パスの画像は、名前では引かない。
+                #expect(try await readByName(reader, "tsuzura-git-image://d1-0-new/site/src/content/docs/docs/captures/unique.webp",
+                                             markdown: md, base: base) == nil, "\(base)")
+            }
+            // 末尾の一致が同じ長さなら、Markdownのフォルダに近いほう。
+            let names = try await reader.imageNames(side: .new, base: commit)
+            #expect(names.candidates(named: Data("earphones.webp".utf8), near: md, suffix: Data("x/earphones.webp".utf8))
+                    == ["site/src/content/docs/docs/earphones.webp", "site/public/captures/earphones.webp"].map { Data($0.utf8) })
+        }
+    }
+
+    // レビューの指摘: 指定の画像が512 KiBを超えて断られたとき、別の同名の画像を代わりに出していた。
+    // 名前で引くのは、どの候補のパスにも実体が無いときだけ。名前で引いた候補どうしも、実体のある最初の候補で決める。
+    @Test func unreadableImagesAreNotReplacedByAnotherFileOfTheSameName() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("docs/note.md", "本文\n")
+            try repo.write("a/note.md", "本文\n")
+            try repo.write("docs/logo.png", "\0" + String(repeating: "x", count: 512 * 1024))
+            try repo.write("other/logo.png", "\0" + String(repeating: "y", count: 4_095))
+            #expect(try Data(contentsOf: root.appending(path: "docs/logo.png")).count == 524_289)
+            // 名前で引いた先頭の候補がシンボリックリンクでも、下の候補へ落ちない。
+            try repo.write("target.png", "\0リンク先")
+            try FileManager.default.createDirectory(at: root.appending(path: "b"), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(atPath: root.appending(path: "b/mark.png").path,
+                                                       withDestinationPath: "../target.png")
+            try repo.write("c/mark.png", "\0通常")
+            try repo.commit("first")
+            let head = try #require(try await repo.reader.graph().head)
+            let reader = repo.reader
+            let commit = try await reader.listing(for: .commit(head)).base
+            let work = try await reader.listing(for: .uncommitted).base
+            for base in [commit, work] {
+                // 書かれたパスに実体があり、大きすぎる。Wikiリンクも `/` で始まる画像も、other/logo.png を出さない。
+                for url in ["tsuzura-git-image://d1-0-new/docs/logo.png?wiki=logo.png",
+                            "tsuzura-git-image://d1-0-new/docs/logo.png?site"] {
+                    #expect(try await readByName(reader, url, markdown: "docs/note.md", base: base) == nil, "\(url) \(base)")
+                }
+                // 書かれたパスに何も無ければ名前で引く。近い順で同距離のため docs/logo.png が先で、大きすぎるので断る。
+                #expect(try await readByName(reader, "tsuzura-git-image://d1-0-new/a/logo.png?wiki=logo.png",
+                                             markdown: "a/note.md", base: base) == nil, "\(base)")
+                #expect(try await readByName(reader, "tsuzura-git-image://d1-0-new/kikigaki/logo.png?site",
+                                             markdown: "a/note.md", base: base) == nil, "\(base)")
+                // 先頭の候補がシンボリックリンク(b/mark.png)なら、c/mark.png へ落ちない。
+                #expect(try await readByName(reader, "tsuzura-git-image://d1-0-new/a/mark.png?wiki=mark.png",
+                                             markdown: "a/note.md", base: base) == nil, "\(base)")
+                // 小さいほうを直接書けば読める(実体の無い候補は飛ばす)。
+                #expect(try await readByName(reader, "tsuzura-git-image://d1-0-new/other/logo.png?wiki=other%2Flogo.png",
+                                             markdown: "docs/note.md", base: base) == String(repeating: "y", count: 4_095))
+            }
+            // 書かれたパスにリンクがあれば、ルートの候補へ落ちない(候補の順でも同じ規則)。
+            for base in [commit, work] {
+                let lookup = try await reader.locateImage(["b/mark.png", "c/mark.png"], side: .new, base: base)
+                #expect(lookup.location == nil && lookup.blocked, "\(base)")
+                let absent = try await reader.locateImage(["none/mark.png", "c/mark.png"], side: .new, base: base)
+                #expect(absent.location != nil && !absent.blocked, "\(base)")
+            }
+        }
+    }
+
+    // 名前の索引は、出力の上限で打ち切られても取れた範囲で引く。
+    @Test func imageNamesUseTheRecordsReadBeforeTheOutputLimit() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("a/first.webp", "\0先")
+            try repo.write("z/last.webp", "\0後")
+            try repo.commit("first")
+            let head = try #require(try await repo.reader.graph().head)
+            var reader = repo.reader
+            let commit = try await reader.listing(for: .commit(head)).base
+            let work = try await reader.listing(for: .uncommitted).base
+            for base in [commit, work] {
+                let full = try await reader.imageNames(side: .new, base: base)
+                #expect(!full.truncated)
+                #expect(full.candidates(named: Data("last.webp".utf8), near: "n.md") == [Data("z/last.webp".utf8)])
+            }
+            // 最初のレコードの途中までで打ち切る。ls-tree の1件は約70バイト、ls-files は12バイト。
+            reader.limits.diffBytes = 80
+            let tree = try await reader.imageNames(side: .new, base: commit)
+            #expect(tree.truncated)
+            #expect(tree.candidates(named: Data("first.webp".utf8), near: "n.md") == [Data("a/first.webp".utf8)])
+            #expect(tree.candidates(named: Data("last.webp".utf8), near: "n.md").isEmpty)
+            reader.limits.diffBytes = 20
+            let files = try await reader.imageNames(side: .new, base: work)
+            #expect(files.truncated)
+            #expect(files.candidates(named: Data("first.webp".utf8), near: "n.md") == [Data("a/first.webp".utf8)])
+            #expect(files.candidates(named: Data("last.webp".utf8), near: "n.md").isEmpty)
+        }
+    }
+
+    @Test func imageRequestCarriesTheNameToLookUp() throws {
+        let wiki = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d3-0-new/docs/img/a.png?wiki=img%2Fa.png")!))
+        #expect(wiki.name == Data("a.png".utf8) && wiki.suffix == nil)
+        let site = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d3-0-new/kikigaki/captures/a.png?site")!))
+        #expect(site.name == Data("a.png".utf8) && site.suffix == Data("kikigaki/captures/a.png".utf8))
+        let plain = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d3-0-new/docs/a.png")!))
+        #expect(plain.name == nil && plain.suffix == nil)
+        // 引く名前が要素として読めなければ引かない。
+        let dots = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d3-0-new/docs/a.png?wiki=..")!))
+        #expect(dots.name == nil)
+        // 引く名前と並べ方が違えば別の要求。
+        let sameFile = try #require(GitImageRequest(URL(string: "tsuzura-git-image://d3-0-new/docs/img/a.png?site")!))
+        #expect(wiki != sameFile)
+    }
+
+    // 画像の全候補を、Gitと作業ツリーへ分かれる前に同じUTF-8のバイトの規則で確かめる(2段目のレビューの8)。
+    @Test func markdownImagePathsAreCheckedByOneByteRule() {
+        for path in ["docs/画.png", "a.png", ".github/a.png", ".gitignore.png", "a/.gitx/b.png", "a b.png"] {
+            #expect(GitImageRequest.isReadablePath(path), "\(path)")
+        }
+        for path in ["", "/abs.png", "a//b.png", "a/./b.png", "a/../b.png", "../a.png", "a/", ".git/a.png", "a/.GIT/b.png",
+                     "a/.Git", "a\u{0}b.png", "a\nb.png", "a\u{7f}.png", "a\u{1b}.png"] {
+            #expect(!GitImageRequest.isReadablePath(path), "\(path.debugDescription)")
+        }
+    }
+
     @Test func changesReadDiskAndCommittedBlobsIndependently() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)

@@ -1,0 +1,3 @@
+# 束ねて生成したJSは、依存ライブラリのテンプレート文字列の空白をそのまま含む。
+# 生成物は直接直さないので、git diff --check の空白の検査から外す。
+Resources/*.min.js -whitespace

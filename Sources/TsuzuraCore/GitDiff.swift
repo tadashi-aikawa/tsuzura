@@ -40,14 +40,38 @@ package struct GitDiffFile: Sendable, Equatable, Encodable {
     }
 }
 
+/// 一覧を取得した時点の比較元。描画差分の画像を、本文と同じ版から読むために一覧と一緒に持つ。
+/// 取得のたびに HEAD を引き直すと、一覧のあとに HEAD が動いたとき、本文と画像が別の版になる。
+package struct GitDiffBase: Equatable, Sendable {
+    /// 旧側のコミットかツリーの hash。ルートコミットの旧側は空なので nil。
+    package let old: String?
+    /// 新側のコミットの hash。未コミット変更は作業ツリーから読むので nil。
+    package let new: String?
+
+    package init(old: String?, new: String?) {
+        self.old = old
+        self.new = new
+    }
+}
+
+package struct GitDiffListing: Equatable, Sendable {
+    package let files: [GitDiffFile]
+    package let base: GitDiffBase
+}
+
 extension GitViewReader {
     package static let repeatDelay: Duration = .milliseconds(150)
 
     package func files(for selection: GitViewSelection, repeating: Bool = false) async throws -> [GitDiffFile] {
+        try await listing(for: selection, repeating: repeating).files
+    }
+
+    package func listing(for selection: GitViewSelection, repeating: Bool = false) async throws -> GitDiffListing {
         if repeating { try await Task.sleep(for: Self.repeatDelay) }
         return try await read(bytes: limits.diffBytes) { read in
             let common = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "--numstat", "-M", "-z"]
             let files: [GitDiffFile]
+            let base: GitDiffBase
             switch selection {
             case .commit(let hash):
                 guard GitViewRead.isHash(hash) else { throw GitViewError.invalidOutput }
@@ -58,6 +82,7 @@ extension GitViewReader {
                 let range = ids.count > 1 ? [ids[1], hash] : ["--root", hash]
                 let data = try read.git(["diff-tree", "-r", "--no-commit-id"] + common + range + ["--"])
                 files = try GitViewRead.parseDiff(data, workingCopy: false)
+                base = GitDiffBase(old: ids.count > 1 ? ids[1] : nil, new: hash)
             case .uncommitted:
                 // 一覧の Git 表示と同じ dirty を使う。none ではサンドボックスが Git の子プロセスを
                 // 拒否し、cannot fork() で status ごと失敗して未追跡ファイルも取得できない。
@@ -66,13 +91,13 @@ extension GitViewReader {
                 let records = try GitViewRead.records(status)
                 let prefix = "# branch.oid ".utf8
                 guard let header = records.first(where: { $0.starts(with: prefix) }) else { throw GitViewError.invalidOutput }
-                var base = String(decoding: header.dropFirst(prefix.count), as: UTF8.self)
+                var head = String(decoding: header.dropFirst(prefix.count), as: UTF8.self)
                 // HEAD の取得失敗を初回コミット前と混同しない。status が (initial) と明示した場合だけ空ツリー。
-                if base == "(initial)" { base = try read.line(["hash-object", "-t", "tree", "--stdin"]) }
-                guard GitViewRead.isHash(base) else { throw GitViewError.invalidOutput }
+                if head == "(initial)" { head = try read.line(["hash-object", "-t", "tree", "--stdin"]) }
+                guard GitViewRead.isHash(head) else { throw GitViewError.invalidOutput }
                 // diff も一覧と上の status にそろえる。none で件数を取る parliament と違い、
                 // サブモジュール内だけの編集は除き、gitlink の変更は残す。
-                let data = try read.git(["diff", "--ignore-submodules=dirty"] + common + [base, "--"])
+                let data = try read.git(["diff", "--ignore-submodules=dirty"] + common + [head, "--"])
                 var tracked = try GitViewRead.parseDiff(data, workingCopy: true)
                 var byPath = [Data: Int]()
                 for (i, file) in tracked.enumerated() { byPath[file.rawPath] = i }
@@ -89,10 +114,12 @@ extension GitViewReader {
                     if let index { tracked[index] = file } else { tracked.append(file) }
                 }
                 files = tracked
+                // 初回コミットの前は空のツリー。画像は読めないが、ツリーとして渡して ls-tree に空を返させる。
+                base = GitDiffBase(old: head, new: nil)
             case .range: throw GitViewError.unsupportedSelection
             }
             try read.check()
-            return GitDiffFile.treeOrder(files)
+            return GitDiffListing(files: GitDiffFile.treeOrder(files), base: base)
         }
     }
 }
