@@ -15,6 +15,7 @@
     "@vue/compiler-sfc": "3.5.45",
     "diff": "9.0.0",
     "esbuild": "0.25.12",
+    "pele": "1.9.0",
     "vue": "3.5.45"
   },
   "devDependencies": {

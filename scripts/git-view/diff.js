@@ -3,6 +3,7 @@ import DiffFileTree from "./DiffFileTree.vue";
 import DiffSourceView from "./DiffSourceView.vue";
 import { tree } from "./diff-tree";
 import MarkdownDiffView from "./markdown/MarkdownDiffView.vue";
+import { drawingsSettled } from "./markdown/mermaid";
 import { renderMarkdownDiff } from "./markdown/render-diff";
 
 const nodes = shallowRef([]);
@@ -282,6 +283,12 @@ globalThis.gitDiff = {
     keptTop ??= body().scrollTop;
     const top = keptTop;
     if (!await draw(content.value)) return true;
+    // mermaidの図が結果を出してDOMへ着くまで待つ。待ちの丈のままの本文で戻すと、位置が切り詰められる。
+    // 待つ間に次の描き直しが始まったら、位置はその描き直しが戻す。
+    const turn = drawing;
+    await drawingsSettled();
+    await nextTick();
+    if (turn !== drawing) return true;
     keptTop = null;
     body().scrollTop = top;
     return true;

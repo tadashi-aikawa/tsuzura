@@ -957,6 +957,168 @@ private let kVKT: UInt16 = 17
         }
     }
 
+    // mermaidのフェンスはPeleの図をデータURLの `<img>` で描く。左は変更前、右は変更後の図で、
+    // 描けない図はコードブロックに戻す。図の中のリンクと画像は読みに行かず、外観を変えると描き直す。
+    @Test func renderedDiffDrawsMermaidFencesAsEachVersionsFigure() async throws {
+        let server = try PreviewHTTPProbe()
+        defer { server.stop() }
+        let probe = try await server.url()
+        _ = try await URLSession.shared.data(from: probe)
+        try await withBrowser { browser, window in
+            window.appearance = NSAppearance(named: .aqua)
+            let root = try repository(browser.activePane)
+            let remote = probe.absoluteString
+            func markdown(_ to: String) -> String {
+                """
+                # 図
+
+                \(String(repeating: "段落 \(to)\n\n", count: 40))
+                ```mermaid
+                flowchart LR
+                  始まり --> \(to)
+                  click 始まり "\(remote)/click"
+                  絵@{ img: "\(remote)/node.png", label: "絵", w: 40, h: 40 }
+                ```
+
+                ```mermaid
+                flowchart TD
+                  壊れた -->
+                ```
+
+                ![データ](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==)
+
+                末尾の段落
+                """
+            }
+            try Data(markdown("前の終わり").utf8).write(to: root.appending(path: "doc.md"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "base")
+            try Data(markdown("後の終わり").utf8).write(to: root.appending(path: "doc.md"))
+            let view = try await openGraph(browser, window)
+            try await choose("doc.md", in: view)
+            #expect(try await readMarkdown(view, "String(!!document.querySelector('.mdd'))") == "true")
+            // 図は表示範囲の下にある。開いてすぐ `G` で末尾へ移ると、図の下の末尾の段落まで見える。
+            // 図が後から描かれて伸び、末尾を押し出さない(レビューの指摘1)。
+            try sendEditorKeys("G", in: window)
+            try await Task.sleep(for: .milliseconds(300))
+            let bottom = try await view.diff.callAsyncJavaScript("""
+                const panel = document.querySelector('.body');
+                const last = [...document.querySelectorAll('.mdd-body')].findLast(face => face.textContent.includes('末尾の段落'));
+                return [panel.scrollTop > 0,
+                        last.getBoundingClientRect().bottom <= panel.getBoundingClientRect().bottom + 1,
+                        panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 1];
+                """, arguments: [:], in: nil, contentWorld: .defaultClient)
+            #expect(bottom as? [Bool] == [true, true, true])
+            @MainActor func figures() async throws -> [String] {
+                let result = try await view.diff.callAsyncJavaScript("""
+                    const images = [...document.querySelectorAll('.mdd .msg-mermaid img')];
+                    await Promise.all(images.map(image => image.decode().catch(() => {})));
+                    return images.map(image => [
+                        image.naturalWidth > 0 ? 'drawn' : 'blank',
+                        decodeURIComponent(image.getAttribute('src')),
+                    ].join(' '));
+                    """, arguments: [:], in: nil, contentWorld: .defaultClient)
+                return try #require(result as? [String])
+            }
+            try await waitFor { try await figures().count == 2 }
+            let drawn = try await figures()
+            #expect(drawn.allSatisfy { $0.hasPrefix("drawn data:image/svg+xml;charset=utf-8,<svg") }, "\(drawn)")
+            #expect(drawn[0].contains("前の終わり") && !drawn[0].contains("後の終わり"))
+            #expect(drawn[1].contains("後の終わり") && !drawn[1].contains("前の終わり"))
+            #expect(drawn.allSatisfy { $0.contains("--pele-bg:rgb(") && $0.contains("--pele-accent:rgb(") })
+            // 図の中の画像のノードはURLを持つが、`<img>` の中のSVGなので読まない。文書に書いたデータURLの画像も出さない。
+            #expect(drawn.allSatisfy { $0.contains("\(remote)/node.png") })
+            let checks = try await view.diff.callAsyncJavaScript("""
+                const img = new Image();
+                img.src = url;
+                await img.decode().catch(() => {});
+                const codes = [...document.querySelectorAll('.mdd pre.msg-code')].map(pre => pre.textContent);
+                return [
+                    codes.filter(code => code.includes('壊れた -->')).length === 2,
+                    !document.querySelector('.msg-mermaid.is-pending'),
+                    !document.querySelector('.mdd svg, .mdd a, .mdd [href]'),
+                    document.querySelectorAll('.mdd img').length === 2,
+                    document.querySelector('.mdd').textContent.includes('データ'),
+                    // 図は描いた大きさのまま出し、幅が足りないときだけ縮める(拡大しない)
+                    [...document.querySelectorAll('.mdd .msg-mermaid img')].every(image => Math.abs(
+                        image.getBoundingClientRect().width
+                        - Math.min(Number(image.getAttribute('width')), image.parentElement.clientWidth)) <= 1),
+                ];
+                """, arguments: ["url": "\(remote)/probe.png"], in: nil, contentWorld: .defaultClient)
+            #expect(checks as? [Bool] == [true, true, true, true, true, true])
+            #expect(server.requests == 1)
+
+            // 重い本文で、末尾へ移ってから t を続けて入力すると(ソース差分の待ちの間に描画差分へ戻す)、
+            // 末尾の位置へ戻る。再利用の上限を超える数の図と描けない図は、描き終えるのが位置を戻す処理より遅い
+            // (2周目のレビューの指摘1)。
+            let json = String(decoding: try JSONEncoder().encode(view.state.files), as: UTF8.self)
+            let restored = try await view.diff.callAsyncJavaScript("""
+                const nextTask = () => new Promise(resolve => {
+                    const channel = new MessageChannel();
+                    channel.port1.onmessage = resolve;
+                    channel.port2.postMessage(0);
+                });
+                /*
+                 * 図は縦長、描けない図は長いコードにして、待ちの丈(56px)との差を広げる。
+                 * 図は版ごとに変える(同じなら変更の無い区間として畳まれ、描かれない)。
+                 * 縦長の図は高さ420pxを超え、横長の図は本文の列より広い(大きさの検査に使う)。
+                 */
+                const figures = version => Array.from({ length: 70 }, (_, at) =>
+                    '```mermaid\\nflowchart TD\\n  ' + version + at + ' --> 次' + at + ' --> 三' + at + ' --> 四' + at
+                    + ' --> 五' + at + ' --> 六' + at + '\\n```').join('\\n\\n');
+                const wide = version => '```mermaid\\nflowchart LR\\n  '
+                    + Array.from({ length: 14 }, (_, at) => version + '横長のノード' + at).join(' --> ') + '\\n```';
+                const broken = '```mermaid\\nflowchart TD\\n' + '  壊れた -->\\n'.repeat(60) + '```';
+                const text = version => Array.from({ length: 200 }, (_, at) => version + at).join('\\n\\n')
+                    + '\\n\\n' + figures(version) + '\\n\\n' + wide(version) + '\\n\\n' + broken + '\\n\\n末尾';
+                const data = { oldText: text('前'), newText: text('後'), markdown: true,
+                               oldMissing: false, newMissing: false, slow: true };
+                await gitDiff.select(json, revision, index, revision, data, true);
+                await nextTask();
+                const panel = document.querySelector('.body');
+                panel.scrollTop = panel.scrollHeight;
+                const bottom = panel.scrollTop;
+                const toSource = gitDiff.view(false, revision);
+                await nextTask();
+                const waitedSource = !!document.querySelector('.body > .state');
+                await Promise.all([toSource, gitDiff.view(true, revision)]);
+                /*
+                 * 図は描いた大きさのまま出し、本文の列より広い図だけを縦横比を保って縮める。
+                 * 高さに上限は無い(420pxを超える図もそのまま)
+                 */
+                const images = [...document.querySelectorAll('.msg-mermaid img')];
+                const box = image => image.getBoundingClientRect();
+                const attr = (image, name) => Number(image.getAttribute(name));
+                const sized = images.every(image =>
+                    Math.abs(box(image).width - Math.min(attr(image, 'width'), image.parentElement.clientWidth)) <= 1
+                    && Math.abs(box(image).height
+                        - box(image).width * attr(image, 'height') / attr(image, 'width')) <= 1);
+                const tall = images.some(image => attr(image, 'height') > 420 && box(image).height > 420);
+                const shrunk = images.some(image => attr(image, 'width') > image.parentElement.clientWidth + 1);
+                return [bottom > 0, Math.abs(panel.scrollTop - bottom) <= 1, bottom, panel.scrollTop,
+                        waitedSource, images.length,
+                        document.querySelectorAll('.msg-mermaid.is-pending').length, sized, tall, shrunk].join(' ');
+                """, arguments: ["json": json, "revision": view.state.revision, "index": view.state.fileIndex],
+                in: nil, contentWorld: .defaultClient)
+            let parts = try #require(restored as? String).split(separator: " ")
+            // 位置が戻り、ソース差分の待ちを経て、新旧142個の図を待ちなしで、描いた大きさで描いている。
+            #expect(parts.count == 10 && parts[0] == "true" && parts[1] == "true"
+                    && parts[4...] == ["true", "142", "0", "true", "true", "true"], "\(parts)")
+
+            // 外観を変えると、同じ図をページの色で描き直す。原文は同じで、配色だけが替わる。
+            let light = try await figures()
+            #expect(light.count == 142)
+            window.appearance = NSAppearance(named: .darkAqua)
+            try await waitFor { try await figures().last.map { $0 != light.last } ?? false }
+            let dark = try await figures()
+            #expect(dark.count == light.count && dark.allSatisfy { $0.hasPrefix("drawn ") })
+            func withoutPalette(_ figure: String) -> String {
+                figure.replacing(/--pele-[a-z-]+:rgb\([^)]*\);/, with: "")
+            }
+            #expect(zip(light, dark).allSatisfy { $0 != $1 && withoutPalette($0) == withoutPalette($1) })
+        }
+    }
+
     @Test func renderedDiffKeepsScriptsLinksAndRemoteImagesInert() async throws {
         let server = try PreviewHTTPProbe()
         defer { server.stop() }
@@ -1023,6 +1185,8 @@ private let markdownEstimateScript = """
         frontmatter: '---\\ntitle: 前\\ntags:\\n  - a\\n---\\n本文',
         ルビ: '<ruby>漢字<rt>かんじ</rt></ruby> と <kbd>K</kbd> の本文',
         SVG: '<svg viewBox="0 0 10 10"><rect width="5" height="5"/></svg>\\n\\n本文',
+        mermaid: '```mermaid\\nflowchart TD\\n  本文 --> x\\n```',
+        描けないmermaid: '```mermaid\\nflowchart TD\\n  本文 -->\\n```',
     };
     const places = {
         そのまま: text => text,
@@ -1056,6 +1220,19 @@ private let markdownEstimateScript = """
         const data = { oldText: oldText ?? '', newText: newText ?? '', markdown: true,
                        oldMissing: oldText === null, newMissing: newText === null };
         await gitDiff.select(json, revision, 0, revision, data, true);
+        /*
+         * mermaidの図は描画を遅らせず、マウントと同じタスクの中で描き終える。次のタスクで待ちが残っていれば数えない。
+         * 次のタスクはメッセージで待つ。非表示のページでは `setTimeout` が約1秒へ絞られる(実測)
+         */
+        await new Promise(resolve => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = resolve;
+            channel.port2.postMessage(0);
+        });
+        if (document.querySelector('.msg-mermaid.is-pending')) {
+            results.push(`under ${name} 図が待ちのまま`);
+            continue;
+        }
         const view = document.querySelector('.mdd-view');
         if (!view?.dataset.elements) {
             results.push(`limit ${name}`);

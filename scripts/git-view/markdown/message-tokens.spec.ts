@@ -780,11 +780,41 @@ describe("messageBlocks", () => {
     expect(messageBlocks("```\n途中で切れた")).toEqual([{ kind: "code", text: "途中で切れた" }]);
   });
 
-  /* 写した元が図や投稿のコンテナにしていた言語指定も、TSUZURAではコードブロックのまま */
-  test("```mermaid と ```slack のフェンスもコードブロックになる", () => {
+  test("```mermaid のフェンスは図のブロックになる(中身は原文のまま)", () => {
     expect(messageBlocks("```mermaid\ngraph TD;\n  A-->B;\n```")).toEqual([
-      { kind: "code", text: "graph TD;\n  A-->B;" },
+      { kind: "mermaid", text: "graph TD;\n  A-->B;" },
     ]);
+    /* 言語指定の大小と `~~~` のフェンスも同じ ── コンテナを決めるのは語であって記号ではない */
+    expect(messageBlocks("~~~Mermaid\ngraph TD;\n~~~")).toEqual([
+      { kind: "mermaid", text: "graph TD;" },
+    ]);
+  });
+
+  test("mermaid 以外の言語指定と、語が一致しない指定は従来どおりコードブロック", () => {
+    expect(messageBlocks("```mermaidjs\ngraph TD;\n```")).toEqual([
+      { kind: "code", text: "graph TD;" },
+    ]);
+    expect(messageBlocks("```ts mermaid\nconst a = 1;\n```")).toEqual([
+      { kind: "code", text: "const a = 1;" },
+    ]);
+  });
+
+  test("閉じられていない ```mermaid はコードブロックへ縮退する(途中で切れた図は描けない)", () => {
+    expect(messageBlocks("```mermaid\ngraph TD;\n  A-->")).toEqual([
+      { kind: "code", text: "graph TD;\n  A-->" },
+    ]);
+  });
+
+  test("コードスパンの中の ```mermaid は字のまま", () => {
+    expect(messageBlocks("記法は `` ```mermaid `` で書く")[0]).toMatchObject({ kind: "line" });
+    /* 4個で開いたフェンスの中に書かれた ```mermaid も、外側のコードブロックの中身 */
+    expect(messageBlocks("````md\n```mermaid\ngraph TD;\n```\n````")).toEqual([
+      { kind: "code", text: "```mermaid\ngraph TD;\n```" },
+    ]);
+  });
+
+  /* 写した元が投稿のコンテナにしていた言語指定も、TSUZURAではコードブロックのまま */
+  test("```slack のフェンスはコードブロックになる", () => {
     expect(messageBlocks('```slack\n{"text":"見てください"}\n```')).toEqual([
       { kind: "code", text: '{"text":"見てください"}' },
     ]);

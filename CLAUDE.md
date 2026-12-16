@@ -10,7 +10,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 - `Tests/TsuzuraCoreTests/` にSwift Testingのテストがあります。
 - `Tests/TsuzuraTests/` に非表示ウィンドウで実行するAppKitの回帰テストがあります。
 - `Resources/Info.plist` と `scripts/make-app.sh` でアプリバンドルを組み立てます。
-  - アプリバンドルの `Contents/Resources/Licenses/` にライセンス文を6ファイル同梱します。GitビューのVue・差分ライブラリ・アイコンと依存ライブラリのライセンスと、描画差分を写したparliamentの扱いは `git-view.txt` にまとめます。Shikiの文法・テーマ・依存ライブラリのライセンスは `shiki.txt` にまとめます。
+  - アプリバンドルの `Contents/Resources/Licenses/` にライセンス文を6ファイル同梱します。GitビューのVue・差分ライブラリ・Pele・アイコンと依存ライブラリのライセンスと、描画差分を写したparliamentの扱いは `git-view.txt` にまとめます。Shikiの文法・テーマ・依存ライブラリのライセンスは `shiki.txt` にまとめます。
   - `Resources/markdown-it.min.js` は markdown-it 15.0.3 の公式npm配布版です。`Resources/markdown-preview.js` と `Resources/markdown-preview.css` でMarkdownの本文を描画します。
   - `Resources/shiki.min.js` はShiki 4.6.1、JavaScriptの正規表現エンジン、プレビューとエディターで使う文法とGitHubのテーマをまとめたものです。ファイル名と文法の対応はCoreの `PreviewLanguage` にあります。
   - `Resources/git-graph.min.js` と `Resources/git-graph.css` でGitビューのコミットグラフを描画します。ファイルツリーとソース差分は `Resources/git-diff.min.js` と `Resources/git-diff.css` で描画します。Vueのコンポーネントとバンドル用のスクリプトは `scripts/git-view/` にあります。
@@ -147,6 +147,16 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
     - 部品は `scripts/git-view/markdown/` にあります。parliamentの `23bdd6d` の描画差分を写し、差分の出方をそろえています。TSUZURAで変えた所には `TSUZURA:` のコメントを付けます。
     - 見た目はMarkdownプレビューにそろえます。値は `Resources/markdown-preview.css` の `markdown-tokens` の区画だけに置き、`bundle.mjs` が `git-diff.css` へ写します。差分の色はparliamentのままです。
     - 行へ分ける前にCRLFをLFへそろえます。LFの文書の出方は写した元と同じです。
+    - 閉じた ```` ```mermaid ```` のフェンスは、Pele 1.9.0で描いたSVGをデータURLの `<img>` で表示します。parliamentの `MermaidFigure.vue` と `mermaid.ts` を写しています。
+      - 差分ではインラインSVGと同じく図を割らず、左に旧側、右に新側の原文から描いた図を出します。旧側が図でなければ左には出しません。
+      - 図は描いた大きさのまま中央に置き、幅が足りないときだけ縮めます。parliamentと違って拡大も高さの上限もかけず、幅に収まる図は左右とも描いた大きさで表示します。
+      - 閉じていないフェンス、Peleが投げた図、タスクが描かれないganttはコードブロックで表示します。
+      - 差分のページのCSPは画像に `data:` も許します。文書の画像はスキームのハンドラーのURLだけを使います。
+      - Peleは差分のスクリプトへ丸ごと同梱し、最初の図を描くときに初期化します。
+      - 図はマウントと同じタスクの中で描き終えます。parliamentのように画面に近づいてから描くと、図が後から伸びて、`G` で移った末尾や保ったスクロール位置がずれるためです。
+      - 重い本文で `t` を続けたときにスクロール位置を戻す処理は、描いている途中の図(`mermaid.ts` の `drawingsSettled`)を待ってから戻します。
+      - 配色は `mermaid.ts` の `PELE_TOKENS` が対応づけるページのCSS変数を、描く時点に色として解いて焼き込みます。外観が変わると描き直します。
+      - 同じ原文と配色の結果は最大64件・合計800万文字まで再利用します。押して拡大するオーバーレイは写していません。
     - 新旧どちらかに1行16,384 UTF-16コード単位を超える行があるか、片側が50,000行を超える本文は、描画差分を計算せずに理由を表示します。Coreの `GitDiffContent.markdownRenderBlock` が判定し、行末の `\r` は数えません。
     - 解析と整列は計算量の予算1,000万で止めます。表のセルは新旧合わせて10,000までです。
     - 描く要素の数をマウントの前に見積もり、60,000を超えたら描きません。コードブロックの行は9個分、表のセルは4個分として数えます。

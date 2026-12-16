@@ -20,8 +20,8 @@
  * 記号も色バーも出さず、地をごく薄く沈めるだけにする ── 何が起きたかは
  * 反対側のフェイス(緑 / 赤)が既に語っているので、こちらで二度言わない。
  *
- * parliamentの `MarkdownDiffFace.vue` から写し、開く操作・画像の版・図や投稿のコンテナを外した。
- * インラインSVGはCSPが画像を通さないので、段1ではソースをコードブロックとして見せる。
+ * parliamentの `MarkdownDiffFace.vue` から写し、開く操作・画像の版・投稿のコンテナを外した。
+ * TSUZURA: インラインSVGはソースをコードブロックとして見せる。mermaidの図は写した元と同じく描く。
  */
 import { computed, inject, provide } from "vue";
 import { footnoteSideKey } from "./footnote-side";
@@ -33,6 +33,7 @@ import { cellMark } from "./markdown-diff";
 import { MAX_CONTAINER_DEPTH } from "./message-tokens";
 import CalloutIcon from "./CalloutIcon.vue";
 import DiffGutter from "./DiffGutter.vue";
+import MermaidFigure from "./MermaidFigure.vue";
 import MarkedRuns from "./MarkedRuns.vue";
 import TaskCheckbox from "./TaskCheckbox.vue";
 
@@ -67,6 +68,7 @@ const blockRuns = (block: MarkdownDiffBlock): MarkedRun[][] => {
   return block.kind === "code" ||
     block.kind === "table" ||
     block.kind === "svg" ||
+    block.kind === "mermaid" ||
     block.kind === "footnote" ||
     block.kind === "callout"
     ? []
@@ -108,6 +110,11 @@ const headingClass = (block: MarkdownDiffBlock): string | null =>
         差分のWebViewはCSPで画像を通さないので、写した元のデータURLの `<img>` は使わない。
       -->
       <pre v-else-if="block.kind === 'svg'" class="msg-code">{{ block.text }}</pre>
+      <!--
+        mermaidの図。**そのフェイスの版の図**(左=変更前 / 右=変更後。側は `projectBlock` が選ぶ)。
+        背景の色はコンテナ(`.mdd-body`)が語るので、図そのものは本文側と同じ描き方。
+      -->
+      <MermaidFigure v-else-if="block.kind === 'mermaid'" :text="block.text" />
       <!--
         callout・脚注内のテーブル。中にガター列を作らない既存の契約を保つ。
         本文直下のテーブルは両レイアウトとも MarkdownDiffTable が描く。

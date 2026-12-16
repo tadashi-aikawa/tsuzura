@@ -684,9 +684,51 @@
 }
 
 /*
- * TSUZURA: 写した元にあったインラインSVG・mermaidの図とその拡大の規則は写していない。
- * 描画差分はSVGをソースの文字として、mermaidをコードブロックとして描く。
+ * TSUZURA: 写した元にあったインラインSVGの図と、図を拡大する規則は写していない。
+ * 描画差分はSVGをソースの文字として描く。
  */
+
+/*
+ * mermaidの図(`MermaidFigure.vue`)。待ちのコンテナも丈を持つ ── 遅れて図が来るので、
+ * ここが0だと図の枚数ぶん行が飛ぶ。
+ *
+ * TSUZURA: 角丸はMarkdownプレビューのコードブロックに、背景は本文の背景にそろえる。
+ * 背景は図の `--pele-bg` と同じ `--background`(`mermaid.ts` の `PELE_TOKENS`)。
+ */
+.msg-mermaid {
+  display: block;
+  width: 100%;
+  margin: 7px 0 3px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--md-code-radius);
+  background: var(--background);
+  line-height: 0;
+}
+
+/*
+ * TSUZURA: 図はPeleが描いた大きさ(`<img>` の width・height)のまま中央に置き、幅が足りないときだけ縮める。
+ * 写した元は幅いっぱいに伸ばして高さを420pxまでに縮めるが、それだと小さい図ほど字が大きくなり、
+ * 高さで縮んだ側とで左右の倍率がそろわない。差分は左右を見比べるためのものなので、幅に収まる図は
+ * 左右とも描いた大きさで出す(片側だけが幅を超えたときは、その側だけが縮む)。
+ */
+.msg-mermaid img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+/* 待ちの見た目。**動いて気を引かない**(読んでいる本文の隣で点滅させない) */
+.msg-mermaid.is-pending {
+  display: flex;
+  min-height: 56px;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-dim);
+  font-size: 11px;
+  line-height: 1.4;
+}
 
 /*
  * TSUZURA: 見出し・引用・コードブロック・表・コールアウトを、Markdownプレビュー

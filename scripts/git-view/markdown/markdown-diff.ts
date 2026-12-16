@@ -159,6 +159,11 @@ export type MarkdownDiffBlock =
    * ここに新しい図を出すと**存在しなかった版**を見せることになる(`BlockFace` と同じ理由)。
    */
   | { status: BlockStatus; kind: "svg"; text: string; before?: string }
+  /**
+   * mermaidの図。**`svg` とまったく同じ扱い**(中は割らない・`before` に旧側の原文)。
+   * 変わったのは図で、mermaidの行ではない ── 描く側だけがSVGを作る手順を持つ。
+   */
+  | { status: BlockStatus; kind: "mermaid"; text: string; before?: string }
   | { status: BlockStatus; kind: "table"; header: DiffTableRow[]; rows: DiffTableRow[] }
   /**
    * callout。**題は行内差分、中身はブロック単位の差分**(`MessageBlock` の入れ子が
@@ -372,6 +377,8 @@ const blockText = (block: MessageBlock): string => {
      * (図として似ているかはブラウザにしか分からない)。
      */
     case "svg":
+    /* mermaidは**字が読める**が、分母としては同じ ── 原文が似ていれば同じ図の描き直し */
+    case "mermaid":
       return block.text;
     case "table":
       return [...block.header, ...block.rows].map(rowText).join("\n");
@@ -483,6 +490,9 @@ const blockKeyOf = (block: MessageBlock): string => {
     /* 1文字でも違えば違う図。**原文をそのままキーにする**(図の同一性は原文でしか測れない) */
     case "svg":
       return `svg${UNIT}${block.text}`;
+    /* 1文字でも違えば違う図。コンテナの種類ごとキーに入れる(同じ原文のコードと同じキーにしない) */
+    case "mermaid":
+      return `${block.kind}${UNIT}${block.text}`;
     case "table":
       return [
         "table",
@@ -1175,6 +1185,7 @@ const plainBlock = (block: MessageBlock, status: PlainStatus): MarkdownDiffBlock
         lines: block.text.split("\n").map((text) => ({ status, text })),
       };
     case "svg":
+    case "mermaid":
       return { status, kind: block.kind, text: block.text };
     case "table":
       return {
@@ -1333,6 +1344,14 @@ const modifiedBlock = (oldBlock: MessageBlock, newBlock: MessageBlock): Markdown
         kind: "svg",
         text: newBlock.text,
         ...(oldBlock.kind === "svg" ? { before: oldBlock.text } : {}),
+      };
+    /* mermaidも同じ(図は丸ごと差し替わる)。**旧側も図だったときだけ**左のペインへ添える */
+    case "mermaid":
+      return {
+        status,
+        kind: "mermaid",
+        text: newBlock.text,
+        ...(oldBlock.kind === "mermaid" ? { before: oldBlock.text } : {}),
       };
     case "table":
       return {
@@ -1710,6 +1729,7 @@ export const projectBlock = (
       return { ...block, lines: block.lines.filter((line) => keepsStatus(line.status, side)) };
     /* 左のペインは旧側の図。**添えられていなければ新側のまま**(コンテナが違って対にならなかった場合) */
     case "svg":
+    case "mermaid":
       return { ...block, text: (side === "old" ? block.before : undefined) ?? block.text };
     /*
      * テーブルも同じ規則(反対側にしか無い行を落とす)で投影できるが、

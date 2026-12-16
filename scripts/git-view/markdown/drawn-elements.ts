@@ -136,6 +136,9 @@ const faceElements = (block: MarkdownDiffBlock, side: DiffSide): number => {
     }
     case "svg":
       return 1;
+    /* mermaidの図。描けたら箱と `img`、待ちと描けなかった図は1つ(`MermaidFigure`) */
+    case "mermaid":
+      return 2;
     /* 引用・コールアウト・脚注の中の表。箱・table・thead・tbody と、行・セル */
     case "table": {
       let sum = 4;

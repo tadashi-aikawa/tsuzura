@@ -191,7 +191,8 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         }
         let imageSource = switch content {
         case .preview: "tsuzura-image:"
-        case .gitDiff: "\(GitImageRequest.scheme):"
+        // 描画差分のmermaidの図は、PeleのSVGをデータURLの `<img>` で出す。文書の画像はスキームのURLだけを使う。
+        case .gitDiff: "\(GitImageRequest.scheme): data:"
         case .gitGraph: "'none'"
         }
         let html = """

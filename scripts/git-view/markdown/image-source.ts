@@ -186,6 +186,7 @@ const blockImages = (block: MarkdownDiffBlock, side: DiffSide, out: EmbedToken[]
       return;
     case "code":
     case "svg":
+    case "mermaid":
       return;
     default:
       runsImages(block.runs, side, out);

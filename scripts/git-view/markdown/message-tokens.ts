@@ -222,6 +222,15 @@ export type MessageBlock =
    */
   | { kind: "svg"; text: string }
   /**
+   * ```` ```mermaid ```` のフェンス。**中身は図の原文のまま運び、図にするのは描く側**
+   * (`MermaidFigure.vue`)。`svg` ブロックと同じ契約で、違うのは**SVGを作るのがPeleか本文か**だけ。
+   *
+   * **閉じたフェンスだけがここへ来る**。閉じないまま尽きたものは `code` へ落ちる
+   * ── 途中で切れた図は描けないので、字で見せるほうが直せる。
+   * 描画に失敗した図も描く側がコードブロックへ縮退させる。
+   */
+  | { kind: "mermaid"; text: string }
+  /**
    * テーブル。**コンテナを描く判断を持ち込む唯一のブロック**。
    * 区切り行つきのものだけを表にする(実際の文書の表はほぼすべて区切り行を持つ)。
    *
@@ -303,15 +312,21 @@ const SVG_CLOSE = /<\/svg\s*>/i;
  * 中の ` ``` ` で途中終了、本来の閉じ ` ```` ` が**新しいフェンスの開始**として拾われて
  * **以降の本文を全部飲み込んでいた**。
  *
+ * **`mermaid` だけはコンテナの種類そのものを決める** ── 中身が図なのか字なのかは言語指定にしか書かれていない。
  * **`diff` / `patch` は描き方だけを決める**(コードブロックのまま行を塗り分ける)。他の言語は捨てる。
- * TSUZURA: 写した元が図のコンテナにしていた言語指定も、コードブロックのまま描く。
+ * TSUZURA: 写した元が投稿のコンテナにしていた `slack` は、コードブロックのまま描く。
  */
 const FENCE_OPEN = /^\s*(`{3,}|~{3,})[ \t]*([^\s`]*)/;
 
+/** 図のコンテナで描くフェンスの言語指定。**この語だけ**を見る(大小は問わない) */
+const MERMAID_INFO = /^mermaid$/i;
 const DIFF_INFO = /^(diff|patch)$/i;
 
 /**
  * 開いているフェンス。**閉じるには同じ文字がN個以上要る**ので、記号だけでなく長さを持つ。
+ *
+ * `container` は「閉じたときにどのコンテナへ落とすか」を決めるので、開いた時点の言語指定として持つ
+ * ── **閉じの行には何も書かれていない**(CommonMarkの規則で、閉じは記号だけ)。
  *
  * `lang` はコードブロックへ落ちたときの描き方。**閉じないまま尽きても運ぶ** ── 途中で切れた差分でも、
  * 書かれた行の塗り分けは正しい。
@@ -319,8 +334,12 @@ const DIFF_INFO = /^(diff|patch)$/i;
 type OpenFence = {
   char: string;
   length: number;
+  container: "mermaid" | null;
   lang: "diff" | null;
 };
+
+const fenceContainer = (info: string): OpenFence["container"] =>
+  MERMAID_INFO.test(info) ? "mermaid" : null;
 
 const fenceLang = (info: string): OpenFence["lang"] => (DIFF_INFO.test(info) ? "diff" : null);
 
@@ -1499,6 +1518,7 @@ export const mapBlockTokens = (
   switch (block.kind) {
     case "code":
     case "svg":
+    case "mermaid":
     case "footnote":
       return block;
     case "quote":
@@ -1851,13 +1871,21 @@ const blockEntries = (text: string, from: number, context: ParseContext): Messag
 
   /**
    * `end` は**このコンテナに入らない最初の行**(閉じの記号の次・本文の終わり)。
-   * 閉じないまま本文が尽きたフェンスもコードブロックへ落とす。`closed` は写した元で
-   * 図のコンテナを選ぶときに使っていた引数で、呼び出し側を変えないために残す。
+   * `closed` は**閉じの記号に出会ったか**。`mermaid` を図のコンテナにするのは閉じたときだけで、
+   * 閉じないまま本文が尽きたフェンスはコードブロックへ落とす。
    */
-  const closeFence = (end: number, _closed: boolean): void => {
+  const closeFence = (end: number, closed: boolean): void => {
     const text = buffer.join("\n");
     const lang = fence?.lang ?? null;
-    push(lang ? { kind: "code", text, lang } : { kind: "code", text }, fenceAt, end);
+    push(
+      closed && fence?.container
+        ? { kind: fence.container, text }
+        : lang
+          ? { kind: "code", text, lang }
+          : { kind: "code", text },
+      fenceAt,
+      end,
+    );
     buffer = [];
     fence = null;
   };
@@ -2025,6 +2053,7 @@ const blockEntries = (text: string, from: number, context: ParseContext): Messag
       fence = {
         char: opened[0] ?? "",
         length: opened.length,
+        container: fenceContainer(fenceOpen?.[2] ?? ""),
         lang: fenceLang(fenceOpen?.[2] ?? ""),
       };
       fenceAt = at;

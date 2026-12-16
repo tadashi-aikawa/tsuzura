@@ -146,8 +146,8 @@ const blockEmbedRefs = (block: MarkdownDiffBlock): EmbedRef[] => {
       ? (block.lines ?? []).flatMap((line) => line.runs)
       : block.kind === "table"
         ? [...block.header, ...block.rows].flatMap((row) => row.cells.flat())
-        : /* コードとインラインSVGは行内トークンを持たない(埋め込みの字面が入る余地が無い) */
-          block.kind === "code" || block.kind === "svg"
+        : /* コード・インラインSVG・mermaidは行内トークンを持たない(埋め込みの字面が入る余地が無い) */
+          block.kind === "code" || block.kind === "svg" || block.kind === "mermaid"
           ? []
           : block.runs;
   return runsEmbedRefs(runs);

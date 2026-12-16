@@ -46,6 +46,7 @@ const blockRuns = (block: MarkdownDiffBlock): MarkedRun[] => {
         : block.lines.flatMap((line) => line.runs);
     case "code":
     case "svg":
+    case "mermaid":
       return [];
     default:
       return block.runs;
@@ -78,7 +79,7 @@ describe("入れ子の描画差分", () => {
         "table",
         ...[block.header, block.rows].map((rows) => rows.map((row) => row.cells.map(tokens))),
       ];
-    if (block.kind === "svg") return [block.kind, block.text];
+    if (block.kind === "svg" || block.kind === "mermaid") return [block.kind, block.text];
     return [block.kind, tokens(block.runs)];
   };
   const pairs = [
@@ -298,7 +299,7 @@ const summary = (blocks: readonly MarkdownDiffBlock[]): string[] =>
                         `${line.status[0]}${line.runs.map((r) => r.tokens.map((t) => t.text).join("")).join("")}`,
                     )
                     .join("/")
-                : block.kind === "svg"
+                : block.kind === "svg" || block.kind === "mermaid"
                   ? block.text
                   : block.runs.map((run) => run.tokens.map((t) => t.text).join("")).join("");
     return `${block.status}:${block.kind}:${body}`;
@@ -664,6 +665,40 @@ describe("インラインSVG", () => {
       "equal:line:本文",
       `added:svg:${svg("red")}`,
     ]);
+  });
+});
+
+/** mermaidの図。インラインSVGと同じく、中を行で割らず**図まるごと**の変更として出す */
+describe("mermaidの図", () => {
+  const graph = (to: string): string => `flowchart TD\n  A --> ${to}`;
+  const fence = (to: string): string => `\`\`\`mermaid\n${graph(to)}\n\`\`\``;
+
+  test("同じ図は equal", () => {
+    expect(summary(align(fence("B"), fence("B")))).toEqual([`equal:mermaid:${graph("B")}`]);
+  });
+
+  test("原文が変われば modified で、左のペインは旧側、右のペインは新側の図", () => {
+    const [block] = align(fence("B"), fence("C"));
+    expect(block?.status).toBe("modified");
+    if (block?.kind !== "mermaid") throw new Error("mermaid のはず");
+    expect(block.before).toBe(graph("B"));
+    const left = projectBlock(block, "old");
+    const right = projectBlock(block, "new");
+    if (left?.kind !== "mermaid" || right?.kind !== "mermaid") throw new Error("mermaid のはず");
+    expect(left.text).toBe(graph("B"));
+    expect(right.text).toBe(graph("C"));
+  });
+
+  test("同じ原文でもコードブロックとは別のブロック(コードの削除と図の追加になる)", () => {
+    const blocks = align(`\`\`\`\n${graph("B")}\n\`\`\``, fence("B"));
+    expect(blocks.map((block) => `${block.status}:${block.kind}`)).toEqual([
+      "removed:code",
+      "added:mermaid",
+    ]);
+    const figure = blocks[1];
+    if (figure?.kind !== "mermaid") throw new Error("mermaid のはず");
+    /* 左のペインに図を出さない(旧側に図は無かった) */
+    expect(projectBlock(figure, "old")).toBeNull();
   });
 });
 
