@@ -882,6 +882,81 @@ private let kVKT: UInt16 = 17
         }
     }
 
+    // 表のセルが折り返したら行が伸び、どのセルの文字も次の行へはみ出さない。左右の同じ行は同じ高さにそろう。
+    // WebKitでは、行が自分で行トラックを持つと、折り返したセルの高さが表の行トラックに届かず、次の行と重なっていた。
+    @Test func renderedDiffTableRowsGrowWithWrappedCells() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let long = String(repeating: "brunella の cli/ で deno task build を流し、できた brunella を PATHに通す。", count: 3)
+            func table(_ version: String, added: String = "") -> String {
+                """
+                | 道具 | 版 | 入れ方 |
+                | --- | --- | --- |
+                | Node.js | 24.22.3 | mise で mise install。版は mise.toml |
+                | Bruno CLI | \(version) | task e2e:install。e2e/package.json のとおりに入る |
+                | Brunella CLI | 0.10.0 以上 | \(long) |
+                \(added)| Bruno Report Viewer | - | bruno-report-viewer をcloneし、bun ci と bun run build を流す |
+
+                """
+            }
+            try Data(table("4.3.0").utf8).write(to: root.appending(path: "tools.md"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "tools")
+            // 片側にしか無い行は、反対側の空の行も同じ高さで並ぶ。
+            try Data(table("4.4.0", added: "| pg | 8.23.1 | \(long) |\n").utf8).write(to: root.appending(path: "tools.md"))
+            let view = try await openGraph(browser, window)
+            try await choose("tools.md", in: view)
+            // セルの中身の下端が、セルの下端と次の行の上端を越えない。越えたセルを「側:行:列:越えた量」で返す。
+            let overlaps = """
+                (() => {
+                  const sides = [...document.querySelectorAll('.mdd-table .mdd-side')];
+                  if (!sides.length) return 'no table';
+                  const wrapped = sides.some(side => [...side.querySelectorAll('.mdd-cell-body')]
+                    .some(body => body.getClientRects().length > 1));
+                  if (!wrapped) return 'no wrap';
+                  const found = [];
+                  sides.forEach((side, s) => {
+                    const rows = [...side.querySelectorAll('.mdd-tr')];
+                    rows.forEach((row, r) => {
+                      const next = Math.min(...[...(rows[r + 1]?.querySelectorAll('.mdd-cell') ?? [])]
+                        .map(cell => cell.getBoundingClientRect().top));
+                      [...row.querySelectorAll('.mdd-cell')].forEach((cell, c) => {
+                        if (cell.classList.contains('is-absent')) return;
+                        const box = cell.getBoundingClientRect();
+                        const body = cell.querySelector('.mdd-cell-body').getBoundingClientRect();
+                        const over = Math.max(body.bottom - box.bottom, body.bottom - next);
+                        if (over > 0.5) found.push(`${s}:${r}:${c}:${over.toFixed(1)}`);
+                      });
+                    });
+                  });
+                  return found.join(' ');
+                })()
+                """
+            let aligned = """
+                (() => {
+                  const [old, now] = [...document.querySelectorAll('.mdd-table .mdd-side')]
+                    .map(side => [...side.querySelectorAll('.mdd-tr')].map(row => {
+                      const box = row.getBoundingClientRect();
+                      return `${box.top},${box.height}`;
+                    }));
+                  return String(old.length === 6 && old.join(' ') === now.join(' '));
+                })()
+                """
+            for width in [1100.0, 760.0] {
+                window.setContentSize(NSSize(width: width, height: 600))
+                window.contentView?.layoutSubtreeIfNeeded()
+                // 前の幅のまま測らないよう、ページの幅が新しい幅に届き、表が折り返すまで待つ。
+                let expected = String(Int(view.diff.bounds.width))
+                try await waitFor {
+                    let page = try await readMarkdown(view, "String(window.innerWidth)")
+                    let found = try await readMarkdown(view, overlaps)
+                    return page == expected && !["no table", "no wrap"].contains(found)
+                }
+                #expect(try await readMarkdown(view, overlaps) == "", "\(width)")
+                #expect(try await readMarkdown(view, aligned) == "true", "\(width)")            }
+        }
+    }
+
     @Test func renderedDiffKeepsScriptsLinksAndRemoteImagesInert() async throws {
         let server = try PreviewHTTPProbe()
         defer { server.stop() }

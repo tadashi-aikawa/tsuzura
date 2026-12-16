@@ -274,11 +274,16 @@ const cellClasses = (pair: DiffTablePair, cell: MarkedRun[], side: DiffSide): st
  * 列の幅は表で1本に決まる ── `display: contents` で箱ごと消す手もあるが、
  * あれは行として名乗る要素をアクセシビリティの木から落とすブラウザがある
  * (`role="row"` が消えるとセルが表の直下に並んで構造が壊れる)。
+ *
+ * TSUZURA: 行トラックも表から借りる。WebKitでは、行が自分で行トラックを持つと、
+ * 折り返したセルの高さが表の行トラックに届かず、次の行と重なる。
+ * 行もsubgridにして、セルを表の行の高さの計算に加える。
  */
 .mdd-tr {
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
   min-width: 0;
 }
 
