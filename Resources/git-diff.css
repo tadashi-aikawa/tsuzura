@@ -3136,8 +3136,12 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 /* Markdownの描画差分とソース差分のどちらを見ているか。押せないので、枠を付けずに字の濃さで示す */
 /* 1列か左右か(`.layout-mode`)も同じ姿で示す */
 :is(.view-mode, .layout-mode) { display: flex; flex: none; gap: 2px; margin: 0; font-size: 11.5px; }
-:is(.view-mode, .layout-mode) span { padding: 1px 8px; border-radius: 5px; color: var(--fg-dim); }
-:is(.view-mode, .layout-mode) span.on { background: var(--card); color: var(--fg); font-weight: 600; }
+:is(.view-mode, .layout-mode) button {
+  padding: 1px 8px; border: 0; border-radius: 5px; background: none;
+  color: var(--fg-dim); font: inherit; cursor: pointer;
+}
+:is(.view-mode, .layout-mode) button:not(.on):hover { color: var(--fg-mid); }
+:is(.view-mode, .layout-mode) button.on { background: var(--card); color: var(--fg); font-weight: 600; cursor: default; }
 /* 変更のかたまりの件数と現在地。桁が変わっても横へ揺れないよう等幅の数字にする */
 .hunk-count { flex: none; margin: 0; color: var(--fg-mid); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 

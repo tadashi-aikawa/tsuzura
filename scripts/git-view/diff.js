@@ -69,6 +69,9 @@ const post = body => {
 };
 const body = () => document.querySelector(".body");
 const select = index => post({ index });
+// バーの切り替えの片側。今の側は押せない姿にし、もう片側だけをクリックで切り替える。
+const modeButton = (on, label, onClick) =>
+  h("button", { type: "button", class: on ? "on" : "", "aria-pressed": String(on), onClick: on ? undefined : onClick }, label);
 
 // ファイルツリーとソース差分の境目のドラッグ(parliamentの split-drag.ts と同じ流儀)。
 // 掴んだ位置とそのときの幅だけを覚え、動かした分だけ幅を変える。掴んだ瞬間に幅を飛ばさないため。
@@ -319,23 +322,23 @@ function render() {
         h("p", { class: "path", title }, [
           file.oldPath ? file.oldPath + " → " : "", path.slice(0, leaf), h("span", { class: "leaf" }, path.slice(leaf)),
         ]),
-        // 今どちらで見ているかと、切り替えるキーを示す。押して切り替える経路は持たない。
-        // 本文が同じで描画差分も上限で本文を描かないときは、どちらも一言だけなので t を案内しない
-        // (MarkdownDiffView の本文の案内と同じ条件)。
         // 変更のかたまりの件数と現在地。] と [ で移る。かたまりが無い本文では出さない。
         jumpTotal.value > 0 && h("p", { class: "hunk-count", title: "] で次、[ で前の変更へ移ります" },
           "変更 " + hunkLabel.value),
-        // 1列か左右か。描画差分とソース差分で共通。
+        // 1列か左右か。描画差分とソース差分で共通。今どちらで見ているかと、切り替えるキーを示す。
+        // クリックでも切り替える。値はSwiftが持つので、ここでは知らせるだけにし、Swiftが s と同じ経路で反映する。
         bodyKind() && h("p", { class: "layout-mode", title: "s で1列と左右を切り替えます" }, [
-          h("span", { class: layout.value === "split" ? "on" : "" }, "左右"),
-          h("span", { class: layout.value === "unified" ? "on" : "" }, "1列"),
+          modeButton(layout.value === "split", "左右", () => post({ layout: "split" })),
+          modeButton(layout.value === "unified", "1列", () => post({ layout: "unified" })),
         ]),
+        // 本文が同じで描画差分も上限で本文を描かないときは、どちらも一言だけなので t を案内しない
+        // (MarkdownDiffView の本文の案内と同じ条件)。クリックは t と同じ経路で切り替える。
         markdown && h("p", {
           class: "view-mode",
           title: data.unchanged && (data.renderBlock || limited.value) ? undefined : "t で描画差分とソース差分を切り替えます",
         }, [
-          h("span", { class: rendered.value ? "on" : "" }, "描画"),
-          h("span", { class: rendered.value ? "" : "on" }, "ソース"),
+          modeButton(rendered.value, "描画", () => post({ render: true })),
+          modeButton(!rendered.value, "ソース", () => post({ render: false })),
         ]),
       ]),
       h("div", { class: "body" }, [view]),

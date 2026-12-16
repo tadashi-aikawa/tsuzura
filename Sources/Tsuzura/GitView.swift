@@ -743,6 +743,12 @@ final class GitView: NSView {
         } else if action["explicit"] as? Int == state.revision, state.content == .deferred {
             state.requestDeferredContent()
             updateFile()
+        } else if let value = (action["layout"] as? String).flatMap(GitDiffLayout.init(rawValue:)) {
+            // バーの「左右・1列」のクリック。今と同じ側のクリックでは何もしない。s と同じ切り替えを使う。
+            if browser?.gitDiffLayout != value { toggleDiffLayout() }
+        } else if let render = action["render"] as? Bool {
+            // バーの「描画・ソース」のクリック。t と同じ切り替えを使う。
+            if state.prefersRenderedMarkdown != render { toggleRenderedMarkdown() }
         } else if let key = action["expand"] as? String, let document = action["document"] as? Int {
             // 替わる前の文書へのクリックと、上限を数えた時点より後に別の区間が開いていれば断る。
             // 断ったときも今の開いた区間を返し、Webはそれで描き直すだけにする(次のクリックで数え直させる)。

@@ -1308,6 +1308,37 @@ private let kVKT: UInt16 = 17
         }
     }
 
+    // バーの「左右・1列」と「描画・ソース」はクリックでも切り替わる。今の側のクリックでは何も変わらない。
+    @Test func barModesSwitchOnClick() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("段落\n".utf8).write(to: root.appending(path: "doc.md"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "doc")
+            try Data("段落を直した\n".utf8).write(to: root.appending(path: "doc.md"))
+            let view = try await openGraph(browser, window)
+            try await choose("doc.md", in: view)
+            @MainActor func click(_ selector: String, _ label: String) async throws {
+                _ = try await view.diff.evaluateJavaScript(
+                    "[...document.querySelectorAll('\(selector) button')].find(b => b.textContent === '\(label)').click()")
+            }
+            let modes = "[...document.querySelectorAll('.bar button.on')].map(b => b.textContent).join(' ')"
+            #expect(try await readMarkdown(view, modes) == "左右 描画")
+            try await click(".layout-mode", "左右")
+            try await click(".layout-mode", "1列")
+            try await waitFor { try await readMarkdown(view, modes) == "1列 描画" }
+            #expect(browser.gitDiffLayout == .unified)
+            try await click(".view-mode", "ソース")
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.src'))") == "true" }
+            #expect(try await readMarkdown(view, modes) == "1列 ソース")
+            #expect(!view.state.prefersRenderedMarkdown)
+            try await click(".view-mode", "描画")
+            try await click(".layout-mode", "左右")
+            try await waitFor { try await readMarkdown(view, modes) == "左右 描画" }
+            #expect(browser.gitDiffLayout == .split && view.state.prefersRenderedMarkdown)
+        }
+    }
+
     // 目次が現れるとツリーが列の55%まで縮む。末尾付近で選んだMarkdownの行がツリーの表示範囲の外へ出ない。
     @Test func selectedFileStaysVisibleWhenTheOutlineAppears() async throws {
         try await withBrowser { browser, window in

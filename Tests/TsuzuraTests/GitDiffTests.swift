@@ -283,7 +283,8 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(try await readDiff(view, theme) == "light")
             window.appearance = NSAppearance(named: .darkAqua)
             try await waitFor { try await readDiff(view, theme) == "dark" }
-            #expect(try await readDiff(view, "String(document.querySelectorAll('.bar button').length)") == "0")
+            // バーのボタンは並べ方の切り替えだけ。Markdownでないファイルに描画・ソースは出さない。
+            #expect(try await readDiff(view, "[...document.querySelectorAll('.bar button')].map(b => b.textContent).join(' ')") == "左右 1列")
         }
     }
 
