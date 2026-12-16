@@ -196,11 +196,121 @@ final class GitView: NSView {
         return bases
     }
 
+    // 境目で決めた大きさは、全Gitビューで共有するウィンドウの値を読む。ウィンドウの外では既定の大きさを使う。
+    private var browser: BrowserWindowController? { window?.windowController as? BrowserWindowController }
+    private var split: GitViewSplit {
+        var split = browser?.gitViewSplit ?? GitViewSplit()
+        if let draggedGraphHeight { split.graphHeight = draggedGraphHeight }
+        return split
+    }
+    // 上段とコミットグラフの間の帯を掴んだ位置と、そのときのグラフの高さ。掴んだ瞬間に高さが飛ばないよう差分で動かす。
+    private var graphDrag: (y: CGFloat, height: CGFloat)?
+    // ドラッグ中の高さ。離すまで共有の値へ書かない。
+    private var draggedGraphHeight: CGFloat?
+    private var graphGap: NSRect {
+        NSRect(x: 0, y: web.frame.maxY, width: bounds.width, height: GitViewSplit.gap)
+    }
+
     override func layout() {
         super.layout()
-        let height = min(240, max(0, (bounds.height - 7) / 2))
+        let height = split.graph(in: bounds.height)
+        let gap = GitViewSplit.gap
         web.frame = NSRect(x: 0, y: 0, width: bounds.width, height: height)
-        diff.frame = NSRect(x: 0, y: height + 7, width: bounds.width, height: max(0, bounds.height - height - 7))
+        diff.frame = NSRect(x: 0, y: height + gap, width: bounds.width, height: max(0, bounds.height - height - gap))
+        // 帯は自分で塗り、カーソルも帯の位置に合わせる。
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    /// 2つの境目のドラッグを、決めた大きさを書かずに取り消す。マウスボタンを離す知らせが来ない場面で呼ぶ。
+    /// 裏のタブへ移る・エディターへ移る・ウィンドウがキーでなくなるとき。
+    func cancelSplitDrag() {
+        if graphDrag != nil || draggedGraphHeight != nil {
+            graphDrag = nil
+            draggedGraphHeight = nil
+            needsLayout = true
+        }
+        diff.callAsyncJavaScript("gitDiff.cancelDrag()", arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    private var resignKeyObserver: NSObjectProtocol?
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        guard newWindow !== window else { return }
+        if window != nil { cancelSplitDrag() }
+        if let resignKeyObserver { NotificationCenter.default.removeObserver(resignKeyObserver) }
+        resignKeyObserver = newWindow.map {
+            NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: $0, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.cancelSplitDrag() }
+            }
+        }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        cancelSplitDrag()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        // 裏のタブにいる間に、ほかのGitビューで境目が動いていれば合わせる。
+        // ページをまだ読み込んでいなければ効かず、読み込んだあとの readFiles が渡す。
+        needsLayout = true
+        applyTreeWidth()
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(graphGap, cursor: .resizeUpDown)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        // 前のドラッグがマウスボタンを離す知らせなしに残っていても、新しいクリックで捨てる。
+        graphDrag = nil
+        if draggedGraphHeight != nil {
+            draggedGraphHeight = nil
+            needsLayout = true
+        }
+        guard graphGap.contains(point) else { return super.mouseDown(with: event) }
+        // ダブルクリックで既定の高さへ戻す。狭めすぎて戻せない、を起こさないため。
+        if event.clickCount == 2 {
+            graphDrag = nil
+            draggedGraphHeight = nil
+            browser?.gitViewSplit.graphHeight = nil
+            needsLayout = true
+            return
+        }
+        graphDrag = (point.y, web.frame.height)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let graphDrag else { return super.mouseDragged(with: event) }
+        let point = convert(event.locationInWindow, from: nil)
+        // グラフは下にあるので、上へ動かすと高くなる。最小の大きさに収めた値を持ち、範囲の外へ動かした分を溜めない。
+        draggedGraphHeight = GitViewSplit(graphHeight: graphDrag.height + point.y - graphDrag.y).graph(in: bounds.height)
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let graphDrag else { return super.mouseUp(with: event) }
+        self.graphDrag = nil
+        // 高さが変わらずに離したときは、保存した大きさを書き換えない。
+        // 狭いウィンドウで最小に収めて表示している高さを、広げたときの値として残さないため。
+        if let draggedGraphHeight, draggedGraphHeight != graphDrag.height {
+            browser?.gitViewSplit.graphHeight = draggedGraphHeight
+        }
+        draggedGraphHeight = nil
+        needsLayout = true
+    }
+
+    // ファイルツリーの幅は差分のページが持ち、ドラッグを離したときに知らせてくる(`treeWidth`)。
+    private func applyTreeWidth() {
+        diff.callAsyncJavaScript("gitDiff.treeWidth(width)",
+                                 arguments: ["width": split.treeWidth.map { Double($0) } ?? NSNull()],
+                                 in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -208,9 +318,9 @@ final class GitView: NSView {
         // macOSではdirtyRectがビューの外まで届くことがある。隣のステータス行に重ねない。
         dirtyRect.intersection(bounds).fill()
         PaneStyle.list.setFill()
-        NSRect(x: 0, y: 0, width: bounds.width, height: web.frame.maxY + 7).fill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: graphGap.maxY).fill()
         PaneStyle.tabDivider.setFill()
-        for y in [web.frame.maxY, web.frame.maxY + 6] {
+        for y in [graphGap.minY, graphGap.maxY - 1] {
             NSRect(x: 0, y: y, width: bounds.width, height: 1).fill()
         }
     }
@@ -390,6 +500,8 @@ final class GitView: NSView {
                 let json = try await FileIO.run { Result { try JSONEncoder().encode(files) } }.get()
                 try Task.checkCancellation()
                 try await diff.prepareIfNeeded()
+                // 読み込み直したページへも、共有のツリーの幅を渡す。WebKitは順に実行するので、ツリーより先に効く。
+                applyTreeWidth()
                 guard !Task.isCancelled, state.revision == current else { return }
                 let tree = String(decoding: json, as: UTF8.self)
                 if let file = state.file {
@@ -559,6 +671,13 @@ final class GitView: NSView {
     }
 
     private func handleDiffAction(_ value: Any) {
+        // ツリーの幅はページの描画の世代によらず受け取る。null はダブルクリックで既定へ戻したとき。
+        if let action = value as? [String: Any], let width = action["treeWidth"] {
+            let value = GitViewSplit.validated(width as? Double)
+            guard value != nil || width is NSNull else { return }
+            browser?.gitViewSplit.treeWidth = value
+            return
+        }
         guard let treeRevision, let action = value as? [String: Any],
               action["version"] as? Int == treeRevision else { return }
         if let indices = action["visible"] as? [Int] {

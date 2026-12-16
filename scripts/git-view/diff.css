@@ -30,10 +30,22 @@
   font-size: 12px;
   cursor: pointer;
 }
+/*
+ * ファイルツリーの幅。境目をドラッグして決めた幅はSwiftが --tree-width に入れる(GitViewSplit.treeWidth)。
+ * ウィンドウのリサイズでは値を書き換えず、ここでツリーと差分の最小の幅に収める。
+ * 両方が収まらない狭さではツリーの最小を守る(Gitビューの最小の幅では収まる)。
+ */
+:root {
+  --tree-min: 120px;
+  --diff-min: 200px;
+  --tree-default: min(38vw, 282px);
+}
 .main {
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: min(38vw, 282px) 7px minmax(0, 1fr);
+  grid-template-columns:
+    clamp(var(--tree-min), var(--tree-width, var(--tree-default)), calc(100vw - 7px - var(--diff-min)))
+    7px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
 }
@@ -49,8 +61,11 @@
   border-right: 1px solid var(--line);
   background: var(--card-2);
 
+  cursor: col-resize;
   touch-action: none;
 }
+/* 掴んでいる間は本文の上へ出てもカーソルを保ち、字を選ばない */
+.dragging, .dragging * { cursor: col-resize !important; user-select: none !important; }
 .side-scroll {
   overflow-y: auto;
   flex: 1 1 auto;
@@ -126,3 +141,13 @@
 .dir[data-v-difffiletree] { height: 26px; padding: 0 8px; font-size: 12px; }
 .tree-icon[data-v-difftreeicon], .tree-icon[data-v-difftreeicon] svg { width: 16px; height: 16px; }
 .nums[data-v-difffiletree] { font-size: 11px; }
+
+/*
+ * 上段を最小(GitViewSplit.minimumUpperHeight)近くまで縮めたとき。パスの行と本文の上下の余白だけで
+ * 上段の高さを超え、本文のスクロール領域がページの下へはみ出すので、余白を詰めて本文の1行を残す。
+ */
+@media (max-height: 160px) {
+  .bar { padding-block: 2px; }
+  .body { padding-block: 4px; }
+  .state { padding-block: 4px; }
+}

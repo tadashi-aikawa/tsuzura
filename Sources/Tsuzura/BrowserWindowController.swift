@@ -17,6 +17,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     static let lastDirectoryKey = "lastDirectoryPath"
     static let windowSizeKey = "windowSize"
     static let previewFractionKey = "previewFraction"
+    static let gitGraphHeightKey = "gitGraphHeight"
+    static let gitTreeWidthKey = "gitTreeWidth"
+    /// Gitビューの境目でドラッグして決めた大きさ。全タブのGitビューで共有し、各Gitビューはウィンドウに載るときに読む。
+    var gitViewSplit: GitViewSplit { didSet { gitViewSplitChanged = true } }
+    private var gitViewSplitChanged = false
     private let hiddenKey = "previewHidden"
     private let split = NSSplitView()
     fileprivate let titleBar = WindowTitleBar()
@@ -54,6 +59,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         } else {
             savedPreviewFraction = nil
         }
+        gitViewSplit = GitViewSplit(
+            graphHeight: GitViewSplit.validated(defaults.object(forKey: Self.gitGraphHeightKey) as? Double),
+            treeWidth: GitViewSplit.validated(defaults.object(forKey: Self.gitTreeWidthKey) as? Double))
         self.keyWindowCheck = keyWindowCheck
         tabs = TabList(first: PaneWorkspace(pane: pane))
         super.init(window: window)
@@ -312,6 +320,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         defaults.set(activePane.directoryPath, forKey: Self.lastDirectoryKey)
         if let userPreviewFraction {
             defaults.set(Double(userPreviewFraction), forKey: Self.previewFractionKey)
+        }
+        // 境目をドラッグするまで既定の大きさを書かない。ダブルクリックで既定へ戻したら消す。
+        if gitViewSplitChanged {
+            for (value, key) in [(gitViewSplit.graphHeight, Self.gitGraphHeightKey), (gitViewSplit.treeWidth, Self.gitTreeWidthKey)] {
+                if let value { defaults.set(Double(value), forKey: key) } else { defaults.set(nil, forKey: key) }
+            }
         }
         guard let userWindowSize, let data = try? JSONEncoder().encode(userWindowSize) else { return }
         defaults.set(data, forKey: Self.windowSizeKey)

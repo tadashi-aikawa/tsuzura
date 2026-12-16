@@ -41,6 +41,72 @@ const post = body => {
 const body = () => document.querySelector(".body");
 const select = index => post({ index });
 
+// ファイルツリーとソース差分の境目のドラッグ(parliamentの split-drag.ts と同じ流儀)。
+// 掴んだ位置とそのときの幅だけを覚え、動かした分だけ幅を変える。掴んだ瞬間に幅を飛ばさないため。
+// 幅は Swift が持ち(GitViewSplit.treeWidth)、ここは離したときに知らせるだけ。ボタンを失った操作は元の幅へ戻す。
+// 幅はVueの外(ルート要素の --tree-width)に置き、描き直しで消さない。
+const rootStyle = document.documentElement.style;
+let grip = null;
+const cssPixels = name => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
+// diff.css の .main と同じ範囲。狭すぎて両方の最小が収まらないときはツリーの最小を守る。
+const treeWidthIn = width => {
+  const min = cssPixels("--tree-min");
+  return Math.round(Math.max(min, Math.min(innerWidth - 7 - cssPixels("--diff-min"), width)));
+};
+const setTreeWidth = width => {
+  if (width === null) rootStyle.removeProperty("--tree-width");
+  else rootStyle.setProperty("--tree-width", width + "px");
+};
+// 離したときとダブルクリック(null で既定の幅)を Swift へ知らせる。ページの描画の世代によらず送る。
+const postTreeWidth = width => window.webkit.messageHandlers.diffAction.postMessage({ treeWidth: width });
+function endGrip(cancelled) {
+  if (!grip) return;
+  const { target, id, previous } = grip;
+  grip = null;
+  document.documentElement.classList.remove("dragging");
+  if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
+  if (cancelled) setTreeWidth(previous);
+}
+const gripHandlers = {
+  onPointerdown(event) {
+    if (event.button !== 0 || event.ctrlKey || !event.isPrimary) return;
+    // 前のドラッグが終わりの知らせなしに残っていても、新しく掴んだら捨てる。
+    endGrip(true);
+    const target = event.currentTarget;
+    target.setPointerCapture(event.pointerId);
+    const previous = parseFloat(rootStyle.getPropertyValue("--tree-width"));
+    grip = { target, id: event.pointerId, x: event.clientX, value: null,
+      width: document.querySelector(".side").getBoundingClientRect().width,
+      previous: Number.isFinite(previous) ? previous : null };
+    document.documentElement.classList.add("dragging");
+    event.preventDefault();
+  },
+  onPointermove(event) {
+    if (grip?.id !== event.pointerId) return;
+    if (!(event.buttons & 1)) return endGrip(true);
+    grip.value = treeWidthIn(grip.width + event.clientX - grip.x);
+    setTreeWidth(grip.value);
+  },
+  onPointerup(event) {
+    if (grip?.id !== event.pointerId) return;
+    const { value, width } = grip;
+    // 幅が変わらずに離したときは、元の値へ戻して知らせない。
+    // 狭いウィンドウで最小に収めて表示している幅を、広げたときの値として残さないため。
+    const changed = value !== null && value !== Math.round(width);
+    endGrip(!changed);
+    if (changed) postTreeWidth(value);
+  },
+  // 掴んだままつまみが外れると lostpointercapture だけが起きる。
+  onPointercancel(event) { if (grip?.id === event.pointerId) endGrip(true); },
+  onLostpointercapture(event) { if (grip?.id === event.pointerId) endGrip(true); },
+  onDblclick() {
+    endGrip(true);
+    setTreeWidth(null);
+    postTreeWidth(null);
+  },
+};
+window.addEventListener("blur", () => endGrip(true));
+
 function render() {
   const file = files[selected.value];
   const path = file?.path ?? "";
@@ -79,7 +145,7 @@ function render() {
         h(DiffFileTree, { key: version, nodes: nodes.value, selected: selected.value, onSelect: select }),
       ]),
     ]),
-    h("div", { class: "grip" }),
+    h("div", { class: "grip", ...gripHandlers }),
     h("section", { class: "pane" }, [
       file && h("div", { class: "bar" }, [
         h("p", { class: "path", title }, [
@@ -232,6 +298,15 @@ globalThis.gitDiff = {
     if (document.body.inert || doc !== shownDocument) return false;
     imageBases.value = bases;
     return true;
+  },
+  // ほかのGitビューで決めた幅と、読み込み直したページ。掴んでいる間は動かさず、取り消したときの戻り先だけを替える。
+  treeWidth(width) {
+    if (grip) grip.previous = width;
+    else setTreeWidth(width);
+  },
+  // Gitビューを隠す・ウィンドウから外す・キーでなくなるとき。終わりの知らせが来ないまま掴み続けない。
+  cancelDrag() {
+    endGrip(true);
   },
   scroll(pages) {
     const panel = body();
