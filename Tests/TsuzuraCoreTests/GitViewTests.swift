@@ -890,6 +890,79 @@ struct GitViewTests {
         }
     }
 
+    @Test func imagesCarryPresenceAndSizeWithoutReadingTheirBodies() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            func bytes(_ path: String, _ count: Int, _ byte: UInt8 = 0) throws {
+                try Data(repeating: byte, count: count).write(to: root.appending(path: path))
+            }
+            try bytes("pic.png", 10)
+            try bytes("gone.PNG", 20)
+            try bytes("old.png", 30, 1)
+            try repo.write("draw.svg", "<svg/>")
+            try repo.write("icon.svg", "<svg><title>icon</title></svg>")
+            try repo.commit("images")
+            try bytes("pic.png", 11)
+            try repo.run("rm", "-q", "gone.PNG")
+            try repo.run("mv", "old.png", "new.txt")
+            try repo.run("mv", "icon.svg", "icon.md")
+            try repo.write("draw.svg", "<svg></svg>")
+            try repo.commit("change")
+            let hash = try #require(try await repo.reader.graph().head)
+            let files = try await repo.reader.files(for: .commit(hash))
+            func content(_ path: String, in files: [GitDiffFile]) async throws -> GitDiffContent {
+                try await repo.reader.content(of: try #require(files.first { $0.path == path }, "\(path)"))
+            }
+            #expect(try await content("pic.png", in: files) == .image(old: .bytes(10), new: .bytes(11)))
+            #expect(try await content("gone.PNG", in: files) == .image(old: .bytes(20), new: .absent))
+            // どちらかの版が画像なら並べる。画像でない側は理由を持つ。
+            #expect(try await content("new.txt", in: files) == .image(old: .bytes(30), new: .notImage))
+            // SVGは本文を読み、ソース差分にも使う。
+            #expect(try await content("draw.svg", in: files) == .text(old: "<svg/>", new: "<svg></svg>"))
+            let svg = try #require(files.first { $0.path == "draw.svg" })
+            #expect(try await repo.reader.imageFaces(of: svg) == GitImagePair(old: .bytes(6), new: .bytes(11)))
+            // Markdownへの改名は描画差分で見せ、並べない。
+            let markdown = try #require(files.first { $0.path == "icon.md" })
+            #expect(markdown.oldPath == "icon.svg")
+            #expect(!markdown.isImage && !markdown.isSVG)
+
+            try bytes("pic.png", 12)
+            try bytes("untracked.webp", 13)
+            try FileManager.default.createSymbolicLink(atPath: root.appending(path: "link.gif").path,
+                                                       withDestinationPath: "pic.png")
+            try FileManager.default.removeItem(at: root.appending(path: "draw.svg"))
+            let work = try await repo.reader.files(for: .uncommitted)
+            #expect(try await content("pic.png", in: work) == .image(old: .bytes(11), new: .bytes(12)))
+            #expect(try await content("untracked.webp", in: work) == .image(old: .absent, new: .bytes(13)))
+            // 作業ツリーのシンボリックリンクはたどらない。
+            #expect(try await content("link.gif", in: work) == .image(old: .absent, new: .unreadable))
+            let deleted = try #require(work.first { $0.path == "draw.svg" })
+            #expect(try await repo.reader.imageFaces(of: deleted) == GitImagePair(old: .bytes(11), new: .absent))
+
+            // 本文の上限を超えるSVGは、ソース差分のためにも先頭を読まない。並置の上限を超えるかは読む前に決める。
+            #expect(GitViewReader.workReadLength(size: 101, limit: 100, allowsBinary: false, probesOversize: false) == nil)
+            #expect(GitViewReader.workReadLength(size: 100, limit: 100, allowsBinary: false, probesOversize: false) == 101)
+            try bytes("huge.svg", 600_000, 0x20)
+            let huge = try #require(try await repo.reader.files(for: .uncommitted).first { $0.path == "huge.svg" })
+            #expect(try await repo.reader.content(of: huge) == .tooLarge)
+            #expect(try await repo.reader.imageFaces(of: huge) == GitImagePair(old: .absent, new: .bytes(600_000)))
+            // 行数で後回しにした本文も、片側が本文の上限を超えるSVGは大きすぎるとして並置に固定する。
+            let over = GitImagePair(old: .bytes(10), new: .bytes(600_000))
+            #expect(repo.reader.svgContent(.deferred, faces: over) == .tooLarge)
+            #expect(repo.reader.svgContent(.deferred, faces: GitImagePair(old: .absent, new: .bytes(500_000))) == .deferred)
+            #expect(repo.reader.svgContent(.deferred, faces: nil) == .deferred)
+            #expect(repo.reader.svgContent(.text(old: nil, new: "a"), faces: over) == .text(old: nil, new: "a"))
+
+            // 並置は本文の片側の上限(512 KiB)を超える画像も読む。
+            try bytes("large.png", 600_000)
+            let base = try await repo.reader.listing(for: .uncommitted).base
+            #expect(try await repo.reader.locateImage(["large.png"], side: .new, base: base).location == nil)
+            let located = try await repo.reader.locateImage(["large.png"], side: .new, base: base,
+                                                            limit: repo.reader.imageBytes)
+            #expect(located.location?.size == 600_000)
+        }
+    }
+
     @Test func rawPipesHandlePartialWritesAndEmbeddedNuls() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)

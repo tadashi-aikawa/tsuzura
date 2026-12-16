@@ -35,6 +35,8 @@ package struct GitViewState {
                 expandedFolds = []
                 document += 1
             }
+            // 本文を捨てたら、別に調べたSVGの並置の新旧も捨てる。
+            if content == nil { svgFaces = nil }
         }
     }
     // 描画差分で開いた、変更の無い区間のキー。キーの形はWebの markdown/fold-code.ts が決め、Coreは中を見ない。
@@ -54,20 +56,44 @@ package struct GitViewState {
     private var preferredPath: Data?
     private var openedPaths = Set<Data>()
     package var explicitlyOpened: Bool { file.map { openedPaths.contains($0.rawPath) } ?? false }
-    // Markdownを描画差分で見るか。行やファイルを移っても保ち、Gitビューを閉じると捨てる。
+    // MarkdownとSVGを描いた姿で見るか。Markdownは描画差分、SVGは画像の並置で、false ならどちらもソース差分。
+    // 行やファイルを移っても保ち、Gitビューを閉じると捨てる。
     // ソース差分で読み進めている途中に、次のファイルで描画差分へ戻されないようにするため。
-    package private(set) var prefersRenderedMarkdown = true
+    package private(set) var prefersRendered = true
     // プレビューとエディターと同じく、拡張子 md と markdown を大文字小文字を区別せずに判定する。
     package var fileIsMarkdown: Bool {
         file.map { FileTextPreview.isMarkdown(URL(fileURLWithPath: $0.path)) } ?? false
     }
+    /// 新旧を画像として並べて表示するか。SVGはソース差分へ切り替えている間は並べない。
+    /// ただし、大きすぎる・バイナリ・読めないなどでソース差分を出せないSVGは並べる(parliamentと同じ)。
+    package var fileShowsImage: Bool {
+        guard let file, file.isImage else { return false }
+        return !file.isSVG || prefersRendered || svgIsSourceless
+    }
+
+    /// ソース差分を出せないSVGか。本文の代わりに一言だけを出す本文で、「表示する」で計算できる本文は含めない。
+    package var svgIsSourceless: Bool {
+        guard file?.isSVG == true, let content else { return false }
+        switch content {
+        case .text, .deferred: return false
+        case .image, .binary, .tooLarge, .unreadable: return true
+        }
+    }
+
+    /// SVGの並置の新旧。本文(`content`)と別に調べるので、本文が同じでも替われば文書を進め、画像を読み直させる。
+    /// SVG以外の画像は本文(`GitDiffContent.image`)が持つ。
+    package private(set) var svgFaces: GitImagePair? {
+        didSet { if svgFaces != oldValue { document += 1 } }
+    }
 
     package init() {}
 
-    // Markdownでないファイルでは切り替えず、false を返す。
-    package mutating func toggleRenderedMarkdown() -> Bool {
-        guard fileIsMarkdown else { return false }
-        prefersRenderedMarkdown.toggle()
+    // MarkdownとSVGでないファイルでは切り替えず、false を返す。
+    package mutating func toggleRendered() -> Bool {
+        // ソース差分を出せないSVGは並置だけなので、見た目の変わらない切り替えで共有の値を変えない。
+        // 本文が届く前は出せるかが分からないので、SVGでは受けない。
+        guard fileIsMarkdown || file?.isSVG == true && content != nil && !svgIsSourceless else { return false }
+        prefersRendered.toggle()
         document += 1
         return true
     }
@@ -188,9 +214,10 @@ package struct GitViewState {
         revision += 1
     }
 
-    package mutating func setContent(_ value: GitDiffContent?, for request: Int) {
+    package mutating func setContent(_ value: GitDiffContent?, svgFaces faces: GitImagePair? = nil, for request: Int) {
         guard request == revision, fileIndex != nil else { return }
         content = value
+        svgFaces = faces
     }
 
     // 描画差分の畳んだ区間を開く。替わる前の文書へのクリックと、描画差分を出していないときは断る。
@@ -198,7 +225,7 @@ package struct GitViewState {
     // (`expanded`)が今と違えば、別の区間が先に開いているので断る。
     package mutating func expandFold(_ key: String, document: Int, expanded: Int) -> Bool {
         guard document == self.document, expanded == expandedFolds.count, content != nil, fileIsMarkdown,
-              prefersRenderedMarkdown, !key.isEmpty, !expandedFolds.contains(key) else { return false }
+              prefersRendered, !key.isEmpty, !expandedFolds.contains(key) else { return false }
         expandedFolds.append(key)
         return true
     }

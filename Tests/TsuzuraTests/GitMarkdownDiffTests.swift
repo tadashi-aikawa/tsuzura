@@ -72,9 +72,9 @@ private let kVKT: UInt16 = 17
             try sendEditorKeys("t", in: window)
             try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.src'))") == "true" }
             #expect(try await readMarkdown(view, mode) == "ソース")
-            #expect(view.state.revision == revision && !view.state.prefersRenderedMarkdown)
+            #expect(view.state.revision == revision && !view.state.prefersRendered)
             try send("t", code: kVKT, isARepeat: true, to: window)
-            #expect(!view.state.prefersRenderedMarkdown)
+            #expect(!view.state.prefersRendered)
 
             // ソース差分で見ている間は、別のMarkdownへ移ってもソース差分のまま。
             try await choose("added.md", in: view)
@@ -93,7 +93,7 @@ private let kVKT: UInt16 = 17
             // Markdownでないファイルでは t を受けず、表示も描画差分の状態も変えない。
             try await choose("x.swift", in: view)
             try sendEditorKeys("t", in: window)
-            #expect(view.state.prefersRenderedMarkdown)
+            #expect(view.state.prefersRendered)
             #expect(try await readMarkdown(view, "String(!!document.querySelector('.src') && !document.querySelector('.view-mode'))") == "true")
 
             try await choose("front.md", in: view)
@@ -133,10 +133,10 @@ private let kVKT: UInt16 = 17
             try await choose("link.md", in: view)
             #expect(try await readMarkdown(view, reason).contains("読み取れません"))
             try sendEditorKeys("t", in: window)
-            #expect(!view.state.prefersRenderedMarkdown)
+            #expect(!view.state.prefersRendered)
             #expect(try await readMarkdown(view, reason).contains("読み取れません"))
             try sendEditorKeys("t", in: window)
-            #expect(view.state.prefersRenderedMarkdown)
+            #expect(view.state.prefersRendered)
 
             try await choose("bin.md", in: view)
             #expect(try await readMarkdown(view, reason).contains("バイナリ"))
@@ -191,7 +191,7 @@ private let kVKT: UInt16 = 17
             #expect(view.state.revision == current)
             try sendEditorKeys("ttt", in: window)
             try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.mdd'))") == "true" }
-            #expect(view.state.prefersRenderedMarkdown && view.state.revision == current)
+            #expect(view.state.prefersRendered && view.state.revision == current)
             #expect(try await readMarkdown(view, "document.querySelector('.view-mode .on').textContent") == "描画")
             #expect(try await readMarkdown(view, hundredFifty) == "true")
         }
@@ -218,13 +218,13 @@ private let kVKT: UInt16 = 17
             @MainActor func settled() async throws {
                 try await waitFor {
                     guard let index = view.state.fileIndex, view.state.content != nil else { return false }
-                    let expected = view.state.prefersRenderedMarkdown ? "描画" : "ソース"
+                    let expected = view.state.prefersRendered ? "描画" : "ソース"
                     let shown = try await readMarkdown(view, """
                         [document.body.inert, \(mode), document.querySelector('.file.on')?.dataset.index].join(' ')
                         """)
                     return shown == "false \(expected) \(index)"
                 }
-                let kind = view.state.prefersRenderedMarkdown ? ".mdd" : ".src"
+                let kind = view.state.prefersRendered ? ".mdd" : ".src"
                 #expect(try await readMarkdown(view, "String(!!document.querySelector('\(kind)'))") == "true")
             }
             for keys in ["tJ", "Jt", "tjt", "Kt", "tkJ", "jtK", "ttJj"] {
@@ -233,11 +233,11 @@ private let kVKT: UInt16 = 17
             }
 
             // 薄い表示の間の t は Core の状態だけを替え、表示は次の選択で差し替える。
-            let before = view.state.prefersRenderedMarkdown
+            let before = view.state.prefersRendered
             let shown = try await readMarkdown(view, mode)
             try await view.diff.runScript("gitDiff.pending(revision)", arguments: ["revision": view.state.revision + 1])
             try sendEditorKeys("t", in: window)
-            #expect(view.state.prefersRenderedMarkdown != before)
+            #expect(view.state.prefersRendered != before)
             #expect(try await readMarkdown(view, mode) == shown)
             try sendEditorKeys("r", in: window)
             try await settled()
@@ -254,7 +254,7 @@ private let kVKT: UInt16 = 17
             try await choose("many.md", in: view)
             #expect(try await readMarkdown(view, "String(!!document.querySelector('.body-open'))") == "true")
             try sendEditorKeys("t", in: window)
-            #expect(!view.state.prefersRenderedMarkdown)
+            #expect(!view.state.prefersRendered)
             #expect(try await readMarkdown(view, "String(!!document.querySelector('.body-open'))") == "true")
             let previous = view.state.revision
             _ = try await view.diff.evaluateJavaScript("document.querySelector('.body-open').click()")
@@ -659,6 +659,109 @@ private let kVKT: UInt16 = 17
                 return [waited, atEnd, label, document.querySelector('.hunk-count').textContent].join(' ');
                 """, arguments: ["json": json, "revision": view.state.revision], in: nil, contentWorld: .defaultClient)
             #expect(result as? String == "表示しています… true 変更 –/3 変更 3/3")
+        }
+    }
+
+    @Test func imageFilesAreShownSideBySide() async throws {
+        func png(_ size: Int) throws -> Data {
+            let image = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            return try #require(image.representation(using: .png, properties: [:]))
+        }
+        func svg(_ size: Int) -> Data {
+            Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(size)\" height=\"\(size)\"><rect width=\"\(size)\" height=\"\(size)\"/></svg>\n".utf8)
+        }
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try png(2).write(to: root.appending(component: "pic.png"))
+            try png(3).write(to: root.appending(component: "gone.png"))
+            try svg(5).write(to: root.appending(component: "draw.svg"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "images")
+            try png(4).write(to: root.appending(component: "pic.png"))
+            try FileManager.default.removeItem(at: root.appending(component: "gone.png"))
+            try svg(6).write(to: root.appending(component: "draw.svg"))
+            try Data(repeating: 0, count: 4 * 1024 * 1024 + 1).write(to: root.appending(component: "huge.png"))
+            try Data("not an image".utf8).write(to: root.appending(component: "broken.png"))
+            let view = try await openGraph(browser, window)
+            @MainActor func widths() async throws -> String? {
+                try await view.diff.callAsyncJavaScript("""
+                    const images = [...document.querySelectorAll('.pair img')];
+                    await Promise.all(images.map(image => image.decode().catch(() => {})));
+                    return images.map(image => image.naturalWidth).join(' ');
+                    """, arguments: [:], in: nil, contentWorld: .defaultClient) as? String
+            }
+            let text = "document.querySelector('.pair').textContent"
+
+            // 左は変更前(HEAD)、右は作業ツリーの画像。寸法と容量を添え、変更のかたまりの件数は出さない。
+            try await choose("pic.png", in: view)
+            try await waitFor { try await widths() == "2 4" }
+            let shown = try await readMarkdown(view, text)
+            #expect(shown.contains("2×2") && shown.contains("4×4") && shown.contains(" B"))
+            #expect(try await readMarkdown(view, "String(!document.querySelector('.hunk-count') && !!document.querySelector('.layout-mode'))") == "true")
+            // 1列にすると縦に積む。
+            try sendEditorKeys("s", in: window)
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.pair.unified'))") == "true" }
+            try sendEditorKeys("s", in: window)
+
+            try await choose("gone.png", in: view)
+            try await waitFor { try await widths() == "3" }
+            #expect(try await readMarkdown(view, text).contains("この版にはありません"))
+
+            // 上限を超える画像は読まずに理由を出し、画像として描けないファイルは描けなかったと言う。
+            try await choose("huge.png", in: view)
+            #expect(try await readMarkdown(view, text).contains("4 MB を超えるため表示しません"))
+            #expect(try await widths() == "")
+            try await choose("broken.png", in: view)
+            try await waitFor { try await readMarkdown(view, text).contains("画像として読めませんでした") }
+
+            // SVGは t で画像とソース差分を切り替える。
+            let mode = "document.querySelector('.view-mode .on').textContent"
+            try await choose("draw.svg", in: view)
+            try await waitFor { try await widths() == "5 6" }
+            #expect(try await readMarkdown(view, mode) == "画像")
+            try sendEditorKeys("t", in: window)
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.src') && !document.querySelector('.pair'))") == "true" }
+            #expect(try await readMarkdown(view, mode) == "ソース")
+            // ソース差分へ切り替えている間も、SVG以外の画像は並べる。
+            try await choose("pic.png", in: view)
+            try await waitFor { try await widths() == "2 4" }
+            try await choose("draw.svg", in: view)
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('.view-mode button:not(.on)').click()")
+            try await waitFor { try await widths() == "5 6" }
+
+            // 自動更新で作業ツリーの画像が替われば読み直す。
+            try await choose("pic.png", in: view)
+            try png(7).write(to: root.appending(component: "pic.png"))
+            view.reload(automatically: true)
+            try await waitFor { try await widths() == "2 7" }
+
+            // ソース差分を出せない大きなSVGは並べるだけで、t と「画像・ソース」を出さない。
+            // 本文が同じ「大きすぎる」のままでも、上限の内へ縮めば自動更新で並べ直す(Astraのレビューの1)。
+            let small = svg(9)
+            let padded = { (bytes: Int) in small + Data(repeating: 0x20, count: bytes - small.count) }
+            try padded(5 * 1024 * 1024).write(to: root.appending(component: "big.svg"))
+            view.reload(automatically: true)
+            try await waitFor { view.state.files.contains { $0.path == "big.svg" } }
+            // ソース差分へ切り替えている間も並べる。
+            try await choose("draw.svg", in: view)
+            try sendEditorKeys("t", in: window)
+            #expect(!view.state.prefersRendered)
+            try await choose("big.svg", in: view)
+            try await waitFor { try await readMarkdown(view, text).contains("4 MB を超えるため表示しません") }
+            #expect(try await readMarkdown(view, "String(!document.querySelector('.view-mode'))") == "true")
+            try sendEditorKeys("t", in: window)
+            #expect(!view.state.prefersRendered)
+            try padded(600_000).write(to: root.appending(component: "big.svg"))
+            view.reload(automatically: true)
+            try await waitFor { try await widths() == "9" }
+
+            // コミットを選ぶと、そのコミットと第1親の版を並べる。最初のコミットの旧側は無い。
+            try sendEditorKeys("J", in: window)
+            try await waitFor { if case .commit = view.state.selection { true } else { false } }
+            try await choose("pic.png", in: view)
+            try await waitFor { try await widths() == "2" }
         }
     }
 
@@ -1331,11 +1434,11 @@ private let kVKT: UInt16 = 17
             try await click(".view-mode", "ソース")
             try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.src'))") == "true" }
             #expect(try await readMarkdown(view, modes) == "1列 ソース")
-            #expect(!view.state.prefersRenderedMarkdown)
+            #expect(!view.state.prefersRendered)
             try await click(".view-mode", "描画")
             try await click(".layout-mode", "左右")
             try await waitFor { try await readMarkdown(view, modes) == "左右 描画" }
-            #expect(browser.gitDiffLayout == .split && view.state.prefersRenderedMarkdown)
+            #expect(browser.gitDiffLayout == .split && view.state.prefersRendered)
         }
     }
 

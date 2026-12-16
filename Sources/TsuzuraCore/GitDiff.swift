@@ -40,6 +40,30 @@ package struct GitDiffFile: Sendable, Equatable, Encodable {
     }
 }
 
+extension GitDiffFile {
+    /// 新旧を画像として並べる拡張子。parliamentの `IMAGE_FILE_EXTENSIONS` と同じで、大文字小文字は区別しない。
+    package static let imageExtensions: Set<String> = ["webp", "png", "jpg", "jpeg", "gif", "svg", "avif"]
+
+    package static func isImagePath(_ path: String) -> Bool {
+        imageExtensions.contains((path as NSString).pathExtension.lowercased())
+    }
+
+    static func isSVGPath(_ path: String) -> Bool {
+        (path as NSString).pathExtension.lowercased() == "svg"
+    }
+
+    /// 新旧を画像として並べるか。どちらかの版のパスが画像なら並べる(parliamentと同じ)。
+    /// 新しいパスだけで決めると、`old.png → new.txt` の改名で旧側の画像を見られない。
+    /// 新しいパスがMarkdownなら、画像からの改名でも描画差分で見せる。並置と描画差分の切り替えを1つのファイルで混ぜない。
+    package var isImage: Bool {
+        guard !FileTextPreview.isMarkdown(URL(fileURLWithPath: path)) else { return false }
+        return Self.isImagePath(path) || oldPath.map(Self.isImagePath) == true
+    }
+
+    /// SVGか。本文がテキストなので、`t` で画像とソース差分を切り替えられる。どちらかの版がSVGなら切り替える。
+    package var isSVG: Bool { isImage && (Self.isSVGPath(path) || oldPath.map(Self.isSVGPath) == true) }
+}
+
 /// 一覧を取得した時点の比較元。描画差分の画像を、本文と同じ版から読むために一覧と一緒に持つ。
 /// 取得のたびに HEAD を引き直すと、一覧のあとに HEAD が動いたとき、本文と画像が別の版になる。
 package struct GitDiffBase: Equatable, Sendable {

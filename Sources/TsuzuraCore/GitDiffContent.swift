@@ -1,8 +1,33 @@
 import Darwin
 import Foundation
 
+/// 画像の並置の片側。中身は読まず、在るかと大きさだけを持つ。中身はページが `tsuzura-git-image:` で読む。
+package enum GitImageFace: Equatable, Sendable {
+    /// その版に無い(追加の旧側・削除の新側)
+    case absent
+    /// その版のパスが画像の拡張子でない(`old.png → new.txt` の改名)
+    case notImage
+    /// 在るが画像として読めない(blobでない・作業ツリーでシンボリックリンクか通常ファイルでない)
+    case unreadable
+    /// 大きさ(バイト)。表示の上限を超えるかは、ページへ渡すときに見る
+    case bytes(Int)
+}
+
+/// 画像の並置の新旧。
+package struct GitImagePair: Equatable, Sendable {
+    package let old: GitImageFace
+    package let new: GitImageFace
+
+    package init(old: GitImageFace, new: GitImageFace) {
+        self.old = old
+        self.new = new
+    }
+}
+
 package enum GitDiffContent: Equatable, Sendable {
     case text(old: String?, new: String?)
+    /// SVG以外の画像。本文は読まず、新旧の在るかと大きさだけを持つ。
+    case image(old: GitImageFace, new: GitImageFace)
     case binary, tooLarge, unreadable, deferred
 
     // Swift の文字列比較では正規化形だけが変わった本文を見落とす。
@@ -14,6 +39,7 @@ package enum GitDiffContent: Equatable, Sendable {
         switch (lhs, rhs) {
         case (.text(let a, let b), .text(let c, let d)):
             return sameBytes(a, c) && sameBytes(b, d)
+        case (.image(let a, let b), .image(let c, let d)): return a == c && b == d
         case (.binary, .binary), (.tooLarge, .tooLarge), (.unreadable, .unreadable), (.deferred, .deferred): return true
         default: return false
         }
@@ -93,6 +119,13 @@ extension GitViewReader {
     package func content(of file: GitDiffFile, explicit: Bool = false, repeating: Bool = false) async throws -> GitDiffContent {
         if repeating { try await Task.sleep(for: Self.repeatDelay) }
         try Task.checkCancellation()
+        // SVG以外の画像は本文を読まない。並置に要るのは、在るかと大きさだけ。
+        if file.isImage, !file.isSVG {
+            let faces = try await imageFaces(of: file)
+            return .image(old: faces.old, new: faces.new)
+        }
+        // SVGは並置の上限を超えるかを読む前に決めるので、本文の上限を超えた作業ツリーのファイルも先頭を読まない。
+        // バイナリかを見分けなくても、大きすぎてソース差分を出せないことは同じ。
         if file.binary { return .binary }
         // コミットの本文は blob から読める。作業ツリーでは表示用の代替パスを開かない。
         if file.workingCopy, file.status != .deleted, file.worktreePath == nil { return .unreadable }
@@ -109,7 +142,8 @@ extension GitViewReader {
             var new = file.newBlob.flatMap { blobs[$0] }
             if file.workingCopy, file.status != .deleted {
                 do {
-                    new = try read.workFile(root: worktree.root, path: file.path, limit: limits.blobBytes)
+                    new = try read.workFile(root: worktree.root, path: file.path, limit: limits.blobBytes,
+                                            probesOversize: !file.isSVG)
                 } catch BlobError.tooLarge { return .tooLarge }
                 catch BlobError.binary { return .binary }
                 catch BlobError.unreadable { return .unreadable }
@@ -122,6 +156,44 @@ extension GitViewReader {
             return .text(old: old.map { String(decoding: $0, as: UTF8.self) },
                          new: new.map { String(decoding: $0, as: UTF8.self) })
         }
+    }
+}
+
+extension GitViewReader {
+    /// 画像の並置の新旧。中身は読まず、在るかと大きさだけを調べる。
+    /// コミットのblobは cat-file --batch-check の1回で調べ、作業ツリーはGitを起動しない。
+    /// 作業ツリーの開き方は画像を読むときと同じ(途中のシンボリックリンクをたどらない)。
+    package func imageFaces(of file: GitDiffFile) async throws -> GitImagePair {
+        let root = worktree.root
+        let (old, new) = try await read(bytes: limits.diffBytes) { read -> (GitImageFace, GitImageFace) in
+            let sizes = try read.blobSizes([file.oldBlob, file.newBlob].compactMap { $0 })
+            func blob(_ id: String?, path: String) -> GitImageFace {
+                guard let id else { return .absent }
+                guard GitDiffFile.isImagePath(path) else { return .notImage }
+                return sizes[id].map(GitImageFace.bytes) ?? .unreadable
+            }
+            let old = blob(file.oldBlob, path: file.oldPath ?? file.path)
+            guard file.workingCopy, file.status != .deleted else { return (old, blob(file.newBlob, path: file.path)) }
+            guard GitDiffFile.isImagePath(file.path) else { return (old, .notImage) }
+            // 置換文字を含むパスは、作業ツリーで別のファイルを開きうるので読まない。
+            guard let path = file.worktreePath else { return (old, .unreadable) }
+            switch Self.workEntry(root: root, path: path) {
+            case .absent: return (old, .absent)
+            case .unreadable: return (old, .unreadable)
+            case .file(let stamp): return (old, .bytes(Int(stamp.size)))
+            }
+        }
+        return GitImagePair(old: old, new: new)
+    }
+
+    /// SVGの本文を、並置の新旧の大きさで確かめ直す。行数で後回しにした本文(`.deferred`)でも、
+    /// 片側が本文の上限を超えるなら「表示する」でもソース差分を出せないので、大きすぎるとして並置に固定する。
+    package func svgContent(_ content: GitDiffContent, faces: GitImagePair?) -> GitDiffContent {
+        guard content == .deferred, let faces else { return content }
+        for face in [faces.old, faces.new] {
+            if case .bytes(let bytes) = face, bytes > limits.blobBytes { return .tooLarge }
+        }
+        return content
     }
 }
 
@@ -380,17 +452,19 @@ extension GitViewReader {
 extension GitViewReader {
     /// Markdownが指す画像を、一覧を取得した時点の版(`base`)から探す。`candidates` は作業ツリーのルートからの
     /// 相対パスで、先に見つかったものを返す。コミットはblobから、未コミット変更の新しい側は作業ツリーから探す。
-    /// 上限は本文の片側と同じ512 KiB。見つからない・大きすぎる・ファイルでない場合は `nil`。
+    /// 上限は既定で本文の片側と同じ512 KiB。画像の並置は `imageBytes` を渡す。
+    /// 見つからない・大きすぎる・ファイルでない場合は `nil`。
     ///
     /// 中身は読まない。Gitの起動は ls-tree の1回だけで、比較元は一覧が持つので引き直さない。
     /// 作業ツリーからはGitを起動しない。
-    package func locateImage(_ candidates: [String], side: GitImageSide, base: GitDiffBase) async throws -> GitImageLookup {
+    package func locateImage(_ candidates: [String], side: GitImageSide, base: GitDiffBase,
+                             limit: Int? = nil) async throws -> GitImageLookup {
         let candidates = candidates.filter(GitImageRequest.isReadablePath)
         let none = GitImageLookup(location: nil, examined: [])
+        let limit = limit ?? limits.blobBytes
         guard !candidates.isEmpty else { return none }
         if side == .new, base.new == nil {
             let root = worktree.root
-            let limit = limits.blobBytes
             return await FileIO.run {
                 var examined: [(path: Data, stamp: GitWorkStamp?)] = []
                 for path in candidates {
@@ -425,7 +499,7 @@ extension GitViewReader {
                 entries.updateValue(readable ? Int(fields[3]).map { (fields[2], $0) } : nil, forKey: Data(record[(tab + 1)...]))
             }
             guard let found = candidates.lazy.compactMap({ entries[Data($0.utf8)] }).first else { return none }
-            guard let entry = found, entry.size <= limits.blobBytes else {
+            guard let entry = found, entry.size <= limit else {
                 return GitImageLookup(location: nil, examined: [], blocked: true)
             }
             return GitImageLookup(location: GitImageLocation(source: .blob(entry.id), size: entry.size), examined: [])
@@ -511,10 +585,12 @@ extension GitViewReader {
     /// - 本文は、上限を超えていてもバイナリか大きすぎるかを見分けるため、先頭8,000バイトまで読む
     /// - 画像(`allowsBinary`)は中身で種類を見分けないので、上限を超えていれば読まない。
     ///   上限は探したときに確保した大きさなので、確保した量より多くは読まない(3周目の4)
+    /// - SVGの本文(`probesOversize` が false)も、上限を超えていれば読まない。並置の画像として読む前に、
+    ///   大きすぎる画像の中身を読まないため
     /// - 上限の内なら上限 + 1 まで。読む間に伸びたことを見分ける
-    package static func workReadLength(size: Int64, limit: Int, allowsBinary: Bool) -> Int? {
+    package static func workReadLength(size: Int64, limit: Int, allowsBinary: Bool, probesOversize: Bool = true) -> Int? {
         guard size > limit else { return limit + 1 }
-        return allowsBinary ? nil : min(8_000, limit + 1)
+        return allowsBinary || !probesOversize ? nil : min(8_000, limit + 1)
     }
 
     // 差分とエディターで同じ fd の開き方を使う。パスを事前に検査してから開き直すと、
@@ -535,6 +611,26 @@ extension GitViewReader {
 }
 
 private extension GitViewRead {
+    /// blobの大きさ。blobでないものと、リポジトリに無いものは含めない。中身は読まない。
+    func blobSizes(_ ids: [String]) throws -> [String: Int] {
+        guard !ids.isEmpty else { return [:] }
+        guard ids.allSatisfy(Self.isHash) else { throw GitViewError.invalidOutput }
+        let input = Data((ids.joined(separator: "\n") + "\n").utf8)
+        let headers = try Self.records(git(["cat-file", "--batch-check"], input: input), separator: 10)
+        guard headers.count == ids.count else { throw GitViewError.invalidOutput }
+        var sizes: [String: Int] = [:]
+        for (id, header) in zip(ids, headers) {
+            let parts = header.split(separator: 32)
+            guard parts.first?.elementsEqual(id.utf8) == true else { throw GitViewError.invalidOutput }
+            if parts.count == 2, parts[1].elementsEqual("missing".utf8) { continue }
+            guard parts.count == 3, let size = Int(String(decoding: parts[2], as: UTF8.self)), size >= 0 else {
+                throw GitViewError.invalidOutput
+            }
+            if parts[1].elementsEqual("blob".utf8) { sizes[id] = size }
+        }
+        return sizes
+    }
+
     func blobs(_ ids: [String], limit: Int) throws -> [String: Data] {
         guard !ids.isEmpty else { return [:] }
         guard ids.allSatisfy(Self.isHash) else { throw GitViewError.invalidOutput }
@@ -565,7 +661,8 @@ private extension GitViewRead {
         return result
     }
 
-    func workFile(root: URL, path: String, limit: Int, allowsBinary: Bool = false) throws -> Data {
+    func workFile(root: URL, path: String, limit: Int, allowsBinary: Bool = false,
+                  probesOversize: Bool = true) throws -> Data {
         guard let handle = try? GitViewReader.openWorkFile(root: root, path: path) else { throw BlobError.unreadable }
         defer { try? handle.close() }
         // FIFO に差し替わった場合も open で待たず、開いた fd が通常ファイルかを調べる。
@@ -573,8 +670,8 @@ private extension GitViewRead {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw BlobError.unreadable }
         // 読み込み中に伸びた場合も上限 + 1 まで。切れた本文を完全な変更として渡さない。
-        guard let maxRead = GitViewReader.workReadLength(size: Int64(info.st_size), limit: limit,
-                                                         allowsBinary: allowsBinary) else { throw BlobError.tooLarge }
+        guard let maxRead = GitViewReader.workReadLength(size: Int64(info.st_size), limit: limit, allowsBinary: allowsBinary,
+                                                         probesOversize: probesOversize) else { throw BlobError.tooLarge }
         var bytes = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while bytes.count < maxRead {

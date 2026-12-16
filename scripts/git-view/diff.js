@@ -1,5 +1,6 @@
 import { computed, createApp, h, nextTick, shallowRef, watch } from "vue";
 import DiffFileTree from "./DiffFileTree.vue";
+import DiffImagePair from "./DiffImagePair.vue";
 import DiffSourceView from "./DiffSourceView.vue";
 import MarkdownOutline from "./markdown/MarkdownOutline.vue";
 import { scrollToHeading, scrollToRow, scrollToSourceRow } from "./diff-scroll";
@@ -139,11 +140,18 @@ const gripHandlers = {
 };
 window.addEventListener("blur", () => endGrip(true));
 
-// 本文に何を描いているか。"render" は描画差分、"source" はソース差分、null は本文の代わりの一言か待ちの表示。
-// 移動の道具(件数・栞・キー)は本文を描いているときだけ効かせる。
+// 画像の新旧を並べるか。SVGは t でソース差分へ切り替えている間は並べない(SwiftのCoreの fileShowsImage と同じ)。
+// ソース差分を出せないSVG(大きすぎる・バイナリ・読めない)は、切り替えにかかわらず並べる。
+const showsImage = data => !!data.image && (!data.svg || data.sourceless === true || rendered.value);
+
+// 本文に何を描いているか。"render" は描画差分、"source" はソース差分、"image" は画像の並置、
+// null は本文の代わりの一言か待ちの表示。
+// 移動の道具(件数・栞・キー)は本文を描いているときだけ効かせる。画像の並置には変更のかたまりが無い。
 function bodyKind() {
   const data = content.value;
-  if (!files[selected.value] || data.newText === undefined || waiting.value) return null;
+  if (!files[selected.value]) return null;
+  if (showsImage(data)) return "image";
+  if (data.newText === undefined || waiting.value) return null;
   if (data.markdown === true && rendered.value) return "render";
   return data.unchanged ? null : "source";
 }
@@ -280,7 +288,11 @@ function render() {
   const text = file && data.newText !== undefined;
   const markdown = text && data.markdown === true;
   let view;
-  if (text && waiting.value) {
+  if (file && showsImage(data)) {
+    const bases = imageBases.value;
+    view = h(DiffImagePair, { old: data.image.old, new: data.image.new,
+      oldSrc: bases?.old ?? null, newSrc: bases?.new ?? null, layout: layout.value });
+  } else if (text && waiting.value) {
     view = h("div", { class: "state" }, "表示しています…");
   } else if (markdown && rendered.value) {
     view = h(MarkdownDiffView, { key: renderID, unchanged: data.unchanged, blocked: data.renderBlock,
@@ -340,6 +352,12 @@ function render() {
           modeButton(rendered.value, "描画", () => post({ render: true })),
           modeButton(!rendered.value, "ソース", () => post({ render: false })),
         ]),
+        // SVGは画像の並置とソース差分を切り替える。切り替えは描画差分と同じ t の経路。
+        // ソース差分を出せないSVGは並置だけなので出さない。
+        data.image && data.svg && data.sourceless !== true && h("p", { class: "view-mode", title: "t で画像とソース差分を切り替えます" }, [
+          modeButton(rendered.value, "画像", () => post({ render: true })),
+          modeButton(!rendered.value, "ソース", () => post({ render: false })),
+        ]),
       ]),
       h("div", { class: "body" }, [view]),
     ]),
@@ -379,7 +397,8 @@ const afterNextPaint = () => new Promise(resolve => {
 // 途中で次の要求が来たら、古い描画はそこで止める。
 async function draw(data) {
   const turn = ++drawing;
-  waiting.value = data.slow === true && data.newText !== undefined;
+  // 画像を並べるSVGは本文の差分を計算しないので、待ちの表示を挟まない。
+  waiting.value = data.slow === true && data.newText !== undefined && !showsImage(data);
   // t で同じ本文を描き直すときは残す。ソース差分の間も、描画差分で知った上限をツールチップに使う。
   // 本文が同じMarkdownをソース差分で開いたときは、描画差分をまだ描いていないので、ここで上限に当たるかを数える
   // (ツールチップが t を案内したまま、描画差分では本文を描かない食い違いを避ける)。

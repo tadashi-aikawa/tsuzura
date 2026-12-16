@@ -859,6 +859,88 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
   color: var(--diff-del);
 }
 
+.pair[data-v-diffimagepair] {
+  display: grid;
+  gap: 14px;
+  padding: 14px 16px 20px;
+}
+
+/* 左右は同じ幅の2列。画像の大小を箱ではなく画像で語らせる */
+.pair.split[data-v-diffimagepair] {
+  grid-template-columns: 1fr 1fr;
+}
+.face[data-v-diffimagepair] {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  min-width: 0;
+}
+.label[data-v-diffimagepair] {
+  color: var(--fg-dim);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+/* 透過を読ませる市松。無彩色の薄い格子にし、ライトでもダークでも背景として沈める */
+.stage[data-v-diffimagepair] {
+  display: flex;
+  /* 相手と同じ高さまで伸ばす */
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 120px;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background-color: var(--card-2);
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--fg-dim) 6%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--fg-dim) 6%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--fg-dim) 6%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--fg-dim) 6%, transparent) 75%);
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  background-size: 16px 16px;
+}
+
+/* 画像の無い側は状態の色を持たない。何が起きたかは反対側の画像が語る */
+.stage.absent[data-v-diffimagepair] {
+  border-style: dashed;
+  background-color: color-mix(in srgb, var(--fg-dim) 8%, transparent);
+  background-image: none;
+}
+.stage img[data-v-diffimagepair] {
+  display: block;
+  max-width: 100%;
+  /* 1枚がウィンドウの丈を越えない */
+  max-height: min(62vh, 620px);
+  object-fit: contain;
+}
+
+/* 1列は丈を詰め、次の側の頭が見えるところまで近づける */
+.pair.unified .stage img[data-v-diffimagepair] {
+  max-height: min(42vh, 420px);
+}
+.note[data-v-diffimagepair] {
+  margin: 0;
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.note.alert[data-v-diffimagepair] {
+  color: var(--diff-del);
+}
+.meta[data-v-diffimagepair] {
+  display: flex;
+  gap: 5px;
+  min-height: 1.4em;
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.sep[data-v-diffimagepair] {
+  opacity: 0.6;
+}
+
 .src[data-v-diffsourceview] {
   min-width: 0;
 }

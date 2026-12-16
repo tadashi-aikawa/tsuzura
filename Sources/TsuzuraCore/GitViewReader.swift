@@ -17,7 +17,12 @@ package struct GitViewReader: Sendable {
         var refs = 512
         var blobBytes = 512 * 1024
         var diffBytes = 8 * 1024 * 1024
+        /// 画像の並置で1枚を読む上限。parliamentの `IMAGE_BYTES_LIMIT` と同じ4 MiB。
+        /// 本文の512 KiBは差分の計算に載せる線で、見比べる画像に当てると立ち絵すら断る。
+        var imageBytes = 4 * 1024 * 1024
     }
+
+    package var imageBytes: Int { limits.imageBytes }
 
     package let root: URL
     let worktree: GitWorktree

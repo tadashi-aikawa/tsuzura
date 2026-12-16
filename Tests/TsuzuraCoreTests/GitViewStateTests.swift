@@ -134,27 +134,79 @@ import Testing
                     binary: false, oldBlob: nil, newBlob: nil, workingCopy: true)
     }
     var state = GitViewState()
-    #expect(state.prefersRenderedMarkdown && !state.fileIsMarkdown)
+    #expect(state.prefersRendered && !state.fileIsMarkdown)
     // ファイルを選ぶ前は切り替えない。
-    #expect(!state.toggleRenderedMarkdown() && state.prefersRenderedMarkdown)
+    #expect(!state.toggleRendered() && state.prefersRendered)
     state.reload(graph)
     state.setFiles(files, for: state.revision)
     #expect(state.fileIsMarkdown)
     let revision = state.revision
-    #expect(state.toggleRenderedMarkdown() && !state.prefersRenderedMarkdown)
+    #expect(state.toggleRendered() && !state.prefersRendered)
     // 本文を取り直さないので、古い要求の判定に使う番号も進めない。
     #expect(state.revision == revision)
     state.selectFile(at: 1)
-    #expect(state.fileIsMarkdown && !state.prefersRenderedMarkdown)
+    #expect(state.fileIsMarkdown && !state.prefersRendered)
     for index in [2, 3] {
         state.selectFile(at: index)
-        #expect(!state.fileIsMarkdown && !state.toggleRenderedMarkdown() && !state.prefersRenderedMarkdown)
+        #expect(!state.fileIsMarkdown && !state.toggleRendered() && !state.prefersRendered)
     }
     state.moveRow(by: 1)
     #expect(state.selection == .commit("head"))
     state.setFiles(files, for: state.revision)
-    #expect(state.fileIsMarkdown && !state.prefersRenderedMarkdown)
-    #expect(state.toggleRenderedMarkdown() && state.prefersRenderedMarkdown)
+    #expect(state.fileIsMarkdown && !state.prefersRendered)
+    #expect(state.toggleRendered() && state.prefersRendered)
+}
+
+@Test func gitViewImagesAreShownSideBySideAndSVGTogglesWithT() {
+    let commits = [GitCommitGraph.Commit(hash: "head", parents: [], at: "", author: "", subject: "")]
+    let graph = GitCommitGraph(head: "head", branch: nil, defaultBranch: nil, commits: commits, hasMore: false,
+                               refs: [], remoteRefsTruncated: false, unpushed: [], tags: [], tagsTruncated: false,
+                               tagsUnavailable: false, dirtyCount: 1)
+    // 改名はどちらかの版が画像なら並べる。
+    let files = [("a.PNG", nil), ("b.svg", nil), ("c.txt", "c.webp"), ("d.svg", "d.txt"), ("e.txt", nil)].map {
+        GitDiffFile(path: $0.0, oldPath: $0.1, rawPath: Data($0.0.utf8), status: $0.1 == nil ? .modified : .renamed,
+                    additions: 0, deletions: 0, binary: true, oldBlob: nil, newBlob: nil, workingCopy: false)
+    }
+    #expect(files.map(\.isImage) == [true, true, true, true, false])
+    #expect(files.map(\.isSVG) == [false, true, false, true, false])
+    var state = GitViewState()
+    state.reload(graph)
+    state.setFiles(files, for: state.revision)
+    // SVG以外の画像は t を受けない。
+    #expect(state.fileShowsImage && !state.toggleRendered() && state.prefersRendered)
+    state.selectFile(at: 1)
+    // SVGは本文が届くまでソース差分を出せるかが分からないので、t を受けない。
+    #expect(!state.toggleRendered() && state.prefersRendered)
+    state.setContent(.text(old: "a", new: "b"), for: state.revision)
+    let document = state.document
+    #expect(state.fileShowsImage && state.toggleRendered() && !state.fileShowsImage)
+    #expect(state.document > document)
+    // ソース差分へ切り替えている間も、SVG以外の画像は並べる。
+    state.selectFile(at: 2)
+    #expect(state.fileShowsImage && !state.prefersRendered)
+    state.selectFile(at: 3)
+    state.setContent(.text(old: "a", new: "b"), for: state.revision)
+    #expect(!state.fileShowsImage && state.toggleRendered() && state.fileShowsImage)
+    state.selectFile(at: 4)
+    #expect(!state.fileShowsImage)
+
+    // ソース差分を出せないSVGは、ソース差分へ切り替えている間も並べ、t で共有の値を変えない。
+    state.selectFile(at: 1)
+    state.setContent(.text(old: "a", new: "b"), for: state.revision)
+    #expect(state.toggleRendered() && !state.prefersRendered)
+    let faces = GitImagePair(old: .bytes(1), new: .bytes(5_000_000))
+    state.setContent(.tooLarge, svgFaces: faces, for: state.revision)
+    #expect(state.svgIsSourceless && state.fileShowsImage && state.svgFaces == faces)
+    #expect(!state.toggleRendered() && !state.prefersRendered)
+    // 本文が同じでも、新旧の大きさが替われば文書を進め、画像を読み直させる。
+    let shown = state.document
+    state.setContent(.tooLarge, svgFaces: GitImagePair(old: .bytes(1), new: .bytes(1_000_000)), for: state.revision)
+    #expect(state.document > shown)
+    state.setContent(.text(old: "a", new: "b"), svgFaces: faces, for: state.revision)
+    #expect(!state.svgIsSourceless && !state.fileShowsImage)
+    // 本文を捨てたら、新旧も捨てる。
+    state.selectFile(at: 0)
+    #expect(state.svgFaces == nil)
 }
 
 @Test func gitViewExpandedFoldsBelongToTheShownMarkdownBody() {
@@ -187,10 +239,10 @@ import Testing
     #expect(state.expandedFolds == ["3", "4:0"])
     // t でソース差分にしても保つ。ソース差分の間は開かない。描き方が替わると文書の番号は進む。
     let rendered = state.document
-    let toSource = state.toggleRenderedMarkdown()
+    let toSource = state.toggleRendered()
     #expect(toSource && state.expandedFolds == ["3", "4:0"] && state.document > rendered)
     #expect(!expand("5"))
-    let toRendered = state.toggleRenderedMarkdown()
+    let toRendered = state.toggleRendered()
     #expect(toRendered)
     // 同じ本文の読み直しでは保ち、文書の番号も進めない。本文が替わると捨てる。
     let sameBody = state.document

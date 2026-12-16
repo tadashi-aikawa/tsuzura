@@ -141,25 +141,38 @@ final class GitView: NSView {
     }
 
     /// その版でのMarkdownのルートからのパス。名前で引く候補を、そのフォルダからの近さで並べる。
+    /// 画像の並置では、その版の画像のパス。
     private func markdownPath(_ side: GitImageSide) -> String? {
         guard let file = state.file else { return nil }
         return side == .old ? (file.oldPath ?? file.path) : file.path
     }
 
-    /// 画像を読む文書か。描画差分でMarkdownの本文を表示している間だけ読む。
+    /// 画像を読む文書か。描画差分でMarkdownの本文を表示している間と、画像の新旧を並べている間だけ読む。
     private var readsImages: Bool {
-        state.fileIsMarkdown && state.prefersRenderedMarkdown && state.content != nil
+        state.content != nil && (state.fileIsMarkdown && state.prefersRendered || state.fileShowsImage)
     }
 
     // 一覧を取得した時点の比較元から読む。待ちから戻ったときと読み終えたときも、今の文書と世代の要求かを照らす。
     private func loadImage(_ request: GitImageRequest) async -> Data? {
         guard images.isCurrent(request), readsImages, let base = imageBase,
               let markdown = markdownPath(request.side) else { return nil }
+        // 画像の並置は、その側のファイルそのものだけを読む。名前では引かず、上限は並置の大きさ。
+        var pairLimit: Int?
+        if state.fileShowsImage {
+            // 置換文字を含むパスは、元の名前と別のファイルを指しうるので読まない(`GitDiffFile.worktreePath` と同じ考え)。
+            guard request.name == nil, request.candidateBytes == [Data(markdown.utf8)],
+                  !markdown.unicodeScalars.contains("\u{FFFD}") else { return nil }
+            pairLimit = reader.imageBytes
+        }
         let worktree = request.side == .new && base.new == nil
         let data = await images.load(request, locate: { [weak self, reader] in
-            let lookup = try? await reader.locateImage(request, markdown: markdown, base: base, names: { [weak self] in
-                await self?.imageNames(request, base: base)
-            })
+            let lookup = if let pairLimit {
+                try? await reader.locateImage(request.candidates, side: request.side, base: base, limit: pairLimit)
+            } else {
+                try? await reader.locateImage(request, markdown: markdown, base: base, names: { [weak self] in
+                    await self?.imageNames(request, base: base)
+                })
+            }
             // 作業ツリーの画像は、読む前の状態を控える。読んだあとに替わっても、次の自動更新で気づける。
             if worktree, let self, let lookup, images.isCurrent(request) {
                 for (path, stamp) in lookup.examined { servedStamps[path] = stamp }
@@ -612,7 +625,7 @@ final class GitView: NSView {
     @discardableResult
     private func readContent(_ file: GitDiffFile, request: Int, repeating: Bool = false,
                              previous: GitDiffContent? = nil, tree: String? = nil) async throws -> Bool {
-        let content: GitDiffContent
+        var content: GitDiffContent
         do {
             content = try await reader.content(of: file, explicit: state.explicitlyOpened, repeating: repeating)
         } catch {
@@ -623,11 +636,21 @@ final class GitView: NSView {
                            request: request, tree: tree)
             return true
         }
-        guard !Task.isCancelled, state.revision == request, content != previous else { return false }
-        state.setContent(content, for: request)
-        let data: [String: Any]
+        guard !Task.isCancelled, state.revision == request else { return false }
+        // SVGは本文をソース差分に使い、並置の新旧は別に調べる。失敗したら並べず、ソース差分だけを出す。
+        // 本文が同じでも新旧の在るかと大きさが替われば描き直す(大きすぎた画像が上限の内へ縮んだときなど)。
+        // 自動更新のたびに調べ直すので、失敗しても次の自動更新で並べ直せる。
+        let svgFaces = file.isSVG ? try? await reader.imageFaces(of: file) : nil
+        content = reader.svgContent(content, faces: svgFaces)
+        guard !Task.isCancelled, state.revision == request,
+              content != previous || svgFaces != state.svgFaces else { return false }
+        state.setContent(content, svgFaces: svgFaces, for: request)
+        var faces = svgFaces
+        if case .image(let old, let new) = content { faces = GitImagePair(old: old, new: new) }
+        var data: [String: Any]
         var sentImages: [String: String]?
         switch content {
+        case .image: data = [:]
         case .binary: data = ["message": "バイナリファイルです"]
         case .tooLarge: data = ["message": "ファイルが大きすぎるため差分を表示できません"]
         case .unreadable: data = ["message": "ファイルを読み取れません"]
@@ -668,16 +691,39 @@ final class GitView: NSView {
                 data = text
             }
         }
+        // 画像は新旧を並べる。中身はページが今の文書の番号と画像の世代のURLで読む。SVGは t でソース差分と切り替える。
+        if let faces {
+            let bases = imageBases(for: file)
+            data["image"] = ["old": imageFace(faces.old), "new": imageFace(faces.new)]
+            data["svg"] = file.isSVG
+            // ソース差分を出せないSVGは、ソース差分へ切り替えている間も並べる(Coreの fileShowsImage と同じ)。
+            data["sourceless"] = state.svgIsSourceless
+            data["imageBase"] = bases
+            data["document"] = state.document
+            sentImages = bases
+        }
         let document = state.document
         let applied = try await show(data, request: request, tree: tree)
         if applied, let sentImages, state.document == document { shownImages = sentImages }
         return true
     }
 
+    // 並置の片側の表示。読まずに分かる断りの理由は、ここで文言にする。
+    private func imageFace(_ face: GitImageFace) -> [String: Any] {
+        switch face {
+        case .absent: ["state": "absent"]
+        case .notImage: ["state": "error", "message": "画像ではありません"]
+        case .unreadable: ["state": "error", "message": "画像として読めません"]
+        case .bytes(let bytes) where bytes > reader.imageBytes:
+            ["state": "error", "message": "\(reader.imageBytes >> 20) MB を超えるため表示しません"]
+        case .bytes(let bytes): ["state": "ready", "bytes": bytes]
+        }
+    }
+
     // Webが本文を受け取ったら true。古い要求として断られたら false。
     @discardableResult
     private func show(_ data: [String: Any], request: Int, tree: String?) async throws -> Bool {
-        let render = state.prefersRenderedMarkdown
+        let render = state.prefersRendered
         guard let tree else {
             return try await diff.runScriptApplied("return gitDiff.show(revision, data, render)",
                                                    arguments: ["revision": request, "data": data, "render": render])
@@ -698,10 +744,10 @@ final class GitView: NSView {
     // 本文は取り直さず、表示中の本文の描き方だけを替える。描き方が替わると文書の番号が進み、
     // ソース差分へ移ると画像の読み込みを取り消す。描画差分へ戻ると、新しい番号の基準で画像を読み直させる。
     // 薄い表示の間や本文の取得中は、Web側が要求番号で断り、次の select・show が Core の状態で描く。
-    func toggleRenderedMarkdown() {
-        guard state.toggleRenderedMarkdown() else { return }
+    func toggleRendered() {
+        guard state.toggleRendered() else { return }
         var arguments: [String: Any] = [
-            "render": state.prefersRenderedMarkdown, "revision": state.revision, "document": state.document,
+            "render": state.prefersRendered, "revision": state.revision, "document": state.document,
         ]
         let bases = state.file.map(imageBases(for:))
         arguments["bases"] = bases ?? NSNull()
@@ -748,7 +794,7 @@ final class GitView: NSView {
             if browser?.gitDiffLayout != value { toggleDiffLayout() }
         } else if let render = action["render"] as? Bool {
             // バーの「描画・ソース」のクリック。t と同じ切り替えを使う。
-            if state.prefersRenderedMarkdown != render { toggleRenderedMarkdown() }
+            if state.prefersRendered != render { toggleRendered() }
         } else if let key = action["expand"] as? String, let document = action["document"] as? Int {
             // 替わる前の文書へのクリックと、上限を数えた時点より後に別の区間が開いていれば断る。
             // 断ったときも今の開いた区間を返し、Webはそれで描き直すだけにする(次のクリックで数え直させる)。
