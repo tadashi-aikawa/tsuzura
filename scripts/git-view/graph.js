@@ -2,12 +2,14 @@ import { createApp, h, nextTick, shallowRef } from "vue";
 import CommitHistory from "./CommitHistory.vue";
 
 const graph = shallowRef();
+// 絞り込みで当たったコミットのhash。絞り込んでいなければ null。照合はCoreが行い、ここでは描くだけ。
+const filter = shallowRef(null);
 let version;
 let rootName;
 
 createApp({
   render: () => graph.value && h(CommitHistory, {
-    graph: graph.value, rootName,
+    graph: graph.value, rootName, filter: filter.value,
     onSelect: (index, extend) => window.webkit.messageHandlers.selectCommit.postMessage({ version, index, extend }),
   }),
 }).mount(document.body);
@@ -65,13 +67,24 @@ function select(index, range = null) {
   return row.getBoundingClientRect().top;
 }
 
+function setFilter(hits) {
+  filter.value = hits ? new Set(hits) : null;
+}
+
 globalThis.gitGraph = {
-  async load(json, name, generation, index, range = null) {
+  async load(json, name, generation, index, range = null, hits = null) {
     rootName = name;
     version = generation;
     // Vueは同じhashの行の要素を使い回し、手で足した class と title を戻さない。描き直す前に外す。
     unmark();
     graph.value = JSON.parse(json);
+    setFilter(hits);
+    await nextTick();
+    return select(index, range);
+  },
+  // 絞り込みの語が替わった。描き直してから選んだ行を出し直す。語を消したときは、選んだ行を元のグラフの中に出す。
+  async filter(hits, index, range = null) {
+    setFilter(hits);
     await nextTick();
     return select(index, range);
   },

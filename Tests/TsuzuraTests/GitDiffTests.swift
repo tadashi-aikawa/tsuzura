@@ -54,6 +54,45 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             _ = try await view.web.evaluateJavaScript("document.querySelectorAll('.history-row')[1].click()")
             try await waitFor { view.index == 1 }
             #expect(try await readDiff(view, "document.querySelector('.file.on').title") == "0.rtf")
+            // グラフの選択と絞り込みも、応答の失敗のあとでWebへ届く(Astraのレビューの3周目)。
+            @MainActor func graph(_ script: String) async throws -> String? {
+                try await view.web.evaluateJavaScript(script) as? String
+            }
+            try await waitFor {
+                try await graph("String([...document.querySelectorAll('.history-row')].findIndex(row => row.getAttribute('aria-current') === 'true'))") == "1"
+            }
+            view.setFilter("zzzz-no-hit")
+            try await waitFor { try await graph("document.querySelector('.filter-none')?.textContent ?? ''") != "" }
+        }
+    }
+
+    // 応答を待つ間に動かした選択は、応答が失敗したときもグラフへ届く(Astraのレビューの4周目)。
+    @Test func selectionMovedWhileGraphReplyIsPendingIsDrawnAfterItFails() async throws {
+        try await withBrowser { browser, window in
+            _ = try repository(browser.activePane)
+            let view = try await openGraph(browser, window)
+            #expect(view.index == 0)
+            try await view.web.runScript("""
+                const load = gitGraph.load;
+                gitGraph.load = async (...args) => {
+                  await load(...args);
+                  await new Promise(resolve => { globalThis.failReply = resolve; });
+                  throw Error("reply");
+                };
+                """, arguments: [:])
+            view.reload()
+            // 描き終えて応答を止めている間に選択を動かし、動かしてから応答を失敗させる。
+            try await waitFor {
+                try await view.web.callAsyncJavaScript("return !!globalThis.failReply", arguments: [:],
+                                                       in: nil, contentWorld: .defaultClient) as? Bool == true
+            }
+            view.move(by: 1)
+            try await view.web.runScript("failReply()", arguments: [:])
+            await view.loading?.value
+            #expect(view.index == 1 && !view.statusMessage.isEmpty)
+            try await waitFor {
+                try await view.web.evaluateJavaScript("String([...document.querySelectorAll('.history-row')].findIndex(row => row.getAttribute('aria-current') === 'true'))") as? String == "1"
+            }
         }
     }
 

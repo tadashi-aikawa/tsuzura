@@ -80,7 +80,7 @@ import Testing
     #expect(keys.interpret(KeyStroke("t"), isRepeat: true) == .consumed)
     #expect(keys.interpret(KeyStroke("s")) == .toggleDiffLayout)
     #expect(keys.interpret(KeyStroke("s"), isRepeat: true) == .consumed)
-    for key in ["/", "b", "f", "h", "y", "p", "?", "x", "l"] {
+    for key in ["b", "f", "h", "y", "p", "?", "x", "l"] {
         #expect(keys.interpret(KeyStroke(key)) == .consumed)
         #expect(!keys.isPending)
     }

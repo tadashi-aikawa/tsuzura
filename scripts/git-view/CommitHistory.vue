@@ -6,7 +6,17 @@ import CommitRefLabels from "./CommitRefLabels.vue";
 import GraphRefIcon from "./GraphRefIcon.vue";
 import HistoryLane from "./HistoryLane.vue";
 
-const props = defineProps<{ graph: CommitGraph; rootName: string }>();
+const props = defineProps<{
+  graph: CommitGraph; rootName: string;
+  /** 絞り込みで当たったコミットのhash。絞り込んでいなければ null。照合はCoreの `GitCommitFilter` が行う */
+  filter?: ReadonlySet<string> | null;
+}>();
+// 絞り込み中は当たらない行を隠し、当たった行の丸だけを元のレーンに残す(parliamentの `dotOnly`)。
+// 行の添字はSwiftの選択と1対1なので、隠す行も要素は残し、v-show で隠す。
+// 手で足した aria-current と範囲の class を、Vueの class の差し替えで消さないためでもある
+const filtering = computed(() => !!props.filter);
+const shownCount = computed(() => props.filter ? props.graph.commits.filter(c => props.filter!.has(c.hash)).length : 0);
+const unsearched = computed(() => (props.graph.hasMore ? `${props.graph.commits.length.toLocaleString()}件より古いコミットは未検索` : null));
 /* `extend` はShift+クリック。範囲の端を動かすかはCoreが決める */
 defineEmits<{ select: [index: number, extend: boolean] }>();
 const commits = computed(() => props.graph.commits);
@@ -71,13 +81,13 @@ const rows = computed(() => commitRows.value.map((base, i) => {
 
 <template>
   <div class="history-list" :style="{ '--lane-width': width + 'px' }">
-    <button v-if="heads.length" class="history-row worktree" @click="$emit('select', 0, $event.shiftKey)">
+    <button v-if="heads.length" v-show="!filtering" class="history-row worktree" @click="$emit('select', 0, $event.shiftKey)">
       <HistoryLane worktree :row="lanes[0]" :trunk="trunk" :trunk-commits="trunkCommits" />
       <span class="summary">未コミット変更 {{ graph.dirtyCount == null ? '未計測' : graph.dirtyCount + '件' }}
         <span class="tree-name"><GraphRefIcon :kind="graph.branch ? 'local' : 'directory'" /><span>{{ graph.branch ? shortRef(graph.branch) : rootName }}</span></span>
       </span>
     </button>
-    <button v-for="row in rows" :key="row.base.commit.hash"
+    <button v-for="row in rows" :key="row.base.commit.hash" v-show="!filter || filter.has(row.base.commit.hash)"
       class="history-row" :data-hash="row.base.commit.hash"
         :title="[row.base.commit.subject, row.refs.flatMap(r => [r.name, r.upstream?.fullName]).filter(Boolean).join(', '), row.mark, row.base.commit.author, row.base.commit.at, row.base.commit.hash].filter(Boolean).join('\n')"
       @click="$emit('select', row.index, $event.shiftKey)">
@@ -85,14 +95,19 @@ const rows = computed(() => commitRows.value.map((base, i) => {
         <time :datetime="row.base.commit.at">{{ row.base.at }}</time>
         <span class="author-name" :title="row.base.commit.author">{{ row.base.commit.author }}</span>
         <HistoryLane :row="row.base.lane" :above="row.base.above" :unpushed="row.unpushed" :trunk="trunk"
-        :trunk-commits="trunkCommits" :split-below="row.splitBelow" />
+        :trunk-commits="trunkCommits" :split-below="row.splitBelow && !filtering" :dot-only="filtering" />
       <span class="summary">
         <CommitRefLabels v-if="row.refs.length" :labels="row.refs" />
         <span class="subject">{{ row.base.commit.subject }}</span>
       </span>
     </button>
     <p v-if="!rows.length && !heads.length" class="empty">コミットはまだありません</p>
-    <div v-if="graph.hasMore" class="history-end">
+    <!-- 絞り込み中は「さらに履歴があります」の代わりに、探した範囲を言う。読み足しは無い(取得はいつも上限の2,000件) -->
+    <div v-if="filtering && rows.length && !shownCount" class="filter-none" role="status">
+      <p>{{ graph.hasMore ? `読み込んだ${graph.commits.length.toLocaleString()}件に一致なし` : '一致なし' }}</p>
+    </div>
+    <div v-else-if="filtering && unsearched" class="filter-end">{{ unsearched }}</div>
+    <div v-if="graph.hasMore && !filtering" class="history-end">
       <HistoryLane v-if="lastLane" continuation :row="lastLane" :trunk="trunk" :trunk-commits="trunkCommits" />
       <span>さらに履歴があります（表示上限2,000件）</span>
     </div>
@@ -134,4 +149,7 @@ time, code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .history-end { font-size: 12px; }
 .history-end > :last-child { grid-column: 6; justify-self: start; }
 .empty { margin: 8px 12px; font-size: 12px; }
+.filter-end { height: 28px; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--fg-mid); }
+.filter-none { margin: 18px 12px; display: flex; justify-content: center; font-size: 12px; color: var(--fg-mid); }
+.filter-none p { margin: 0; }
 </style>

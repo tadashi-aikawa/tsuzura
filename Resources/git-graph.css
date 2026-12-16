@@ -48,6 +48,12 @@ time[data-v-commithistory], code[data-v-commithistory] { font-family: ui-monospa
 }
 .empty[data-v-commithistory] { margin: 8px 12px; font-size: 12px;
 }
+.filter-end[data-v-commithistory] { height: 28px; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--fg-mid);
+}
+.filter-none[data-v-commithistory] { margin: 18px 12px; display: flex; justify-content: center; font-size: 12px; color: var(--fg-mid);
+}
+.filter-none p[data-v-commithistory] { margin: 0;
+}
 
 .ref-list[data-v-commitreflabels] { position: relative; display: inline-flex; flex: none; align-items: center; gap: 3px; font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
 }

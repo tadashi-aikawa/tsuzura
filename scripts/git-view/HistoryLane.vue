@@ -13,6 +13,8 @@ const props = defineProps<{
   trunkCommits?: ReadonlySet<string>;
   /** この行の下に「さらに履歴を読む」の行が挟まる。線はそこを縦にまっすぐ通る */
   splitBelow?: boolean;
+  /** 履歴を絞り込み中。隣の行がつながらないので線を描かず、丸だけを元のレーンに置く */
+  dotOnly?: boolean;
 }>();
 const x = (lane: number) => 13 + lane * 15;
 // 枝の色は4色を順に配る。幹が無い履歴の左端は4色目にし、隣の1本目と同じ色にしない
@@ -101,6 +103,7 @@ const seam = (e: Edge, vertical: boolean | undefined) =>
   seamX(e) + HALF * (vertical || e.mergeIn ? 1 : Math.hypot(1, (x(e.to) - x(e.from)) / 14));
 const rightEdge = computed(() => {
   let end = props.continuation ? 0 : x(props.row.lane) + (props.worktree ? 5 : 4) + HALF;
+  if (props.dotOnly) return end;
   for (const e of props.above ?? []) end = Math.max(end, seam(e, false), x(e.to) + HALF);
   for (const e of props.row.edges) {
     end = Math.max(end, seam(e, props.continuation || props.splitBelow),
@@ -118,6 +121,7 @@ const rightEdge = computed(() => {
         :class="edgeTint(edge)" :x1="seamX(edge)" y1="0" :x2="seamX(edge)" y2="24" />
     </svg>
     <svg v-else height="28" class="lanes">
+      <template v-if="!dotOnly">
       <path v-for="edge in above" :key="'in'+edge.from+'-'+edge.to" :stroke-dasharray="edge.dashed ? DASH : undefined"
         :class="edgeTint(edge)" :d="inPath(edge)" />
       <path v-for="edge in plainEdges" :key="'out'+edge.from+'-'+edge.to" :stroke-dasharray="edge.dashed ? DASH : undefined"
@@ -127,6 +131,7 @@ const rightEdge = computed(() => {
       <template v-for="edge in mergeEdges" :key="'merge'+edge.from+'-'+edge.to">
         <path :class="edgeTint(edge)" :d="outPath(edge)" />
         <path class="head" :class="edgeTint(edge)" :d="headPath(edge)" />
+      </template>
       </template>
       <circle :class="{ filled, thick: row.trunk && pending }" :cx="x(row.lane)" cy="14" :r="worktree ? 5 : 4" :stroke-dasharray="worktree ? '2 2' : undefined" />
     </svg>

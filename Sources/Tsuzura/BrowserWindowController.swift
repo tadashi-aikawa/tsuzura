@@ -810,6 +810,11 @@ class BrowserWindow: NSWindow {
         let pane = browser.activePane
         let handled = pane.handle(key: KeyStroke(event: event, editor: pane.fileEditor != nil))
         if browser.workspace.isJumping { heldJumpKeys.insert(event.keyCode) }
+        // 入力欄を開いたキー(Gitビューの /)の繰り返しも、離すまで欄へ渡さない。
+        if pane.holdsLastKey {
+            pane.holdsLastKey = false
+            heldJumpKeys.insert(event.keyCode)
+        }
         return handled
     }
 

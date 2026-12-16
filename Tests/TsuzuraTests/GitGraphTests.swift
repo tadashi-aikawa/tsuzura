@@ -567,6 +567,85 @@ private func position(_ pane: PaneController) throws -> String {
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitRangeTests {
+    @Test func slashFiltersTheGraphAndEnterSelectsTheFirstHit() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            for subject in ["fix: a", "feat: b", "fix: c"] {
+                try git(root, "commit", "--allow-empty", "-qm", subject)
+            }
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            @MainActor func shown() async throws -> [String] {
+                let result = try await view.web.evaluateJavaScript("""
+                    [...document.querySelectorAll('.history-row:not(.worktree)')]
+                        .filter(row => row.style.display !== 'none').map(row => row.querySelector('.subject').textContent)
+                    """)
+                return result as? [String] ?? []
+            }
+            @MainActor func text(_ selector: String) async throws -> String? {
+                try await view.web.evaluateJavaScript("document.querySelector('\(selector)')?.textContent ?? null") as? String
+            }
+            try #require(try await shown().count == 5 && view.index == 0)
+            let field = { window.firstResponder as? NSTextView }
+
+            // 打つたびに当たらない行を隠し、当たった行の丸だけを残す。件数は右に出す。選んだ行と差分はそのまま。
+            try sendEditorKeys("/fix", in: window)
+            #expect(field()?.isFieldEditor == true && field()?.string == "fix")
+            try await waitFor { try await shown() == ["fix: c", "fix: a"] }
+            let lines = try await view.web.evaluateJavaScript(
+                "[...document.querySelectorAll('.history-row')].filter(row => row.style.display !== 'none').map(row => row.querySelectorAll('.lanes path').length)")
+            #expect(lines as? [Int] == [0, 0])
+            #expect(try position(pane) == "一致 2件")
+            #expect(view.state.selection == view.graph?.head.map(GitViewSelection.commit))
+            // 当たりが0件なら、空いた履歴に言う。
+            try sendEditorKeys("x", in: window)
+            try await waitFor { try await text(".filter-none") == "一致なし" }
+            try send("\u{7f}", code: 51, to: window)
+            try await waitFor { try await shown().count == 2 }
+
+            // Enterで当たった先頭の行を選び、欄を閉じてグラフへ戻る。語は残す。
+            try sendEditorKeys(" a\r", in: window)
+            try await waitFor { try await shown() == ["fix: a"] }
+            let hit = try #require(view.graph?.commits.first { $0.subject == "fix: a" }?.hash)
+            #expect(view.state.selection == .commit(hit))
+            #expect(window.firstResponder === view && view.state.filterQuery == "fix a")
+            // J・K は見えている行だけを巡る。
+            try sendEditorKeys("K", in: window)
+            #expect(view.index == 2)
+
+            // もう一度 / で語を全選択した欄を開く。Escは語を消し、もう一度のEscで欄を閉じる。
+            try sendEditorKeys("/", in: window)
+            #expect(field()?.string == "fix a" && field()?.selectedRange() == NSRange(location: 0, length: 5))
+            try send("\u{1b}", code: 53, to: window)
+            try await waitFor { try await shown().count == 5 }
+            #expect(field()?.string == "" && view.state.filterHits == nil)
+            #expect(try position(pane) == "3 / 5")
+            try send("\u{1b}", code: 53, to: window)
+            #expect(window.firstResponder === view)
+
+            // hashの形の語は、そのコミットを開いて語を消す。読み込んだコミットに無ければ知らせる。
+            let first = try #require(view.graph?.commits.last?.hash)
+            try sendEditorKeys("/" + first.prefix(7) + "\r", in: window)
+            try await waitFor { view.state.selection == .commit(first) }
+            #expect(view.state.filterQuery == "" && window.firstResponder === view)
+            try await waitFor { try await shown().count == 5 }
+            try sendEditorKeys("/0000000\r", in: window)
+            #expect(try status(pane) == "読み込んだコミットに 0000000 はありません")
+            try await waitFor { try await text(".filter-none") == "一致なし" }
+            // 断りは語を替えると消す。
+            try sendEditorKeys("0", in: window)
+            #expect(try status(pane) != "読み込んだコミットに 0000000 はありません")
+            try send("\u{7f}", code: 51, to: window)
+            #expect(view.state.filterQuery == "0000000")
+            // フォーカスが移ったら欄だけを閉じ、語は残す。自動更新でも残す。
+            window.makeFirstResponder(view)
+            try await waitFor { field() == nil }
+            view.reload(automatically: true)
+            await view.loading?.value
+            #expect(view.state.filterQuery == "0000000" && view.state.filterHits == [])
+        }
+    }
+
     @Test func vAndShiftClickSelectARangeAndShowItsRowsAndFiles() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)

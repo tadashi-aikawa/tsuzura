@@ -150,6 +150,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let positionLabel = NSTextField(labelWithString: "")
     private let footer = NSStackView()
     private var searchField: NSTextField?
+    // Gitビューのコミットグラフの絞り込みの欄。`/` で開く。
+    private var gitFilterField: NSTextField?
+    /// 絞り込みのEnterで出した断り。語を替えたときと選べたときに、まだ出ていれば消す。
+    private var gitFilterMessage: String?
+    /// 直前に処理したキーの繰り返しを、離すまで捨てさせる。ウィンドウが読んで戻す。
+    var holdsLastKey = false
     private var editorSearchMenu: EditorSearchCompletionMenu?
     private(set) var statusMessage = ""
     private let clipboard: FilePasteboard
@@ -258,6 +264,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func cancelInput() {
         if locationEntry != nil { closeLocationEntry(restoringFocus: false); reload() }
         if searchField != nil { finishSearch(committing: nil) }
+        // 絞り込みの語は残し、欄だけを閉じる。
+        closeGitFilter(restoringFocus: false)
         if edit != nil { closeEditor(); reload() }
         cancelPendingKeys()
     }
@@ -477,6 +485,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 gitView.bottomAnchor.constraint(equalTo: footer.topAnchor),
             ])
             gitView.statusChanged = { [weak self] in self?.updateStatus() }
+            gitView.graphReloaded = { [weak self] in
+                self?.clearGitFilterMessage()
+                self?.updateStatus()
+            }
             gitView.rowClicked = { [weak self] in
                 self?.cancelExternalOpen()
                 self?.fileRead?.cancel()
@@ -493,6 +505,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileRead?.cancel()
         gitView.stop()
         gitView.statusChanged = nil
+        gitView.graphReloaded = nil
         gitView.rowClicked = nil
         gitView.removeFromSuperview()
         self.gitView = nil
@@ -857,6 +870,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                         ? "未コミット変更は範囲の端にできません" : "表示していないコミットは範囲の端にできません")
                 }
             case .cancelRange: gitView.cancelRange()
+            case .filter: beginGitFilter()
             case .tab(let action): workspace?.tabCommand?(action)
             case .layout(let action): layoutCommand?(action)
             case .close: workspace?.closeGitView?()
@@ -1206,7 +1220,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 .foregroundColor: showsBranch ? PaneStyle.gitBranch : NSColor.secondaryLabelColor,
             ]))
             statusLabel.toolTip = text
-            positionLabel.stringValue = "\(gitView.index.map { $0 + 1 } ?? 0) / \(gitView.state.rows.count)"
+            // 絞り込み中は位置の代わりに当たりの件数を出す(parliamentの欄の右端の件数)。
+            positionLabel.stringValue = if let hits = gitView.state.filterHits {
+                "一致 \(hits.count.formatted())件"
+            } else {
+                "\(gitView.index.map { $0 + 1 } ?? 0) / \(gitView.state.rows.count)"
+            }
             return
         }
         let mode = state.isSelecting ? "選択モード　\(state.selectedPaths.count)件" : ""
@@ -1713,6 +1732,84 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if restoringFocus { view.window?.makeFirstResponder(table) }
     }
 
+    /// Gitビューの `/`。ステータス行の上にコミットグラフの絞り込みの欄を開く。打つたびに絞り込み、語は欄を閉じても残す。
+    /// もう一度 `/` を打つと、残した語を全選択した欄を開く。
+    private func beginGitFilter() {
+        guard let gitView else { return }
+        let field = gitFilterField ?? NSTextField()
+        if gitFilterField == nil {
+            field.placeholderString = "件名・作者・hashで絞り込む"
+            field.setAccessibilityLabel("コミットグラフを絞り込む")
+            field.usesSingleLineMode = true
+            field.delegate = self
+            field.stringValue = gitView.state.filterQuery
+            gitFilterField = field
+            footer.insertArrangedSubview(field, at: 0)
+            field.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
+        }
+        // 押し続けた / の繰り返しを欄の字にしない。入れると全選択した語が /// に置き換わる(parliamentと同じ)。
+        holdsLastKey = true
+        guard view.window?.makeFirstResponder(field) == true else { return closeGitFilter() }
+        field.currentEditor()?.selectAll(nil)
+    }
+
+    /// 絞り込みの欄を閉じる。語は残す。
+    private func closeGitFilter(restoringFocus: Bool = true) {
+        guard let field = gitFilterField else { return }
+        gitFilterField = nil
+        field.abortEditing()
+        field.removeFromSuperview()
+        if restoringFocus, isActivePane { view.window?.makeFirstResponder(preferredResponder) }
+    }
+
+    /// 絞り込みの欄のEnter・Esc。IMEの変換中は呼ばれない。
+    private func handleGitFilterCommand(_ selector: Selector, in textView: NSTextView) -> Bool {
+        guard let gitView else { return false }
+        let commands = [#selector(NSResponder.cancelOperation(_:)), #selector(NSResponder.insertNewline(_:))]
+        // 長押しの続きは受けるだけにする。Escの長押しで語を消したあと欄まで閉じない(parliamentと同じ)。
+        if commands.contains(selector), NSApp.currentEvent.map({ $0.type == .keyDown && $0.isARepeat }) == true {
+            return true
+        }
+        switch selector {
+        case #selector(NSResponder.cancelOperation(_:)):
+            clearGitFilterMessage()
+            // 語があれば消すだけ、空なら欄を閉じてグラフへ戻る。
+            if textView.string.isEmpty {
+                closeGitFilter()
+            } else {
+                textView.string = ""
+                gitView.setFilter("")
+            }
+        case #selector(NSResponder.insertNewline(_:)):
+            gitView.setFilter(textView.string)
+            clearGitFilterMessage()
+            switch gitView.submitFilter() {
+            case .selected: closeGitFilter()
+            case .none: break
+            case .missingHash(let hash): setGitFilterMessage("読み込んだコミットに \(hash) はありません")
+            case .ambiguousHash(let hash): setGitFilterMessage("\(hash) は複数のコミットに当たります")
+            }
+            // hashで開くと語を消す。欄を開いたままのときも合わせる。
+            if gitFilterField != nil, textView.string != gitView.state.filterQuery {
+                textView.string = gitView.state.filterQuery
+            }
+        default: return false
+        }
+        updateStatus()
+        return true
+    }
+
+    private func setGitFilterMessage(_ message: String) {
+        gitFilterMessage = message
+        setStatus(message)
+    }
+
+    /// 絞り込みの断りがまだ出ていれば消す。ほかの知らせは消さない。
+    private func clearGitFilterMessage() {
+        if let message = gitFilterMessage, statusMessage == message { statusMessage = "" }
+        gitFilterMessage = nil
+    }
+
     private func beginSearch(direction: SearchDirection) {
         let field = NSTextField()
         let target = fileEditor == nil ? "名前" : "本文"
@@ -1731,6 +1828,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func controlTextDidChange(_ notification: Notification) {
         if locationEntry != nil, notification.object as? NSTextField === pathField {
             updateLocationCandidates(pathField.currentEditor()?.string ?? pathField.stringValue)
+            return
+        }
+        if let field = gitFilterField, notification.object as? NSTextField === field {
+            // 変換中の字では絞り込まない。確定した字だけで照合する。
+            let input = field.currentEditor() as? NSTextView
+            guard input?.hasMarkedText() != true else { return }
+            gitView?.setFilter(input?.string ?? field.stringValue)
+            clearGitFilterMessage()
+            updateStatus()
             return
         }
         guard let field = searchField, notification.object as? NSTextField === field else { return }
@@ -1815,6 +1921,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         default: break
         }
         if locationEntry != nil, control === pathField { return handleLocationCommand(commandSelector, in: textView) }
+        if control === gitFilterField { return handleGitFilterCommand(commandSelector, in: textView) }
         if control === searchField {
             switch commandSelector {
             case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
@@ -1885,7 +1992,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         // mouseDownが行を決めるまでは編集行と選択を保ち、最初のクリックは取り消しだけに使う。
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if self.searchField === field {
+            if self.gitFilterField === field {
+                // フォーカスが移ったら欄だけを閉じ、語は残す。フォーカスは移った先のままにする。
+                self.closeGitFilter(restoringFocus: false)
+            } else if self.searchField === field {
                 self.finishSearch(committing: nil)
             } else if self.edit?.field === field {
                 self.closeEditor()

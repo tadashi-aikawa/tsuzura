@@ -40,8 +40,13 @@ final class GitView: NSView {
     // 取得中に選択を移しても新しいグラフは受け取る。行とファイルの revision とは分ける。
     private var revision = 0
     private var displayedRevision: Int?
+    // Webへ描き終えた絞り込みの語。分からなければ nil で、次の描画で当たりを送り直す。
+    private var drawnFilter: String?
     // 応答待ちを打ち切っても、同じ世代のグラフが遅れて描けたらクリックを受け取る。
     private var submittedRevision: Int?
+    // 応答を待っているグラフの読み込みの世代。待つ間は選択と当たりを送らない。
+    // 応答が届くか打ち切られたら外す。描けたかが分からなくても、以後の描画は止めない。
+    private var pendingGraphLoad: Int?
     // 描画差分の画像。一覧を取得した時点の比較元から読み、本文と画像を同じ版にそろえる。
     // 文書と側ごとの世代は読み込み役が持つ(`GitImageLoader`)。
     private let images = GitImageLoader()
@@ -66,6 +71,8 @@ final class GitView: NSView {
         didSet { statusChanged?() }
     }
     var statusChanged: (() -> Void)?
+    /// 取得したグラフをCoreへ反映した。当たりが替わりうるので、絞り込みの断りを消させる。
+    var graphReloaded: (() -> Void)?
     var rowClicked: (() -> Void)?
     var index: Int? { state.current.flatMap { state.rows.firstIndex(of: $0) } }
 
@@ -77,6 +84,11 @@ final class GitView: NSView {
         guard let to = position[range.to], let start = position[range.start] else { return nil }
         return ["rows": state.rangeRows.compactMap { position[$0] }, "to": to, "start": start,
                 "inclusive": range.inclusive]
+    }
+
+    /// Webへ送る絞り込みの当たり。絞り込んでいなければ NSNull。
+    private var filterArguments: [String: Any] {
+        ["hits": state.filterHits.map { Array($0) } ?? NSNull()]
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -375,6 +387,7 @@ final class GitView: NSView {
         readingGraph = false
         submittedRevision = nil
         displayedRevision = nil
+        pendingGraphLoad = nil
         loading?.cancel()
         drawing?.cancel()
         loading = nil
@@ -427,14 +440,35 @@ final class GitView: NSView {
                 readFiles(refresh: state.revision == previous)
                 readingGraph = false
                 submittedRevision = request
-                try await web.runScript("return gitGraph.load(json, name, generation, index, range)", arguments: [
-                    "json": String(decoding: data, as: UTF8.self), "name": reader.root.lastPathComponent,
-                    "generation": request, "index": index ?? -1, "range": rangeMarks ?? NSNull(),
-                ])
+                graphReloaded?()
+                let query = state.filterQuery
+                let selected = state.revision
+                drawnFilter = nil
+                pendingGraphLoad = request
+                do {
+                    try await web.runScript("return gitGraph.load(json, name, generation, index, range, hits)",
+                                            arguments: [
+                        "json": String(decoding: data, as: UTF8.self), "name": reader.root.lastPathComponent,
+                        "generation": request, "index": index ?? -1, "range": rangeMarks ?? NSNull(),
+                    ].merging(filterArguments) { $1 })
+                } catch {
+                    // 応答が失敗しても、Webは描けているかもしれない。以後の選択は送り、当たりも送り直させる。
+                    // 待つ間に替わった選択と語は、成功したときと同じくここで送る。
+                    if pendingGraphLoad == request { pendingGraphLoad = nil }
+                    drawnFilter = nil
+                    if !Task.isCancelled, request == revision, query != state.filterQuery || selected != state.revision {
+                        drawGraph()
+                    }
+                    throw error
+                }
+                if pendingGraphLoad == request { pendingGraphLoad = nil }
                 guard !Task.isCancelled else { return }
                 displayedRevision = request
+                drawnFilter = query
                 web.isHidden = false
                 statusMessage = ""
+                // 描いている間は選択と語を送らずに待たせている。どちらかが替わっていたら、今の値で描き直す。
+                if query != state.filterQuery || selected != state.revision { drawGraph() }
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.statusMessage = (error as? GitViewError)?.status ?? "コミットグラフを表示できません"
@@ -460,6 +494,31 @@ final class GitView: NSView {
         return true
     }
 
+    /// `/` の欄の語が替わった。照合はCoreで行い、当たりをWebへ送って描き直させる。選んだ行と差分はそのまま。
+    func setFilter(_ query: String) {
+        guard query != state.filterQuery else { return }
+        state.setFilter(query)
+        statusChanged?()
+        drawGraph()
+    }
+
+    /// 欄のEnter。当たった先頭の行か、hashの形の語ならそのコミットを選ぶ。
+    func submitFilter() -> GitViewState.FilterSubmit {
+        // 最初のグラフが届く前は照らすコミットが無い。hashを「ありません」と断らない。
+        guard graph != nil else { return .none }
+        let previous = state.revision
+        let query = state.filterQuery
+        let result = state.submitFilter()
+        // hashで開くと語を消す。選んだ行を、絞り込みを解いたグラフの中に出す(drawGraph が語の変化も送る)。
+        // 既に選んでいた行でも、スクロールで外れていれば見える位置へ出す(parliamentの reveal)。
+        if previous != state.revision {
+            drawSelection()
+        } else if state.filterQuery != query || result == .selected {
+            drawGraph()
+        }
+        return result
+    }
+
     /// Esc。範囲の起点を外し、動かした端の1件の選択にする。
     func cancelRange() {
         let previous = state.revision
@@ -468,17 +527,38 @@ final class GitView: NSView {
     }
 
     private func drawSelection(repeating: Bool = false) {
-        guard let index else { return }
+        guard index != nil else { return }
         readFiles(repeating: repeating)
         clearError()
         statusChanged?()
-        // 長押しのたびに履歴を送り直さない。描画待ちの間もCoreは次の打鍵を受け取る。
+        drawGraph()
+    }
+
+    // グラフの選択を描く。絞り込みの語がWebへ描いたものと違えば、当たりも一緒に送る。
+    // 長押しのたびに履歴や当たりを送り直さない。描画待ちの間もCoreは次の打鍵を受け取る。
+    // 取り消した描画は送れたか分からないので、語は描き終えたときだけ控え、次の描画で送り直す。
+    // グラフの読み込みの応答を待つ間は送らない。読み込みより後に届いた古い当たりが残るため。読み込みの完了が今の値で描き直す。
+    // 最初のグラフを送る前は、ページにまだ描く先が無い。
+    private func drawGraph() {
         drawing?.cancel()
-        drawing = Task { [weak self, web, range = rangeMarks] in
+        guard submittedRevision != nil, pendingGraphLoad == nil else { return }
+        let query = state.filterQuery
+        let filter = drawnFilter == query ? nil : filterArguments
+        // 取り消しでは送ったスクリプトを止められない。送る前に控えを捨て、描き終えたときだけ語を控える。
+        // 途中で語を元に戻しても、次の描画が今の語の当たりを送り直す。
+        if filter != nil { drawnFilter = nil }
+        drawing = Task { [weak self, web, index, range = rangeMarks] in
             guard !Task.isCancelled else { return }
+            var arguments: [String: Any] = ["index": index ?? -1, "range": range ?? NSNull()]
             do {
-                try await web.runScript("return gitGraph.select(index, range)",
-                                        arguments: ["index": index, "range": range ?? NSNull()])
+                if let filter {
+                    arguments.merge(filter) { $1 }
+                    try await web.runScript("return gitGraph.filter(hits, index, range)", arguments: arguments)
+                    guard !Task.isCancelled else { return }
+                    self?.drawnFilter = query
+                } else {
+                    try await web.runScript("return gitGraph.select(index, range)", arguments: arguments)
+                }
             } catch {
                 if !Task.isCancelled { self?.statusMessage = "コミットの選択を表示できません" }
             }

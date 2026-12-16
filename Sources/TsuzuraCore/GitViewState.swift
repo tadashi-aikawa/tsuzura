@@ -20,6 +20,15 @@ package struct GitViewState {
         if case .range(let range) = selection { return .commit(range.edge) }
         return selection
     }
+    /// 絞り込みの語。`/` の欄で打ち、Escか空欄で外す。グラフを取り直しても残す。
+    package private(set) var filterQuery = ""
+    /// 絞り込みで当たったコミット。語が無ければ nil。
+    package private(set) var filterHits: Set<String>?
+    /// グラフに見えている行。絞り込み中は当たったコミットだけで、未コミット変更の行は隠す。
+    package var visibleRows: [GitViewSelection] {
+        guard let filterHits else { return rows }
+        return rows.filter { if case .commit(let hash) = $0 { filterHits.contains(hash) } else { false } }
+    }
     /// 範囲の差分に含まれる行。範囲を選んでいなければ空。
     package var rangeRows: Set<String> {
         if case .range(let range) = selection { return range.rows(in: commits) }
@@ -101,6 +110,7 @@ package struct GitViewState {
     package mutating func reload(_ graph: GitCommitGraph, keepingFiles: Bool = false) {
         rows = graph.rows
         commits = graph.commits
+        filterHits = GitCommitFilter.hits(in: commits, query: filterQuery)
         var previous = selection
         // 範囲は新しいグラフで比べ方を決め直す。祖先かどうかはグラフの取り直しで替わりうる。
         if case .range(let range) = previous {
@@ -184,15 +194,61 @@ package struct GitViewState {
         revision += 1
     }
 
+    /// J・K。見えている行だけを巡る。絞り込みで今の行が隠れていれば、元のグラフでの位置から近い当たりへ移る。
     package mutating func moveRow(by offset: Int) {
         guard let current else { return }
+        let visible = visibleRows
         guard let i = rows.firstIndex(of: current) else {
             // HEAD が取得上限の外でも、K で表示中の最も古いコミットへ戻れるようにする。
-            if offset < 0, let last = rows.last { rangeAnchor == nil ? apply(last) : moveEdge(to: last) }
+            if offset < 0, let last = visible.last { rangeAnchor == nil ? apply(last) : moveEdge(to: last) }
             return
         }
-        guard rows.indices.contains(i + offset) else { return }
-        rangeAnchor == nil ? apply(rows[i + offset]) : moveEdge(to: rows[i + offset])
+        let target: GitViewSelection?
+        if let v = visible.firstIndex(of: current) {
+            target = visible.indices.contains(v + offset) ? visible[v + offset] : nil
+        } else {
+            // 隠れた行から J は下の当たりを、K は上の当たりを1つ目に数える。
+            let side = offset > 0 ? Array(rows[(i + 1)...]) : rows[..<i].reversed()
+            let hits = side.filter { row in if case .commit(let hash) = row { filterHits?.contains(hash) == true } else { false } }
+            target = hits.indices.contains(abs(offset) - 1) ? hits[abs(offset) - 1] : nil
+        }
+        guard let target else { return }
+        rangeAnchor == nil ? apply(target) : moveEdge(to: target)
+    }
+
+    /// 絞り込みの語を替える。選んでいた行が当たらなくても、差分はそのまま。
+    package mutating func setFilter(_ query: String) {
+        filterQuery = query
+        filterHits = GitCommitFilter.hits(in: commits, query: query)
+    }
+
+    package enum FilterSubmit: Equatable {
+        /// 当たった先頭の行かhashの行を選んだ。
+        case selected
+        /// 語が無いか、当たりが無い。
+        case none
+        /// hashの形の語が、読み込んだコミットに無い。
+        case missingHash(String)
+        /// hashの形の語が、読み込んだ複数のコミットに当たる。
+        case ambiguousHash(String)
+    }
+
+    /// 欄のEnter。語がhashの形なら、語を消して、読み込んだコミットからそのhashの行を選ぶ。
+    /// そうでなければ、当たった先頭の行を選ぶ。どちらも範囲の起点を外す(Shiftなしのクリックと同じ)。
+    /// TSUZURAのグラフは取得した行しか選べないので、parliamentと違い、読み込んだ範囲の外のhashは開かない。
+    package mutating func submitFilter() -> FilterSubmit {
+        if let hash = GitCommitFilter.hash(filterQuery) {
+            let matches = commits.filter { $0.hash.hasPrefix(hash) }
+            guard matches.count == 1, let match = matches.first, rows.contains(.commit(match.hash)) else {
+                return matches.isEmpty ? .missingHash(hash) : .ambiguousHash(hash)
+            }
+            setFilter("")
+            select(.commit(match.hash))
+            return .selected
+        }
+        guard filterHits != nil, let first = visibleRows.first else { return .none }
+        select(first)
+        return .selected
     }
 
     package mutating func setFiles(_ listing: [GitDiffFile], for request: Int) {
@@ -257,7 +313,8 @@ package struct GitViewState {
 package struct GitViewKeys {
     package enum Command: Equatable {
         case moveRow(Int), moveFile(Int), moveHunk(Int), halfPage(Int), top, bottom, reload, open, close
-        case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, tab(TabCommand), layout(LayoutCommand), consumed
+        case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
+        case consumed
     }
 
     private var prefix = PanePrefixKeys()
@@ -305,6 +362,8 @@ package struct GitViewKeys {
         // 一覧の v と同じく、今いる行を起点にして J・K で範囲を広げる。
         case KeyStroke("v"): return .toggleRange
         case KeyStroke("\u{1b}"): return .cancelRange
+        // parliamentの差分ビューと同じく、/ でコミットグラフの絞り込みの欄へ移る。
+        case KeyStroke("/"): return .filter
         case KeyStroke("e"), KeyStroke("\r"): return .open
         case KeyStroke("q"): return .close
         default: return .consumed
