@@ -6,6 +6,14 @@ package enum GitViewSelection: Equatable, Sendable {
     case uncommitted
 }
 
+/// グラフで固定したブランチかコミット。関わる行と線を濃く残し、ほかを薄くする。parliamentの `GraphFocus`。
+/// 薄くする行はページが `commit-graph-focus.ts` で決める。ここは何を固定しているかだけを持つ。
+package enum GitGraphPin: Equatable, Sendable {
+    /// ブランチかタグ。`refs/heads/main` のような完全な名前。
+    case branch(String)
+    case commit(String)
+}
+
 package struct GitViewState {
     package private(set) var rows: [GitViewSelection] = []
     package private(set) var selection: GitViewSelection?
@@ -15,6 +23,11 @@ package struct GitViewState {
     package private(set) var rangeAnchor: String?
     // 範囲の比べ方と反転する行は、取得したグラフの中でたどって決める。
     private var commits: [GitCommitGraph.Commit] = []
+    /// 固定しているブランチかコミット。ラベル・丸・一覧の行のクリックで付け、同じものをもう一度押すかEscで外す。
+    /// Escは範囲の起点を先に外す。保存しない。
+    package private(set) var pin: GitGraphPin?
+    // 固定できるブランチとタグの先端。読み込んだコミットの外を指すものは含めない。
+    private var pinTips: [String: String] = [:]
     /// グラフで今いる行。範囲では動かす端。
     package var current: GitViewSelection? {
         if case .range(let range) = selection { return .commit(range.edge) }
@@ -118,6 +131,10 @@ package struct GitViewState {
         rows = graph.rows
         commits = graph.commits
         filterHits = GitCommitFilter.hits(in: commits, query: filterQuery)
+        let loaded = Set(commits.map(\.hash))
+        pinTips = Dictionary((graph.refs + graph.tags).filter { loaded.contains($0.hash) }.map { ($0.ref, $0.hash) }) { first, _ in first }
+        // 固定したものが消えたか、読み込んだ範囲の外へ出たら外す。何も薄くならないまま、Escを1回むだにさせない。
+        if let pin, !canPin(pin) { self.pin = nil }
         var previous = selection
         // 範囲は新しいグラフで比べ方を決め直す。祖先かどうかはグラフの取り直しで替わりうる。
         if case .range(let range) = previous {
@@ -181,6 +198,30 @@ package struct GitViewState {
         rangeAnchor = nil
         if let current { apply(current) }
         return true
+    }
+
+    /// ラベル・丸・一覧の行のクリックと、一覧の f のEnter。同じものを固定していれば外し、ほかなら付け替える。
+    /// 読み込んだコミットの外を指すものは固定せず false を返す。
+    @discardableResult
+    package mutating func togglePin(_ next: GitGraphPin) -> Bool {
+        guard canPin(next) else { return false }
+        pin = pin == next ? nil : next
+        return true
+    }
+
+    /// Esc。範囲の起点が無いときに固定を外す。固定していなければ false。
+    @discardableResult
+    package mutating func releasePin() -> Bool {
+        guard pin != nil else { return false }
+        pin = nil
+        return true
+    }
+
+    private func canPin(_ pin: GitGraphPin) -> Bool {
+        switch pin {
+        case .branch(let ref): pinTips[ref] != nil
+        case .commit(let hash): rows.contains(.commit(hash))
+        }
     }
 
     private mutating func moveEdge(to row: GitViewSelection) {

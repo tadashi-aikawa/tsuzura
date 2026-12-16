@@ -132,6 +132,58 @@ import Testing
     }
 }
 
+@Test func gitViewPinTogglesAndIsDroppedWhenItLeavesTheGraph() {
+    func graph(_ hashes: [String], refs: [(String, String)], tags: [(String, String)] = []) -> GitCommitGraph {
+        let commits = hashes.enumerated().map { i, hash in
+            GitCommitGraph.Commit(hash: hash, parents: i + 1 < hashes.count ? [hashes[i + 1]] : [], at: "", author: "", subject: "")
+        }
+        return GitCommitGraph(head: hashes.first, branch: nil, defaultBranch: nil, commits: commits, hasMore: false,
+                              refs: refs.map { GitCommitGraph.Ref(ref: $0.0, hash: $0.1) }, remoteRefsTruncated: false,
+                              unpushed: [], tags: tags.map { GitCommitGraph.Ref(ref: $0.0, hash: $0.1) },
+                              tagsTruncated: false, tagsUnavailable: false, dirtyCount: 0)
+    }
+    var state = GitViewState()
+    state.reload(graph(["c2", "c1"], refs: [("refs/heads/main", "c2"), ("refs/heads/far", "c0")], tags: [("refs/tags/v1", "c1")]))
+    let revision = state.revision
+    // 同じものを押すと外し、ほかを押すと付け替える。選択と差分の番号は動かさない。
+    var pins: [GitGraphPin?] = []
+    for pin: GitGraphPin in [.branch("refs/heads/main"), .branch("refs/tags/v1"), .commit("c1"), .commit("c1")] {
+        let toggled = state.togglePin(pin)
+        #expect(toggled)
+        pins.append(state.pin)
+    }
+    #expect(pins == [.branch("refs/heads/main"), .branch("refs/tags/v1"), .commit("c1"), nil])
+    #expect(state.revision == revision)
+    // 読み込んだコミットの外と、無いものは固定しない。
+    for pin: GitGraphPin in [.branch("refs/heads/far"), .branch("refs/heads/none"), .commit("c0")] {
+        let toggled = state.togglePin(pin)
+        #expect(!toggled)
+    }
+    #expect(state.pin == nil)
+    // Escは範囲の起点を先に外し、起点が無ければ固定を外す。
+    state.togglePin(.commit("c2"))
+    state.select(.commit("c2"))
+    let ranged = state.toggleRange()
+    let cancelled = state.cancelRange()
+    #expect(ranged && cancelled && state.pin == .commit("c2"))
+    let again = state.cancelRange()
+    let released = state.releasePin()
+    #expect(!again && released && state.pin == nil)
+    let releasedTwice = state.releasePin()
+    #expect(!releasedTwice)
+    // 読み直しで残っていれば保ち、消えたか先端が外へ出たら外す。
+    state.togglePin(.branch("refs/heads/main"))
+    state.reload(graph(["c3", "c2", "c1"], refs: [("refs/heads/main", "c3")]))
+    #expect(state.pin == .branch("refs/heads/main"))
+    state.reload(graph(["c3", "c2"], refs: [("refs/heads/main", "c9")]))
+    #expect(state.pin == nil)
+    state.togglePin(.commit("c2"))
+    state.reload(graph(["c3", "c2"], refs: []))
+    #expect(state.pin == .commit("c2"))
+    state.reload(graph(["c3"], refs: []))
+    #expect(state.pin == nil)
+}
+
 @Test func gitViewRenderedMarkdownTogglesOnlyOnMarkdownAndSurvivesMoves() {
     let commits = [GitCommitGraph.Commit(hash: "head", parents: [], at: "", author: "", subject: "")]
     let graph = GitCommitGraph(head: "head", branch: nil, defaultBranch: nil, commits: commits, hasMore: false,

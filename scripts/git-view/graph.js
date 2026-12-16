@@ -7,9 +7,11 @@ const graph = shallowRef();
 const filter = shallowRef(null);
 // 選んだ行のコミット。ブランチとタグの一覧で、そのコミットを指す行を示す。
 const selectedHash = shallowRef(null);
-// ブランチとタグの一覧の名前の絞り込みの語と、`b` で隠したか。どちらもSwiftが持ち、ここは描くだけ。
+// ブランチとタグの一覧の名前の絞り込みの語と、`b` で隠したか。固定したブランチかコミット(`GraphFocus`)。
+// どれもSwiftが持ち、ここは描くだけ。
 const refsQuery = shallowRef("");
 const refsHidden = shallowRef(false);
+const pin = shallowRef(null);
 // parliamentの `HistoryRefSplit` と同じく、幅が足りないときは一覧を出さない。
 const REFS_MIN_PAGE = 1080;
 const pageWidth = shallowRef(window.innerWidth);
@@ -20,16 +22,21 @@ let rootName;
 
 const refsShown = computed(() => !refsHidden.value && pageWidth.value >= REFS_MIN_PAGE);
 // 聞き手は描くたびに作らない。選んだ行が替わって外枠を描き直すとき、関数が新しいと2,000行の履歴まで描き直す。
-const selectRow = (index, extend) => window.webkit.messageHandlers.selectCommit.postMessage({ version, index, extend });
-const selectRef = hash => window.webkit.messageHandlers.selectCommit.postMessage({ version, hash });
+// 固定はSwiftが付け外しを決めて送り返す。押したものだけを知らせる。
+const selectRow = (index, extend, focus) =>
+  window.webkit.messageHandlers.selectCommit.postMessage({ version, index, extend, pin: focus });
+const selectRef = (hash, ref, extend) => window.webkit.messageHandlers.selectCommit.postMessage(
+  extend ? { version, hash, extend } : { version, hash, pin: { kind: "branch", ref } });
+const pickRefsTab = () => window.webkit.messageHandlers.selectCommit.postMessage({ version, refsTab: true });
 
 createApp({
   render: () => graph.value && h("div", { class: ["history-columns", { divided: refsShown.value }] }, [
-    h(CommitHistory, { graph: graph.value, rootName, filter: filter.value, onSelect: selectRow }),
+    h(CommitHistory, { graph: graph.value, rootName, filter: filter.value, focus: pin.value, onSelect: selectRow }),
     // 隠しても部品は残す。タブの選択と「取り込み済み」の開閉を、出し直したときに保つ(parliamentの `HistoryRefSplit` と同じ)。
     withDirectives(h("aside", { id: "history-refs", "aria-label": "ブランチとタグ" }, [
       h(HistoryRefs, {
-        ref: refsList, graph: graph.value, selected: selectedHash.value, query: refsQuery.value, onSelect: selectRef,
+        ref: refsList, graph: graph.value, selected: selectedHash.value, query: refsQuery.value,
+        pinned: pin.value?.kind === "branch" ? pin.value.ref : null, onSelect: selectRef, onTab: pickRefsTab,
       }),
     ]), [[vShow, refsShown.value]]),
   ]),
@@ -93,20 +100,25 @@ function setFilter(hits) {
   filter.value = hits ? new Set(hits) : null;
 }
 
-// Swiftは送るたびに番号を進める。後から届いた古い番号の知らせでは戻さない。
-let refsSequence = -1;
-function setRefs(refs) {
-  if (!refs || refs.sequence < refsSequence) return;
-  refsSequence = refs.sequence;
-  refsQuery.value = refs.query;
-  refsHidden.value = refs.hidden;
+// 一覧の語・隠したか・固定。Swiftは送るたびに番号を進める。後から届いた古い番号の知らせでは戻さない。
+// 固定は同じ値なら差し替えない。差し替えると2,000行の履歴を描き直す。
+let viewSequence = -1;
+function setView(view) {
+  if (!view || view.sequence < viewSequence) return;
+  viewSequence = view.sequence;
+  refsQuery.value = view.query;
+  refsHidden.value = view.hidden;
+  const next = view.pin ?? null;
+  const same = next === pin.value || (next && pin.value && next.kind === pin.value.kind &&
+    (next.kind === "branch" ? next.ref === pin.value.ref : next.hash === pin.value.hash));
+  if (!same) pin.value = next;
 }
 
 globalThis.gitGraph = {
-  async load(json, name, generation, index, range = null, hits = null, refs = null) {
+  async load(json, name, generation, index, range = null, hits = null, view = null) {
     rootName = name;
     version = generation;
-    setRefs(refs);
+    setView(view);
     // Vueは同じhashの行の要素を使い回し、手で足した class と title を戻さない。描き直す前に外す。
     unmark();
     graph.value = JSON.parse(json);
@@ -121,17 +133,18 @@ globalThis.gitGraph = {
     return select(index, range);
   },
   select,
-  // ブランチとタグの一覧の語と表示。選んだ行とグラフはそのまま。
-  refs(refs) {
-    setRefs(refs);
+  // 一覧の語と表示、固定。選んだ行とグラフはそのまま。
+  view(view) {
+    setView(view);
   },
-  // 一覧の絞り込みの欄のEnter。今のタブの先頭の行のコミットで、無ければ空の文字列。
+  // 一覧の絞り込みの欄のEnter。今のタブの先頭の行の「hash ref」で、無ければ空の文字列。refに空白は入らない。
   // Swiftが見ているグラフの世代と語の番号を、ここに描いたものと照らす。食い違えば null で、Swiftは結果を捨てる。
   // 一覧を出していなければ選ばせない。
   async firstRef(generation, sequence) {
     await nextTick();
-    if (generation !== version || sequence !== refsSequence) return null;
+    if (generation !== version || sequence !== viewSequence) return null;
     if (!refsShown.value) return "";
-    return refsList.value?.first() ?? "";
+    const row = refsList.value?.first();
+    return row ? `${row.hash} ${row.ref}` : "";
   },
 };

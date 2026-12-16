@@ -23,6 +23,11 @@
 }
 .history-row[data-v-commithistory]:is([aria-current=true]:not(.range-base), .range-row) :is(time, code, .author-name, .tree-name) { color: inherit;
 }
+/* 固定したブランチ・コミットに関わらない行。文字を薄くし、線と丸は HistoryLane が薄くする */
+.history-row[data-faded][data-v-commithistory] > :not(.lane-cell) { opacity: .35;
+}
+.pinned[data-v-commithistory] { flex: none; display: inline-flex;
+}
 .author-name[data-v-commithistory] { overflow: hidden; text-overflow: ellipsis;
 }
 .author-name[data-v-commithistory] { color: var(--fg-mid); font-size: 12px;
@@ -117,6 +122,11 @@ time[data-v-commithistory], code[data-v-commithistory] { font-family: ui-monospa
    幹の上の未pushの中抜きの丸は縁を線とそろえ、輪が線より細く見えないようにする */
 .lanes :is(path, line, circle).thick[data-v-historylane] { stroke-width: 2.2;
 }
+/* 指したブランチ・コミットに関わらない線と丸。切れ目(gap)は背景なので薄くしない */
+.lanes .dim[data-v-historylane] { opacity: .2;
+}
+.lanes circle.hit[data-v-historylane] { fill: transparent; stroke: none; pointer-events: all;
+}
 path[data-v-historylane] { fill: none;
 }
 /* 切れ目は行の背景と同じ色。ホバー・選択中の行では --lane-background が変わる */
@@ -198,6 +208,11 @@ strong[data-v-historyrefs] { min-width: 0; display: flex; align-items: center; g
 .meta[data-v-historyrefs] { grid-area: 2 / 1 / 3 / -1; font-size: 11px; line-height: 14px;
 }
 .ref-choice[aria-current=true][data-v-historyrefs] { background: var(--card-2);
+}
+/* 固定中の行。選択の塗りとは別に、内側の枠とピンで示す。履歴が薄くなっている理由をここで言う */
+.ref-choice.pinned[data-v-historyrefs] { outline: 1px solid var(--fg-mid); outline-offset: -1px; border-radius: 6px;
+}
+.pin-mark[data-v-historyrefs] { flex: none; color: var(--fg);
 }
 .ref-choice[aria-current=true] strong[data-v-historyrefs] { font-weight: bold; text-decoration: underline; text-underline-offset: 3px;
 }

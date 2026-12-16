@@ -76,6 +76,8 @@ final class GitView: NSView {
     /// 取得したグラフをCoreへ反映した。当たりが替わりうるので、絞り込みの断りを消させる。
     var graphReloaded: (() -> Void)?
     var rowClicked: (() -> Void)?
+    /// ブランチとタグの一覧のタブを替えた。待っている f のEnterの答えを捨てさせる。
+    var refsTabChanged: (() -> Void)?
     var index: Int? { state.current.flatMap { state.rows.firstIndex(of: $0) } }
 
     /// グラフへ渡す範囲の印。反転する行・終点・下の行の添字と、下の行の変更を含むか。範囲でなければ nil。
@@ -93,13 +95,18 @@ final class GitView: NSView {
         ["hits": state.filterHits.map { Array($0) } ?? NSNull()]
     }
 
-    // ブランチとタグの一覧の名前の絞り込みの語(`f`)と、`b` で隠したか。描くのはページで、値はここが持つ。
+    // ブランチとタグの一覧の名前の絞り込みの語(`f`)と、`b` で隠したか。固定は `state.pin`。描くのはページで、値はここが持つ。
     // 送るたびに番号を進め、ページは古い番号の知らせを捨てる。
     private(set) var refsQuery = ""
     private(set) var refsHidden = false
-    private var refsSequence = 0
-    private var refsArguments: [String: Any] {
-        ["query": refsQuery, "hidden": refsHidden, "sequence": refsSequence]
+    private(set) var viewSequence = 0
+    private var viewArguments: [String: Any] {
+        let pin: Any = switch state.pin {
+        case .branch(let ref)?: ["kind": "branch", "ref": ref]
+        case .commit(let hash)?: ["kind": "commit", "hash": hash]
+        case nil: NSNull()
+        }
+        return ["query": refsQuery, "hidden": refsHidden, "pin": pin, "sequence": viewSequence]
     }
     /// 一覧を出せる幅か。parliamentと同じくページの幅で決める。値は `graph.js` の `REFS_MIN_PAGE` と同じ。
     var refsAvailable: Bool { web.bounds.width >= 1080 }
@@ -479,7 +486,10 @@ final class GitView: NSView {
                 drawing?.cancel()
                 displayedRevision = nil
                 let previous = state.revision
+                let pin = state.pin
                 state.reload(graph, keepingFiles: automatically && treeRevision != nil)
+                // 固定を外したら番号を進める。前の番号の固定つきの知らせが後から届いても、ページは戻さない。
+                if state.pin != pin { viewSequence += 1 }
                 self.graph = graph
                 readFiles(refresh: state.revision == previous)
                 readingGraph = false
@@ -490,11 +500,11 @@ final class GitView: NSView {
                 drawnFilter = nil
                 pendingGraphLoad = request
                 do {
-                    try await web.runScript("return gitGraph.load(json, name, generation, index, range, hits, refs)",
+                    try await web.runScript("return gitGraph.load(json, name, generation, index, range, hits, view)",
                                             arguments: [
                         "json": String(decoding: data, as: UTF8.self), "name": reader.root.lastPathComponent,
                         "generation": request, "index": index ?? -1, "range": rangeMarks ?? NSNull(),
-                        "refs": refsArguments,
+                        "view": viewArguments,
                     ].merging(filterArguments) { $1 })
                 } catch {
                     // 応答が失敗しても、Webは描けているかもしれない。以後の選択は送り、当たりも送り直させる。
@@ -568,7 +578,7 @@ final class GitView: NSView {
     func toggleRefs() -> Bool {
         guard refsAvailable else { return false }
         refsHidden.toggle()
-        sendRefs()
+        sendView()
         return true
     }
 
@@ -577,7 +587,7 @@ final class GitView: NSView {
         guard refsAvailable else { return false }
         if refsHidden {
             refsHidden = false
-            sendRefs()
+            sendView()
         }
         return true
     }
@@ -586,52 +596,60 @@ final class GitView: NSView {
     func setRefsFilter(_ query: String) {
         guard query != refsQuery else { return }
         refsQuery = query
-        sendRefs()
+        sendView()
     }
 
     // 最初のグラフを送る前は、ページにまだ描く先が無い。次の読み込みが今の値を一緒に送る。
-    private func sendRefs() {
-        refsSequence += 1
+    private func sendView() {
+        viewSequence += 1
         guard submittedRevision != nil else { return }
         // 呼び出しは送った順にページへ届く。番号は、送り直しの順が入れ替わったときの備え。
-        Task { [web, arguments = refsArguments] in
-            try? await web.runScript("return gitGraph.refs(refs)", arguments: ["refs": arguments])
+        Task { [web, arguments = viewArguments] in
+            try? await web.runScript("return gitGraph.view(view)", arguments: ["view": arguments])
         }
     }
 
-    enum RefsFirst: Equatable { case hash(String), none, failed }
+    enum RefsFirst: Equatable { case row(hash: String, ref: String), none, failed }
 
-    /// f の欄のEnter。一覧の今のタブの先頭の行のコミットを聞く。parliamentの「先頭の行を押す」と同じ行。
+    /// f の欄のEnter。一覧の今のタブの先頭の行のコミットとrefを聞く。parliamentの「先頭の行を押す」と同じ行。
     /// 選ぶのは呼び手で、待つ間に欄を閉じていないかを確かめてから `selectCommit` を呼ぶ。
     /// 待つ間にグラフを読み直したり語を替えたりしたら nil で、何もしない。ページに描いた世代と語の番号とも照らす。
     func firstRef() async -> RefsFirst? {
-        let sequence = refsSequence
+        let query = refsQuery
         // 読み込みの途中は、ページの一覧が取得中のグラフとそろっていない。読み込みを待ってから聞く。
         // 待つ間に次の読み込みへ替わったら、それも待つ。待つ間に語を替えていたら聞かない。
+        // 読み込みが固定を外すと番号は進むので、番号ではなく語で比べ、ページへ聞く番号は待ったあとに取る。
         while let task = loading {
             await task.value
-            guard refsSequence == sequence else { return nil }
+            guard refsQuery == query else { return nil }
         }
+        let sequence = viewSequence
         // 最初のグラフを描けていなければ、見えていない一覧から選ばせない。
         guard let generation = submittedRevision, pendingGraphLoad == nil, !web.isHidden else { return .failed }
-        let hash: String?
+        let answer: String?
         do {
-            hash = try await web.runScriptString("return gitGraph.firstRef(generation, sequence)",
-                                                 arguments: ["generation": generation, "sequence": sequence])
+            answer = try await web.runScriptString("return gitGraph.firstRef(generation, sequence)",
+                                                   arguments: ["generation": generation, "sequence": sequence])
         } catch {
-            guard submittedRevision == generation, refsSequence == sequence else { return nil }
+            guard submittedRevision == generation, viewSequence == sequence else { return nil }
             return .failed
         }
-        guard submittedRevision == generation, refsSequence == sequence, let hash else { return nil }
-        return hash.isEmpty ? RefsFirst.none : .hash(hash)
+        guard submittedRevision == generation, viewSequence == sequence, let answer else { return nil }
+        if answer.isEmpty { return RefsFirst.none }
+        // 「hash ref」。refに空白は入らない(Gitの名前の規則)。
+        let parts = answer.split(separator: " ", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return .failed }
+        return .row(hash: parts[0], ref: parts[1])
     }
 
-    /// 一覧の行のクリックと f のEnter。そのコミットの行を選んで見える位置へ出す。
+    /// 一覧の行・ラベル・丸のクリックと f のEnter。そのコミットの行を選んで見える位置へ出す。
+    /// `pin` があれば、同じものを固定していれば外し、ほかなら付け替える(parliamentと同じ)。
     /// 範囲の起点は外す。読み込んだコミットに無ければ何もせず false。
-    func selectCommit(_ hash: String) -> Bool {
+    func selectCommit(_ hash: String, pin: GitGraphPin? = nil) -> Bool {
         guard state.rows.contains(.commit(hash)) else { return false }
         // 前に断った「読み込んだコミットの外」を、選べた行で消す。選択が同じときは drawSelection を通らない。
         if statusMessage == Self.outsideMessage { statusMessage = "" }
+        if let pin, state.togglePin(pin) { sendView() }
         let previous = state.revision
         state.select(.commit(hash))
         if previous != state.revision {
@@ -642,11 +660,14 @@ final class GitView: NSView {
         return true
     }
 
-    /// Esc。範囲の起点を外し、動かした端の1件の選択にする。
+    /// Esc。範囲の起点があれば外し、動かした端の1件の選択にする。無ければ固定を外す。
     func cancelRange() {
         let previous = state.revision
-        guard state.cancelRange() else { return }
-        if previous != state.revision { drawSelection() }
+        if state.cancelRange() {
+            if previous != state.revision { drawSelection() }
+        } else if state.releasePin() {
+            sendView()
+        }
     }
 
     private func drawSelection(repeating: Bool = false) {
@@ -1027,31 +1048,63 @@ final class GitView: NSView {
         weak var view: GitView?
         init(_ view: GitView) { self.view = view }
 
+        private static func pin(_ value: Any?) -> GitGraphPin? {
+            guard let value = value as? [String: Any] else { return nil }
+            switch value["kind"] as? String {
+            case "branch": return (value["ref"] as? String).map(GitGraphPin.branch)
+            case "commit": return (value["hash"] as? String).map(GitGraphPin.commit)
+            default: return nil
+            }
+        }
+
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let view, view.window != nil, !view.isHidden, message.frameInfo.isMainFrame else { return }
             if message.name == "diffAction" {
                 view.handleDiffAction(message.body)
                 return
             }
-            guard let version = view.submittedRevision,
-                  let body = message.body as? [String: Any], body["version"] as? Int == version else { return }
-            // ブランチとタグの一覧の行。そのコミットの行を選ぶ。
+            guard let body = message.body as? [String: Any] else { return }
+            // 一覧のタブを替えた。待っている f のEnterの答えは前のタブの先頭なので捨てさせる。
+            // 選び直しはしないので、読み直しの最中でグラフの世代が合わなくても受ける。
+            if body["refsTab"] as? Bool == true {
+                view.refsTabChanged?()
+                return
+            }
+            guard let version = view.submittedRevision, body["version"] as? Int == version else { return }
+            // 押したラベル・丸・一覧の行が指すもの。選ぶのと一緒に固定を付け外しする。
+            // Shift+クリックは範囲の選択なので、ページは固定の対象を送らない。
+            let pin = Self.pin(body["pin"])
+            let extend = body["extend"] as? Bool == true
+            let row: GitViewSelection
             if let hash = body["hash"] as? String {
+                // ブランチとタグの一覧の行。そのコミットの行を選ぶ。読み込んだコミットに無ければ知らせる。
                 view.rowClicked?()
                 view.keys = GitViewKeys()
-                if !view.selectCommit(hash) { view.statusMessage = GitView.outsideMessage }
+                guard view.state.rows.contains(.commit(hash)) else {
+                    view.statusMessage = GitView.outsideMessage
+                    view.statusChanged?()
+                    return
+                }
+                row = .commit(hash)
+            } else {
+                guard let index = body["index"] as? Int, view.state.rows.indices.contains(index) else { return }
+                view.rowClicked?()
+                view.keys = GitViewKeys()
+                row = view.state.rows[index]
+            }
+            if !extend, case .commit(let hash) = row, pin != nil || body["hash"] != nil {
+                _ = view.selectCommit(hash, pin: pin)
                 view.statusChanged?()
                 return
             }
-            guard let index = body["index"] as? Int, view.state.rows.indices.contains(index) else { return }
-            view.rowClicked?()
-            view.keys = GitViewKeys()
+            // 前に断った「読み込んだコミットの外」を、選べた行で消す。選択が同じときは drawSelection を通らない。
+            if view.statusMessage == GitView.outsideMessage { view.statusMessage = "" }
             let previous = view.state.revision
             // Shift+クリックは範囲の端を動かし、Shiftなしは範囲の起点を外して1件を選ぶ。
-            if body["extend"] as? Bool == true {
-                view.state.extend(to: view.state.rows[index])
+            if extend {
+                view.state.extend(to: row)
             } else {
-                view.state.select(view.state.rows[index])
+                view.state.select(row)
             }
             guard view.state.revision != previous else { view.statusChanged?(); return }
             view.drawSelection()

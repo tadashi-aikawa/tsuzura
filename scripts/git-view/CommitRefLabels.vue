@@ -3,7 +3,10 @@ import type { GraphRefLabel } from "./commit-graph-refs";
 import { onMounted, onBeforeUnmount, ref, useTemplateRef, watch } from "vue";
 import GraphRefIcon from "./GraphRefIcon.vue";
 import GraphTrackingCounts from "./GraphTrackingCounts.vue";
-const props = defineProps<{ labels: GraphRefLabel[] }>();
+import PinMark from "./PinMark.vue";
+
+/** `pinned`: 履歴で固定中のref。そのラベルの名前の後ろにピンを出す */
+const props = defineProps<{ labels: GraphRefLabel[]; pinned?: string | null }>();
 const strip = useTemplateRef<HTMLElement>("strip");
 const digit = useTemplateRef<HTMLElement>("digit");
 const visible = ref(1);
@@ -27,7 +30,7 @@ function fit() {
   }
   visible.value = count;
 }
-watch(() => props.labels, fit, { flush: "post" });
+watch(() => [props.labels, props.pinned], fit, { flush: "post" });
 onMounted(() => {
   if (!strip.value?.parentElement) return;
   observer = new ResizeObserver(fit);
@@ -40,16 +43,21 @@ onBeforeUnmount(() => observer?.disconnect());
 <template>
   <span ref="strip" class="ref-list" :title="labels.map(label => [label.title, label.upstream?.fullName].filter(Boolean).join(' │ ')).join('\n')">
     <span ref="digit" class="measure" aria-hidden="true">0</span>
+    <!-- 押すとそのブランチだけを濃く残す。detached HEADはブランチではないので除く(`CommitHistory` が拾う)。
+      まとめた追跡先の部分は、追跡先のrefを指す -->
     <span v-for="(label, i) in labels" :key="label.ref" class="ref"
+      :data-focus-ref="label.kind === 'detached' ? undefined : label.ref"
       :class="[label.kind, { primary: label.primary, 'checked-out': label.checkedOut, paired: label.upstream, measure: i >= visible }]" :aria-hidden="i >= visible">
       <span class="ref-name">
         <GraphRefIcon v-if="label.kind !== 'detached'" :kind="label.kind" />
         {{ label.name }}
         <span v-if="label.count" class="count"><GraphTrackingCounts :ahead="label.count.ahead" :behind="label.count.behind" /></span>
+        <PinMark v-if="pinned === label.ref" />
       </span>
-      <span v-if="label.upstream" class="upstream">
+      <span v-if="label.upstream" class="upstream" :data-focus-ref="label.upstream.ref">
         <GraphRefIcon kind="remote" />
         {{ label.upstream.name }}
+        <PinMark v-if="pinned === label.upstream.ref" />
       </span>
     </span>
     <span v-if="visible < labels.length">+{{ labels.length - visible }}</span>

@@ -15,6 +15,11 @@ const props = defineProps<{
   splitBelow?: boolean;
   /** 履歴を絞り込み中。隣の行がつながらないので線を描かず、丸だけを元のレーンに置く */
   dotOnly?: boolean;
+  /**
+   * ブランチ・コミットを指している間だけ渡す、線ごとの濃く残すかの印(`row.edges` / `above` と同じ並び)。
+   * 渡されていなければ何も薄くしない。`faded` はこの行の丸を薄くする
+   */
+  lit?: boolean[]; aboveLit?: boolean[]; faded?: boolean;
 }>();
 const x = (lane: number) => 13 + lane * 15;
 // 枝の色は4色を順に配る。幹が無い履歴の左端は4色目にし、隣の1本目と同じ色にしない
@@ -22,9 +27,13 @@ const tint = (lane: number) => (props.trunk && lane === 0 ? "trunk" : `tint-${"a
 // 幹の色はレーンではなく行で決める。developのレーンは幹から外れたあと別の枝が使う。
 // 幹の線そのもの(`trunk`)は太く描き、遠目でも幹を見分けられるようにする
 const NO_TRUNK: ReadonlySet<string> = new Set();
-const edgeTint = (edge: Edge) => [
+const litSet = (edges: readonly Edge[] | undefined, flags: boolean[] | undefined) =>
+  flags && new Set(edges?.filter((_, i) => flags[i]));
+const lit = computed(() => litSet(props.row.edges, props.lit));
+const aboveLitSet = computed(() => litSet(props.above, props.aboveLit));
+const edgeTint = (edge: Edge, shown = lit.value) => [
   graphEdgeOnTrunk(edge, props.trunkCommits ?? NO_TRUNK) ? "trunk" : tint(graphEdgeLane(edge)),
-  { thick: edge.trunk },
+  { thick: edge.trunk, dim: shown && !shown.has(edge) },
 ];
 const rowTint = computed(() => (props.row.trunk ? "trunk" : tint(props.row.lane)));
 // 段階を「点線の中抜き(未コミット) → 実線の中抜き(未push) → 塗り(リモートにある)」と、確かになるほど詰める。
@@ -123,7 +132,7 @@ const rightEdge = computed(() => {
     <svg v-else height="28" class="lanes">
       <template v-if="!dotOnly">
       <path v-for="edge in above" :key="'in'+edge.from+'-'+edge.to" :stroke-dasharray="edge.dashed ? DASH : undefined"
-        :class="edgeTint(edge)" :d="inPath(edge)" />
+        :class="edgeTint(edge, aboveLitSet)" :d="inPath(edge)" />
       <path v-for="edge in plainEdges" :key="'out'+edge.from+'-'+edge.to" :stroke-dasharray="edge.dashed ? DASH : undefined"
         :class="edgeTint(edge)" :d="outPath(edge)" />
       <!-- 切れ目はほかの線の上、取り込みの線の下に敷く -->
@@ -133,7 +142,9 @@ const rightEdge = computed(() => {
         <path class="head" :class="edgeTint(edge)" :d="headPath(edge)" />
       </template>
       </template>
-      <circle :class="{ filled, thick: row.trunk && pending }" :cx="x(row.lane)" cy="14" :r="worktree ? 5 : 4" :stroke-dasharray="worktree ? '2 2' : undefined" />
+      <circle :class="{ filled, dim: faded, thick: row.trunk && pending }" :cx="x(row.lane)" cy="14" :r="worktree ? 5 : 4" :stroke-dasharray="worktree ? '2 2' : undefined" />
+      <!-- 丸を押すとそこから上へ辿れる行を残す。半径4の丸は押しにくいので、見えない広い当たりを重ねる -->
+      <circle v-if="!worktree" class="hit" :cx="x(row.lane)" cy="14" r="9" />
     </svg>
   </span>
 </template>
@@ -155,6 +166,9 @@ const rightEdge = computed(() => {
 /* 幹の線。色は灰色のまま、太さで遠目にも幹と分かるようにする。
    幹の上の未pushの中抜きの丸は縁を線とそろえ、輪が線より細く見えないようにする */
 .lanes :is(path, line, circle).thick { stroke-width: 2.2; }
+/* 指したブランチ・コミットに関わらない線と丸。切れ目(gap)は背景なので薄くしない */
+.lanes .dim { opacity: .2; }
+.lanes circle.hit { fill: transparent; stroke: none; pointer-events: all; }
 path { fill: none; }
 /* 切れ目は行の背景と同じ色。ホバー・選択中の行では --lane-background が変わる */
 .lanes path.gap { stroke: var(--lane-background, var(--bg)); stroke-width: 4.4; }

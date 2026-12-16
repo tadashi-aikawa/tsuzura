@@ -749,6 +749,132 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
+    @Test func labelsDotsAndRefsListPinWhatToKeepAndEscReleasesIt() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try git(root, "switch", "-qc", "work", "HEAD~1")
+            try git(root, "commit", "--allow-empty", "-qm", "作業")
+            try git(root, "switch", "-q", "main")
+            let view = try await openGraph(browser, window)
+            let main = try #require(view.graph?.head)
+            let work = try #require(view.graph?.refs.first { $0.ref == "refs/heads/work" }?.hash)
+            let first = try #require(view.graph?.commits.last?.hash)
+            @MainActor func faded() async throws -> [String] {
+                let result = try await view.web.evaluateJavaScript(
+                    "[...document.querySelectorAll('.history-row[data-hash][data-faded]')].map(row => row.dataset.hash)")
+                return result as? [String] ?? []
+            }
+            @MainActor func pins() async throws -> Int {
+                try await view.web.evaluateJavaScript("document.querySelectorAll('.pin-mark').length") as? Int ?? -1
+            }
+            @MainActor func unfaded(pins count: Int) async throws -> Bool {
+                let rows = try await faded()
+                let shown = try await pins()
+                return rows.isEmpty && shown == count
+            }
+            @MainActor func click(_ selector: String, shift: Bool = false) async throws {
+                _ = try await view.web.evaluateJavaScript("""
+                    document.querySelector(`\(selector)`)
+                        .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: \(shift) }))
+                    """)
+            }
+            try #require(try await faded().isEmpty)
+
+            // ラベルの押下でそのコミットを選び、そのブランチだけのコミットを濃く残す。既定ブランチの履歴は薄くする。
+            // ラベルと一覧にピンを出す。
+            try await click(".history-row [data-focus-ref='refs/heads/work']")
+            try await waitFor { view.state.selection == .commit(work) && view.state.pin == .branch("refs/heads/work") }
+            try await waitFor { try await Set(faded()) == [main, first] }
+            #expect(try await pins() == 2)
+            let dim = try await view.web.evaluateJavaScript(
+                "document.querySelector(`.history-row[data-hash='\(main)'] circle:not(.hit)`).classList.contains('dim')")
+            #expect(dim as? Bool == true)
+            // もう一度押すと外す。選んだ行はそのまま。
+            try await click(".history-row [data-focus-ref='refs/heads/work']")
+            try await waitFor { view.state.pin == nil }
+            try await waitFor { try await unfaded(pins: 0) }
+            #expect(view.state.selection == .commit(work))
+
+            // 丸の押下はそのコミットを固定し、そこから上へ辿れる行を残す。最初のコミットからは全部の行を辿れる。
+            try await click(".history-row[data-hash='\(first)'] .hit")
+            try await waitFor { view.state.pin == .commit(first) && view.state.selection == .commit(first) }
+            try await waitFor { try await unfaded(pins: 1) }
+            // Shift+クリックは範囲の選択だけで、固定を替えない。Escは範囲の起点を先に外し、次のEscで固定を外す。
+            try await click(".history-row[data-hash='\(main)'] .hit", shift: true)
+            try await waitFor { view.state.rangeAnchor == first }
+            #expect(view.state.pin == .commit(first))
+            try send("\u{1b}", code: 53, to: window)
+            #expect(view.state.rangeAnchor == nil && view.state.pin == .commit(first))
+            try send("\u{1b}", code: 53, to: window)
+            #expect(view.state.pin == nil)
+            try await waitFor { try await pins() == 0 }
+
+            // 一覧の行と f のEnterも、そのブランチを固定する。
+            _ = try await view.web.evaluateJavaScript(
+                "[...document.querySelectorAll('#history-refs .ref-choice')].find(e => e.textContent.includes('work')).click()")
+            try await waitFor { view.state.pin == .branch("refs/heads/work") }
+            try await waitFor {
+                try await view.web.evaluateJavaScript("document.querySelector('#history-refs .ref-choice.pinned strong')?.textContent")
+                    as? String == "work"
+            }
+            // 一覧のShift+クリックも範囲の端を動かすだけで、固定を替えない。
+            _ = try await view.web.evaluateJavaScript("""
+                [...document.querySelectorAll('#history-refs .ref-choice')].find(e => e.textContent.includes('main'))
+                    .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+                """)
+            try await waitFor { view.state.rangeAnchor == work && view.state.current == .commit(main) }
+            #expect(view.state.pin == .branch("refs/heads/work"))
+            try send("\u{1b}", code: 53, to: window)
+            #expect(view.state.rangeAnchor == nil && view.state.pin == .branch("refs/heads/work"))
+
+            // Enterの答えを待つ間に一覧のタブを替えたら、届いた答えでは選ばず、固定も替えない。
+            // 空欄なので、答えを捨てなければタグの v1 を選んで固定する。
+            try await view.web.runScript("""
+                const first = globalThis.originalFirst = gitGraph.firstRef;
+                gitGraph.firstRef = async (...args) => {
+                  await new Promise(resolve => { globalThis.releaseFirst = resolve; });
+                  return first(...args);
+                };
+                """, arguments: [:])
+            let selected = view.state.selection
+            try sendEditorKeys("f\r", in: window)
+            try await waitFor {
+                try await view.web.callAsyncJavaScript("return !!globalThis.releaseFirst", arguments: [:],
+                                                       in: nil, contentWorld: .defaultClient) as? Bool == true
+            }
+            _ = try await view.web.evaluateJavaScript("document.querySelector('[data-tab=タグ]').click()")
+            try await Task.sleep(for: .milliseconds(100))
+            try await view.web.runScript("releaseFirst(); gitGraph.firstRef = originalFirst", arguments: [:])
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(view.state.selection == selected && view.state.pin == .branch("refs/heads/work"))
+            #expect(window.firstResponder is NSTextView)
+            // 空欄のEscは欄を閉じる。
+            try send("\u{1b}", code: 53, to: window)
+            #expect(window.firstResponder === view && view.state.pin == .branch("refs/heads/work"))
+            _ = try await view.web.evaluateJavaScript("document.querySelector('[data-tab=ブランチ]').click()")
+
+            // 既定ブランチは、ほかの幹を除いた自分の履歴を残す。
+            try sendEditorKeys("fmain\r", in: window)
+            try await waitFor { view.state.pin == .branch("refs/heads/main") && window.firstResponder === view }
+            try await waitFor { try await faded() == [work] }
+
+            // 読み直しでは固定を保ち、固定したブランチが消えたら外す。
+            try git(root, "branch", "-qD", "work")
+            view.reload()
+            await view.loading?.value
+            #expect(view.state.pin == .branch("refs/heads/main"))
+            try await waitFor { try await unfaded(pins: 2) }
+            try git(root, "switch", "-q", "--detach")
+            try git(root, "branch", "-qD", "main")
+            // 固定を外した読み込みは番号を進め、前の番号の固定つきの知らせをページに捨てさせる。
+            let sequence = view.viewSequence
+            view.reload()
+            await view.loading?.value
+            #expect(view.state.pin == nil && view.viewSequence > sequence)
+            try await waitFor { try await unfaded(pins: 0) }
+        }
+    }
+
     @Test func vAndShiftClickSelectARangeAndShowItsRowsAndFiles() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)

@@ -501,6 +501,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 self?.fileRead?.cancel()
                 self?.statusMessage = ""
             }
+            gitView.refsTabChanged = { [weak self] in
+                // 待っている f のEnterの答えは前のタブの先頭の行なので、選ばない。
+                self?.gitRefsSubmit += 1
+            }
             gitView.reload()
         } else {
             reload()
@@ -514,6 +518,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         gitView.statusChanged = nil
         gitView.graphReloaded = nil
         gitView.rowClicked = nil
+        gitView.refsTabChanged = nil
         gitView.removeFromSuperview()
         self.gitView = nil
         pathField.isHidden = false
@@ -1854,8 +1859,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 // 変換中の字は変更の知らせが来ないので、ここでも確かめる。
                 guard (gitFilterField?.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
                 switch result {
-                case .hash(let hash):
-                    if gitView.selectCommit(hash) {
+                case .row(let hash, let ref):
+                    // 行のクリックと同じく、そのブランチ・タグを固定する。固定中のものなら外す。
+                    if gitView.selectCommit(hash, pin: .branch(ref)) {
                         closeGitFilter()
                     } else {
                         setGitFilterMessage(GitView.outsideMessage)

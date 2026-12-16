@@ -5,13 +5,27 @@ import type { CommitGraph } from "./commit-graph";
 import { filterGraphRefs, graphBranchList, shortGraphRef as shortRef } from "./commit-graph-refs";
 import GraphRefIcon from "./GraphRefIcon.vue";
 import GraphTrackingCounts from "./GraphTrackingCounts.vue";
+import PinMark from "./PinMark.vue";
 
 const props = defineProps<{
   graph: CommitGraph; selected: string | null;
   /** 名前の絞り込みの語。TSUZURA: 欄はページに置かず、Swiftのステータス行の上の欄(`f`)から届く */
   query: string;
+  /** 履歴で固定しているブランチのref。その行にピンを出し、薄くなっている理由と外し方を一覧で示す */
+  pinned?: string | null;
 }>();
-const emit = defineEmits<{ select: [hash: string] }>();
+const PINNED_TITLE = "固定中: もう一度押すかEscで外す";
+/**
+ * 行を押したら、そのコミットを選び、そのrefを履歴で固定する。TSUZURA: 選択と固定を1つの知らせで送る。
+ * `extend` はShift+クリック。履歴と同じく範囲の端を動かすだけで、固定を替えない
+ */
+const emit = defineEmits<{ select: [hash: string, ref: string, extend: boolean]; tab: [] }>();
+/** TSUZURA: タブを替えたらSwiftへ知らせる。待っている `f` のEnterの答えは前のタブの先頭なので、Swiftが捨てる */
+function pickTab(tab: (typeof tabs)[number]) {
+  if (active.value === tab) return;
+  active.value = tab;
+  emit("tab");
+}
 const filtering = computed(() => !!props.query.trim());
 const list = computed(() => {
   const all = graphBranchList(props.graph);
@@ -31,13 +45,14 @@ const hits = computed(() => ({
 const panel = ref<HTMLElement>();
 watch(() => props.query, () => panel.value?.scrollTo({ top: 0 }));
 // 行ごとに聞き手を付けず、パネル1か所で拾う
-function selectAt(target: EventTarget | null) {
-  const hash = target instanceof Element ? target.closest<HTMLElement>(".ref-choice[data-hash]")?.dataset.hash : undefined;
-  if (hash) emit("select", hash);
+function selectAt(event: MouseEvent) {
+  const row = event.target instanceof Element ? event.target.closest<HTMLElement>(".ref-choice[data-hash]") : null;
+  if (row?.dataset.hash && row.dataset.ref) emit("select", row.dataset.hash, row.dataset.ref, event.shiftKey);
 }
-/** 欄のEnter。今のタブの先頭の行のhash。parliamentの「先頭の行を押す」と同じ行を選ぶ */
+/** 欄のEnter。今のタブの先頭の行のhashとref。parliamentの「先頭の行を押す」と同じ行を選び、固定する */
 function first() {
-  return panel.value?.querySelector<HTMLElement>(".ref-choice[data-hash]")?.dataset.hash ?? null;
+  const row = panel.value?.querySelector<HTMLElement>(".ref-choice[data-hash]");
+  return row?.dataset.hash && row.dataset.ref ? { hash: row.dataset.hash, ref: row.dataset.ref } : null;
 }
 defineExpose({ first });
 </script>
@@ -46,11 +61,11 @@ defineExpose({ first });
   <header class="refs-head">
     <div role="tablist" aria-label="参照の種類">
       <button v-for="(tab, i) in tabs" :key="tab" :id="'ref-tab-' + i" :data-tab="tab" role="tab"
-        :aria-selected="active === tab" aria-controls="ref-panel" @click="active = tab">{{ tab }}<span v-if="filtering" class="hits" :class="{ none: !hits[tab] }">{{ hits[tab] }}</span></button>
+        :aria-selected="active === tab" aria-controls="ref-panel" @click="pickTab(tab)">{{ tab }}<span v-if="filtering" class="hits" :class="{ none: !hits[tab] }">{{ hits[tab] }}</span></button>
     </div>
   </header>
   <section id="ref-panel" ref="panel" role="tabpanel" :aria-labelledby="'ref-tab-' + tabs.indexOf(active)"
-    @click="selectAt($event.target)">
+    @click="selectAt($event)">
     <template v-if="active === 'ブランチ'">
       <template v-for="group in groups" :key="group.title">
         <!-- 絞り込み中は畳まず、当たった行を出す。開閉の値には触らない -->
@@ -59,8 +74,9 @@ defineExpose({ first });
           <span aria-hidden="true">{{ mergedOpen ? '⌄' : '›' }}</span> {{ group.title }} {{ group.rows.length }}
         </button>
         <button v-for="row in group.title && !mergedOpen && !filtering ? [] : group.rows" :key="row.ref"
-          class="ref-choice branch-row" :class="{ merged: row.merged }" :data-hash="row.hash" :aria-current="selected === row.hash">
-          <strong :title="row.ref"><GraphRefIcon kind="local" /><span>{{ shortRef(row.ref) }}</span></strong>
+          class="ref-choice branch-row" :class="{ merged: row.merged, pinned: pinned === row.ref }" :data-hash="row.hash" :data-ref="row.ref"
+          :aria-current="selected === row.hash" :aria-pressed="pinned === row.ref">
+          <strong :title="pinned === row.ref ? `${row.ref}\n${PINNED_TITLE}` : row.ref"><GraphRefIcon kind="local" /><span>{{ shortRef(row.ref) }}</span><PinMark v-if="pinned === row.ref" /></strong>
           <!-- TSUZURA: pushとpullのボタンは無い。先行と遅れも状態の欄に件数で出す -->
           <span v-if="row.status.label || row.status.ahead || row.status.behind" class="status"
             :class="{ count: row.status.ahead || row.status.behind, latest: row.status.label === '最新' }">
@@ -75,14 +91,16 @@ defineExpose({ first });
       <p v-if="filtering && !hits['ブランチ']" class="no-hit">「{{ query.trim() }}」に当たるブランチはありません</p>
       <p v-else-if="!graph.refs.some(r => r.ref.startsWith('refs/heads/'))">ローカルブランチはありません</p>
       <h3 v-if="list.remote.length">リモートのみ{{ filtering ? ` ${list.remote.length}` : "" }}</h3>
-      <button v-for="row in list.remote" :key="row.ref" class="ref-choice" :data-hash="row.hash" :aria-current="selected === row.hash">
-        <span class="topline"><strong :title="row.ref"><GraphRefIcon kind="remote" /><span>{{ shortRef(row.ref) }}</span></strong></span>
+      <button v-for="row in list.remote" :key="row.ref" class="ref-choice" :class="{ pinned: pinned === row.ref }" :data-hash="row.hash" :data-ref="row.ref"
+        :aria-current="selected === row.hash" :aria-pressed="pinned === row.ref">
+        <span class="topline"><strong :title="pinned === row.ref ? `${row.ref}\n${PINNED_TITLE}` : row.ref"><GraphRefIcon kind="remote" /><span>{{ shortRef(row.ref) }}</span><PinMark v-if="pinned === row.ref" /></strong></span>
       </button>
       <p v-if="graph.remoteRefsTruncated">リモートのみは新しい512件を表示</p>
     </template>
     <template v-else>
-      <button v-for="tag in tags" :key="tag.ref" class="ref-choice" :data-hash="tag.hash" :aria-current="selected === tag.hash">
-        <span class="topline"><strong :title="tag.ref"><GraphRefIcon kind="tag" /><span>{{ shortRef(tag.ref) }}</span></strong><code>{{ tag.hash.slice(0, 7) }}</code></span>
+      <button v-for="tag in tags" :key="tag.ref" class="ref-choice" :class="{ pinned: pinned === tag.ref }" :data-hash="tag.hash" :data-ref="tag.ref"
+        :aria-current="selected === tag.hash" :aria-pressed="pinned === tag.ref">
+        <span class="topline"><strong :title="pinned === tag.ref ? `${tag.ref}\n${PINNED_TITLE}` : tag.ref"><GraphRefIcon kind="tag" /><span>{{ shortRef(tag.ref) }}</span><PinMark v-if="pinned === tag.ref" /></strong><code>{{ tag.hash.slice(0, 7) }}</code></span>
       </button>
       <p v-if="graph.tagsUnavailable" role="status">タグを取得できませんでした</p>
       <p v-else-if="filtering && !tags.length" class="no-hit">「{{ query.trim() }}」に当たるタグはありません</p>
@@ -121,6 +139,9 @@ strong { min-width: 0; display: flex; align-items: center; gap: 4px; font: 12px 
 .status.latest { color: var(--fg-dim); }
 .meta { grid-area: 2 / 1 / 3 / -1; font-size: 11px; line-height: 14px; }
 .ref-choice[aria-current=true] { background: var(--card-2); }
+/* 固定中の行。選択の塗りとは別に、内側の枠とピンで示す。履歴が薄くなっている理由をここで言う */
+.ref-choice.pinned { outline: 1px solid var(--fg-mid); outline-offset: -1px; border-radius: 6px; }
+.pin-mark { flex: none; color: var(--fg); }
 .ref-choice[aria-current=true] strong { font-weight: bold; text-decoration: underline; text-underline-offset: 3px; }
 h3, p { margin: 8px 10px 4px; font-size: 11px; }
 </style>
