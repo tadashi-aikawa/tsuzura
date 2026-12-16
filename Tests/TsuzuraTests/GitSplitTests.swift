@@ -295,4 +295,48 @@ private func dragTreeGrip(_ view: GitView, by offsets: [Double], release: Bool =
             #expect(try await treeLayout(view).tree == 200)
         }
     }
+
+    @Test func diffLayoutIsSharedWithBackgroundGraphsAndRestored() async throws {
+        let defaults = MemoryDefaults()
+        let mode = "return document.querySelector('.layout-mode .on')?.textContent ?? ''"
+        try await withBrowser(defaults: defaults) { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("changed\n".utf8).write(to: root.appending(path: "a.txt"))
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            #expect(try await diffScript(view, mode) as? String == "左右")
+            let splitTable = "return document.querySelectorAll('.src .split-diff-view').length"
+            try await waitFor { (try await diffScript(view, splitTable) as? Int ?? 0) > 0 }
+            // 切り替えるまでは既定の左右を保存しない。
+            browser.saveWindowState()
+            #expect(defaults.object(forKey: BrowserWindowController.gitDiffLayoutKey) == nil)
+            try sendEditorKeys("gt", in: window)
+            try await waitFor { browser.activePane.gitView == nil }
+            let other = try await openGraph(browser, window)
+            await other.diffLoading?.value
+            try sendEditorKeys("s", in: window)
+            try await waitFor { try await diffScript(other, mode) as? String == "1列" }
+            // ソース差分は1列の表で描き直す。
+            try await waitFor { try await diffScript(other, "return document.querySelectorAll('.src .diff-line').length") as? Int ?? 0 > 0 }
+            #expect(try await diffScript(other, splitTable) as? Int == 0)
+            // 裏のタブのGitビューは、ウィンドウに戻ったときに合わせる。
+            try sendEditorKeys("gt", in: window)
+            try await waitFor { browser.activePane.gitView === view }
+            try await waitFor { try await diffScript(view, mode) as? String == "1列" }
+            browser.saveWindowState()
+            #expect(defaults.string(forKey: BrowserWindowController.gitDiffLayoutKey) == "unified")
+        }
+        try await withBrowser(defaults: defaults) { browser, window in
+            #expect(browser.gitDiffLayout == .unified)
+            let root = try repository(browser.activePane)
+            try Data("changed\n".utf8).write(to: root.appending(path: "a.txt"))
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            try await waitFor { try await diffScript(view, mode) as? String == "1列" }
+        }
+        defaults.set("diagonal", forKey: BrowserWindowController.gitDiffLayoutKey)
+        try await withBrowser(defaults: defaults) { browser, _ in
+            #expect(browser.gitDiffLayout == .split)
+        }
+    }
 }

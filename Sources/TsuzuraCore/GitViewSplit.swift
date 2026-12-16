@@ -41,3 +41,14 @@ package struct GitViewSplit: Equatable, Sendable {
         return CGFloat(value)
     }
 }
+
+/// Gitビューの差分の並べ方。描画差分とソース差分で共通の1つで、全Gitビューで共有する。
+/// 生の値は差分のページ(`scripts/git-view/diff.js` の `layout`)とUserDefaultsへそのまま渡す。
+package enum GitDiffLayout: String, Sendable {
+    /// 左に変更前、右に変更後を並べる。既定。
+    case split
+    /// 1列に重ねる。
+    case unified
+
+    package var toggled: Self { self == .split ? .unified : .split }
+}

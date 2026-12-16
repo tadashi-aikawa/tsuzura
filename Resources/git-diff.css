@@ -875,6 +875,65 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
   --diff-add-content-highlight--: var(--diff-add-strong);
   --diff-del-content-highlight--: var(--diff-del-strong);
 }
+
+/*
+ * 栞。描画差分と同じ姿(藍の破線の囲いと左上のバッジ)を、表の行で描く。
+ * セルは不透明な背景を持つので、`tr` ではなくセルの `background-image` に重ねる。
+ * 辺は4方向の層をCSS変数で持ち、`background-image` の宣言は1つに保つ(組み合わせごとに書くと前の層を捨てる)。
+ * 番号の列には何も引かない
+ */
+.src[data-v-diffsourceview] {
+  --bm-dash-v: repeating-linear-gradient(to bottom, var(--diff-bookmark) 0 4px, transparent 4px 8px);
+  --bm-dash-h: repeating-linear-gradient(to right, var(--diff-bookmark) 0 4px, transparent 4px 8px);
+}
+.src[data-v-diffsourceview] tr.diff-line.is-current-hunk > td {
+  --bm-edge: 2px;
+  --bm-left: none;
+  --bm-right: none;
+  --bm-top: none;
+  --bm-bottom: none;
+  background-image: var(--bm-left), var(--bm-right), var(--bm-top), var(--bm-bottom);
+  background-size: var(--bm-edge) 100%, var(--bm-edge) 100%, 100% var(--bm-edge),
+    100% var(--bm-edge);
+  background-position: left top, right top, left top, left bottom;
+  background-repeat: no-repeat;
+}
+.src[data-v-diffsourceview] tr.diff-line.is-current-hunk > td:first-child {
+  --bm-left: var(--bm-dash-v);
+}
+.src[data-v-diffsourceview] tr.diff-line.is-current-hunk > td:last-child {
+  --bm-right: var(--bm-dash-v);
+}
+.src[data-v-diffsourceview] tr.diff-line.is-current-hunk.is-hunk-start > td {
+  --bm-top: var(--bm-dash-h);
+}
+.src[data-v-diffsourceview] tr.diff-line.is-current-hunk.is-hunk-end > td {
+  --bm-bottom: var(--bm-dash-h);
+}
+
+/* バッジ。行の外(上)へ出し、囲いの上辺に重ねない。番号セルが狭くても折り返さない */
+.src[data-v-diffsourceview] tr.diff-line.is-current-hunk.is-hunk-start > td[data-bm-label] {
+  position: relative;
+}
+.src[data-v-diffsourceview] tr.diff-line.is-current-hunk.is-hunk-start > td[data-bm-label]::after {
+  content: attr(data-bm-label);
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 2;
+  padding: 0 5px;
+  border: 1px solid var(--diff-bookmark);
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  background: var(--card);
+  color: var(--diff-bookmark-ink);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .src[data-v-diffsourceview] .diff-tailwindcss-wrapper {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -1001,13 +1060,16 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
  * 1行 = 1つのグリッド。**ガターは本文の外**(22px の独立した列)で、
  * 本文側の左端は1pxも動かさない ── 本文の行頭は既に箇条書きの記号と引用の縦線で埋まっている。
  *
- * 左右の組を2つ並べ、**間に境の列を1つ挟む**。旧と新に `1fr` ずつ配るので
- * 半分ずつになり、**同じ整列行の高さは行トラックが揃える**(JSで測らない)。
+ * 1列は旧と新の行番号・ガター・本文の4列。左右は組を2つ並べ、**間に境の列を1つ挟む**。
+ * 旧と新に `1fr` ずつ配るので半分ずつになり、**同じ整列行の高さは行トラックが揃える**(JSで測らない)。
  */
 .mdd-row[data-v-markdowndiffbody] {
   display: grid;
-  grid-template-columns: var(--mdd-split-columns);
+  grid-template-columns: var(--mdd-unified-columns);
   align-items: stretch;
+}
+.is-split .mdd-row[data-v-markdowndiffbody] {
+  grid-template-columns: var(--mdd-split-columns);
 }
 
 /*
@@ -1028,6 +1090,57 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
   grid-column: 1 / -1;
   pointer-events: none;
   min-width: 0;
+}
+
+/*
+ * **栞**(いま居るかたまり)。parliamentと同じ姿で、藍の破線の囲いと左上のバッジ。
+ * 行の上にオーバーレイを1枚重ねて描き、本文の位置は1pxも動かさない。
+ * コンテナの背景(追加・削除や表の見出し)を塗り替えないので、下に何色があっても同じ姿で出る。
+ * バッジは行の箱の外(上)へ出るので、現在地の行は他の行より上の層に置く。
+ * 長いかたまりでは囲いの上下の辺が画面の外へ出るので、丈に依らないバッジを添える
+ */
+.mdd-row.is-current-hunk[data-v-markdowndiffbody] {
+  position: relative;
+  z-index: 1;
+}
+.mdd-row.is-current-hunk[data-v-markdowndiffbody]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-left: 2px dashed var(--diff-bookmark);
+  border-right: 2px dashed var(--diff-bookmark);
+  pointer-events: none;
+}
+.mdd-row.is-current-hunk.is-hunk-start[data-v-markdowndiffbody]::before {
+  border-top: 2px dashed var(--diff-bookmark);
+}
+.mdd-row.is-current-hunk.is-hunk-end[data-v-markdowndiffbody]::before {
+  border-bottom: 2px dashed var(--diff-bookmark);
+}
+
+/*
+ * バッジ(`2/5`)。行の外(上)へ丸ごと出し、底を囲いの上辺に接させる。破線にもガターの記号にも重ねない。
+ * 背景は不透明な `--card` で、緑・赤のどの行の上にも出る。字が無ければバッジも出さない
+ */
+.mdd-row.is-current-hunk.is-hunk-start[data-bm-label][data-v-markdowndiffbody]::after {
+  content: attr(data-bm-label);
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 2;
+  padding: 0 5px;
+  border: 1px solid var(--diff-bookmark);
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  background: var(--card);
+  color: var(--diff-bookmark-ink);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 /* 旧と新の境。**線1本だけ** ── 左右に分かれていることは2つの本文が並んでいる時点で見えている */
@@ -2673,6 +2786,9 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
   --diff-del-soft: light-dark(#fceceb, #33211f);
   --diff-add-strong: light-dark(#c8e9d7, #2c5741);
   --diff-del-strong: light-dark(#f6cdc9, #5c322e);
+  /* 栞(いま居る変更のかたまり)の藍と、バッジの字。parliamentの `tokens.css` と同じ値 */
+  --diff-bookmark: light-dark(#9d87e8, #8776cc);
+  --diff-bookmark-ink: light-dark(#41358a, #dfc5ff);
 }
 .path { margin: 0; flex: 1; }
 .side { min-width: 0; }
@@ -2782,9 +2898,12 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 .bar .path .leaf { color: var(--fg); font-weight: 700; }
 
 /* Markdownの描画差分とソース差分のどちらを見ているか。押せないので、枠を付けずに字の濃さで示す */
-.view-mode { display: flex; flex: none; gap: 2px; margin: 0; font-size: 11.5px; }
-.view-mode span { padding: 1px 8px; border-radius: 5px; color: var(--fg-dim); }
-.view-mode span.on { background: var(--card); color: var(--fg); font-weight: 600; }
+/* 1列か左右か(`.layout-mode`)も同じ姿で示す */
+:is(.view-mode, .layout-mode) { display: flex; flex: none; gap: 2px; margin: 0; font-size: 11.5px; }
+:is(.view-mode, .layout-mode) span { padding: 1px 8px; border-radius: 5px; color: var(--fg-dim); }
+:is(.view-mode, .layout-mode) span.on { background: var(--card); color: var(--fg); font-weight: 600; }
+/* 変更のかたまりの件数と現在地。桁が変わっても横へ揺れないよう等幅の数字にする */
+.hunk-count { flex: none; margin: 0; color: var(--fg-mid); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 
 
 .body .src[data-v-diffsourceview] .diff-tailwindcss-wrapper[data-theme] .diff-style-root.diff-style-root {

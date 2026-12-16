@@ -114,9 +114,8 @@ export const frontmatterDiffFields = (
  * 「畳んである」ことの表示が本文と同じ重さで並ぶ。
  */
 /**
- * 描画差分の並べ方。写した元は1列(`unified`)と左右(`split`)を切り替えるが、
- * TSUZURAのGitビューはソース差分と同じ左右だけを使う(1列はフェーズ3で検討)。
- * 表とコードブロックの部品が両方を描けるので、型は2つのまま残す。
+ * 差分の並べ方。1列(`unified`)と左右(`split`)で、描画差分とソース差分で共通の1つ。
+ * 持つのはSwiftで、全Gitビューで共有する。
  */
 export type DiffLayout = "split" | "unified";
 
@@ -591,6 +590,36 @@ export const changedHunks = (rows: readonly MarkdownDiffRow[]): MarkdownDiffHunk
  */
 export const inHunk = (hunk: MarkdownDiffHunk | null, at: MarkdownRowKey): boolean =>
   hunk !== null && compareRowKeys(at, hunk.at) >= 0 && compareRowKeys(at, hunk.endAt) <= 0;
+
+/**
+ * ソース差分の変更のかたまり1つ。`at` / `endAt` は `@git-diff-view` が行に振る
+ * **表示行の番号**(`data-line`)で、ファイルの行番号ではない。parliamentの `diff-view.ts` から写した。
+ */
+export type SourceHunk = {
+  /** かたまりの先頭の表示行(`data-line`) */
+  at: number;
+  /** かたまりの末尾の表示行。栞が範囲を塗るのに要る(1行なら `at` と同じ) */
+  endAt: number;
+};
+
+/**
+ * ソース差分のかたまりを、**並んでいる表示行の番号から**組み立てる。
+ * `@git-diff-view` は `@@` の外の行を畳んで描かないので、描かれている行の番号は
+ * かたまりの切れ目で飛ぶ ── **番号が連続している範囲が1つのかたまり**(`@@` の塊)になる。
+ * 展開すると番号の飛びが埋まってかたまりが繋がるのも、見えている姿と一致する。
+ */
+export const consecutiveRuns = (lines: readonly number[]): SourceHunk[] => {
+  const hunks: SourceHunk[] = [];
+  for (const line of lines) {
+    const last = hunks.at(-1);
+    if (last && line === last.endAt + 1) {
+      last.endAt = line;
+      continue;
+    }
+    hunks.push({ at: line, endAt: line });
+  }
+  return hunks;
+};
 
 /**
  * 描画差分を出すか。**拡張子だけで決める**。TSUZURAはプレビューと同じく `.md` と `.markdown` を対象にする。

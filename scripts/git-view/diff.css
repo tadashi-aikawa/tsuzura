@@ -6,6 +6,9 @@
   --diff-del-soft: light-dark(#fceceb, #33211f);
   --diff-add-strong: light-dark(#c8e9d7, #2c5741);
   --diff-del-strong: light-dark(#f6cdc9, #5c322e);
+  /* 栞(いま居る変更のかたまり)の藍と、バッジの字。parliamentの `tokens.css` と同じ値 */
+  --diff-bookmark: light-dark(#9d87e8, #8776cc);
+  --diff-bookmark-ink: light-dark(#41358a, #dfc5ff);
 }
 .path { margin: 0; flex: 1; }
 .side { min-width: 0; }
@@ -115,9 +118,12 @@
 .bar .path .leaf { color: var(--fg); font-weight: 700; }
 
 /* Markdownの描画差分とソース差分のどちらを見ているか。押せないので、枠を付けずに字の濃さで示す */
-.view-mode { display: flex; flex: none; gap: 2px; margin: 0; font-size: 11.5px; }
-.view-mode span { padding: 1px 8px; border-radius: 5px; color: var(--fg-dim); }
-.view-mode span.on { background: var(--card); color: var(--fg); font-weight: 600; }
+/* 1列か左右か(`.layout-mode`)も同じ姿で示す */
+:is(.view-mode, .layout-mode) { display: flex; flex: none; gap: 2px; margin: 0; font-size: 11.5px; }
+:is(.view-mode, .layout-mode) span { padding: 1px 8px; border-radius: 5px; color: var(--fg-dim); }
+:is(.view-mode, .layout-mode) span.on { background: var(--card); color: var(--fg); font-weight: 600; }
+/* 変更のかたまりの件数と現在地。桁が変わっても横へ揺れないよう等幅の数字にする */
+.hunk-count { flex: none; margin: 0; color: var(--fg-mid); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 
 
 .body .src[data-v-diffsourceview] .diff-tailwindcss-wrapper[data-theme] .diff-style-root.diff-style-root {

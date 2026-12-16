@@ -1,6 +1,7 @@
-import { createApp, h, nextTick, shallowRef } from "vue";
+import { computed, createApp, h, nextTick, shallowRef, watch } from "vue";
 import DiffFileTree from "./DiffFileTree.vue";
 import DiffSourceView from "./DiffSourceView.vue";
+import { scrollToRow, scrollToSourceRow } from "./diff-scroll";
 import { tree } from "./diff-tree";
 import MarkdownDiffView from "./markdown/MarkdownDiffView.vue";
 import { drawingsSettled } from "./markdown/mermaid";
@@ -29,6 +30,16 @@ let drawing = 0;
 // t で描き直す前のスクロール位置。待ちの表示の間に t が続いても、待ちの表示の位置で上書きしない。
 // 描き直しが済むか、select・show・pending で本文が替わるときに捨てる。
 let keptTop = null;
+// 1列(unified)か左右(split)か。描画差分とソース差分で共通の1つで、Swiftが全Gitビューで共有して渡す。
+const layout = shallowRef("split");
+// 変更のかたまり。描画差分は MarkdownDiffView が整列した行から、ソース差分は DiffSourceView が描いた行から数える。
+// 物差しが違うので2本持ち、共有するのは何個目か(cursor)だけ。parliamentの CommitDiffView.vue と同じ。
+const markdownHunks = shallowRef([]);
+const sourceHunks = shallowRef([]);
+// いま何個目のかたまりに居るか。]・[ の移動でだけ動き、スクロールでは追わない。
+// 範囲の外は現在地なしで、-1 は先頭より前(gg・本文が替わった直後)、件数は末尾より後ろ(G)。
+// どちら側の外かを持つので、次の ] は1つ目へ、[ は最後へ着く。
+const cursor = shallowRef(-1);
 const dark = matchMedia("(prefers-color-scheme: dark)");
 const theme = shallowRef(dark.matches ? "dark" : "light");
 dark.addEventListener("change", () => { theme.value = dark.matches ? "dark" : "light"; });
@@ -108,6 +119,74 @@ const gripHandlers = {
 };
 window.addEventListener("blur", () => endGrip(true));
 
+// 本文に何を描いているか。"render" は描画差分、"source" はソース差分、null は本文の代わりの一言か待ちの表示。
+// 移動の道具(件数・栞・キー)は本文を描いているときだけ効かせる。
+function bodyKind() {
+  const data = content.value;
+  if (!files[selected.value] || data.newText === undefined || waiting.value) return null;
+  if (data.markdown === true && rendered.value) return "render";
+  return data.unchanged ? null : "source";
+}
+
+// 今の本文で動かせるかたまりの数。件数の表示・栞・キーが同じこれを見る。
+const jumpTotal = computed(() => {
+  const kind = bodyKind();
+  return kind === "render" ? markdownHunks.value.length : kind === "source" ? sourceHunks.value.length : 0;
+});
+
+// 何個目に居るかの字。バーの件数と栞のバッジが同じ1つを見る。現在地が無いときは「–」(0個目と書かない)。
+const hunkLabel = computed(() => {
+  const at = cursor.value;
+  const total = jumpTotal.value;
+  return `${at >= 0 && at < total ? at + 1 : "–"}/${total}`;
+});
+
+const currentMarkdownHunk = computed(() =>
+  bodyKind() === "render" ? markdownHunks.value[cursor.value] ?? null : null);
+
+// かたまりの数が減ったら(@@ の展開でつながったとき)、現在地を末尾の外へ丸める。
+// 居たかたまりが消えたのに、別のかたまりを現在地と言い直さない。
+watch(jumpTotal, total => {
+  if (cursor.value > total) cursor.value = total;
+});
+
+// ソース差分のかたまりを数え直したとき、現在地を同じ場所へ付け直す。
+// @@ の展開で手前とつながると後ろの添字が詰まるので、居たかたまりの先頭の表示行で探し直す。
+function onSourceHunks(next) {
+  const previous = sourceHunks.value;
+  sourceHunks.value = next;
+  const at = cursor.value;
+  if (!previous.length || at < 0) return;
+  if (at >= previous.length) {
+    cursor.value = next.length;
+    return;
+  }
+  const line = previous[at].at;
+  const found = next.findIndex(hunk => line >= hunk.at && line <= hunk.endAt);
+  cursor.value = found === -1 ? next.length : found;
+}
+
+// n個目のかたまりへ寄せる。範囲の外を指されたら何もしない(端で止まり、反対の端へ回らない)。
+// 範囲の中なら、現在地と同じでも寄せ直す。
+function gotoHunk(index) {
+  const total = jumpTotal.value;
+  if (index < 0 || index >= total) return;
+  cursor.value = index;
+  if (bodyKind() === "source") {
+    const hunk = sourceHunks.value[index];
+    if (hunk) scrollToSourceRow(body(), hunk.at, hunk.endAt);
+  } else {
+    const hunk = markdownHunks.value[index];
+    if (hunk) scrollToRow(body(), hunk.at, hunk.endAt);
+  }
+}
+
+// 本文・並べ方・描画かソースかが替わったときは、現在地を先頭の外に戻す。
+// かたまりの物差しが替わるので、前の何個目を持ち込まない。
+function resetHunks() {
+  cursor.value = -1;
+}
+
 function render() {
   const file = files[selected.value];
   const path = file?.path ?? "";
@@ -123,6 +202,8 @@ function render() {
     view = h(MarkdownDiffView, { key: renderID, unchanged: data.unchanged, blocked: data.renderBlock,
       oldText: data.oldMissing ? null : data.oldText, newText: data.newMissing ? null : data.newText,
       expanded: expanded.value, imageBases: imageBases.value, embeds,
+      layout: layout.value, currentHunk: currentMarkdownHunk.value, hunkLabel: hunkLabel.value,
+      onHunks: value => { markdownHunks.value = value; },
       onLimit: value => { limited.value = value; },
       // 開くかはCoreが決め、開いた区間は expand で戻ってくる。文書の番号で替わる前の本文へのクリックを、
       // 開いた区間の数で、上限を数えたあとに別の区間が開いた要求を断らせる。
@@ -133,7 +214,8 @@ function render() {
     view = h("div", { class: "state" }, data.unchanged);
   } else if (text) {
     view = h(DiffSourceView, { key: renderID, oldPath: file.oldPath ?? path, newPath: path,
-      oldText: data.oldText, newText: data.newText, theme: theme.value });
+      oldText: data.oldText, newText: data.newText, theme: theme.value,
+      layout: layout.value, current: cursor.value, hunkLabel: hunkLabel.value, onHunks: onSourceHunks });
   } else {
     view = h("div", { class: "state" }, [
       data.message,
@@ -155,6 +237,14 @@ function render() {
         // 今どちらで見ているかと、切り替えるキーを示す。押して切り替える経路は持たない。
         // 本文が同じで描画差分も上限で本文を描かないときは、どちらも一言だけなので t を案内しない
         // (MarkdownDiffView の本文の案内と同じ条件)。
+        // 変更のかたまりの件数と現在地。] と [ で移る。かたまりが無い本文では出さない。
+        jumpTotal.value > 0 && h("p", { class: "hunk-count", title: "] で次、[ で前の変更へ移ります" },
+          "変更 " + hunkLabel.value),
+        // 1列か左右か。描画差分とソース差分で共通。
+        bodyKind() && h("p", { class: "layout-mode", title: "s で1列と左右を切り替えます" }, [
+          h("span", { class: layout.value === "split" ? "on" : "" }, "左右"),
+          h("span", { class: layout.value === "unified" ? "on" : "" }, "1列"),
+        ]),
         markdown && h("p", {
           class: "view-mode",
           title: data.unchanged && (data.renderBlock || limited.value) ? undefined : "t で描画差分とソース差分を切り替えます",
@@ -211,6 +301,10 @@ async function draw(data) {
   }
   // 開いた区間はCoreが本文と一緒に渡す。本文が替わればCoreが空にしている。
   if (data !== content.value) {
+    // 別の本文のかたまりと現在地を持ち込まない。新しい本文を描いた部品が数え直して知らせる。
+    markdownHunks.value = [];
+    sourceHunks.value = [];
+    resetHunks();
     expanded.value = data.expanded ?? [];
     shownDocument = data.document ?? -1;
     imageBases.value = data.imageBase ?? null;
@@ -278,6 +372,8 @@ globalThis.gitDiff = {
     }
     if (rendered.value === render) return true;
     rendered.value = render;
+    // 描画とソースはかたまりを別の物差しで数えるので、現在地を捨てる。本文の縦位置は保つ。
+    resetHunks();
     if (!content.value.slow) return true;
     // 待ちの表示の間の t は、最初の t の前の位置を使う(待ちの表示の位置は0)
     keptTop ??= body().scrollTop;
@@ -315,10 +411,30 @@ globalThis.gitDiff = {
   cancelDrag() {
     endGrip(true);
   },
+  // gg・G は本文を端へ送り、現在地を「無し」にする。次の ] は1つ目へ、G のあとの [ は最後へ着く。
+  // d・u の半ページは現在地を変えない。
   scroll(pages) {
     const panel = body();
-    if (pages === "top") panel.scrollTop = 0;
-    else if (pages === "bottom") panel.scrollTop = panel.scrollHeight;
-    else panel.scrollTop += panel.clientHeight * pages / 2;
+    if (pages === "top") {
+      panel.scrollTop = 0;
+      cursor.value = -1;
+    } else if (pages === "bottom") {
+      panel.scrollTop = panel.scrollHeight;
+      cursor.value = jumpTotal.value;
+    } else panel.scrollTop += panel.clientHeight * pages / 2;
+  },
+  // ]・[ で次・前の変更のかたまりへ。端で止まる。薄い表示の間は効かせない。
+  hunk(step) {
+    if (document.body.inert) return;
+    gotoHunk(cursor.value + step);
+  },
+  // 1列か左右か。全Gitビューで共有する値を、ページの読み込み直後と切り替えたときにSwiftが渡す。
+  // ソース差分は表示行の番号が並べ方で変わるので、かたまりを数え直し、現在地を捨てる。
+  layout(value) {
+    if (value !== "split" && value !== "unified") return;
+    if (layout.value === value) return;
+    layout.value = value;
+    sourceHunks.value = [];
+    resetHunks();
   },
 };

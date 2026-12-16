@@ -849,6 +849,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 openGitEditor(path, in: gitView)
             case .reload: gitView.reload()
             case .toggleRendered: gitView.toggleRenderedMarkdown()
+            case .toggleDiffLayout: gitView.toggleDiffLayout()
+            case .moveHunk(let step): gitView.moveHunk(by: step)
             case .toggleRange:
                 if !gitView.toggleRange() {
                     setStatus(gitView.state.current == .uncommitted

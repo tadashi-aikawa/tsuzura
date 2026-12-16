@@ -269,6 +269,7 @@ final class GitView: NSView {
         // ページをまだ読み込んでいなければ効かず、読み込んだあとの readFiles が渡す。
         needsLayout = true
         applyTreeWidth()
+        applyDiffLayout()
     }
 
     override func resetCursorRects() {
@@ -321,6 +322,27 @@ final class GitView: NSView {
         diff.callAsyncJavaScript("gitDiff.treeWidth(width)",
                                  arguments: ["width": split.treeWidth.map { Double($0) } ?? NSNull()],
                                  in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    // 差分の並べ方も全Gitビューで共有する。ツリーの幅と同じく、ウィンドウに載るときとページを読み込んだあとに渡す。
+    private func applyDiffLayout() {
+        diff.callAsyncJavaScript("gitDiff.layout(value)",
+                                 arguments: ["value": (browser?.gitDiffLayout ?? .split).rawValue],
+                                 in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    /// 1列と左右を切り替える。裏のタブのGitビューはウィンドウに戻ったときに合わせる。
+    func toggleDiffLayout() {
+        guard let browser else { return }
+        browser.gitDiffLayout = browser.gitDiffLayout.toggled
+        applyDiffLayout()
+    }
+
+    /// 次・前の変更のかたまりへ移る。どこに居るかは差分のページが持つ。
+    func moveHunk(by step: Int) {
+        guard treeRevision != nil, !diff.isHidden else { return }
+        diff.callAsyncJavaScript("gitDiff.hunk(step)", arguments: ["step": step], in: nil,
+                                 in: .defaultClient, completionHandler: nil)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -526,8 +548,9 @@ final class GitView: NSView {
                 let json = try await FileIO.run { Result { try JSONEncoder().encode(files) } }.get()
                 try Task.checkCancellation()
                 try await diff.prepareIfNeeded()
-                // 読み込み直したページへも、共有のツリーの幅を渡す。WebKitは順に実行するので、ツリーより先に効く。
+                // 読み込み直したページへも、共有のツリーの幅と並べ方を渡す。WebKitは順に実行するので、ツリーより先に効く。
                 applyTreeWidth()
+                applyDiffLayout()
                 guard !Task.isCancelled, state.revision == current else { return }
                 let tree = String(decoding: json, as: UTF8.self)
                 if let file = state.file {

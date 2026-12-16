@@ -63,6 +63,8 @@ import Testing
         (KeyStroke("j", modifiers: .shift), .moveRow(1)), (KeyStroke("k", modifiers: .shift), .moveRow(-1)),
         (KeyStroke("j"), .moveFile(1)), (KeyStroke("k"), .moveFile(-1)),
         (KeyStroke("d"), .halfPage(1)), (KeyStroke("u"), .halfPage(-1)),
+        (KeyStroke("]"), .moveHunk(1)), (KeyStroke("["), .moveHunk(-1)),
+        (KeyStroke("j", modifiers: .control), .moveHunk(1)), (KeyStroke("k", modifiers: .control), .moveHunk(-1)),
     ] {
         #expect(keys.interpret(key) == command)
         #expect(keys.interpret(key, isRepeat: true) == command)
@@ -76,7 +78,9 @@ import Testing
     }
     #expect(keys.interpret(KeyStroke("t")) == .toggleRendered)
     #expect(keys.interpret(KeyStroke("t"), isRepeat: true) == .consumed)
-    for key in ["]", "[", "/", "b", "f", "h", "y", "p", "?", "x", "l"] {
+    #expect(keys.interpret(KeyStroke("s")) == .toggleDiffLayout)
+    #expect(keys.interpret(KeyStroke("s"), isRepeat: true) == .consumed)
+    for key in ["/", "b", "f", "h", "y", "p", "?", "x", "l"] {
         #expect(keys.interpret(KeyStroke(key)) == .consumed)
         #expect(!keys.isPending)
     }

@@ -9,7 +9,8 @@
  *   同じ見た目になる書き方の違いは差分にしない
  * - その版に無い側(追加・削除されたファイル)は `null` で受ける。`""` に潰すと
  *   `messageBlockEntries("")` が空行1つを返し、存在しない1行目が生える
- * - 削除は畳まず、変更の無い区間を畳む(parliamentの既定と同じ)。変更箇所への移動はフェーズ3で入れる
+ * - 削除は畳まず、変更の無い区間を畳む(parliamentの既定と同じ)
+ * - 変更のかたまりを数えて親へ渡す。どこに居るか(栞)と移動は親(`diff.js`)が持つ
  * - 畳んだ区間はクリックで開く。開いた区間はCoreの `GitViewState` が持ち(`expanded`)、
  *   この部品はクリックを親へ知らせるだけ。開くと描く要素の数が上限を超える区間は開かず、
  *   `refuse` で親に理由を出させる。判定に使った開いた区間の数を添えて送る。親は文書の番号を添え、
@@ -20,6 +21,7 @@
  * - 長すぎる行や行数の本文はCoreが先に断る(`blocked`)。そのときは本文を解析しない
  */
 import { computed, provide, watch } from "vue";
+import { changedHunks, type DiffLayout, type MarkdownDiffHunk } from "./diff-view";
 import { type ImageBases, type ImageContext, imageContextKey, imagePlan, imageResolver } from "./image-source";
 import { alignMarkdownDiff, type EmbedContext, viewMarkdownDiff } from "./render-diff";
 import MarkdownDiffBody from "./MarkdownDiffBody.vue";
@@ -43,6 +45,11 @@ const props = defineProps<{
   imageBases?: ImageBases;
   /** 変更ファイル一覧と新旧のMarkdownのパス。埋め込み画像を一覧へ結ぶ(`diff-embed.ts`) */
   embeds?: EmbedContext | null;
+  /** 1列か左右か。ソース差分と共通の1つ */
+  layout: DiffLayout;
+  /** いま居るかたまり(栞)と、バッジの字。持つのは親(`diff.js`) */
+  currentHunk?: MarkdownDiffHunk | null;
+  hunkLabel?: string;
 }>();
 
 const emit = defineEmits<{
@@ -55,6 +62,11 @@ const emit = defineEmits<{
   expand: [key: string, expanded: number];
   /** 開くと上限を超えるので開かなかった */
   refuse: [];
+  /**
+   * 変更のかたまりの並び(`changedHunks`)。本文を描かないときは空。
+   * 数えるのは畳む前の行なので、区間を開いても数は変わらない。移動と栞は親が持つ
+   */
+  hunks: [hunks: MarkdownDiffHunk[]];
 }>();
 
 /* 解析と整列。本文が替わったときだけ計算し直す(区間を開いても計算し直さない) */
@@ -106,6 +118,13 @@ const expand = (key: string): void => {
 };
 
 watch(result, (value) => emit("limit", value.limit !== undefined), { immediate: true });
+
+/* かたまりは畳む前の行で数える。本文を描かないとき(上限)は移動先が無い */
+const hunks = computed(() => {
+  const value = aligned.value;
+  return value.limit === undefined && result.value.limit === undefined ? changedHunks(value.rows) : [];
+});
+watch(hunks, (value) => emit("hunks", value), { immediate: true });
 
 /**
  * 上限を超えたときの理由。どちらもソース差分なら描けることを添える。
@@ -169,7 +188,13 @@ const LIMIT_MESSAGES = {
         </dd>
       </template>
     </dl>
-    <MarkdownDiffBody :rows="result.rows" @expand="expand" />
+    <MarkdownDiffBody
+      :rows="result.rows"
+      :layout="layout"
+      :current-hunk="currentHunk"
+      :hunk-label="hunkLabel"
+      @expand="expand"
+    />
   </div>
 </template>
 

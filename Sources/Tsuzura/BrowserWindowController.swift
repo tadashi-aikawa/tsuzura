@@ -19,9 +19,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     static let previewFractionKey = "previewFraction"
     static let gitGraphHeightKey = "gitGraphHeight"
     static let gitTreeWidthKey = "gitTreeWidth"
+    static let gitDiffLayoutKey = "gitDiffLayout"
     /// Gitビューの境目でドラッグして決めた大きさ。全タブのGitビューで共有し、各Gitビューはウィンドウに載るときに読む。
     var gitViewSplit: GitViewSplit { didSet { gitViewSplitChanged = true } }
     private var gitViewSplitChanged = false
+    /// Gitビューの差分を1列と左右のどちらで並べるか。全タブのGitビューで共有し、各Gitビューはウィンドウに載るときに読む。
+    var gitDiffLayout: GitDiffLayout { didSet { gitDiffLayoutChanged = true } }
+    private var gitDiffLayoutChanged = false
     private let hiddenKey = "previewHidden"
     private let split = NSSplitView()
     fileprivate let titleBar = WindowTitleBar()
@@ -62,6 +66,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         gitViewSplit = GitViewSplit(
             graphHeight: GitViewSplit.validated(defaults.object(forKey: Self.gitGraphHeightKey) as? Double),
             treeWidth: GitViewSplit.validated(defaults.object(forKey: Self.gitTreeWidthKey) as? Double))
+        gitDiffLayout = defaults.string(forKey: Self.gitDiffLayoutKey).flatMap(GitDiffLayout.init(rawValue:)) ?? .split
         self.keyWindowCheck = keyWindowCheck
         tabs = TabList(first: PaneWorkspace(pane: pane))
         super.init(window: window)
@@ -327,6 +332,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
                 if let value { defaults.set(Double(value), forKey: key) } else { defaults.set(nil, forKey: key) }
             }
         }
+        // 切り替えるまで既定の並べ方を書かない。
+        if gitDiffLayoutChanged { defaults.set(gitDiffLayout.rawValue, forKey: Self.gitDiffLayoutKey) }
         guard let userWindowSize, let data = try? JSONEncoder().encode(userWindowSize) else { return }
         defaults.set(data, forKey: Self.windowSizeKey)
     }

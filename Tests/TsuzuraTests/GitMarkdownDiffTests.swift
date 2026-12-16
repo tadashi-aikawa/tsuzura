@@ -1162,6 +1162,82 @@ private let kVKT: UInt16 = 17
             #expect(server.requests == 1)
         }
     }
+
+    @Test func hunkKeysMoveTheBookmarkAndSStacksBothViewsInOneColumn() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            func doc(_ changed: Set<Int>) -> String {
+                (1...80).map { changed.contains($0) ? "段落\($0)を直した" : "段落\($0)" }.joined(separator: "\n\n") + "\n"
+            }
+            try Data(doc([]).utf8).write(to: root.appending(path: "doc.md"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "doc")
+            try Data(doc([10, 40, 70]).utf8).write(to: root.appending(path: "doc.md"))
+            let view = try await openGraph(browser, window)
+            try await choose("doc.md", in: view)
+            let count = "document.querySelector('.hunk-count')?.textContent ?? ''"
+            let badge = "document.querySelector('.is-hunk-start[data-bm-label]')?.dataset.bmLabel ?? ''"
+            @MainActor func expectCount(_ text: String, _ keys: String) async throws {
+                try sendEditorKeys(keys, in: window)
+                try await waitFor(comment: "\(keys) → \(text)") { try await readMarkdown(view, count) == "変更 \(text)" }
+            }
+            let layout = try #require(ASCIIKeyboardLayout())
+            @MainActor func control(_ key: String) throws {
+                let code = try #require(layout.keyCode(for: key))
+                try send(key, code: code, modifiers: .control, to: window)
+            }
+
+            // 開いた直後は現在地なし。] で1つ目へ移り、栞とバッジを出して本文を寄せる。端では止まる。
+            #expect(try await readMarkdown(view, count) == "変更 –/3")
+            #expect(try await readMarkdown(view, badge) == "")
+            try await expectCount("1/3", "]")
+            #expect(try await readMarkdown(view, badge) == "1/3")
+            #expect(try await readMarkdown(view, "document.querySelector('.is-current-hunk').textContent").contains("段落10を直した"))
+            #expect(try await readMarkdown(view, "String(document.querySelector('.body').scrollTop > 0)") == "true")
+            try await expectCount("3/3", "]]")
+            try await expectCount("3/3", "]")
+            try control("k")
+            try await waitFor { try await readMarkdown(view, count) == "変更 2/3" }
+            try control("j")
+            try await waitFor { try await readMarkdown(view, count) == "変更 3/3" }
+            // gg・G は現在地を「無し」にし、次の移動は端のかたまりへ着く。反対向きは何もしない。
+            try await expectCount("–/3", "gg")
+            #expect(try await readMarkdown(view, "String(document.querySelector('.body').scrollTop)") == "0")
+            try await expectCount("–/3", "[")
+            try await expectCount("1/3", "]")
+            try await expectCount("–/3", "G")
+            try await expectCount("3/3", "[")
+
+            // ソース差分も @@ のかたまりで移り、栞は表の行に付ける。t で現在地を捨てる。
+            try await expectCount("–/3", "t")
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.src tr.diff-line'))") == "true" }
+            try await expectCount("2/3", "]]")
+            #expect(try await readMarkdown(view, "document.querySelector('.src td[data-bm-label]')?.dataset.bmLabel ?? ''") == "2/3")
+            // ソースのかたまりは @@ の塊で、前後の文脈の行も含む。
+            let marked = try await readMarkdown(view, "[...document.querySelectorAll('.src tr.is-current-hunk')].map(row => row.textContent).join('|')")
+            #expect(marked.contains("段落40を直した") && !marked.contains("段落10を直した"))
+
+            // s は1列と左右を切り替え、ウィンドウで共有する。現在地は捨てる。
+            let mode = "document.querySelector('.layout-mode .on')?.textContent ?? ''"
+            #expect(try await readMarkdown(view, mode) == "左右")
+            try await expectCount("–/3", "s")
+            try await waitFor { try await readMarkdown(view, mode) == "1列" }
+            #expect(browser.gitDiffLayout == .unified)
+            try await expectCount("1/3", "]")
+            try sendEditorKeys("t", in: window)
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.mdd.is-unified'))") == "true" }
+            // 1列は新しい側のコンテナに削除と追加を重ねる。
+            let row = "document.querySelector('.mdd-row.is-changed')"
+            #expect(try await readMarkdown(view, "\(row).querySelector('del')?.textContent ?? ''") == "")
+            #expect(try await readMarkdown(view, "\(row).querySelector('ins')?.textContent ?? ''").contains("を直した"))
+            #expect(try await readMarkdown(view, "String(\(row).querySelectorAll('.mdd-divide').length)") == "0")
+            try await expectCount("1/3", "]")
+            #expect(try await readMarkdown(view, badge) == "1/3")
+            try sendEditorKeys("s", in: window)
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.mdd.is-split'))") == "true" }
+            #expect(browser.gitDiffLayout == .split)
+        }
+    }
 }
 
 // 記法ごとに新旧の組を描き、見積もり(`data-elements`)と実際の要素の数を比べる(ページと同じコンテンツワールド)。

@@ -229,8 +229,8 @@ package struct GitViewState {
 
 package struct GitViewKeys {
     package enum Command: Equatable {
-        case moveRow(Int), moveFile(Int), halfPage(Int), top, bottom, reload, open, close
-        case toggleRendered, toggleRange, cancelRange, tab(TabCommand), layout(LayoutCommand), consumed
+        case moveRow(Int), moveFile(Int), moveHunk(Int), halfPage(Int), top, bottom, reload, open, close
+        case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, tab(TabCommand), layout(LayoutCommand), consumed
     }
 
     private var prefix = PanePrefixKeys()
@@ -274,6 +274,7 @@ package struct GitViewKeys {
         case KeyStroke("r"): return .reload
         // 長押しでは切り替えない。キーリピートは上の movement だけを通す。
         case KeyStroke("t"): return .toggleRendered
+        case KeyStroke("s"): return .toggleDiffLayout
         // 一覧の v と同じく、今いる行を起点にして J・K で範囲を広げる。
         case KeyStroke("v"): return .toggleRange
         case KeyStroke("\u{1b}"): return .cancelRange
@@ -289,6 +290,9 @@ package struct GitViewKeys {
         case KeyStroke("k", modifiers: .shift): .moveRow(-1)
         case KeyStroke("j"): .moveFile(1)
         case KeyStroke("k"): .moveFile(-1)
+        // 変更のかたまりの移動はparliamentと同じ。どこに居るかは差分のページが持つ。
+        case KeyStroke("]"), KeyStroke("j", modifiers: .control): .moveHunk(1)
+        case KeyStroke("["), KeyStroke("k", modifiers: .control): .moveHunk(-1)
         case KeyStroke("d"): .halfPage(1)
         case KeyStroke("u"): .halfPage(-1)
         default: nil
