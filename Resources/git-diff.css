@@ -2613,12 +2613,20 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 .history-row.history-row[data-v-commithistory] {
   width: calc(100% - 16px); margin-inline: 8px; border-radius: 6px;
 }
-.history-row.history-row[data-v-commithistory][aria-current=true] {
+/* 範囲の比較元(`.range-base`)は今いる行でも緑にせず、枠だけにする */
+.history-row.history-row[data-v-commithistory]:is([aria-current=true]:not(.range-base), .range-row) {
   background-color: var(--tsz-cursor); color: var(--tsz-on-cursor);
   --lane-background: var(--tsz-cursor); --lane-stroke: var(--tsz-on-cursor); --remote-ref-color: var(--tsz-on-cursor);
   /* レーンの色は白へ寄せて色相だけ残す。緑の背景の上でも線を追える */
   --lane-a: #c9d8f7; --lane-b: #f5d5b8; --lane-c: #ddcdf7; --lane-d: #f3c8e1;
   --ref-fill: var(--tsz-on-cursor); --ref-fill-text: var(--tsz-cursor);
+}
+/* 隣り合う反転行は内側の角を丸めず、ひと続きの背景にする(parliamentと同じ) */
+.history-row.history-row[data-v-commithistory].range-row:has(+ .range-row) {
+  border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+}
+.history-row.history-row[data-v-commithistory].range-row + .range-row {
+  border-top-left-radius: 0; border-top-right-radius: 0;
 }
 
 

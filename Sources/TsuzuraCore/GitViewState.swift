@@ -2,13 +2,29 @@ import Foundation
 
 package enum GitViewSelection: Equatable, Sendable {
     case commit(String)
-    case range(from: String, to: String)
+    case range(GitCommitRange)
     case uncommitted
 }
 
 package struct GitViewState {
     package private(set) var rows: [GitViewSelection] = []
     package private(set) var selection: GitViewSelection?
+    // 範囲を選んでいる間の起点のコミット。v か Shift+クリックで置き、v・Esc・Shiftなしのクリックで外す。
+    // 置いている間は J・K とShift+クリックが範囲のもう片方の端を動かす。
+    // 端が起点と同じ行か未コミット変更の行のときは、起点を残したまま1件の選択になる(parliamentと同じ)。
+    package private(set) var rangeAnchor: String?
+    // 範囲の比べ方と反転する行は、取得したグラフの中でたどって決める。
+    private var commits: [GitCommitGraph.Commit] = []
+    /// グラフで今いる行。範囲では動かす端。
+    package var current: GitViewSelection? {
+        if case .range(let range) = selection { return .commit(range.edge) }
+        return selection
+    }
+    /// 範囲の差分に含まれる行。範囲を選んでいなければ空。
+    package var rangeRows: Set<String> {
+        if case .range(let range) = selection { return range.rows(in: commits) }
+        return []
+    }
     package private(set) var files: [GitDiffFile] = []
     package private(set) var fileIndex: Int?
     package var file: GitDiffFile? { fileIndex.map { files[$0] } }
@@ -58,13 +74,22 @@ package struct GitViewState {
 
     package mutating func reload(_ graph: GitCommitGraph, keepingFiles: Bool = false) {
         rows = graph.rows
-        let previous = selection
-        if let previous, rows.contains(previous) {
+        commits = graph.commits
+        var previous = selection
+        // 範囲は新しいグラフで比べ方を決め直す。祖先かどうかはグラフの取り直しで替わりうる。
+        if case .range(let range) = previous {
+            previous = GitCommitRange(anchor: range.anchor, edge: range.edge, commits: commits).map(GitViewSelection.range)
+        }
+        if let anchor = rangeAnchor, !rows.contains(.commit(anchor)) { rangeAnchor = nil }
+        if let previous, contains(previous) {
+            let changed = previous != selection
+            selection = previous
             // 自動更新で行が残ったときは、一覧の取得後に差し替えの要否を決める。
-            if keepingFiles { return }
+            if keepingFiles, !changed { return }
             preferredPath = file?.rawPath ?? preferredPath
         } else {
             selection = graph.initialSelection
+            rangeAnchor = nil
             preferredPath = nil
             openedPaths.removeAll()
         }
@@ -75,9 +100,55 @@ package struct GitViewState {
         revision += 1
     }
 
+    private func contains(_ selection: GitViewSelection) -> Bool {
+        if case .range(let range) = selection {
+            return rows.contains(.commit(range.anchor)) && rows.contains(.commit(range.edge))
+        }
+        return rows.contains(selection)
+    }
+
+    /// Shiftなしのクリック。範囲の起点を外して1件を選ぶ。
     package mutating func select(_ row: GitViewSelection) {
-        guard row != selection, rows.contains(row) else { return }
-        selection = row
+        guard rows.contains(row) else { return }
+        rangeAnchor = nil
+        apply(row)
+    }
+
+    /// Shift+クリック。起点が無ければ今いるコミットを起点にし、クリックした行を範囲のもう片方の端にする。
+    /// 未コミット変更の行からは範囲を作らず、クリックした行の1件の選択にする。
+    package mutating func extend(to row: GitViewSelection) {
+        guard rows.contains(row) else { return }
+        if rangeAnchor == nil, case .commit(let hash)? = current, rows.contains(.commit(hash)) { rangeAnchor = hash }
+        moveEdge(to: row)
+    }
+
+    /// v。今いるコミットを範囲の起点にする。起点があれば外して、今いる行の1件の選択にする。
+    /// 未コミット変更の行と、取得上限の外のHEADでは起点を置かず false を返す。
+    package mutating func toggleRange() -> Bool {
+        if rangeAnchor != nil { cancelRange(); return true }
+        guard case .commit(let hash)? = current, rows.contains(.commit(hash)) else { return false }
+        rangeAnchor = hash
+        return true
+    }
+
+    /// Esc。範囲の起点を外し、今いる行の1件の選択にする。起点が無ければ何もせず false を返す。
+    @discardableResult
+    package mutating func cancelRange() -> Bool {
+        guard rangeAnchor != nil else { return false }
+        rangeAnchor = nil
+        if let current { apply(current) }
+        return true
+    }
+
+    private mutating func moveEdge(to row: GitViewSelection) {
+        guard let anchor = rangeAnchor, case .commit(let edge) = row,
+              let range = GitCommitRange(anchor: anchor, edge: edge, commits: commits) else { return apply(row) }
+        apply(.range(range))
+    }
+
+    private mutating func apply(_ next: GitViewSelection) {
+        guard next != selection else { return }
+        selection = next
         openedPaths.removeAll()
         preferredPath = nil
         files = []
@@ -88,13 +159,14 @@ package struct GitViewState {
     }
 
     package mutating func moveRow(by offset: Int) {
-        guard let selection else { return }
-        guard let i = rows.firstIndex(of: selection) else {
+        guard let current else { return }
+        guard let i = rows.firstIndex(of: current) else {
             // HEAD が取得上限の外でも、K で表示中の最も古いコミットへ戻れるようにする。
-            if offset < 0, let last = rows.last { select(last) }
+            if offset < 0, let last = rows.last { rangeAnchor == nil ? apply(last) : moveEdge(to: last) }
             return
         }
-        if rows.indices.contains(i + offset) { select(rows[i + offset]) }
+        guard rows.indices.contains(i + offset) else { return }
+        rangeAnchor == nil ? apply(rows[i + offset]) : moveEdge(to: rows[i + offset])
     }
 
     package mutating func setFiles(_ listing: [GitDiffFile], for request: Int) {
@@ -158,7 +230,7 @@ package struct GitViewState {
 package struct GitViewKeys {
     package enum Command: Equatable {
         case moveRow(Int), moveFile(Int), halfPage(Int), top, bottom, reload, open, close
-        case toggleRendered, tab(TabCommand), layout(LayoutCommand), consumed
+        case toggleRendered, toggleRange, cancelRange, tab(TabCommand), layout(LayoutCommand), consumed
     }
 
     private var prefix = PanePrefixKeys()
@@ -202,6 +274,9 @@ package struct GitViewKeys {
         case KeyStroke("r"): return .reload
         // 長押しでは切り替えない。キーリピートは上の movement だけを通す。
         case KeyStroke("t"): return .toggleRendered
+        // 一覧の v と同じく、今いる行を起点にして J・K で範囲を広げる。
+        case KeyStroke("v"): return .toggleRange
+        case KeyStroke("\u{1b}"): return .cancelRange
         case KeyStroke("e"), KeyStroke("\r"): return .open
         case KeyStroke("q"): return .close
         default: return .consumed

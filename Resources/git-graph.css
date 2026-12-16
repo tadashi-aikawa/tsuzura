@@ -13,11 +13,15 @@
 }
 .history-row[data-v-commithistory]:hover { background-color: var(--card-2); --lane-background: var(--card-2);
 }
-.history-row[aria-current=true][data-v-commithistory] {
+/* 範囲の比較元。差分に含まれないので反転せず、枠だけで示す(parliamentの `.range-base`) */
+.history-row.range-base[data-v-commithistory] { box-shadow: inset 0 0 0 1px var(--fg-mid);
+}
+/* 範囲の差分に含まれる行は1件の選択と同じ反転色。比較元は今いる行でも反転しない */
+.history-row[data-v-commithistory]:is([aria-current=true]:not(.range-base), .range-row) {
   --tracking-ahead: var(--ahead-ink); --tracking-behind: var(--behind-ink);
   --ref-fill-ahead: var(--ahead); --ref-fill-behind: var(--behind);
 }
-.history-row[aria-current=true][data-v-commithistory] :is(time, code, .author-name, .tree-name) { color: inherit;
+.history-row[data-v-commithistory]:is([aria-current=true]:not(.range-base), .range-row) :is(time, code, .author-name, .tree-name) { color: inherit;
 }
 .author-name[data-v-commithistory] { overflow: hidden; text-overflow: ellipsis;
 }
@@ -178,10 +182,18 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 .history-row.history-row[data-v-commithistory] {
   width: calc(100% - 16px); margin-inline: 8px; border-radius: 6px;
 }
-.history-row.history-row[data-v-commithistory][aria-current=true] {
+/* 範囲の比較元(`.range-base`)は今いる行でも緑にせず、枠だけにする */
+.history-row.history-row[data-v-commithistory]:is([aria-current=true]:not(.range-base), .range-row) {
   background-color: var(--tsz-cursor); color: var(--tsz-on-cursor);
   --lane-background: var(--tsz-cursor); --lane-stroke: var(--tsz-on-cursor); --remote-ref-color: var(--tsz-on-cursor);
   /* レーンの色は白へ寄せて色相だけ残す。緑の背景の上でも線を追える */
   --lane-a: #c9d8f7; --lane-b: #f5d5b8; --lane-c: #ddcdf7; --lane-d: #f3c8e1;
   --ref-fill: var(--tsz-on-cursor); --ref-fill-text: var(--tsz-cursor);
+}
+/* 隣り合う反転行は内側の角を丸めず、ひと続きの背景にする(parliamentと同じ) */
+.history-row.history-row[data-v-commithistory].range-row:has(+ .range-row) {
+  border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+}
+.history-row.history-row[data-v-commithistory].range-row + .range-row {
+  border-top-left-radius: 0; border-top-right-radius: 0;
 }

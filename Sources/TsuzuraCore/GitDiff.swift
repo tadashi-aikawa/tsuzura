@@ -116,7 +116,35 @@ extension GitViewReader {
                 files = tracked
                 // 初回コミットの前は空のツリー。画像は読めないが、ツリーとして渡して ls-tree に空を返させる。
                 base = GitDiffBase(old: head, new: nil)
-            case .range: throw GitViewError.unsupportedSelection
+            case .range(let range):
+                guard GitViewRead.isHash(range.to), range.from.map(GitViewRead.isHash) ?? true else {
+                    throw GitViewError.invalidOutput
+                }
+                // 比較元が祖先(第1親)なら共通の祖先はそれ自身。祖先でなければ、共通の祖先から to までを比べる
+                // (parliamentの `--merge-base` と同じ)。最良の共通の祖先が複数あると、parliamentの
+                // `diff-tree --merge-base` は失敗する。どれか1つを選ばず、同じく比べずに理由を表示する。
+                let old: String
+                if let from = range.from {
+                    let data: Data
+                    do {
+                        data = try read.git(["merge-base", "--all", from, range.to])
+                    } catch GitViewError.failed(let message) where message.isEmpty {
+                        // 共通の祖先が無いとき、merge-base は何も出さずに失敗する。
+                        throw GitViewError.failed("2つのコミットに共通の祖先がありません")
+                    }
+                    guard data.last == 10, let text = String(data: data.dropLast(), encoding: .utf8), !text.isEmpty else {
+                        throw GitViewError.invalidOutput
+                    }
+                    let bases = text.split(separator: "\n", omittingEmptySubsequences: false)
+                    guard bases.count == 1 else { throw GitViewError.failed("2つのコミットに共通の祖先が複数あります") }
+                    old = String(bases[0])
+                } else {
+                    old = try read.line(["hash-object", "-t", "tree", "--stdin"])
+                }
+                guard GitViewRead.isHash(old) else { throw GitViewError.invalidOutput }
+                let data = try read.git(["diff-tree", "-r", "--no-commit-id"] + common + [old, range.to, "--"])
+                files = try GitViewRead.parseDiff(data, workingCopy: false)
+                base = GitDiffBase(old: range.from == nil ? nil : old, new: range.to)
             }
             try read.check()
             return GitDiffListing(files: GitDiffFile.treeOrder(files), base: base)

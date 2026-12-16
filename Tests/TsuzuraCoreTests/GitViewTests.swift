@@ -232,6 +232,86 @@ struct GitViewTests {
         }
     }
 
+    // 互いの枝をマージし合うと最良の共通の祖先が2つになる。parliamentの `diff-tree --merge-base` と同じく比べない。
+    @Test func rangesRefuseMultipleCommonAncestors() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("base", "土台\n")
+            try repo.commit("最初")
+            try repo.run("switch", "-qc", "y")
+            try repo.write("y", "1\n")
+            try repo.commit("Y1")
+            try repo.run("switch", "-q", "main")
+            try repo.write("x", "1\n")
+            try repo.commit("X1")
+            try repo.run("merge", "--no-ff", "-q", "-m", "X2", "y~0")
+            try repo.run("switch", "-q", "y")
+            try repo.run("merge", "--no-ff", "-q", "-m", "Y2", "main~1")
+            let graph = try await repo.reader.graph()
+            var hashes: [String: String] = [:]
+            for commit in graph.commits { hashes[commit.subject] = commit.hash }
+            let x2 = try #require(hashes["X2"]), y2 = try #require(hashes["Y2"])
+            let range = try #require(GitCommitRange(anchor: x2, edge: y2, commits: graph.commits))
+            #expect(!range.inclusive)
+            await #expect(throws: GitViewError.failed("2つのコミットに共通の祖先が複数あります")) {
+                try await repo.reader.files(for: .range(range))
+            }
+        }
+    }
+
+    @Test func rangesCompareFromTheFirstParentOrTheCommonAncestor() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("base", "土台\n")
+            try repo.commit("最初")
+            try repo.run("switch", "-qc", "topic")
+            try repo.write("branch", "枝\n")
+            try repo.commit("枝")
+            try repo.run("switch", "-q", "main")
+            try repo.write("main", "幹\n")
+            try repo.commit("幹")
+            try repo.run("merge", "--no-ff", "-q", "-m", "マージ", "topic")
+            let graph = try await repo.reader.graph()
+            var hashes: [String: String] = [:]
+            for commit in graph.commits { hashes[commit.subject] = commit.hash }
+            let first = try #require(hashes["最初"]), merge = try #require(hashes["マージ"])
+            let trunkHash = try #require(hashes["幹"]), branchHash = try #require(hashes["枝"])
+            func paths(_ range: GitCommitRange) async throws -> [String] {
+                try await repo.reader.files(for: .range(range)).map(\.path)
+            }
+            // 下の端がルートなら空のツリーから比べ、ルートの変更も含める。どちらから選んでも同じ差分になる。
+            let whole = try #require(GitCommitRange(anchor: first, edge: merge, commits: graph.commits))
+            #expect(whole.to == merge && whole.start == first && whole.from == nil)
+            #expect(whole.inclusive && whole.rows(in: graph.commits).count == 4)
+            #expect(try await paths(whole) == ["base", "branch", "main"])
+            let reversed = try #require(GitCommitRange(anchor: merge, edge: first, commits: graph.commits))
+            #expect(try await paths(reversed) == ["base", "branch", "main"])
+            // 下の端が祖先なら、その第1親から比べる。
+            let trunk = try #require(GitCommitRange(anchor: merge, edge: trunkHash, commits: graph.commits))
+            #expect(trunk.from == first && trunk.inclusive)
+            #expect(trunk.rows(in: graph.commits) == [merge, trunkHash, branchHash])
+            #expect(try await paths(trunk) == ["branch", "main"])
+            // 祖先でなければ、下の端を比較元にし、共通の祖先から上の端までを比べる。比較元は反転しない。
+            let side = try #require(GitCommitRange(anchor: branchHash, edge: trunkHash, commits: graph.commits))
+            #expect(!side.inclusive && side.from == side.start)
+            #expect(side.rows(in: graph.commits) == [side.to])
+            #expect(try await paths(side) == [side.to == trunkHash ? "main" : "branch"])
+            let listing = try await repo.reader.listing(for: .range(side))
+            #expect(listing.base == GitDiffBase(old: first, new: side.to))
+            #expect(GitCommitRange(anchor: branchHash, edge: branchHash, commits: graph.commits) == nil)
+            // 履歴のつながらないコミットどうしは比べない。
+            try repo.run("switch", "-q", "--orphan", "other")
+            try repo.write("other", "別\n")
+            try repo.commit("別")
+            let unrelatedGraph = try await repo.reader.graph()
+            let other = try #require(unrelatedGraph.commits.first { $0.subject == "別" })
+            let unrelated = try #require(GitCommitRange(anchor: other.hash, edge: merge, commits: unrelatedGraph.commits))
+            await #expect(throws: GitViewError.failed("2つのコミットに共通の祖先がありません")) {
+                try await repo.reader.files(for: .range(unrelated))
+            }
+        }
+    }
+
     @Test func unbornHeadAndWorkingCopyIncludeUntrackedWithoutWritingIndex() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)
@@ -773,9 +853,6 @@ struct GitViewTests {
             let start = ContinuousClock.now
             _ = try await repo.reader.files(for: .commit(hash), repeating: true)
             #expect(start.duration(to: .now) >= .milliseconds(150))
-            await #expect(throws: GitViewError.unsupportedSelection) {
-                try await repo.reader.files(for: .range(from: hash, to: hash))
-            }
         }
     }
 

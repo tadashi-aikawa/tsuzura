@@ -3,7 +3,7 @@ import os
 
 package enum GitViewError: Error, Equatable {
     case failed(String)
-    case noWorktree, unavailable, invalidOutput, timedOut, outputLimit, cancelled, unsupportedSelection
+    case noWorktree, unavailable, invalidOutput, timedOut, outputLimit, cancelled
 }
 
 package struct GitViewReader: Sendable {

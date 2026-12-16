@@ -76,7 +76,7 @@ import Testing
     }
     #expect(keys.interpret(KeyStroke("t")) == .toggleRendered)
     #expect(keys.interpret(KeyStroke("t"), isRepeat: true) == .consumed)
-    for key in ["]", "[", "/", "b", "f", "h", "y", "p", "?", "v", "x", "l"] {
+    for key in ["]", "[", "/", "b", "f", "h", "y", "p", "?", "x", "l"] {
         #expect(keys.interpret(KeyStroke(key)) == .consumed)
         #expect(!keys.isPending)
     }
@@ -303,6 +303,128 @@ import Testing
     state.reload(graph(0))
     #expect(state.selection == .commit("head"))
     #expect(state.file == nil)
-    state.select(.range(from: "head", to: "new"))
-    #expect(state.selection == .commit("head"))
+}
+
+@Test func gitViewRangeMovesOneEndFromTheAnchorAndFallsBackToSingleRows() throws {
+    // d ← c ← b ← a(ルート)。e は b から分かれた枝。表示順は d, e, c, b, a。
+    let commits = [("d", ["c"]), ("e", ["b"]), ("c", ["b"]), ("b", ["a"]), ("a", [])].map {
+        GitCommitGraph.Commit(hash: $0.0, parents: $0.1, at: "", author: "", subject: "")
+    }
+    func graph(_ commits: [GitCommitGraph.Commit], dirty: Int = 1) -> GitCommitGraph {
+        GitCommitGraph(head: "d", branch: nil, defaultBranch: nil, commits: commits, hasMore: false,
+                       refs: [], remoteRefsTruncated: false, unpushed: [], tags: [], tagsTruncated: false,
+                       tagsUnavailable: false, dirtyCount: dirty)
+    }
+    func range(_ anchor: String, _ edge: String) -> GitViewSelection? {
+        GitCommitRange(anchor: anchor, edge: edge, commits: commits).map(GitViewSelection.range)
+    }
+    var state = GitViewState()
+    state.reload(graph(commits))
+    // 未コミット変更の行は範囲の端にしない。
+    var accepted = state.toggleRange()
+    #expect(!accepted && state.rangeAnchor == nil)
+    state.moveRow(by: 1)
+    accepted = state.toggleRange()
+    #expect(accepted && state.rangeAnchor == "d")
+    var revision = state.revision
+    state.moveRow(by: 2)
+    #expect(state.selection == range("d", "c") && state.current == .commit("c") && state.revision > revision)
+    #expect(state.rangeRows == ["d", "c"])
+    // 祖先でない行では、下の行を比較元にする。共通の祖先 b から d までなので c も含み、比較元の e は含めない。
+    state.moveRow(by: -1)
+    #expect(state.selection == range("d", "e") && state.rangeRows == ["d", "c"])
+    // 起点の行と未コミット変更の行では、起点を残したまま1件の選択になる。
+    state.moveRow(by: -1)
+    #expect(state.selection == .commit("d") && state.rangeAnchor == "d")
+    state.moveRow(by: -1)
+    #expect(state.selection == .uncommitted && state.rangeAnchor == "d" && state.rangeRows.isEmpty)
+    state.moveRow(by: 1)
+    state.moveRow(by: 4)
+    #expect(state.selection == range("d", "a") && state.rangeRows == ["d", "c", "b", "a"])
+    // ルートが下の端なら空のツリーから比べる。
+    if case .range(let value)? = state.selection { #expect(value.from == nil && value.inclusive) }
+    // 端では止まる。
+    revision = state.revision
+    state.moveRow(by: 1)
+    #expect(state.revision == revision)
+    // 自動更新で両端が残れば範囲と起点を保つ。
+    state.reload(graph(commits), keepingFiles: true)
+    #expect(state.selection == range("d", "a") && state.rangeAnchor == "d" && state.revision == revision)
+    // Esc と v は起点を外し、動かした端の1件の選択にする。
+    accepted = state.cancelRange()
+    #expect(accepted && state.selection == .commit("a") && state.rangeAnchor == nil)
+    accepted = state.cancelRange()
+    #expect(!accepted)
+    state.moveRow(by: -1)
+    #expect(state.selection == .commit("b"))
+    // Shift+クリックは今いる行を起点にする。続けてShift+クリックすると同じ起点のまま端を動かす。
+    state.extend(to: .commit("d"))
+    #expect(state.selection == range("b", "d") && state.rangeAnchor == "b" && state.current == .commit("d"))
+    state.extend(to: .commit("e"))
+    #expect(state.selection == range("b", "e") && state.rangeRows == ["e", "b"])
+    // Shiftなしのクリックは起点を外す。
+    state.select(.commit("c"))
+    #expect(state.selection == .commit("c") && state.rangeAnchor == nil)
+    // 未コミット変更の行からShift+クリックしても範囲にしない。
+    state.select(.uncommitted)
+    state.extend(to: .commit("c"))
+    #expect(state.selection == .commit("c") && state.rangeAnchor == nil)
+    accepted = state.toggleRange() && state.toggleRange()
+    #expect(accepted && state.rangeAnchor == nil && state.selection == .commit("c"))
+    // 起点か端がグラフから消えたら、範囲を捨てて最初の選択へ戻る。
+    state.extend(to: .commit("e"))
+    state.reload(graph(commits.filter { $0.hash != "e" }), keepingFiles: true)
+    #expect(state.selection == .uncommitted && state.rangeAnchor == nil)
+    // 起点だけを置いた状態で起点が消えたときも外す。
+    state.reload(graph(commits))
+    state.select(.commit("e"))
+    accepted = state.toggleRange()
+    #expect(accepted && state.rangeAnchor == "e")
+    state.reload(graph(commits.filter { $0.hash != "e" }, dirty: 0))
+    #expect(state.rangeAnchor == nil && state.selection == .commit("d"))
+    // 取得上限の外のHEADは起点にしない。Shift+クリックはクリックした行の1件の選択にする。
+    var outside = GitViewState()
+    outside.reload(GitCommitGraph(head: "z", branch: nil, defaultBranch: nil, commits: commits, hasMore: true,
+                                  refs: [], remoteRefsTruncated: false, unpushed: [], tags: [], tagsTruncated: false,
+                                  tagsUnavailable: false, dirtyCount: 0))
+    #expect(outside.selection == .commit("z"))
+    #expect(!outside.toggleRange() && outside.rangeAnchor == nil)
+    outside.extend(to: .commit("c"))
+    #expect(outside.rangeAnchor == nil && outside.selection == .commit("c"))
+}
+
+@Test func gitViewRangeKeys() {
+    var keys = GitViewKeys()
+    #expect(keys.interpret(KeyStroke("v")) == .toggleRange)
+    #expect(keys.interpret(KeyStroke("\u{1b}")) == .cancelRange)
+    #expect(keys.interpret(KeyStroke("v"), isRepeat: true) == .consumed)
+}
+
+// parliamentの `commit-graph.spec.ts` の範囲の3場面を写した。比較元と差分に含む行がparliamentと同じになる。
+@Test func commitRangeMatchesParliamentCommitGraphRange() throws {
+    func row(_ hash: String, _ parents: String...) -> GitCommitGraph.Commit {
+        GitCommitGraph.Commit(hash: hash, parents: parents, at: "", author: "", subject: "")
+    }
+    // 履歴の上を終点にし、下の行の変更から含める。
+    let line = [row("D", "C"), row("C", "B"), row("B", "A"), row("A")]
+    let down = try #require(GitCommitRange(anchor: "D", edge: "B", commits: line))
+    #expect(down.to == "D" && down.from == "A" && down.start == "B" && down.inclusive)
+    #expect(down.rows(in: line) == ["D", "C", "B"])
+    #expect(GitCommitRange(anchor: "D", edge: "D", commits: line) == nil)
+    #expect(GitCommitRange(anchor: "worktree", edge: "D", commits: line) == nil)
+
+    // マージの第1親から比較し、別枝でも終点から到達できる行だけを含める。
+    let merged = [row("D", "M"), row("X", "A"), row("M", "B", "C"), row("C", "A"), row("B", "A"), row("A")]
+    let merge = try #require(GitCommitRange(anchor: "D", edge: "M", commits: merged))
+    #expect(merge.from == "B" && merge.start == "M" && merge.inclusive)
+    #expect(merge.rows(in: merged) == ["D", "M", "C"])
+    let side = try #require(GitCommitRange(anchor: "D", edge: "X", commits: merged))
+    #expect(side.to == "D" && side.from == "X" && !side.inclusive)
+
+    // ルートは空のツリーから比較し、表示の外の第1親はhashで指す。
+    let root = try #require(GitCommitRange(anchor: "A", edge: "B", commits: [row("B", "A"), row("A")]))
+    #expect(root.from == nil && root.start == "A")
+    #expect(root.rows(in: [row("B", "A"), row("A")]) == ["B", "A"])
+    let outside = try #require(GitCommitRange(anchor: "A", edge: "B", commits: [row("B", "A"), row("A", "outside")]))
+    #expect(outside.from == "outside" && outside.start == "A")
 }

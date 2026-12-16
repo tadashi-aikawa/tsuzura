@@ -49,6 +49,62 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
         if let dirtyCount, dirtyCount > 0 { return .uncommitted }
         return head.map(GitViewSelection.commit) ?? rows.first
     }
+
+    /// 取得した範囲の中で `starts` からたどれるコミット(`starts` 自身を含む)。
+    /// --date-order は子が親より先。表示範囲内の祖先だけを順にたどれば別の枝の行が混ざらない。
+    /// 範囲の外の子から範囲の中の親へ戻る道は無い。parliamentの `visibleAncestors` と同じ。
+    static func visibleAncestors(_ commits: [Commit], from starts: Set<String>) -> Set<String> {
+        var pending = starts
+        var visible = Set<String>()
+        for commit in commits where pending.contains(commit.hash) {
+            visible.insert(commit.hash)
+            pending.formUnion(commit.parents)
+        }
+        return visible
+    }
+}
+
+/// グラフで選んだ2つのコミットの間の差分。比べ方はparliamentの `commitGraphRange` と同じ。
+///
+/// - 表示順で上のコミットを終点 `to` にする
+/// - 下のコミットが上の祖先なら、その変更も含めるため第1親を比較元 `from` にする。下がルートなら空のツリー(`nil`)
+/// - 下のコミットが祖先でなければ、下のコミット自身を `from` にし、`from` と `to` の共通の祖先から `to` までを比べる
+/// - 祖先かは取得したグラフの中でたどって決める。グラフの外へは問い合わせない
+package struct GitCommitRange: Equatable, Sendable {
+    /// 最初に選んだ行。範囲を動かす間は固定する
+    package let anchor: String
+    /// 動かす端。グラフで今いる行
+    package let edge: String
+    /// 表示順で上のコミット。差分の新しい側
+    package let to: String
+    /// 表示順で下のコミット
+    package let start: String
+    /// 比較元。nil は空のツリー
+    package let from: String?
+
+    /// 下のコミットの変更も差分に含むか。含まないときは下のコミットが比較元になる
+    package var inclusive: Bool { from != start }
+
+    /// 2つの行が同じか、グラフに無いときは nil。
+    package init?(anchor: String, edge: String, commits: [GitCommitGraph.Commit]) {
+        guard anchor != edge, let a = commits.firstIndex(where: { $0.hash == anchor }),
+              let b = commits.firstIndex(where: { $0.hash == edge }) else { return nil }
+        let older = commits[max(a, b)]
+        self.anchor = anchor
+        self.edge = edge
+        to = commits[min(a, b)].hash
+        start = older.hash
+        let ancestor = GitCommitGraph.visibleAncestors(commits, from: [to]).contains(older.hash)
+        from = ancestor ? older.parents.first : older.hash
+    }
+
+    /// 差分に含まれる行。`to` からたどれて `from` からたどれないコミット。
+    /// マージの第2親の側に下の端を置くと、選んだ区間の外の行も含まれることがある。
+    package func rows(in commits: [GitCommitGraph.Commit]) -> Set<String> {
+        var included = GitCommitGraph.visibleAncestors(commits, from: [to])
+        if let from { included.subtract(GitCommitGraph.visibleAncestors(commits, from: [from])) }
+        return included
+    }
 }
 
 extension GitViewReader {
@@ -180,15 +236,8 @@ private extension GitViewRead {
 
     func unpushed(commits: [Commit], refs: inout [Ref], tips: [String: String],
                   detached: String?, rootName: String, truncated: Bool) throws -> [GitCommitGraph.UnpushedMark] {
-        // --date-order は子が親より先。表示範囲内の祖先だけを順にたどれば別の枝の行が混ざらない。
         func reachable(_ starts: Set<String>) -> Set<String> {
-            var pending = starts
-            var visible = Set<String>()
-            for commit in commits where pending.contains(commit.hash) {
-                visible.insert(commit.hash)
-                pending.formUnion(commit.parents)
-            }
-            return visible
+            GitCommitGraph.visibleAncestors(commits, from: starts)
         }
 
         var result: [GitCommitGraph.UnpushedMark] = []

@@ -11,7 +11,7 @@ extension GitViewError {
         case .timedOut: "Gitの読み込みを時間上限で打ち切りました"
         case .outputLimit: "Gitの読み込みを出力上限で打ち切りました"
         case .cancelled: ""
-        case .invalidOutput, .unsupportedSelection: "Gitの出力を読み取れません"
+        case .invalidOutput: "Gitの出力を読み取れません"
         }
     }
 }
@@ -67,7 +67,17 @@ final class GitView: NSView {
     }
     var statusChanged: (() -> Void)?
     var rowClicked: (() -> Void)?
-    var index: Int? { state.selection.flatMap { state.rows.firstIndex(of: $0) } }
+    var index: Int? { state.current.flatMap { state.rows.firstIndex(of: $0) } }
+
+    /// グラフへ渡す範囲の印。反転する行・終点・下の行の添字と、下の行の変更を含むか。範囲でなければ nil。
+    private var rangeMarks: [String: Any]? {
+        guard case .range(let range) = state.selection else { return nil }
+        var position: [String: Int] = [:]
+        for (i, row) in state.rows.enumerated() { if case .commit(let hash) = row { position[hash] = i } }
+        guard let to = position[range.to], let start = position[range.start] else { return nil }
+        return ["rows": state.rangeRows.compactMap { position[$0] }, "to": to, "start": start,
+                "inclusive": range.inclusive]
+    }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -382,9 +392,9 @@ final class GitView: NSView {
                 readFiles(refresh: state.revision == previous)
                 readingGraph = false
                 submittedRevision = request
-                try await web.runScript("return gitGraph.load(json, name, generation, index)", arguments: [
+                try await web.runScript("return gitGraph.load(json, name, generation, index, range)", arguments: [
                     "json": String(decoding: data, as: UTF8.self), "name": reader.root.lastPathComponent,
-                    "generation": request, "index": index ?? -1,
+                    "generation": request, "index": index ?? -1, "range": rangeMarks ?? NSNull(),
                 ])
                 guard !Task.isCancelled else { return }
                 displayedRevision = request
@@ -407,6 +417,21 @@ final class GitView: NSView {
         if previous != state.revision { drawSelection(repeating: repeating) }
     }
 
+    /// v。範囲の起点を置くか外す。未コミット変更の行と取得上限の外のHEADでは置かず false を返す。
+    func toggleRange() -> Bool {
+        let previous = state.revision
+        guard state.toggleRange() else { return false }
+        if previous != state.revision { drawSelection() }
+        return true
+    }
+
+    /// Esc。範囲の起点を外し、動かした端の1件の選択にする。
+    func cancelRange() {
+        let previous = state.revision
+        guard state.cancelRange() else { return }
+        if previous != state.revision { drawSelection() }
+    }
+
     private func drawSelection(repeating: Bool = false) {
         guard let index else { return }
         readFiles(repeating: repeating)
@@ -414,10 +439,11 @@ final class GitView: NSView {
         statusChanged?()
         // 長押しのたびに履歴を送り直さない。描画待ちの間もCoreは次の打鍵を受け取る。
         drawing?.cancel()
-        drawing = Task { [weak self, web] in
+        drawing = Task { [weak self, web, range = rangeMarks] in
             guard !Task.isCancelled else { return }
             do {
-                try await web.runScript("return gitGraph.select(index)", arguments: ["index": index])
+                try await web.runScript("return gitGraph.select(index, range)",
+                                        arguments: ["index": index, "range": range ?? NSNull()])
             } catch {
                 if !Task.isCancelled { self?.statusMessage = "コミットの選択を表示できません" }
             }
@@ -724,12 +750,18 @@ final class GitView: NSView {
                 return
             }
             guard let version = view.submittedRevision,
-                  let body = message.body as? [String: Int], body["version"] == version,
-                  let index = body["index"], view.state.rows.indices.contains(index) else { return }
+                  let body = message.body as? [String: Any], body["version"] as? Int == version,
+                  let index = body["index"] as? Int, view.state.rows.indices.contains(index) else { return }
             view.rowClicked?()
             view.keys = GitViewKeys()
-            guard index != view.index else { view.statusChanged?(); return }
-            view.state.select(view.state.rows[index])
+            let previous = view.state.revision
+            // Shift+クリックは範囲の端を動かし、Shiftなしは範囲の起点を外して1件を選ぶ。
+            if body["extend"] as? Bool == true {
+                view.state.extend(to: view.state.rows[index])
+            } else {
+                view.state.select(view.state.rows[index])
+            }
+            guard view.state.revision != previous else { view.statusChanged?(); return }
             view.drawSelection()
         }
     }

@@ -849,6 +849,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 openGitEditor(path, in: gitView)
             case .reload: gitView.reload()
             case .toggleRendered: gitView.toggleRenderedMarkdown()
+            case .toggleRange:
+                if !gitView.toggleRange() {
+                    setStatus(gitView.state.current == .uncommitted
+                        ? "未コミット変更は範囲の端にできません" : "表示していないコミットは範囲の端にできません")
+                }
+            case .cancelRange: gitView.cancelRange()
             case .tab(let action): workspace?.tabCommand?(action)
             case .layout(let action): layoutCommand?(action)
             case .close: workspace?.closeGitView?()
@@ -1187,8 +1193,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let head = graph?.head.map { String($0.prefix(12)) }
             let command = gitView.keys.commandLine
             let message = statusMessage.isEmpty ? gitView.statusMessage : statusMessage
-            let showsBranch = command == nil && message.isEmpty && branch != nil
-            let text = command ?? (message.isEmpty ? branch ?? head ?? "" : message)
+            // 一覧の選択モードと同じく、範囲の起点を置いている間はブランチの代わりに出す。
+            // 件数は差分に含まれるコミットの数。端が起点か未コミット変更の行のときは1件の選択なので出さない。
+            let rows = gitView.state.rangeRows.count
+            let mode = gitView.state.rangeAnchor == nil ? nil : rows > 0 ? "範囲選択　\(rows)件のコミット" : "範囲選択"
+            let showsBranch = command == nil && message.isEmpty && mode == nil && branch != nil
+            let text = command ?? (message.isEmpty ? mode ?? branch ?? head ?? "" : message)
             statusLabel.showBranchIcon(showsBranch)
             statusLabel.setSingleLineText(NSMutableAttributedString(string: text, attributes: [
                 .foregroundColor: showsBranch ? PaneStyle.gitBranch : NSColor.secondaryLabelColor,

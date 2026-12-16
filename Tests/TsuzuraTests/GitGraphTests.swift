@@ -565,6 +565,63 @@ private func position(_ pane: PaneController) throws -> String {
     }
 }
 
+@Suite(.enabled(if: GitWorktree.executable() != nil))
+@MainActor struct GitRangeTests {
+    @Test func vAndShiftClickSelectARangeAndShowItsRowsAndFiles() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            for name in ["a", "b"] {
+                try Data(name.utf8).write(to: root.appending(path: name))
+                try git(root, "add", name)
+                try git(root, "commit", "-qm", name)
+            }
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            try #require(view.index == 0)
+            @MainActor func marks() async throws -> [Int] {
+                let result = try await view.web.evaluateJavaScript("""
+                    [...document.querySelectorAll('.history-row')].map((row, i) =>
+                        row.classList.contains('range-base') ? -i - 1 : row.classList.contains('range-row') ? i : null)
+                        .filter(i => i !== null)
+                    """)
+                return result as? [Int] ?? []
+            }
+            @MainActor func settle() async {
+                await view.drawing?.value
+                await view.diffLoading?.value
+            }
+            // v で起点を置き、J で端を動かす。最初のコミットの手前までは祖先なので、端の変更も含める。
+            try sendEditorKeys("vJJ", in: window)
+            await settle()
+            #expect(try await marks() == [0, 1, 2])
+            #expect(try status(pane) == "範囲選択　3件のコミット")
+            #expect(view.state.files.map(\.path) == ["a", "b"])
+            let tip = try await view.web.evaluateJavaScript("document.querySelectorAll('.history-row')[0].title")
+            #expect((tip as? String)?.hasPrefix("終点\n") == true)
+            // Shift+クリックは同じ起点のまま端を動かす。ルートまで広げると空のツリーから比べる。
+            _ = try await view.web.evaluateJavaScript("""
+                document.querySelectorAll('.history-row')[3]
+                    .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+                """)
+            try await waitFor { view.index == 3 }
+            await settle()
+            #expect(try await marks() == [0, 1, 2, 3])
+            // 最初のコミットで足した一覧のファイルも含める。
+            let paths = Set(view.state.files.map(\.path))
+            #expect(paths.isSuperset(of: ["a", "b"]) && paths.count > 2)
+            // Esc で起点を外し、動かした端の1件の選択に戻る。印とツールチップの字も外す。
+            try send("\u{1b}", code: 53, to: window)
+            await settle()
+            let first = try #require(view.graph?.commits.last?.hash)
+            #expect(view.state.selection == .commit(first))
+            #expect(try await marks().isEmpty)
+            let restored = try await view.web.evaluateJavaScript("document.querySelectorAll('.history-row')[0].title")
+            #expect((restored as? String)?.hasPrefix("終点") == false)
+            #expect(try status(pane) == "main")
+        }
+    }
+}
+
 // 計測対象のコミット以外から到達する履歴や、元の作業ツリーの変更を混ぜない。
 @MainActor
 private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWindow,

@@ -7,7 +7,8 @@ import GraphRefIcon from "./GraphRefIcon.vue";
 import HistoryLane from "./HistoryLane.vue";
 
 const props = defineProps<{ graph: CommitGraph; rootName: string }>();
-defineEmits<{ select: [index: number] }>();
+/* `extend` はShift+クリック。範囲の端を動かすかはCoreが決める */
+defineEmits<{ select: [index: number, extend: boolean] }>();
 const commits = computed(() => props.graph.commits);
 const heads = computed(() => props.graph.dirtyCount === 0 ? [] : [props.graph.head ?? null]);
 const tipOf = (ref?: string | null) => props.graph.refs.find(r => r.ref === ref)?.hash ?? null;
@@ -70,7 +71,7 @@ const rows = computed(() => commitRows.value.map((base, i) => {
 
 <template>
   <div class="history-list" :style="{ '--lane-width': width + 'px' }">
-    <button v-if="heads.length" class="history-row worktree" @click="$emit('select', 0)">
+    <button v-if="heads.length" class="history-row worktree" @click="$emit('select', 0, $event.shiftKey)">
       <HistoryLane worktree :row="lanes[0]" :trunk="trunk" :trunk-commits="trunkCommits" />
       <span class="summary">未コミット変更 {{ graph.dirtyCount == null ? '未計測' : graph.dirtyCount + '件' }}
         <span class="tree-name"><GraphRefIcon :kind="graph.branch ? 'local' : 'directory'" /><span>{{ graph.branch ? shortRef(graph.branch) : rootName }}</span></span>
@@ -79,7 +80,7 @@ const rows = computed(() => commitRows.value.map((base, i) => {
     <button v-for="row in rows" :key="row.base.commit.hash"
       class="history-row" :data-hash="row.base.commit.hash"
         :title="[row.base.commit.subject, row.refs.flatMap(r => [r.name, r.upstream?.fullName]).filter(Boolean).join(', '), row.mark, row.base.commit.author, row.base.commit.at, row.base.commit.hash].filter(Boolean).join('\n')"
-      @click="$emit('select', row.index)">
+      @click="$emit('select', row.index, $event.shiftKey)">
         <code>{{ row.base.commit.hash.slice(0, 7) }}</code>
         <time :datetime="row.base.commit.at">{{ row.base.at }}</time>
         <span class="author-name" :title="row.base.commit.author">{{ row.base.commit.author }}</span>
@@ -112,11 +113,14 @@ const rows = computed(() => commitRows.value.map((base, i) => {
   border-radius: 0 5px 5px 0; font: inherit; font-size: 13px; cursor: pointer;
 }
 .history-row:hover { background-color: var(--card-2); --lane-background: var(--card-2); }
-.history-row[aria-current=true] {
+/* 範囲の比較元。差分に含まれないので反転せず、枠だけで示す(parliamentの `.range-base`) */
+.history-row.range-base { box-shadow: inset 0 0 0 1px var(--fg-mid); }
+/* 範囲の差分に含まれる行は1件の選択と同じ反転色。比較元は今いる行でも反転しない */
+.history-row:is([aria-current=true]:not(.range-base), .range-row) {
   --tracking-ahead: var(--ahead-ink); --tracking-behind: var(--behind-ink);
   --ref-fill-ahead: var(--ahead); --ref-fill-behind: var(--behind);
 }
-.history-row[aria-current=true] :is(time, code, .author-name, .tree-name) { color: inherit; }
+.history-row:is([aria-current=true]:not(.range-base), .range-row) :is(time, code, .author-name, .tree-name) { color: inherit; }
 .author-name { overflow: hidden; text-overflow: ellipsis; }
 .author-name { color: var(--fg-mid); font-size: 12px; }
 .summary { overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; }
