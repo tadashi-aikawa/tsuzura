@@ -80,6 +80,10 @@ import Testing
     #expect(keys.interpret(KeyStroke("t"), isRepeat: true) == .consumed)
     #expect(keys.interpret(KeyStroke("s")) == .toggleDiffLayout)
     #expect(keys.interpret(KeyStroke("s"), isRepeat: true) == .consumed)
+    #expect(keys.interpret(KeyStroke("i")) == .cycleImageMode)
+    #expect(keys.interpret(KeyStroke("i"), isRepeat: true) == .consumed)
+    #expect(keys.interpret(KeyStroke(" ")) == .flipImage)
+    #expect(keys.interpret(KeyStroke(" "), isRepeat: true) == .consumed)
     for key in ["b", "f", "h", "y", "p", "?", "x", "l"] {
         #expect(keys.interpret(KeyStroke(key)) == .consumed)
         #expect(!keys.isPending)
@@ -207,6 +211,35 @@ import Testing
     // 本文を捨てたら、新旧も捨てる。
     state.selectFile(at: 0)
     #expect(state.svgFaces == nil)
+}
+
+// 差分の強調と交互に切り替えは、新旧が両方とも在り、上限の内にある画像のときだけ選べる。
+@Test func gitViewImagePairIsComparableOnlyWhenBothVersionsAreShown() {
+    let commits = [GitCommitGraph.Commit(hash: "head", parents: [], at: "", author: "", subject: "")]
+    let graph = GitCommitGraph(head: "head", branch: nil, defaultBranch: nil, commits: commits, hasMore: false,
+                               refs: [], remoteRefsTruncated: false, unpushed: [], tags: [], tagsTruncated: false,
+                               tagsUnavailable: false, dirtyCount: 1)
+    let files = ["a.png", "b.svg", "c.md"].map {
+        GitDiffFile(path: $0, oldPath: nil, rawPath: Data($0.utf8), status: .modified,
+                    additions: 0, deletions: 0, binary: true, oldBlob: nil, newBlob: nil, workingCopy: false)
+    }
+    var state = GitViewState()
+    state.reload(graph)
+    state.setFiles(files, for: state.revision)
+    #expect(state.imagePair == nil)
+    let both = GitImagePair(old: .bytes(10), new: .bytes(20))
+    state.setContent(.image(old: .bytes(10), new: .bytes(20)), for: state.revision)
+    #expect(state.imagePair == both && both.comparable(limit: 20) && !both.comparable(limit: 19))
+    #expect(!GitImagePair(old: .absent, new: .bytes(1)).comparable(limit: 10))
+    #expect(!GitImagePair(old: .bytes(1), new: .unreadable).comparable(limit: 10))
+    // SVGは画像として並べている間だけ、別に調べた新旧を使う。
+    state.selectFile(at: 1)
+    state.setContent(.text(old: "a", new: "b"), svgFaces: both, for: state.revision)
+    #expect(state.imagePair == both)
+    #expect(state.toggleRendered() && state.imagePair == nil)
+    state.selectFile(at: 2)
+    #expect(state.imagePair == nil)
+    #expect(GitImageMode.pair.next == .highlight && GitImageMode.highlight.next == .flip && GitImageMode.flip.next == .pair)
 }
 
 @Test func gitViewExpandedFoldsBelongToTheShownMarkdownBody() {

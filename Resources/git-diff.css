@@ -909,12 +909,31 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
   background-color: color-mix(in srgb, var(--fg-dim) 8%, transparent);
   background-image: none;
 }
-.stage img[data-v-diffimagepair] {
+
+/* 新旧を同じ升に重ねる。隠した側も読み込みと寸法は保ち、大きいほうの丈で升を保つ */
+.stage.flip[data-v-diffimagepair] {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.stage.flip[data-v-diffimagepair] > * {
+  grid-area: 1 / 1;
+}
+.stage.flip img.hidden[data-v-diffimagepair] {
+  visibility: hidden;
+}
+.stage img[data-v-diffimagepair],
+.stage canvas[data-v-diffimagepair] {
   display: block;
   max-width: 100%;
   /* 1枚がウィンドウの丈を越えない */
   max-height: min(62vh, 620px);
   object-fit: contain;
+}
+
+/* 1枚で見せるときは並べるときと同じ丈まで使う */
+.stage canvas[data-v-diffimagepair] {
+  max-height: min(62vh, 620px);
 }
 
 /* 1列は丈を詰め、次の側の頭が見えるところまで近づける */
@@ -3216,14 +3235,14 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 .bar .path .leaf { color: var(--fg); font-weight: 700; }
 
 /* Markdownの描画差分とソース差分のどちらを見ているか。押せないので、枠を付けずに字の濃さで示す */
-/* 1列か左右か(`.layout-mode`)も同じ姿で示す */
-:is(.view-mode, .layout-mode) { display: flex; flex: none; gap: 2px; margin: 0; font-size: 11.5px; }
-:is(.view-mode, .layout-mode) button {
+/* 1列か左右か(`.layout-mode`)と、画像の見せ方(`.image-mode`)も同じ姿で示す */
+:is(.view-mode, .layout-mode, .image-mode) { display: flex; flex: none; gap: 2px; margin: 0; font-size: 11.5px; }
+:is(.view-mode, .layout-mode, .image-mode) button {
   padding: 1px 8px; border: 0; border-radius: 5px; background: none;
   color: var(--fg-dim); font: inherit; cursor: pointer;
 }
-:is(.view-mode, .layout-mode) button:not(.on):hover { color: var(--fg-mid); }
-:is(.view-mode, .layout-mode) button.on { background: var(--card); color: var(--fg); font-weight: 600; cursor: default; }
+:is(.view-mode, .layout-mode, .image-mode) button:not(.on):hover { color: var(--fg-mid); }
+:is(.view-mode, .layout-mode, .image-mode) button.on { background: var(--card); color: var(--fg); font-weight: 600; cursor: default; }
 /* 変更のかたまりの件数と現在地。桁が変わっても横へ揺れないよう等幅の数字にする */
 .hunk-count { flex: none; margin: 0; color: var(--fg-mid); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 

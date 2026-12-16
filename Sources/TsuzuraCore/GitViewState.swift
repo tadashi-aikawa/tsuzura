@@ -80,6 +80,13 @@ package struct GitViewState {
         return !file.isSVG || prefersRendered || svgIsSourceless
     }
 
+    /// 並べている画像の新旧。並べていないときと、本文が届く前は nil。
+    package var imagePair: GitImagePair? {
+        guard fileShowsImage else { return nil }
+        if case .image(let old, let new) = content { return GitImagePair(old: old, new: new) }
+        return file?.isSVG == true ? svgFaces : nil
+    }
+
     /// ソース差分を出せないSVGか。本文の代わりに一言だけを出す本文で、「表示する」で計算できる本文は含めない。
     package var svgIsSourceless: Bool {
         guard file?.isSVG == true, let content else { return false }
@@ -314,6 +321,7 @@ package struct GitViewKeys {
     package enum Command: Equatable {
         case moveRow(Int), moveFile(Int), moveHunk(Int), halfPage(Int), top, bottom, reload, open, close
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
+        case cycleImageMode, flipImage
         case consumed
     }
 
@@ -359,6 +367,9 @@ package struct GitViewKeys {
         // 長押しでは切り替えない。キーリピートは上の movement だけを通す。
         case KeyStroke("t"): return .toggleRendered
         case KeyStroke("s"): return .toggleDiffLayout
+        // 画像の見せ方(並べる・差分・切り替え)を巡る。Spaceは切り替えで新旧を入れ替える。
+        case KeyStroke("i"): return .cycleImageMode
+        case KeyStroke(" "): return .flipImage
         // 一覧の v と同じく、今いる行を起点にして J・K で範囲を広げる。
         case KeyStroke("v"): return .toggleRange
         case KeyStroke("\u{1b}"): return .cancelRange

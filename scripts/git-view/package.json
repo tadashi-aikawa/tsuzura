@@ -3,7 +3,7 @@
   "type": "module",
   "scripts": {
     "bundle": "node bundle.mjs",
-    "test": "vitest run --dir markdown --exclude '**/*-time.spec.ts'",
+    "test": "vitest run --exclude '**/*-time.spec.ts' --exclude '**/node_modules/**'",
     "test:time": "vitest run --dir markdown time.spec"
   },
   "overrides": {

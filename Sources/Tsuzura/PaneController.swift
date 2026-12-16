@@ -863,6 +863,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .reload: gitView.reload()
             case .toggleRendered: gitView.toggleRendered()
             case .toggleDiffLayout: gitView.toggleDiffLayout()
+            case .cycleImageMode: gitView.setImageMode()
+            case .flipImage: gitView.flipImage()
             case .moveHunk(let step): gitView.moveHunk(by: step)
             case .toggleRange:
                 if !gitView.toggleRange() {

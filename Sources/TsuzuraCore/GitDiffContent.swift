@@ -22,6 +22,13 @@ package struct GitImagePair: Equatable, Sendable {
         self.old = old
         self.new = new
     }
+
+    /// 新旧を見比べられるか。どちらも在り、表示の上限(`limit` バイト)の内にあれば true。
+    /// 差分の強調と交互に切り替えは、このときだけ使う。
+    package func comparable(limit: Int) -> Bool {
+        guard case .bytes(let old) = old, case .bytes(let new) = new else { return false }
+        return old <= limit && new <= limit
+    }
 }
 
 package enum GitDiffContent: Equatable, Sendable {

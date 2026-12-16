@@ -295,6 +295,7 @@ final class GitView: NSView {
         needsLayout = true
         applyTreeWidth()
         applyDiffLayout()
+        applyImageMode()
     }
 
     override func resetCursorRects() {
@@ -359,8 +360,38 @@ final class GitView: NSView {
     /// 1列と左右を切り替える。裏のタブのGitビューはウィンドウに戻ったときに合わせる。
     func toggleDiffLayout() {
         guard let browser else { return }
+        // 画像を差分か切り替えの1枚で見せている間は、並べ方が効かない。見えない共有の値を変えない。
+        if canChooseImageMode, browser.gitImageMode != .pair { return }
         browser.gitDiffLayout = browser.gitDiffLayout.toggled
         applyDiffLayout()
+    }
+
+    // 画像の見せ方も並べ方と同じく全Gitビューで共有し、同じ時点で渡す。
+    private func applyImageMode() {
+        diff.callAsyncJavaScript("gitDiff.imageMode(value)",
+                                 arguments: ["value": (browser?.gitImageMode ?? .pair).rawValue],
+                                 in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    /// 今のファイルで画像の見せ方を選べるか。新旧が両方とも在り、表示の上限の内にある画像のときだけ。
+    var canChooseImageMode: Bool {
+        treeRevision != nil && !diff.isHidden && state.imagePair?.comparable(limit: reader.imageBytes) == true
+    }
+
+    /// 画像の見せ方を変える。`mode` が無ければ次の見せ方へ巡る。選べないファイルでは何もせず false を返す。
+    @discardableResult
+    func setImageMode(_ mode: GitImageMode? = nil) -> Bool {
+        guard let browser, canChooseImageMode else { return false }
+        let value = mode ?? browser.gitImageMode.next
+        if browser.gitImageMode != value { browser.gitImageMode = value }
+        applyImageMode()
+        return true
+    }
+
+    /// 交互に切り替えで、変更前と変更後を入れ替える。どちらを見せているかは差分のページが持つ。
+    func flipImage() {
+        guard canChooseImageMode, browser?.gitImageMode == .flip else { return }
+        diff.callAsyncJavaScript("gitDiff.flip()", arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     /// 次・前の変更のかたまりへ移る。どこに居るかは差分のページが持つ。
@@ -644,6 +675,7 @@ final class GitView: NSView {
                 // 読み込み直したページへも、共有のツリーの幅と並べ方を渡す。WebKitは順に実行するので、ツリーより先に効く。
                 applyTreeWidth()
                 applyDiffLayout()
+                applyImageMode()
                 guard !Task.isCancelled, state.revision == current else { return }
                 let tree = String(decoding: json, as: UTF8.self)
                 if let file = state.file {
@@ -872,6 +904,9 @@ final class GitView: NSView {
         } else if let value = (action["layout"] as? String).flatMap(GitDiffLayout.init(rawValue:)) {
             // バーの「左右・1列」のクリック。今と同じ側のクリックでは何もしない。s と同じ切り替えを使う。
             if browser?.gitDiffLayout != value { toggleDiffLayout() }
+        } else if let value = (action["imageMode"] as? String).flatMap(GitImageMode.init(rawValue:)) {
+            // バーの「並べる・差分・切り替え」のクリック。i と同じく、選べるファイルでだけ変える。
+            setImageMode(value)
         } else if let render = action["render"] as? Bool {
             // バーの「描画・ソース」のクリック。t と同じ切り替えを使う。
             if state.prefersRendered != render { toggleRendered() }

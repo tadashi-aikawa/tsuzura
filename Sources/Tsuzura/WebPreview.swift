@@ -302,7 +302,12 @@ private final class GitImageHandler: NSObject, WKURLSchemeHandler {
                 task.didFailWithError(URLError(.fileDoesNotExist))
                 return
             }
-            task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
+            // 画像の差分の強調はキャンバスで画素を読む。ページの外のスキームなので、CORSを許して汚さない。
+            // 許すのは画像の中身だけで、通信の遮断はそのまま。
+            let headers = ["Content-Type": mime, "Content-Length": String(data.count), "Access-Control-Allow-Origin": "*"]
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)
+                ?? URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil)
+            task.didReceive(response)
             task.didReceive(data)
             task.didFinish()
         }

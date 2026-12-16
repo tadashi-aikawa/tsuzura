@@ -36,6 +36,10 @@ let drawing = 0;
 let keptTop = null;
 // 1列(unified)か左右(split)か。描画差分とソース差分で共通の1つで、Swiftが全Gitビューで共有して渡す。
 const layout = shallowRef("split");
+// 画像の見せ方。pair は並べる、highlight は差分の強調、flip は同じ位置で新旧を切り替える。
+// 並べ方と同じくSwiftが全Gitビューで共有して渡す。flipped は flip で変更前を見せているかで、ページだけが持つ。
+const imageMode = shallowRef("pair");
+const flipped = shallowRef(false);
 // 変更のかたまり。描画差分は MarkdownDiffView が整列した行から、ソース差分は DiffSourceView が描いた行から数える。
 // 物差しが違うので2本持ち、共有するのは何個目か(cursor)だけ。parliamentの CommitDiffView.vue と同じ。
 const markdownHunks = shallowRef([]);
@@ -143,6 +147,9 @@ window.addEventListener("blur", () => endGrip(true));
 // 画像の新旧を並べるか。SVGは t でソース差分へ切り替えている間は並べない(SwiftのCoreの fileShowsImage と同じ)。
 // ソース差分を出せないSVG(大きすぎる・バイナリ・読めない)は、切り替えにかかわらず並べる。
 const showsImage = data => !!data.image && (!data.svg || data.sourceless === true || rendered.value);
+// 差分の強調と交互に切り替えは、新旧が両方とも読める画像のときだけ。片側が無いか断ったときは並べる。
+const comparable = data => data.image?.old?.state === "ready" && data.image?.new?.state === "ready";
+const shownImageMode = data => comparable(data) ? imageMode.value : "pair";
 
 // 本文に何を描いているか。"render" は描画差分、"source" はソース差分、"image" は画像の並置、
 // null は本文の代わりの一言か待ちの表示。
@@ -291,7 +298,9 @@ function render() {
   if (file && showsImage(data)) {
     const bases = imageBases.value;
     view = h(DiffImagePair, { old: data.image.old, new: data.image.new,
-      oldSrc: bases?.old ?? null, newSrc: bases?.new ?? null, layout: layout.value });
+      oldSrc: bases?.old ?? null, newSrc: bases?.new ?? null, layout: layout.value,
+      mode: shownImageMode(data), flipped: flipped.value, onFlip: () => { flipped.value = !flipped.value; },
+      animated: /\.gif$/i.test(file.path) || /\.gif$/i.test(file.oldPath ?? "") });
   } else if (text && waiting.value) {
     view = h("div", { class: "state" }, "表示しています…");
   } else if (markdown && rendered.value) {
@@ -339,7 +348,15 @@ function render() {
           "変更 " + hunkLabel.value),
         // 1列か左右か。描画差分とソース差分で共通。今どちらで見ているかと、切り替えるキーを示す。
         // クリックでも切り替える。値はSwiftが持つので、ここでは知らせるだけにし、Swiftが s と同じ経路で反映する。
-        bodyKind() && h("p", { class: "layout-mode", title: "s で1列と左右を切り替えます" }, [
+        // 画像の見せ方。i で並べる・差分・切り替えを巡る。新旧が両方とも読める画像のときだけ出す。
+        bodyKind() === "image" && comparable(data) && h("p", { class: "image-mode", title: "i で画像の見せ方を切り替えます" }, [
+          modeButton(imageMode.value === "pair", "並べる", () => post({ imageMode: "pair" })),
+          modeButton(imageMode.value === "highlight", "差分", () => post({ imageMode: "highlight" })),
+          modeButton(imageMode.value === "flip", "切り替え", () => post({ imageMode: "flip" })),
+        ]),
+        // 画像を1枚で見せている間は、並べ方が効かないので出さない。
+        bodyKind() && !(bodyKind() === "image" && shownImageMode(data) !== "pair")
+          && h("p", { class: "layout-mode", title: "s で1列と左右を切り替えます" }, [
           modeButton(layout.value === "split", "左右", () => post({ layout: "split" })),
           modeButton(layout.value === "unified", "1列", () => post({ layout: "unified" })),
         ]),
@@ -422,6 +439,8 @@ async function draw(data) {
     expanded.value = data.expanded ?? [];
     shownDocument = data.document ?? -1;
     imageBases.value = data.imageBase ?? null;
+    // 別のファイルや自動更新の本文では、変更後から見せる。
+    flipped.value = false;
   }
   renderID++;
   content.value = data;
@@ -570,5 +589,21 @@ globalThis.gitDiff = {
     layout.value = value;
     sourceHunks.value = [];
     resetHunks();
+  },
+  // 画像の見せ方。並べ方と同じく、ページの読み込み直後と切り替えたときにSwiftが渡す。
+  // 切り替えに入るときは変更後から見せる。
+  imageMode(value) {
+    if (value !== "pair" && value !== "highlight" && value !== "flip") return;
+    if (imageMode.value === value) return;
+    imageMode.value = value;
+    flipped.value = false;
+  },
+  // Space。交互に切り替えで変更前と変更後を入れ替える。ほかの見せ方では何もしない。
+  flip() {
+    if (document.body.inert || imageMode.value !== "flip" || !files[selected.value]) return false;
+    const data = content.value;
+    if (!showsImage(data) || !comparable(data)) return false;
+    flipped.value = !flipped.value;
+    return true;
   },
 };

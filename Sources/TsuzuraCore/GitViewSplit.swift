@@ -52,3 +52,20 @@ package enum GitDiffLayout: String, Sendable {
 
     package var toggled: Self { self == .split ? .unified : .split }
 }
+
+/// Gitビューの画像の見せ方。TSUZURAで足したもので、parliamentには無い。並べ方と同じく全Gitビューで共有する。
+/// 生の値は差分のページ(`scripts/git-view/diff.js` の `imageMode`)とUserDefaultsへそのまま渡す。
+package enum GitImageMode: String, Sendable, CaseIterable {
+    /// 新旧を並べる。既定。
+    case pair
+    /// 変わった画素を赤で塗った1枚にする。
+    case highlight
+    /// 同じ位置で新旧を切り替える。
+    case flip
+
+    /// `i` で巡る次の見せ方。
+    package var next: Self {
+        let all = Self.allCases
+        return all[(all.firstIndex(of: self)! + 1) % all.count]
+    }
+}

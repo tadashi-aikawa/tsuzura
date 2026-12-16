@@ -765,6 +765,64 @@ private let kVKT: UInt16 = 17
         }
     }
 
+    // i で並べる・差分・切り替えを巡る。差分は変わった画素を数え、切り替えは Space で新旧を入れ替える。
+    @Test func imageModesHighlightChangedPixelsAndFlip() async throws {
+        func png(red: Bool) throws -> Data {
+            let image = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            for x in 0..<4 { for y in 0..<4 { image.setColor(.white, atX: x, y: y) } }
+            if red { image.setColor(NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1), atX: 1, y: 1) }
+            return try #require(image.representation(using: .png, properties: [:]))
+        }
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try png(red: false).write(to: root.appending(component: "pic.png"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "image")
+            try png(red: true).write(to: root.appending(component: "pic.png"))
+            try png(red: true).write(to: root.appending(component: "added.png"))
+            let view = try await openGraph(browser, window)
+            let mode = "document.querySelector('.image-mode .on')?.textContent ?? ''"
+            let label = "document.querySelector('.pair .label').textContent"
+
+            try await choose("pic.png", in: view)
+            try await waitFor { try await readMarkdown(view, "String(document.querySelectorAll('.pair img').length)") == "2" }
+            #expect(try await readMarkdown(view, mode) == "並べる")
+
+            // 差分の強調。1枚にまとめ、並べ方のボタンは出さない。キャンバスで画素を読めることも確かめる。
+            try sendEditorKeys("i", in: window)
+            #expect(browser.gitImageMode == .highlight)
+            try await waitFor {
+                try await readMarkdown(view, "document.querySelector('.pair.single .meta').textContent") == "変わった画素 1(6.3%)"
+            }
+            #expect(try await readMarkdown(view, "String(!document.querySelector('.layout-mode'))") == "true")
+            // 1枚で見せている間は s の並べ方が効かないので、共有の値も変えない(Astraのレビューの1)。
+            let layout = browser.gitDiffLayout
+            try sendEditorKeys("s", in: window)
+            #expect(browser.gitDiffLayout == layout)
+
+            // 交互に切り替え。変更後から見せ、Space とクリックで入れ替える。
+            try sendEditorKeys("i", in: window)
+            try await waitFor { try await readMarkdown(view, label) == "変更後" }
+            try sendEditorKeys(" ", in: window)
+            try await waitFor { try await readMarkdown(view, label) == "変更前" }
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('.stage.flip').click()")
+            try await waitFor { try await readMarkdown(view, label) == "変更後" }
+
+            // バーのクリックも i と同じ経路で変える。
+            _ = try await view.diff.evaluateJavaScript("[...document.querySelectorAll('.image-mode button')].find(b => b.textContent === '差分').click()")
+            try await waitFor { browser.gitImageMode == .highlight }
+
+            // 片側しか無い画像では並べるだけで、見せ方を選ばせない。i は受けず、共有の値も変えない。
+            try await choose("added.png", in: view)
+            try await waitFor { try await readMarkdown(view, "String(document.querySelectorAll('.pair img').length)") == "1" }
+            #expect(try await readMarkdown(view, "String(!document.querySelector('.image-mode'))") == "true")
+            try sendEditorKeys("i", in: window)
+            #expect(browser.gitImageMode == .highlight)
+        }
+    }
+
     @Test func renderedDiffShowsEachVersionsLocalImages() async throws {
         func png(_ size: Int) throws -> Data {
             let image = try #require(NSBitmapImageRep(

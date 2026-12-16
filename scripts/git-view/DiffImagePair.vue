@@ -9,7 +9,8 @@
  * 左右のフェイスは同じ大きさの箱で、画像は `object-fit: contain` でその中に収める。
  * 透過は市松で読ませる。単色の背景では、ライトで白い服が、ダークで黒い線画が背景に溶ける。
  */
-import { computed, ref, watch } from "vue";
+import { computed, ref, watch, watchEffect } from "vue";
+import { changedRatio, diffPixels, MAX_DIFF_PIXELS } from "./image-diff";
 
 type Face =
   | { state: "absent" }
@@ -25,7 +26,20 @@ const props = defineProps<{
   newSrc: string | null;
   /** split なら横に並べ、unified なら縦に積む(ソース差分・描画差分と共通の1つ) */
   layout: "split" | "unified";
+  /**
+   * TSUZURAで足した見せ方。pair は並べる、highlight は差分の強調、flip は同じ位置で新旧を切り替える。
+   * 新旧が両方とも読める画像のときだけ highlight・flip を受け、それ以外は並べる(呼ぶ側が決める)
+   */
+  mode?: "pair" | "highlight" | "flip";
+  /** flip で変更前を見せているか。既定は変更後 */
+  flipped?: boolean;
+  /**
+   * 動く画像になりうるか(GIF)。キャンバスには既定の画像か先頭のフレームしか描けないので、差分でそのことを添える。
+   * WebP・PNG・AVIFの動く画像も同じだが、まれなので拡張子だけでは言わない
+   */
+  animated?: boolean;
 }>();
+const emit = defineEmits<{ flip: [] }>();
 
 /** 容量。1024区切りで小数第1位まで出し、`.0` は落とす。B の桁は整数のまま */
 const formatBytes = (bytes: number): string => {
@@ -76,10 +90,121 @@ const faces = computed(() =>
       bytes: face.state === "ready" && src && !broken.value[key] ? formatBytes(face.bytes) : null,
     };
   }));
+
+// 交互に切り替えで見せている側。
+const shown = computed(() => faces.value[props.flipped ? 0 : 1]);
+
+/**
+ * 差分の強調。新旧を読み込み、大きいほうの寸法のキャンバスへ左上でそろえて描いて画素を比べる。
+ * スキームのハンドラーはCORSを許すので、crossOrigin の画像ならキャンバスが汚れず画素を読める。
+ */
+const canvas = ref<HTMLCanvasElement | null>(null);
+const highlight = ref<{ state: "loading" } | { state: "error"; message: string }
+  | { state: "ready"; changed: number; total: number; resized: boolean }>({ state: "loading" });
+
+const loadImage = (src: string): Promise<HTMLImageElement> => new Promise((resolve, reject) => {
+  const image = new Image();
+  image.crossOrigin = "anonymous";
+  image.decoding = "async";
+  image.onload = () => resolve(image);
+  image.onerror = () => reject(new Error("load"));
+  image.src = src;
+});
+
+const pixelsOf = (image: HTMLImageElement, width: number, height: number): ImageData => {
+  const scratch = document.createElement("canvas");
+  scratch.width = width;
+  scratch.height = height;
+  const context = scratch.getContext("2d", { willReadFrequently: true })!;
+  context.drawImage(image, 0, 0);
+  return context.getImageData(0, 0, width, height);
+};
+
+// 計算は表示する文書ごとに1回。途中で画像や見せ方が替わったら、古い結果を描かない。
+let computation = 0;
+watchEffect(() => {
+  const run = ++computation;
+  const oldSrc = srcOf("old");
+  const newSrc = srcOf("new");
+  const target = canvas.value;
+  if (props.mode !== "highlight" || !oldSrc || !newSrc || !target) return;
+  highlight.value = { state: "loading" };
+  void Promise.all([loadImage(oldSrc), loadImage(newSrc)]).then(([before, after]) => {
+    if (run !== computation) return;
+    const width = Math.max(before.naturalWidth, after.naturalWidth);
+    const height = Math.max(before.naturalHeight, after.naturalHeight);
+    if (width <= 0 || height <= 0) {
+      highlight.value = { state: "error", message: "寸法の分からない画像は比べられません" };
+      return;
+    }
+    if (width * height > MAX_DIFF_PIXELS) {
+      highlight.value = { state: "error", message: "画素が多すぎるため差分を計算しません" };
+      return;
+    }
+    const a = pixelsOf(before, width, height);
+    const b = pixelsOf(after, width, height);
+    target.width = width;
+    target.height = height;
+    // 出力は変更後の配列へ上書きする。上限の画像で配列をもう1枚持たない。
+    const changed = diffPixels(a, b, b);
+    target.getContext("2d")!.putImageData(b, 0, 0);
+    const resized = before.naturalWidth !== after.naturalWidth || before.naturalHeight !== after.naturalHeight;
+    highlight.value = { state: "ready", changed, total: width * height, resized };
+  }).catch(() => {
+    if (run === computation) highlight.value = { state: "error", message: "差分を計算できませんでした" };
+  });
+});
+
+const highlightMeta = computed(() => {
+  const value = highlight.value;
+  if (value.state !== "ready") return null;
+  if (value.changed === 0) return "画素の違いはありません";
+  return `変わった画素 ${value.changed.toLocaleString()}(${changedRatio(value.changed, value.total)})`;
+});
 </script>
 
 <template>
-  <div class="pair" :class="layout">
+  <!-- 差分の強調。変わった画素を赤で塗った1枚 -->
+  <div v-if="mode === 'highlight'" class="pair single">
+    <figure class="face" data-side="highlight">
+      <figcaption class="label">差分</figcaption>
+      <div class="stage">
+        <p v-if="highlight.state === 'error'" class="note alert">{{ highlight.message }}</p>
+        <canvas v-show="highlight.state === 'ready'" ref="canvas" role="img" aria-label="変わった画素を赤で塗った画像"></canvas>
+      </div>
+      <figcaption class="meta">
+        <span v-if="highlightMeta">{{ highlightMeta }}</span>
+        <template v-if="highlight.state === 'ready' && highlight.resized">
+          <span class="sep">·</span><span>大きさが違うため左上をそろえて比べています</span>
+        </template>
+        <template v-if="highlight.state === 'ready' && animated">
+          <span class="sep">·</span><span>先頭のフレームだけを比べています</span>
+        </template>
+      </figcaption>
+    </figure>
+  </div>
+  <!-- 交互に切り替え。同じ位置に新旧のどちらかを出し、クリックか Space で入れ替える -->
+  <div v-else-if="mode === 'flip'" class="pair single">
+    <figure class="face" :data-side="shown.key">
+      <figcaption class="label">{{ shown.label }}</figcaption>
+      <!-- 新旧の両方を重ねて読み込んでおき、見せる側だけを出す。ラベルと画像を同じ瞬間に入れ替える -->
+      <div class="stage flip" title="クリックか Space で変更前と変更後を切り替えます" @click="emit('flip')">
+        <p v-if="shown.broken" class="note alert">画像として読めませんでした</p>
+        <!-- URLが替わった側の <img> は作り直す。読み込みの間に前の画像を残さない -->
+        <template v-for="entry in faces" :key="`${entry.key}:${entry.src}`">
+          <img v-if="entry.src && !entry.broken" :src="entry.src" :alt="`${entry.label}の画像`" decoding="async"
+            :class="{ hidden: entry.key !== shown.key }" :aria-hidden="entry.key !== shown.key"
+            @load="onLoad(entry.key, $event)" @error="onError(entry.key)" />
+        </template>
+      </div>
+      <figcaption class="meta">
+        <span v-if="sizes[shown.key] && !shown.broken">{{ sizes[shown.key] }}</span>
+        <span v-if="sizes[shown.key] && !shown.broken && shown.bytes" class="sep">·</span>
+        <span v-if="shown.bytes">{{ shown.bytes }}</span>
+      </figcaption>
+    </figure>
+  </div>
+  <div v-else class="pair" :class="layout">
     <figure v-for="entry in faces" :key="entry.key" class="face" :data-side="entry.key">
       <figcaption class="label">{{ entry.label }}</figcaption>
       <!-- 空の側も同じ大きさで置く。片側だけ縮むと「同じ条件で見比べる」にならない -->
@@ -154,12 +279,33 @@ const faces = computed(() =>
   background-image: none;
 }
 
-.stage img {
+/* 新旧を同じ升に重ねる。隠した側も読み込みと寸法は保ち、大きいほうの丈で升を保つ */
+.stage.flip {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.stage.flip > * {
+  grid-area: 1 / 1;
+}
+
+.stage.flip img.hidden {
+  visibility: hidden;
+}
+
+.stage img,
+.stage canvas {
   display: block;
   max-width: 100%;
   /* 1枚がウィンドウの丈を越えない */
   max-height: min(62vh, 620px);
   object-fit: contain;
+}
+
+/* 1枚で見せるときは並べるときと同じ丈まで使う */
+.stage canvas {
+  max-height: min(62vh, 620px);
 }
 
 /* 1列は丈を詰め、次の側の頭が見えるところまで近づける */
