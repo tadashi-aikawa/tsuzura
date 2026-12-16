@@ -215,6 +215,16 @@ const onClick = (event: MouseEvent): void => {
   pointer-events: none;
 }
 
+/*
+ * 1列の表はライブラリの箱(`.unified-diff-table-wrapper`)が `overflow-y: hidden` で包むので、
+ * 先頭の行のかたまりでは行の上へ出したバッジが切れる。箱の上に同じ高さの余白を足して引き上げ、
+ * 表の位置を変えずにバッジの居場所を箱の内側に作る(左右の表は箱が切らないので要らない)
+ */
+.src :deep(.unified-diff-table-wrapper) {
+  margin-top: -18px;
+  padding-top: 18px;
+}
+
 .src :deep(.diff-tailwindcss-wrapper) {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }

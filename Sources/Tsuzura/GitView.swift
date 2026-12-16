@@ -748,8 +748,10 @@ final class GitView: NSView {
             // 断ったときも今の開いた区間を返し、Webはそれで描き直すだけにする(次のクリックで数え直させる)。
             _ = state.expandFold(key, document: document, expanded: action["expanded"] as? Int ?? -1)
             guard document == state.document else { return }
-            diff.callAsyncJavaScript("gitDiff.expand(keys, document)",
-                                     arguments: ["keys": state.expandedFolds, "document": state.document],
+            // 要求の番号はWebが目次から飛んだ見出しの保留を、その要求への応答と照らすために返す。
+            diff.callAsyncJavaScript("gitDiff.expand(keys, document, request)",
+                                     arguments: ["keys": state.expandedFolds, "document": state.document,
+                                                 "request": action["request"] as? Int ?? -1],
                                      in: nil, in: .defaultClient, completionHandler: nil)
         } else if action["refuse"] as? Int == state.document {
             // 描く要素の数の上限(markdown/drawn-elements.ts)。全文はソース差分で読める。

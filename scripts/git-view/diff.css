@@ -76,6 +76,19 @@
   padding: 10px 8px 0;
   overscroll-behavior: contain;
 }
+/*
+ * 見出しのアウトラインがあるときは、ツリーを列の55%で頭打ちにし、残りを目次へ配る(parliamentと同じ)。
+ * 縦に短い列では目次の最低限60ptを残すが、ツリーにも60ptを必ず残す。目次を畳んだらツリーが列を全部もらう
+ */
+.side.has-outline .side-scroll {
+  flex: 0 1 auto;
+  max-height: max(min(55%, calc(100% - 60px)), 60px);
+  padding-bottom: 8px;
+}
+.side.has-outline:has(.outline:not([open])) .side-scroll {
+  flex: 1 1 auto;
+  max-height: none;
+}
 .pane {
   display: flex;
   flex-direction: column;

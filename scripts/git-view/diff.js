@@ -1,8 +1,11 @@
 import { computed, createApp, h, nextTick, shallowRef, watch } from "vue";
 import DiffFileTree from "./DiffFileTree.vue";
 import DiffSourceView from "./DiffSourceView.vue";
-import { scrollToRow, scrollToSourceRow } from "./diff-scroll";
+import MarkdownOutline from "./markdown/MarkdownOutline.vue";
+import { scrollToHeading, scrollToRow, scrollToSourceRow } from "./diff-scroll";
 import { tree } from "./diff-tree";
+import { gapCovering, rowBlockAt } from "./markdown/diff-view";
+import { outlineItems } from "./markdown/markdown-outline";
 import MarkdownDiffView from "./markdown/MarkdownDiffView.vue";
 import { drawingsSettled } from "./markdown/mermaid";
 import { renderMarkdownDiff } from "./markdown/render-diff";
@@ -37,9 +40,23 @@ const layout = shallowRef("split");
 const markdownHunks = shallowRef([]);
 const sourceHunks = shallowRef([]);
 // いま何個目のかたまりに居るか。]・[ の移動でだけ動き、スクロールでは追わない。
-// 範囲の外は現在地なしで、-1 は先頭より前(gg・本文が替わった直後)、件数は末尾より後ろ(G)。
+// 範囲の外は現在地なしで、-1 は先頭より前(gg・本文が替わった直後)、Infinity は末尾より後ろ(G)。
 // どちら側の外かを持つので、次の ] は1つ目へ、[ は最後へ着く。
+// TSUZURA: 末尾の外を件数で持つと、描画待ちで件数が0の間の G が、描き終えたあと1つ目の添字になる。
 const cursor = shallowRef(-1);
+// 描画差分が描いている行(MarkdownDiffView の view)。目次はこの畳む前の行から組む。
+const markdownView = shallowRef(null);
+// 目次から飛んだ見出しの行。目次の現在地は、これがあればその節、無ければ栞の居る節。
+// 変更のかたまりの移動・gg・G・本文が替わったときに捨てる(古いほうを残さない)。
+const outlineAt = shallowRef(null);
+// 畳んだ節へ飛ぶとき、開いた区間がCoreから戻ってから寄せる見出しの行(at)と、開くよう求めた区間(key)。
+// 応答を待つ間に変更の移動・gg・G をしたら捨てる(あとから見出しへ引き戻さない)。
+let pendingHeading = null;
+// 展開の要求の番号。Swiftが応答に添えて返し、保留した見出しはその要求への応答でだけ寄せるかを決める。
+// 応答が届かない要求(タブを移った間に捨てられた等)があっても、ほかの応答の照合はずれない。
+let expandSerial = 0;
+// 描画待ちの間の gg・G。描き終えたあとに先頭・末尾へ送る(描き終えたときの位置の復元で上書きしない)。
+let edgeAfterDraw = null;
 const dark = matchMedia("(prefers-color-scheme: dark)");
 const theme = shallowRef(dark.matches ? "dark" : "light");
 dark.addEventListener("change", () => { theme.value = dark.matches ? "dark" : "light"; });
@@ -145,9 +162,10 @@ const currentMarkdownHunk = computed(() =>
   bodyKind() === "render" ? markdownHunks.value[cursor.value] ?? null : null);
 
 // かたまりの数が減ったら(@@ の展開でつながったとき)、現在地を末尾の外へ丸める。
-// 居たかたまりが消えたのに、別のかたまりを現在地と言い直さない。
+// 居たかたまりが消えたのに、別のかたまりを現在地と言い直さない。本文を描いていない間の0件では丸めない。
 watch(jumpTotal, total => {
-  if (cursor.value > total) cursor.value = total;
+  const at = cursor.value;
+  if (bodyKind() !== null && Number.isFinite(at) && at >= total && at >= 0) cursor.value = Infinity;
 });
 
 // ソース差分のかたまりを数え直したとき、現在地を同じ場所へ付け直す。
@@ -158,12 +176,12 @@ function onSourceHunks(next) {
   const at = cursor.value;
   if (!previous.length || at < 0) return;
   if (at >= previous.length) {
-    cursor.value = next.length;
+    cursor.value = Infinity;
     return;
   }
   const line = previous[at].at;
   const found = next.findIndex(hunk => line >= hunk.at && line <= hunk.endAt);
-  cursor.value = found === -1 ? next.length : found;
+  cursor.value = found === -1 ? Infinity : found;
 }
 
 // n個目のかたまりへ寄せる。範囲の外を指されたら何もしない(端で止まり、反対の端へ回らない)。
@@ -172,6 +190,9 @@ function gotoHunk(index) {
   const total = jumpTotal.value;
   if (index < 0 || index >= total) return;
   cursor.value = index;
+  // 変更の移動が最後の移動になったので、目次は栞の居る節へ戻る。
+  outlineAt.value = null;
+  pendingHeading = null;
   if (bodyKind() === "source") {
     const hunk = sourceHunks.value[index];
     if (hunk) scrollToSourceRow(body(), hunk.at, hunk.endAt);
@@ -185,6 +206,66 @@ function gotoHunk(index) {
 // かたまりの物差しが替わるので、前の何個目を持ち込まない。
 function resetHunks() {
   cursor.value = -1;
+  outlineAt.value = null;
+  pendingHeading = null;
+}
+
+// 描き終えたあとの本文の縦位置。描画待ちの間に gg・G があればその端、なければ top。
+function settleScroll(top) {
+  const edge = edgeAfterDraw;
+  edgeAfterDraw = null;
+  const panel = body();
+  panel.scrollTop = edge === "bottom" ? panel.scrollHeight : edge === "top" ? 0 : top;
+}
+
+// 見出しのアウトライン。描画差分の本文を描いているときだけ出す(ソース差分は @@ の塊しか描かないので、
+// 項目の大半が無い行を指す)。見出しが1つも無ければ出さない。
+// TSUZURA: 本文の要素の見積もり(60,000)に目次は入らない。変わらない見出しが大量に並ぶ本文で
+// 目次だけが数万の要素を作らないよう、項目が OUTLINE_LIMIT を超えたら目次を出さない。
+const OUTLINE_LIMIT = 2_000;
+const outline = computed(() => {
+  if (bodyKind() !== "render" || !markdownView.value) return [];
+  const items = outlineItems(markdownView.value.rows);
+  return items.length <= OUTLINE_LIMIT ? items : [];
+});
+
+// ファイルツリーの選択行を表示範囲へ移す。
+function revealSelectedFile() {
+  document.querySelector(".file.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+// 目次が現れるか開くと、ツリーが列の55%まで縮む。選択行がツリーの表示範囲の外へ出たら戻す。
+watch(() => outline.value.length > 0, async shown => {
+  if (!shown) return;
+  await nextTick();
+  revealSelectedFile();
+});
+
+// 目次で光らせる行。目次から飛んだ見出しが今もあればそれ、無ければ栞の居る行。どちらも無ければ光らせない。
+const outlineCurrent = computed(() => {
+  const at = outlineAt.value;
+  if (at !== null && outline.value.some(item => item.at === at)) return at;
+  const hunk = currentMarkdownHunk.value;
+  return hunk ? rowBlockAt(hunk.at) : null;
+});
+
+// 目次の見出しへ飛ぶ。栞(変更 m/n)は動かさない。畳んだ節の中なら、区間を開いてから寄せる。
+// parliamentと違い、着いた行へフォーカスは渡さない。キーはAppKitがCoreへ渡し、ページのフォーカスを使わない。
+function gotoHeading(at) {
+  if (document.body.inert) return;
+  pendingHeading = null;
+  const view = markdownView.value;
+  const gap = view ? gapCovering(view.rows, view.viewRows, at) : null;
+  if (gap === null) {
+    outlineAt.value = at;
+    scrollToHeading(body(), at);
+    return;
+  }
+  // 開くかはCoreが決め、開いた区間は expand で戻ってくる。その区間が開いたときだけ現在地を移して寄せる。
+  // 断られたときは、移れなかった見出しを光らせない。
+  const key = String(gap);
+  // expand は要求を同期で送るので、送った直後の番号がこの要求の番号になる。
+  if (view.expand(key)) pendingHeading = { at, key, request: expandSerial };
 }
 
 function render() {
@@ -204,10 +285,11 @@ function render() {
       expanded: expanded.value, imageBases: imageBases.value, embeds,
       layout: layout.value, currentHunk: currentMarkdownHunk.value, hunkLabel: hunkLabel.value,
       onHunks: value => { markdownHunks.value = value; },
+      onView: value => { markdownView.value = value; },
       onLimit: value => { limited.value = value; },
       // 開くかはCoreが決め、開いた区間は expand で戻ってくる。文書の番号で替わる前の本文へのクリックを、
       // 開いた区間の数で、上限を数えたあとに別の区間が開いた要求を断らせる。
-      onExpand: (key, count) => post({ expand: key, document: shownDocument, expanded: count }),
+      onExpand: (key, count) => post({ expand: key, document: shownDocument, expanded: count, request: ++expandSerial }),
       onRefuse: () => post({ refuse: shownDocument }) });
   } else if (text && data.unchanged) {
     // 中身が同じMarkdownのソース差分はフェーズ1と同じ一言だけを出す。
@@ -222,11 +304,14 @@ function render() {
       data.deferred && h("button", { class: "body-open", onClick: () => post({ explicit: request }) }, "表示する"),
     ]);
   }
+  const items = outline.value;
   return h("div", { class: "main" }, [
-    h("nav", { class: "side" }, [
+    h("nav", { class: ["side", { "has-outline": items.length > 0 }] }, [
       h("div", { class: "side-scroll" }, [
         h(DiffFileTree, { key: version, nodes: nodes.value, selected: selected.value, onSelect: select }),
       ]),
+      // 畳んだ目次は、目次を出している間は別のファイルへ移っても畳んだままにする(parliamentと同じ)。
+      items.length > 0 && h(MarkdownOutline, { items, current: outlineCurrent.value, onGoto: gotoHeading }),
     ]),
     h("div", { class: "grip", ...gripHandlers }),
     h("section", { class: "pane" }, [
@@ -267,7 +352,13 @@ app.mount(document.body);
 
 // 開閉は details が管理し、キーで移動できる添字だけを Core へ返す。
 document.addEventListener("toggle", event => {
-  if (!event.target.matches("details") || (event.target.open && !event.target.dataset.closed)) return;
+  // 見出しのアウトラインの開閉はファイルツリーの並びに関わらない。開くとツリーが縮むので、選択行だけ見せ直す。
+  if (event.target.matches?.(".outline")) {
+    if (event.target.open) revealSelectedFile();
+    return;
+  }
+  if (!event.target.matches("details")) return;
+  if (event.target.open && !event.target.dataset.closed) return;
   event.target.dataset.closed = event.target.open ? "" : "1";
   const visible = [...document.querySelectorAll(".file")]
     .filter(row => !row.closest("details:not([open])"))
@@ -304,6 +395,7 @@ async function draw(data) {
     // 別の本文のかたまりと現在地を持ち込まない。新しい本文を描いた部品が数え直して知らせる。
     markdownHunks.value = [];
     sourceHunks.value = [];
+    markdownView.value = null;
     resetHunks();
     expanded.value = data.expanded ?? [];
     shownDocument = data.document ?? -1;
@@ -342,22 +434,22 @@ globalThis.gitDiff = {
     selected.value = index;
     request = revision;
     keptTop = null;
+    edgeAfterDraw = null;
     // ファイルツリーの選択行は、本文の描画の完了を待たずに表示範囲へ移す。
     // 待ちの表示の間の t で本文の描画が差し替わっても、選択行はこの select のものだから。
     const drawn = draw(data);
     await nextTick();
-    if (request === revision) {
-      document.querySelector(".file.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
+    if (request === revision) revealSelectedFile();
     // 本文を受け取ったら true(Coreは、Webへ反映した画像の基準をそれで控える)。
-    if (await drawn && request === revision) body().scrollTop = 0;
+    if (await drawn && request === revision) settleScroll(0);
     return true;
   },
   async show(revision, data, render = rendered.value) {
     if (document.body.inert || request !== revision) return false;
     rendered.value = render;
     keptTop = null;
-    if (await draw(data) && request === revision) body().scrollTop = 0;
+    edgeAfterDraw = null;
+    if (await draw(data) && request === revision) settleScroll(0);
     return true;
   },
   // t の切り替え。本文は取り直さず、スクロール位置も触らない(parliamentの描画・ソースのタブと同じ)。
@@ -374,6 +466,8 @@ globalThis.gitDiff = {
     rendered.value = render;
     // 描画とソースはかたまりを別の物差しで数えるので、現在地を捨てる。本文の縦位置は保つ。
     resetHunks();
+    // t の前の gg・G は、t が縦位置を保つので持ち越さない。t のあとの描画待ちの gg・G は描き終えたあとに効かせる。
+    edgeAfterDraw = null;
     if (!content.value.slow) return true;
     // 待ちの表示の間の t は、最初の t の前の位置を使う(待ちの表示の位置は0)
     keptTop ??= body().scrollTop;
@@ -386,14 +480,24 @@ globalThis.gitDiff = {
     await nextTick();
     if (turn !== drawing) return true;
     keptTop = null;
-    body().scrollTop = top;
+    settleScroll(top);
     return true;
   },
   // 畳んだ区間を開いたあと。本文は描き直さず、畳みだけを計算し直す(スクロール位置はそのまま)。
   // Coreが要求を断ったときも、今の開いた区間で呼ばれ、それで描き直すだけにする。別の文書へは効かせない。
-  expand(keys, doc) {
+  // 目次から畳んだ節へ飛んだ途中なら、開いて描き直したあとにその見出しへ寄せる。
+  async expand(keys, doc, request) {
     if (document.body.inert || doc !== shownDocument) return;
     expanded.value = keys;
+    // ほかの要求への応答なら、保留を残してその要求への応答を待つ。
+    // その要求への応答が求めた区間を含まなければ、断られたので寄せない。
+    const pending = pendingHeading;
+    if (pending === null || request !== pending.request) return;
+    pendingHeading = null;
+    if (!keys.includes(pending.key)) return;
+    outlineAt.value = pending.at;
+    await nextTick();
+    if (outlineAt.value === pending.at) scrollToHeading(body(), pending.at);
   },
   // 同じ本文のまま、画像だけを読み直す(未コミット変更で、作業ツリーの画像か比較元が替わった)。
   // 本文は描き直さず、画像のURLの世代だけを替える。別の文書へは効かせない。受け取ったら true。
@@ -415,18 +519,26 @@ globalThis.gitDiff = {
   // d・u の半ページは現在地を変えない。
   scroll(pages) {
     const panel = body();
+    if (pages === "top" || pages === "bottom") {
+      pendingHeading = null;
+      edgeAfterDraw = waiting.value ? pages : null;
+    }
     if (pages === "top") {
       panel.scrollTop = 0;
       cursor.value = -1;
+      outlineAt.value = null;
     } else if (pages === "bottom") {
       panel.scrollTop = panel.scrollHeight;
-      cursor.value = jumpTotal.value;
+      cursor.value = Infinity;
+      outlineAt.value = null;
     } else panel.scrollTop += panel.clientHeight * pages / 2;
   },
   // ]・[ で次・前の変更のかたまりへ。端で止まる。薄い表示の間は効かせない。
   hunk(step) {
     if (document.body.inert) return;
-    gotoHunk(cursor.value + step);
+    // 端で止まって移れなくても、見出しへの移動の保留は捨てる(あとから見出しへ引き戻さない)。
+    pendingHeading = null;
+    gotoHunk(Math.min(cursor.value, jumpTotal.value) + step);
   },
   // 1列か左右か。全Gitビューで共有する値を、ページの読み込み直後と切り替えたときにSwiftが渡す。
   // ソース差分は表示行の番号が並べ方で変わるので、かたまりを数え直し、現在地を捨てる。

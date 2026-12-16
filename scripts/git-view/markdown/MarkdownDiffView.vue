@@ -21,7 +21,7 @@
  * - 長すぎる行や行数の本文はCoreが先に断る(`blocked`)。そのときは本文を解析しない
  */
 import { computed, provide, watch } from "vue";
-import { changedHunks, type DiffLayout, type MarkdownDiffHunk } from "./diff-view";
+import { changedHunks, type DiffLayout, type MarkdownDiffHunk, type MarkdownDiffRow } from "./diff-view";
 import { type ImageBases, type ImageContext, imageContextKey, imagePlan, imageResolver } from "./image-source";
 import { alignMarkdownDiff, type EmbedContext, viewMarkdownDiff } from "./render-diff";
 import MarkdownDiffBody from "./MarkdownDiffBody.vue";
@@ -67,6 +67,11 @@ const emit = defineEmits<{
    * 数えるのは畳む前の行なので、区間を開いても数は変わらない。移動と栞は親が持つ
    */
   hunks: [hunks: MarkdownDiffHunk[]];
+  /**
+   * 描いている本文の行。目次(`markdown-outline.ts`)は畳む前の `rows` から組み、
+   * 畳んだ節へ飛ぶときは `viewRows` で覆っている区間を探して `expand` で開く。本文を描かないときは `null`
+   */
+  view: [view: { rows: MarkdownDiffRow[]; viewRows: MarkdownDiffRow[]; expand: (key: string) => boolean } | null];
 }>();
 
 /* 解析と整列。本文が替わったときだけ計算し直す(区間を開いても計算し直さない) */
@@ -107,14 +112,21 @@ const result = computed(() => {
   return view ? { ...value, ...view } : { limit: "elements" as const };
 });
 
-/** 開くかを決める。開いたあとの行を数え、上限に収まるときだけCoreへ知らせる */
-const expand = (key: string): void => {
+/**
+ * 開くかを決める。開いたあとの行を数え、上限に収まるときだけCoreへ知らせる。
+ * Coreへ知らせたら true(目次から飛ぶときは、開いた区間が戻ってから寄せる)
+ */
+const expand = (key: string): boolean => {
   const value = aligned.value;
-  if (value.limit !== undefined || expandedSet.value.has(key)) return;
+  if (value.limit !== undefined || expandedSet.value.has(key)) return false;
   const next = new Set(expandedSet.value);
   next.add(key);
-  if (viewMarkdownDiff(value, { expanded: next })) emit("expand", key, props.expanded.length);
-  else emit("refuse");
+  if (viewMarkdownDiff(value, { expanded: next })) {
+    emit("expand", key, props.expanded.length);
+    return true;
+  }
+  emit("refuse");
+  return false;
 };
 
 watch(result, (value) => emit("limit", value.limit !== undefined), { immediate: true });
@@ -125,6 +137,14 @@ const hunks = computed(() => {
   return value.limit === undefined && result.value.limit === undefined ? changedHunks(value.rows) : [];
 });
 watch(hunks, (value) => emit("hunks", value), { immediate: true });
+watch(
+  result,
+  (value) => {
+    const rows = aligned.value.limit === undefined ? aligned.value.rows : null;
+    emit("view", rows && value.limit === undefined ? { rows, viewRows: value.rows, expand } : null);
+  },
+  { immediate: true },
+);
 
 /**
  * 上限を超えたときの理由。どちらもソース差分なら描けることを添える。

@@ -633,6 +633,35 @@ private let kVKT: UInt16 = 17
         }
     }
 
+    // 重い本文の待ちの間の G は、描き終えたあとに末尾へ送り、現在地を末尾の外に保つ。続く [ は最後の変更へ着く。
+    @Test func bottomDuringWaitScrollsToTheEndAfterDrawing() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("# 0\n".utf8).write(to: root.appending(path: "doc.md"))
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let json = String(decoding: try JSONEncoder().encode(view.state.files), as: UTF8.self)
+            let result = try await view.diff.callAsyncJavaScript("""
+                const lines = changed => Array.from({ length: 120 }, (_, i) =>
+                  changed.includes(i) ? `段落${i}を直した` : `段落${i}`).join('\\n\\n') + '\\n';
+                const data = { oldText: lines([]), newText: lines([10, 60, 110]), markdown: true,
+                               oldMissing: false, newMissing: false, slow: true };
+                const first = gitDiff.select(json, revision, 0, revision, data, true);
+                await new Promise(resolve => setTimeout(resolve, 0));
+                const waited = document.querySelector('.body > .state')?.textContent ?? '';
+                gitDiff.scroll('bottom');
+                await first;
+                const panel = document.querySelector('.body');
+                const atEnd = panel.scrollTop > 0 && panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 2;
+                const label = document.querySelector('.hunk-count').textContent;
+                gitDiff.hunk(-1);
+                await new Promise(resolve => setTimeout(resolve, 0));
+                return [waited, atEnd, label, document.querySelector('.hunk-count').textContent].join(' ');
+                """, arguments: ["json": json, "revision": view.state.revision], in: nil, contentWorld: .defaultClient)
+            #expect(result as? String == "表示しています… true 変更 –/3 変更 3/3")
+        }
+    }
+
     @Test func renderedDiffShowsEachVersionsLocalImages() async throws {
         func png(_ size: Int) throws -> Data {
             let image = try #require(NSBitmapImageRep(
@@ -1236,6 +1265,92 @@ private let kVKT: UInt16 = 17
             try sendEditorKeys("s", in: window)
             try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.mdd.is-split'))") == "true" }
             #expect(browser.gitDiffLayout == .split)
+        }
+    }
+
+    @Test func outlineJumpsToHeadingsOpensFoldedSectionsAndFollowsTheBookmark() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            func doc(_ changed: String) -> String {
+                let quiet = (1...10).map { "静かな段落\($0)" }.joined(separator: "\n\n")
+                return "# 始め\n\n本文\n\n## 静か\n\n\(quiet)\n\n## 変わる\n\n\(changed)\n\n## 終わり\n\n末尾\n"
+            }
+            try Data(doc("段落").utf8).write(to: root.appending(path: "doc.md"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "doc")
+            try Data(doc("段落を直した").utf8).write(to: root.appending(path: "doc.md"))
+            let view = try await openGraph(browser, window)
+            try await choose("doc.md", in: view)
+            let items = "[...document.querySelectorAll('.outline-list li')].map(li => li.className + ':' + li.textContent.trim()).join('|')"
+            let here = "document.querySelector('.outline-list li.is-here')?.textContent.trim() ?? ''"
+            #expect(try await readMarkdown(view, items) == "is-d0:始め|is-d1:静か|is-d1 is-both:変わる|is-d1:終わり")
+            #expect(try await readMarkdown(view, here) == "")
+
+            // 畳んだ節の見出しへ飛ぶと、区間をCoreで開いてから寄せる。栞は動かさない。
+            let quiet = try await readMarkdown(view, "String(document.querySelectorAll('.outline-list button')[1].dataset.outline)")
+            #expect(try await readMarkdown(view, "String(!!document.querySelector('[data-row=\"\(quiet)\"]'))") == "false")
+            _ = try await view.diff.evaluateJavaScript("document.querySelectorAll('.outline-list button')[1].click()")
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('[data-row=\"\(quiet)\"]'))") == "true" }
+            #expect(!view.state.expandedFolds.isEmpty)
+            #expect(try await readMarkdown(view, here) == "静か")
+            #expect(try await readMarkdown(view, "document.querySelector('.hunk-count').textContent") == "変更 –/1")
+
+            // 変更へ移ると目次は栞の居る節を光らせる。gg で現在地が無くなる。
+            try sendEditorKeys("]", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "変わる" }
+            try sendEditorKeys("gg", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "" }
+
+            // ソース差分には出さない。
+            try sendEditorKeys("t", in: window)
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.src'))") == "true" }
+            #expect(try await readMarkdown(view, "String(!!document.querySelector('.outline'))") == "false")
+        }
+    }
+
+    // 目次が現れるとツリーが列の55%まで縮む。末尾付近で選んだMarkdownの行がツリーの表示範囲の外へ出ない。
+    @Test func selectedFileStaysVisibleWhenTheOutlineAppears() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            for i in 0..<60 { try Data("a\n".utf8).write(to: root.appending(path: String(format: "f%02d.txt", i))) }
+            try Data("# 始め\n\n本文\n".utf8).write(to: root.appending(path: "zz.md"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "files")
+            for i in 0..<60 { try Data("b\n".utf8).write(to: root.appending(path: String(format: "f%02d.txt", i))) }
+            try Data("# 始め\n\n本文を直した\n".utf8).write(to: root.appending(path: "zz.md"))
+            let view = try await openGraph(browser, window)
+            try await choose("zz.md", in: view)
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.outline'))") == "true" }
+            let visible = """
+                (() => { const row = document.querySelector('.file.on').getBoundingClientRect();
+                const box = document.querySelector('.side-scroll').getBoundingClientRect();
+                return String(row.top >= box.top && row.bottom <= box.bottom + 1); })()
+                """
+            try await waitFor { try await readMarkdown(view, visible) == "true" }
+        }
+    }
+
+    // 1列のソース差分の表はライブラリの箱が縦にはみ出しを切る。先頭の行のかたまりでも、行の上のバッジが箱の内側に収まる。
+    @Test func firstLineHunkBadgeFitsInTheUnifiedSourceTable() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("a\nb\nc\n".utf8).write(to: root.appending(path: "a.txt"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "a")
+            try Data("A\nb\nc\n".utf8).write(to: root.appending(path: "a.txt"))
+            let view = try await openGraph(browser, window)
+            try await choose("a.txt", in: view)
+            try sendEditorKeys("s", in: window)
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.unified-diff-table-wrapper'))") == "true" }
+            try sendEditorKeys("]", in: window)
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('[data-bm-label]'))") == "true" }
+            let room = """
+                (() => { const cell = document.querySelector('[data-bm-label]').getBoundingClientRect();
+                const box = document.querySelector('.unified-diff-table-wrapper').getBoundingClientRect();
+                const badge = parseFloat(getComputedStyle(document.querySelector('[data-bm-label]'), '::after').height);
+                return String(badge > 0 && cell.top - badge >= box.top); })()
+                """
+            #expect(try await readMarkdown(view, room) == "true")
         }
     }
 }
