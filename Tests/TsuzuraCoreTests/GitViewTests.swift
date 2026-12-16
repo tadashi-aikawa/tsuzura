@@ -160,6 +160,188 @@ struct GitViewTests {
         }
     }
 
+    @Test func otherWorktreesGetTheirOwnUncommittedRowsReadWithTheirReaders() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("base", "元")
+            try repo.commit("root")
+            let side = home.appending(component: "side", directoryHint: .isDirectory)
+            let trial = home.appending(component: "trial", directoryHint: .isDirectory)
+            let clean = home.appending(component: "clean", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", "-b", "side", side.path)
+            try repo.run("worktree", "add", "-q", "--detach", trial.path)
+            try repo.run("worktree", "add", "-q", "-b", "clean", clean.path)
+            try Data("sideの変更".utf8).write(to: side.appending(component: "base"))
+            try Data("新規".utf8).write(to: trial.appending(component: "new"))
+            try Data("追加".utf8).write(to: trial.appending(component: "more"))
+            // sideのHEADをmainより先へ進める。HEADの遠い行ほど上に並ぶ
+            try runFixtureGit(repo.reader.executable, in: side, arguments: ["commit", "-qam", "side"])
+            try Data("さらに".utf8).write(to: side.appending(component: "base"))
+            try repo.write("base", "mainの変更")
+
+            let graph = try await repo.reader.graph()
+            let real = { (url: URL) in url.resolvingSymlinksInPath().path }
+            // 同じ位置のHEADでは `git worktree list` の順(.git/worktrees の名前順)を保つ
+            #expect(graph.worktrees.map { real(URL(filePath: $0.root)) }
+                == [root, clean, trial, side].map(real))
+            #expect(graph.worktrees.map(\.dirtyCount) == [1, 0, 2, 1])
+            #expect(graph.worktrees.map(\.primary) == [true, false, false, false])
+            #expect(graph.worktrees.map(\.current) == [true, false, false, false])
+            #expect(graph.worktrees[2].branch == nil && graph.worktrees[3].branch == "refs/heads/side")
+            // sideのコミットも履歴に入る
+            #expect(graph.commits.map(\.subject).contains("side"))
+            // 変更の無いworktreeは行を出さない
+            let trialRoot = graph.worktrees[2].root, sideRoot = graph.worktrees[3].root
+            #expect(graph.worktreeRows == [.uncommitted, .worktree(trialRoot), .worktree(sideRoot)])
+            #expect(graph.rows.count == 3 + graph.commits.count)
+
+            let trialReader = try #require(await repo.reader.opening(worktree: trialRoot))
+            let files = try await trialReader.files(for: .worktree(trialRoot))
+            #expect(files.map(\.path) == ["more", "new"])
+            let added = try #require(files.last)
+            #expect(try await trialReader.content(of: added) == .text(old: nil, new: "新規"))
+            #expect(await repo.reader.opening(worktree: home.appending(component: "missing").path) == nil)
+
+            // 変更が無くなったworktreeを選んでいたら、そのworktreeのHEADへ移る
+            var state = GitViewState()
+            state.reload(graph)
+            state.select(.worktree(sideRoot))
+            try Data("sideの変更".utf8).write(to: side.appending(component: "base"))
+            try runFixtureGit(repo.reader.executable, in: side, arguments: ["checkout", "-q", "--", "base"])
+            let after = try await repo.reader.graph()
+            #expect(after.worktreeRows == [.uncommitted, .worktree(trialRoot)])
+            state.reload(after)
+            let sideHead = try #require(after.worktrees.first { $0.root == sideRoot }?.head)
+            #expect(state.selection == .commit(sideHead))
+        }
+    }
+
+    @Test func worktreeListSkipsGoneAndForeignTreesAndKeepsTheCurrentOneWithinTheLimit() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("base", "元")
+            try repo.commit("root")
+            let tree = { (name: String) in home.appending(component: name, directoryHint: .isDirectory) }
+            for name in ["a", "b", "gone", "reused"] { try repo.run("worktree", "add", "-q", "-b", name, tree(name).path) }
+            try repo.run("worktree", "add", "-q", "--lock", "-b", "locked", tree("locked").path)
+            // フォルダごと消したworktree(prunable)と、消した跡に別のリポジトリを置いたworktree
+            try FileManager.default.removeItem(at: tree("gone"))
+            try FileManager.default.removeItem(at: tree("reused"))
+            try FileManager.default.createDirectory(at: tree("reused"), withIntermediateDirectories: false)
+            try runFixtureGit(repo.reader.executable, in: tree("reused"), arguments: ["init", "-q"])
+            try Data("別のリポジトリ".utf8).write(to: tree("reused").appending(component: "base"))
+            let list = { (reader: GitViewReader, limit: Int) in
+                try await reader.read(bytes: 1 << 20) { read in
+                    let found = try read.worktrees(limit: limit)
+                    return (found.trees.map { URL(filePath: $0.root).lastPathComponent }, found.trees.map(\.current),
+                            found.unresolved)
+                }
+            }
+            let all = try await list(repo.reader, 32)
+            #expect(all.0 == [root.lastPathComponent, "a", "b", "locked"])
+            #expect(all.1 == [true, false, false, false])
+            #expect(all.2.sorted() == ["refs/heads/gone", "refs/heads/reused"])
+            let graph = try await repo.reader.graph()
+            #expect(graph.unresolvedCheckoutRefs.sorted() == ["refs/heads/gone", "refs/heads/reused"])
+            #expect(await repo.reader.opening(worktree: tree("reused").path) == nil)
+            #expect(await repo.reader.opening(worktree: tree("a").path) != nil)
+
+            // 上限の中で、この作業ツリーの枠を空けておく。見つけたあとは上限まで足す。外したworktreeのブランチは畳ませない
+            #expect(try await list(repo.reader, 3).0 == [root.lastPathComponent, "a", "b"])
+            #expect(try await list(repo.reader, 3).2.contains("refs/heads/locked"))
+            let last = try #require(await repo.reader.opening(worktree: tree("locked").path))
+            #expect(try await list(last, 3).0 == [root.lastPathComponent, "a", "locked"])
+            #expect(try await list(last, 3).1 == [false, false, true])
+            #expect(try await list(last, 4).0 == [root.lastPathComponent, "a", "b", "locked"])
+        }
+    }
+
+    @Test func worktreeReaderStopsWhenItsPathIsReusedAndNewlinesInPathsAreKept() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("base", "元")
+            try repo.commit("root")
+            // 改行を含むフォルダ名のworktreeも照合できる
+            let odd = home.appending(component: "改\n行", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", "-b", "odd", odd.path)
+            try Data("改行の変更".utf8).write(to: odd.appending(component: "base"))
+            let graph = try await repo.reader.graph()
+            let oddRoot = try #require(graph.worktrees.first { $0.branch == "refs/heads/odd" }?.root)
+            #expect(graph.worktrees.first { $0.root == oddRoot }?.dirtyCount == 1)
+
+            let reader = try #require(await repo.reader.opening(worktree: oddRoot))
+            #expect(try reader.readEditorFile(path: "base").text == "改行の変更")
+            let files = try await reader.files(for: .worktree(oddRoot))
+            #expect(files.map(\.path) == ["base"])
+            let file = try #require(files.first)
+            let image = GitImageLocation(source: .work("base"), size: 4)
+            // 開いたあとで、消したworktreeの跡に別のリポジトリが置かれたら、一覧も本文も画像もエディターも読まない
+            try FileManager.default.removeItem(at: odd)
+            try FileManager.default.createDirectory(at: odd, withIntermediateDirectories: false)
+            try runFixtureGit(repo.reader.executable, in: odd, arguments: ["init", "-q"])
+            try Data("別のリポジトリ".utf8).write(to: odd.appending(component: "base"))
+            #expect(throws: GitViewError.noWorktree) { try reader.readEditorFile(path: "base") }
+            #expect(throws: GitViewError.noWorktree) { try reader.checkIdentity() }
+            await #expect(throws: GitViewError.noWorktree) { try await reader.files(for: .worktree(oddRoot)) }
+            await #expect(throws: GitViewError.noWorktree) { try await reader.content(of: file) }
+            await #expect(throws: GitViewError.noWorktree) { try await reader.readImage(image) }
+            try FileManager.default.removeItem(at: odd)
+            try repo.run("worktree", "prune")
+
+            // 同じリポジトリの別のworktreeが同じパスへ移ってきても見分ける
+            let first = home.appending(component: "first", directoryHint: .isDirectory)
+            let second = home.appending(component: "second", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", "-b", "first", first.path)
+            try repo.run("worktree", "add", "-q", "-b", "second", second.path)
+            let firstReader = try #require(await repo.reader.opening(worktree: first.path))
+            try firstReader.checkIdentity()
+            let listed = try #require(await repo.reader.graph().worktrees.first { $0.branch == "refs/heads/first" }?.identity)
+            try repo.run("worktree", "move", first.path, home.appending(component: "moved").path)
+            try repo.run("worktree", "move", second.path, first.path)
+            #expect(throws: GitViewError.noWorktree) { try firstReader.checkIdentity() }
+            // 一覧のあとで入れ替わったら、一覧で照らした所属では開かない。開き直した読み手は前の読み手と別のもの
+            #expect(await repo.reader.opening(worktree: first.path, expected: listed) == nil)
+            let reopened = try #require(await repo.reader.opening(worktree: first.path))
+            #expect(!reopened.sameWorktree(as: firstReader))
+            #expect(reopened.sameWorktree(as: reopened))
+
+            // 選んでいたworktreeが消えたら、この作業ツリーに変更があってもHEADへ移り、理由を残す
+            let gone = home.appending(component: "gone", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", "-b", "gone", gone.path)
+            try Data("消える変更".utf8).write(to: gone.appending(component: "base"))
+            try repo.write("base", "mainの変更")
+            let before = try await repo.reader.graph()
+            let goneRoot = try #require(before.worktrees.first { $0.branch == "refs/heads/gone" }?.root)
+            var state = GitViewState()
+            state.reload(before)
+            state.select(.worktree(goneRoot))
+            try #require(state.selection == .worktree(goneRoot))
+            try FileManager.default.removeItem(at: gone)
+            try repo.run("worktree", "prune")
+            let after = try await repo.reader.graph()
+            state.reload(after)
+            #expect(state.selection == after.head.map(GitViewSelection.commit))
+            #expect(state.selectionNotice == "選んでいたworktreeが見つからなくなりました")
+        }
+    }
+
+    @Test func worktreeCountsThatRunOutOfTimeAreUnmeasuredWithoutFailingTheGraph() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("base", "元")
+            try repo.commit("root")
+            let side = home.appending(component: "side", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", "-b", "side", side.path)
+            try Data("変更".utf8).write(to: side.appending(component: "base"))
+            // 状態を調べる期限がグラフの期限の手前に取れない設定。ほかのworktreeは調べずに「未計測」にする
+            var reader = repo.reader
+            reader.limits.detailTimeout = .seconds(5)
+            let graph = try await reader.graph()
+            #expect(graph.worktrees.map(\.dirtyCount) == [0, nil])
+            #expect(graph.worktreeRows.count == 1)
+        }
+    }
+
     @Test func refAndDetailLimitsKeepTrackingRefsAndReportIncompleteData() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)

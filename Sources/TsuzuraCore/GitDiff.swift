@@ -107,7 +107,8 @@ extension GitViewReader {
                 let data = try read.git(["diff-tree", "-r", "--no-commit-id"] + common + range + ["--"])
                 files = try GitViewRead.parseDiff(data, workingCopy: false)
                 base = GitDiffBase(old: ids.count > 1 ? ids[1] : nil, new: hash)
-            case .uncommitted:
+            case .uncommitted, .worktree:
+                // ほかのworktreeは、呼び手がそのworktreeの読み手(`opening(worktree:)`)で読む。
                 // 一覧の Git 表示と同じ dirty を使う。none ではサンドボックスが Git の子プロセスを
                 // 拒否し、cannot fork() で status ごと失敗して未追跡ファイルも取得できない。
                 let status = try read.git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z",

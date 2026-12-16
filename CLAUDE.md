@@ -123,6 +123,21 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
   - タブの名前は `arrow.triangle.branch` と作業ツリーのルートのフォルダ名です。タイトルバーとウィンドウメニューにはフォルダ名を表示します。
 - Gitビューのタブは1ペインで、プレビューを隠します。Ctrl+W に続く `v`・`s` では分割せず、ステータス行に理由を表示します。
   - コミットグラフには最大2,000件のコミットを表示します。未コミット変更があればその行を、なければHEADのコミットを選びます。
+  - 同じリポジトリのほかのworktreeも、変更があれば未コミット変更の行を出します。parliamentの `graphWorktreeRows` を写しています。
+    - `git worktree list --porcelain -z` を32件まで読みます。Gitビューの作業ツリーの枠は、見つけるまで空けておきます。読めなければGitビューの作業ツリーの行だけを出します。
+      - bareは除きます。prunable、このリポジトリのものと照合できなかったworktree、上限で外したworktreeは行にせず、ブランチ名を `GitCommitGraph.unresolvedCheckoutRefs` に入れます。一覧はそのブランチを取り込み済みに畳みません。
+      - 照合は `GitWorktreeIdentity` が、Gitを起動せずに `.git` と管理フォルダの `commondir`・`gitdir` を読んで行います。消えたworktreeの跡に置いた別のリポジトリを読まないためです。
+        - 管理ファイルは64 KiB以下の通常ファイルだけを読み、末尾の改行だけを外します。改行を含むパスのworktreeも照合できます。
+        - ほかのworktreeの読み手は、開いたときの共通とworktree固有の管理フォルダを `GitViewReader.expectedIdentity` に持ちます。Gitの読み込み・作業ツリーの画像・変更の件数・エディターの読み込みと保存のたびに照らします。同じリポジトリの別のworktreeが同じパスへ移ってきても読みません。保存は `:w!` でも断ります。
+    - ブランチのあるworktreeのHEADは `for-each-ref` の時点の先端にそろえ、detached HEADだけ一覧のhashを使います。どちらも履歴の起点に足します。`for-each-ref` のあとにできたブランチはHEADが無いものとします(parliamentと同じ)。
+    - 行はCoreの `GitCommitGraph.worktrees` が持ち、HEADが遠いworktreeほど上、同じ位置では一覧の順に並べます。選択はCoreの `GitViewSelection.worktree(root)` です。Gitビューの作業ツリーは `.uncommitted` のままです。
+    - 変更の件数は、Gitビューの作業ツリーを含めて一覧の先頭の8件まで、2件ずつ並べて調べます(parliamentと同じ)。グラフの期限を使い切らないよう、3秒かグラフの期限の手前で打ち切ります。
+      - 調べなかったか調べられなかったworktreeも行を出します。件数は「未計測」です。
+    - 差分・本文・画像・エディターは、`GitView.reader(for:)` が返すそのworktreeの読み手で読みます。
+      - 読み手はグラフの読み込みのたびに照合して開き直し、選択と同時に差し替えます。開けなければ一覧に理由を出し、Gitビューの作業ツリーで代わりに読みません。
+      - エディターは `e` を入力した時点の作業ツリーで開きます。待つ間に読み手が替わったら開かずに知らせます。
+    - 変更が無くなったworktreeの行を選んでいたら、そのworktreeのHEADへ移ります。worktreeが消えたらGitビューのHEADへ移ります。どちらも移した理由をステータス行に出します(parliamentと同じ)。
+    - 範囲の端にできず、絞り込み中は隠します。detached HEADのworktreeはラベルと未pushの印にフォルダ名を使います。
   - `J` で次の行、`K` で前の行へ移ります。長押しでも移り、端で止まります。行のクリックでも選べます。
   - `v` で今のコミットを起点にし、`J`・`K` で範囲のもう片方の端を動かします。Shift+クリックは今のコミットを起点に、クリックした行を端にします。起点はCoreの `GitViewState.rangeAnchor` が持ちます。
     - 比べ方はparliamentの `commitGraphRange` と同じで、Coreの `GitCommitRange` が決めます。表示順で上のコミットまでを、下のコミットが祖先ならその第1親から、ルートなら空のツリーから、祖先でなければ共通の祖先から比べます。祖先かは取得したグラフの中でたどります。
@@ -140,9 +155,10 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
     - 欄を開いた `/` の長押しの続きは、離すまで欄へ渡しません。
     - 絞り込み中はステータス行の右に、位置の代わりに当たりの件数を表示します。
   - コミットグラフのページの右に、幅320 ptのブランチとタグの一覧を置きます。parliamentの `HistoryRefs.vue` を `scripts/git-view/HistoryRefs.vue` へ写し、並べ方と取り込み済みの判定は `commit-graph-refs.ts` の `graphBranchList` にあります。
-    - pushとpullのボタン、worktreeの名前、幅のドラッグは写していません。先行と遅れは状態の欄に件数で出します。
+    - pushとpullのボタンと幅のドラッグは写していません。先行と遅れは状態の欄に件数で出します。
     - 取り込み済みかは、既定ブランチの先端から辿れるかを `GitCommitGraph.Ref.merged` に持ちます。先端が取得した範囲にあれば範囲の中で辿り、外の先端だけ `for-each-ref --merged` で調べます。Gitの答えの先端が最初に取得したhashと違えば判じません。
-      - ほかのworktreeで使っているブランチも畳みます。parliamentは畳みません。複数のworktreeに対応するときにそろえます。
+      - どれかのworktreeで使っているブランチは畳みません(parliamentと同じ)。
+    - 先頭はGitビューを開いた作業ツリーのブランチです。parliamentは主のworktreeのブランチを先頭にします。
     - 行のクリックはhashをSwiftへ送り、`GitView.selectCommit` が範囲の起点を外して選びます。読み込んだコミットに無ければステータス行に知らせます。
     - ページの幅が1,080 pt未満なら出しません(`graph.js` の `REFS_MIN_PAGE` と `GitView.refsAvailable`)。`b` で隠す・出す値はGitビューごとに持ち、保存しません。
       - 隠しても部品は `v-show` で残し、タブの選択と取り込み済みの開閉を保ちます。

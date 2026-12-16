@@ -507,6 +507,114 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         }
     }
 
+    @Test func otherWorktreeRowReadsAndOpensItsOwnFiles() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let outside = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: outside) }
+            let side = outside.appending(component: "side", directoryHint: .isDirectory)
+            try git(root, "worktree", "add", "-q", "-b", "side", side.path)
+            try Data("worktreeの変更".utf8).write(to: side.appending(component: "0.txt"))
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            // このGitビューの作業ツリーに変更は無く、ほかのworktreeの行だけが出る。最初はHEADを選ぶ
+            #expect(view.state.rows.first.map { if case .worktree = $0 { true } else { false } } == true)
+            #expect(view.state.selection == view.graph?.head.map(GitViewSelection.commit))
+            let names = try await view.web.evaluateJavaScript(
+                "[...document.querySelectorAll('.history-row.worktree')].map(row => row.textContent.trim()).join('|')")
+            #expect((names as? String)?.contains("未コミット変更 1件") == true)
+            #expect((names as? String)?.contains("side") == true)
+            try sendEditorKeys("K", in: window)
+            await view.diffLoading?.value
+            #expect(view.state.selection?.isWorkingTree == true)
+            #expect(view.state.file?.path == "0.txt")
+            #expect(view.state.content == .text(old: "text", new: "worktreeの変更"))
+            try sendEditorKeys("e", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            #expect(pane.fileEditor?.model.text == "worktreeの変更")
+            #expect(pane.fileEditor?.file.url.resolvingSymlinksInPath().path
+                == side.appending(component: "0.txt").resolvingSymlinksInPath().path)
+            let selection = view.state.selection
+            try sendEditorKeys("ZQ", in: window)
+            await view.loading?.value
+            await view.diffLoading?.value
+            #expect(view.state.selection == selection && view.state.file?.path == "0.txt")
+            // ほかのworktreeの変更が無くなったら、そのworktreeのHEADへ移る
+            try git(side, "checkout", "-q", "--", "0.txt")
+            view.reload(automatically: true)
+            await view.loading?.value
+            #expect(view.state.selection == view.graph?.head.map(GitViewSelection.commit))
+            #expect(view.state.rows.allSatisfy { !$0.isWorkingTree })
+        }
+    }
+
+    @Test func editorFromAnotherWorktreeDoesNotSaveIntoARepositoryThatReplacedIt() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let outside = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: outside) }
+            let side = outside.appending(component: "side", directoryHint: .isDirectory)
+            try git(root, "worktree", "add", "-q", "-b", "side", side.path)
+            try Data("sideの変更".utf8).write(to: side.appending(component: "0.txt"))
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let start = try #require(view.state.selection.flatMap { view.state.rows.firstIndex(of: $0) })
+            try sendEditorKeys(String(repeating: "K", count: start), in: window)
+            await view.diffLoading?.value
+            try sendEditorKeys("e", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            try sendEditorKeys("x", in: window)
+            // worktreeを消し、同じパスに別のリポジトリを置く
+            try FileManager.default.removeItem(at: side)
+            try FileManager.default.createDirectory(at: side, withIntermediateDirectories: false)
+            try git(side, "init", "-q")
+            let foreign = side.appending(component: "0.txt")
+            try Data("別のリポジトリ".utf8).write(to: foreign)
+            try sendEditorKeys(":w!\r", in: window)
+            try await waitFor { !pane.savingEditor && (try? status(pane))?.contains("保存しません") == true }
+            #expect(try String(contentsOf: foreign, encoding: .utf8) == "別のリポジトリ")
+            #expect(pane.editorDirty)
+        }
+    }
+
+    @Test func editorWaitingForRefreshDoesNotOpenTheSamePathInAnotherWorktree() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let outside = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: outside) }
+            let side = outside.appending(component: "side", directoryHint: .isDirectory)
+            try git(root, "worktree", "add", "-q", "-b", "side", side.path)
+            // sideのHEADも 0.txt を変える。変更が無くなった行からHEADへ移ると、先頭のファイルが同じ相対パスになる
+            try Data("sideのコミット".utf8).write(to: side.appending(component: "0.txt"))
+            try git(side, "commit", "-qam", "side")
+            try Data("sideの変更".utf8).write(to: side.appending(component: "0.txt"))
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let start = try #require(view.state.selection.flatMap { view.state.rows.firstIndex(of: $0) })
+            try sendEditorKeys(String(repeating: "K", count: start), in: window)
+            await view.diffLoading?.value
+            try #require(view.state.selection?.isWorkingTree == true && view.state.file?.path == "0.txt")
+            try git(side, "checkout", "-q", "--", "0.txt")
+            try sendEditorKeys("e", in: window)
+            view.reload(automatically: true)
+            await view.loading?.value
+            await pane.fileRead?.value
+            await view.diffLoading?.value
+            #expect(view.state.selection == view.graph?.worktrees.first { !$0.current }?.head.map(GitViewSelection.commit))
+            #expect(view.state.file?.path == "0.txt")
+            if let editor = pane.fileEditor {
+                // 更新より先に読み終えたときは、入力した時点のworktreeのファイルを開く
+                #expect(editor.file.url.resolvingSymlinksInPath().path
+                    == side.appending(component: "0.txt").resolvingSymlinksInPath().path)
+            } else {
+                #expect(try status(pane).contains("選択中のファイルが変わった"))
+            }
+        }
+    }
+
     @Test func editingCommitOpensCurrentVersionAndExternalPathsUseOtherTabs() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let root = try repository(browser.activePane)

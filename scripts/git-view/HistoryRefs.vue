@@ -82,8 +82,10 @@ defineExpose({ first });
             :class="{ count: row.status.ahead || row.status.behind, latest: row.status.label === '最新' }">
             {{ row.status.label }}{{ row.status.label && (row.status.ahead || row.status.behind) ? ' ' : '' }}<GraphTrackingCounts :ahead="row.status.ahead" :behind="row.status.behind" describe />
           </span>
-          <span v-if="row.branch.upstream" class="meta" :title="row.branch.upstream">
-            <GraphRefIcon :kind="row.branch.upstream.startsWith('refs/remotes/') ? 'remote' : 'local'" /> {{ shortRef(row.branch.upstream) }}
+          <!-- 2行目は追跡先と、このブランチを使っているworktree(ディレクトリ名と変更の件数) -->
+          <span v-if="row.branch.upstream || row.worktrees.some(tree => tree.root)" class="meta">
+            <span v-if="row.branch.upstream" :title="row.branch.upstream"><GraphRefIcon :kind="row.branch.upstream.startsWith('refs/remotes/') ? 'remote' : 'local'" /> {{ shortRef(row.branch.upstream) }}</span>
+            <span v-for="tree in row.worktrees.filter(tree => tree.root)" :key="tree.root" :title="(tree.primary ? '主のworktree · ' : '') + tree.root">{{ tree.root.replace(/\/+$/, '').split('/').pop() }}<template v-if="tree.dirtyCount"> · 変更{{ tree.dirtyCount }}件</template></span>
           </span>
         </button>
       </template>
@@ -133,6 +135,7 @@ strong > span, .meta { overflow: hidden; text-overflow: ellipsis; white-space: n
 strong { min-width: 0; display: flex; align-items: center; gap: 4px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .graph-ref-icon { color: var(--fg-mid); }
 .meta .graph-ref-icon { vertical-align: -0.125em; }
+.meta span + span::before { content: " · "; }
 .status, code { margin-left: auto; flex: none; font-size: 11px; }
 .status, code, .meta, h3, p, .merged { color: var(--fg-mid); }
 .status.count { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; }

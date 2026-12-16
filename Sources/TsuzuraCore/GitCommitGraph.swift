@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 package struct GitCommitGraph: Sendable, Encodable, Equatable {
     package struct Commit: Sendable, Encodable, Equatable {
@@ -44,8 +45,57 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
     // nil は状態の取得失敗。クリーンと断定せず、未コミット変更を選べるようにする。
     package let dirtyCount: Int?
 
+    /// 同じリポジトリのworktree。parliamentの `GraphWorktree`。このGitビューの作業ツリー(`current`)も含む。
+    /// 並びは未コミット変更の行の順で、`GitCommitGraph.ordered` が決める。ページはこの順のまま行にする。
+    package struct Worktree: Sendable, Encodable, Equatable {
+        /// 作業ツリーのルート。`git worktree list` が返したパス
+        package let root: String
+        package let head: String?
+        /// `refs/heads/main` のような完全な名前。detached HEADなら nil
+        package let branch: String?
+        /// 主のworktree。`git worktree list` の先頭
+        package let primary: Bool
+        /// このGitビューの作業ツリー
+        package let current: Bool
+        /// nil は状態の取得失敗。クリーンと断定せず、行を出す
+        package let dirtyCount: Int?
+        /// 一覧で照らした所属。読み手を開くときも同じ所属かを照らす。ページへは送らない。
+        package var identity: GitWorktreeIdentity.Key?
+
+        package var selection: GitViewSelection { current ? .uncommitted : .worktree(root) }
+
+        private enum CodingKeys: String, CodingKey {
+            case root, head, branch, primary, current, dirtyCount
+        }
+    }
+
+    /// 空なら一覧を取れなかった。このGitビューの作業ツリーだけを `dirtyCount` と `head` で出す。
+    package var worktrees: [Worktree] = []
+    /// 消えたか、このリポジトリのものと照合できなかったworktreeのブランチ。行は出さず、取り込み済みに畳まないためだけに使う。
+    package var unresolvedCheckoutRefs: [String] = []
+
+    /// 未コミット変更の行。グラフの上から順。変更の無い作業ツリーは出さない。
+    package var worktreeRows: [GitViewSelection] {
+        if worktrees.isEmpty { return dirtyCount == 0 ? [] : [.uncommitted] }
+        return worktrees.filter { $0.dirtyCount != 0 }.map(\.selection)
+    }
+
     package var rows: [GitViewSelection] {
-        (dirtyCount == 0 ? [] : [.uncommitted]) + commits.map { .commit($0.hash) }
+        worktreeRows + commits.map { .commit($0.hash) }
+    }
+
+    /// parliamentの `graphWorktreeRows` と同じく、HEADが遠い親の行ほど上に置く。
+    /// HEADが取得範囲の外か無ければ先頭、同じ位置では `git worktree list` の順を保つ。
+    static func ordered(_ worktrees: [Worktree], commits: [Commit]) -> [Worktree] {
+        var positions: [String: Int] = [:]
+        for (i, commit) in commits.enumerated() { positions[commit.hash] = i }
+        let position = { (tree: Worktree) in tree.head.flatMap { positions[$0] } ?? commits.count }
+        return worktrees.enumerated()
+            .sorted { a, b in
+                let (x, y) = (position(a.element), position(b.element))
+                return x != y ? x > y : a.offset < b.offset
+            }
+            .map(\.element)
     }
 
     package var initialSelection: GitViewSelection? {
@@ -129,9 +179,19 @@ extension GitViewReader {
                 branch = nil
                 head = try read.line(["rev-parse", "--verify", "HEAD^{commit}"])
             }
+            // ほかのworktreeのdetached HEADも履歴に載せる。読めなければこの作業ツリーだけで描く。
+            let found = (try? read.detail().worktrees(limit: Self.worktreeLimit)) ?? (trees: [], unresolved: [])
+            let listed = found.trees
+            // ブランチのあるworktreeの先端は、ラベルと同じく for-each-ref の時点にそろえる。detached HEADだけ一覧のhashを使う。
+            // for-each-ref のあとにできたブランチは先端が分からない。一覧のhashで代えず、HEADが無いものとする(parliamentと同じ)。
+            let headOf = { (tree: ListedWorktree) -> String? in
+                if let branch = tree.branch { return tips[branch] }
+                return tree.head
+            }
             var hashes = Set<String>()
             var starts = refs.map(\.hash)
             if let head { starts.append(head) }
+            starts += listed.compactMap(headOf)
             starts = starts.filter { hashes.insert($0).inserted }
             var commits = try read.history(starts: starts, count: count + 1)
             var hasMore = commits.count > count
@@ -142,19 +202,138 @@ extension GitViewReader {
                 hasMore = commits.count > 2_000
                 if hasMore { commits.removeLast() }
             }
+            var detached: [(head: String, name: String)] = []
+            if branch == nil, let head { detached.append((head, root.lastPathComponent)) }
+            for tree in listed where !tree.current && tree.branch == nil {
+                if let head = tree.head { detached.append((head, URL(filePath: tree.root).lastPathComponent)) }
+            }
             let unpushed = try read.unpushed(commits: commits, refs: &refs, tips: tips,
-                                             detached: branch == nil ? head : nil, rootName: root.lastPathComponent,
-                                             truncated: truncated)
+                                             detached: detached, truncated: truncated)
             let dirty = try? read.detail().dirtyCount()
+            // ほかのworktreeの状態は、parliamentと同じく一覧の先頭から8件(この作業ツリーを含む)までを2件ずつ調べる。
+            // 期限はグラフ全体の手前で切り、間に合わなかったworktreeは「未計測」の行にする。
+            let statusEnd = read.worktreeStatusDeadline
+            let measured = Array(listed.filter { !$0.current }.prefix(Self.measuredWorktrees - 1))
+            let counts = OSAllocatedUnfairLock(initialState: [String: Int]())
+            for start in stride(from: 0, to: measured.count, by: 2) {
+                let pair = measured[start..<min(start + 2, measured.count)].map { tree in
+                    (root: tree.root, count: read.dirtyCount(in: tree, until: statusEnd))
+                }
+                DispatchQueue.concurrentPerform(iterations: pair.count) { i in
+                    guard let count = pair[i].count() else { return }
+                    counts.withLock { $0[pair[i].root] = count }
+                }
+            }
+            let measuredCounts = counts.withLock { $0 }
+            // このGitビューの作業ツリーは、上のHEADと状態にそろえる。一覧と食い違うと行と差分がずれる。
+            let trees = listed.contains(where: \.current) ? listed.map { tree in
+                tree.current ? GitCommitGraph.Worktree(root: tree.root, head: head, branch: branch, primary: tree.primary,
+                                                       current: true, dirtyCount: dirty)
+                    : GitCommitGraph.Worktree(root: tree.root, head: headOf(tree), branch: tree.branch, primary: tree.primary,
+                                              current: false, dirtyCount: measuredCounts[tree.root], identity: tree.identity)
+            } : []
             let tags = try? read.detail().tags(limit: limits.refs)
             let primary = ["refs/heads/main", "refs/heads/master"].first { tips[$0] != nil }
             if let primary, let base = tips[primary] {
                 try read.markMerged(&refs, into: base, commits: commits)
             }
-            return GitCommitGraph(head: head, branch: branch, defaultBranch: primary, commits: commits,
-                                  hasMore: hasMore, refs: refs, remoteRefsTruncated: truncated, unpushed: unpushed,
-                                  tags: tags?.refs ?? [], tagsTruncated: tags?.truncated ?? false,
-                                  tagsUnavailable: tags == nil, dirtyCount: dirty)
+            var graph = GitCommitGraph(head: head, branch: branch, defaultBranch: primary, commits: commits,
+                                       hasMore: hasMore, refs: refs, remoteRefsTruncated: truncated, unpushed: unpushed,
+                                       tags: tags?.refs ?? [], tagsTruncated: tags?.truncated ?? false,
+                                       tagsUnavailable: tags == nil, dirtyCount: dirty)
+            graph.worktrees = GitCommitGraph.ordered(trees, commits: commits)
+            graph.unresolvedCheckoutRefs = found.unresolved
+            return graph
+        }
+    }
+
+    /// 調べるworktreeの数。超えたら主とこの作業ツリーを残して後ろを捨てる。状態の問い合わせが1つずつ期限を持つため。
+    static let worktreeLimit = 32
+    /// 変更の件数を調べるworktreeの数。この作業ツリーを含む。parliamentと同じ。
+    static let measuredWorktrees = 8
+
+    /// ほかのworktreeを読む読み手。未コミット変更の差分と画像、エディターで開くファイルに使う。
+    /// `root` が作業ツリーのルートでないか、このリポジトリのworktreeと照合できなければ nil。
+    /// グラフの読み込みのたびに開き直す。照合したあとで同じパスが別のリポジトリに替わっても、次の読み込みで外れる。
+    /// `expected` は一覧で照らした所属。一覧のあとで同じパスへ別のworktreeが移ってきたら、古い行に新しい読み手を付けない。
+    package func opening(worktree root: String, expected: GitWorktreeIdentity.Key? = nil) async -> GitViewReader? {
+        try? await Self.background { [worktree] cancelled in
+            guard let common = GitWorktreeIdentity.commonDirectory(of: worktree.root),
+                  let tree = GitWorktree(containing: URL(filePath: root, directoryHint: .isDirectory), onlyRoot: true,
+                                         isCancelled: cancelled),
+                  let identity = GitWorktreeIdentity.key(of: tree.root), identity.common == common,
+                  expected.map({ $0 == identity }) != false else { return nil }
+            return GitViewReader(root: tree.root, worktree: tree, executable: executable,
+                                 configurationHome: configurationHome, limits: limits, expectedIdentity: identity)
+        }
+    }
+}
+
+/// `git worktree list` の1件。状態はまだ調べていない。
+struct ListedWorktree {
+    let root: String
+    let head: String?
+    let branch: String?
+    let primary: Bool
+    let current: Bool
+    let tree: GitWorktree
+    /// 一覧で照らした所属。状態を調べる直前に照らし直す。
+    let identity: GitWorktreeIdentity.Key
+}
+
+// worktreeの一覧はテストから上限を変えて呼ぶ。
+extension GitViewRead {
+    /// `git worktree list --porcelain -z`。bareは除く。
+    /// prunable(ディレクトリが消えた)と、このリポジトリのものと照合できなかったworktreeは行にせず、
+    /// ブランチ名だけを `unresolved` に返す。そのブランチを取り込み済みに畳まないため(parliamentの `unresolvedCheckoutRefs`)。
+    /// 上限を超えたら、このGitビューの作業ツリーを残して後ろを捨てる。
+    func worktrees(limit: Int) throws -> (trees: [ListedWorktree], unresolved: [String]) {
+        // このGitビューの共通の管理フォルダが分からなければ、ほかのworktreeを照合できない。
+        guard let common = GitWorktreeIdentity.commonDirectory(of: worktreeRoot) else { return ([], []) }
+        let data = try git(["worktree", "list", "--porcelain", "-z"])
+        var blocks: [[String]] = [[]]
+        for record in try Self.records(data) {
+            if record.isEmpty { blocks.append([]); continue }
+            blocks[blocks.count - 1].append(String(decoding: record, as: UTF8.self))
+        }
+        var result: [ListedWorktree] = []
+        var unresolved: [String] = []
+        for (index, block) in blocks.filter({ !$0.isEmpty }).enumerated() {
+            try check()
+            guard let first = block.first, first.hasPrefix("worktree "), !block.contains("bare") else { continue }
+            let root = String(first.dropFirst("worktree ".count))
+            // 最初のコミットの前は、全桁0のhashが来る。コミットが無いので、HEADが無いものとして扱う。
+            let head = block.first { $0.hasPrefix("HEAD ") }.map { String($0.dropFirst("HEAD ".count)) }
+                .flatMap { $0.allSatisfy { $0 == "0" } ? nil : $0 }
+            let branch = block.first { $0.hasPrefix("branch ") }.map { String($0.dropFirst("branch ".count)) }
+            guard head.map(Self.isHash) != false else { continue }
+            // 消えたworktreeの跡に別のリポジトリが置かれても、そのフォルダを読まない。
+            let prunable = block.contains { $0 == "prunable" || $0.hasPrefix("prunable ") }
+            guard !prunable, let tree = openWorktree(root),
+                  let identity = GitWorktreeIdentity.key(of: tree.root), identity.common == common else {
+                if let branch { unresolved.append(branch) }
+                continue
+            }
+            let current = tree.root.path.utf8.elementsEqual(worktreeRoot.path.utf8)
+            // この作業ツリーをまだ見つけていなければ、その分の枠を空けておく。
+            let reserved = result.contains(where: \.current) ? 0 : 1
+            if result.count >= limit - reserved, !current {
+                // 行にしなくても、使っているブランチは取り込み済みに畳ませない。
+                if let branch { unresolved.append(branch) }
+                continue
+            }
+            result.append(ListedWorktree(root: root, head: head, branch: branch, primary: index == 0,
+                                         current: current, tree: tree, identity: identity))
+        }
+        return (result, unresolved)
+    }
+
+    /// ほかのworktreeの変更の件数を調べる材料。調べられなければ nil、`until` を過ぎていれば調べない。
+    func dirtyCount(in tree: ListedWorktree, until end: ContinuousClock.Instant) -> @Sendable () -> Int? {
+        let detail = detail(in: tree.tree, identity: tree.identity, until: end)
+        return {
+            guard ContinuousClock.now < end else { return nil }
+            return try? detail.read().dirtyCount()
         }
     }
 }
@@ -275,7 +454,7 @@ private extension GitViewRead {
     }
 
     func unpushed(commits: [Commit], refs: inout [Ref], tips: [String: String],
-                  detached: String?, rootName: String, truncated: Bool) throws -> [GitCommitGraph.UnpushedMark] {
+                  detached: [(head: String, name: String)], truncated: Bool) throws -> [GitCommitGraph.UnpushedMark] {
         func reachable(_ starts: Set<String>) -> Set<String> {
             GitCommitGraph.visibleAncestors(commits, from: starts)
         }
@@ -316,8 +495,9 @@ private extension GitViewRead {
                 mark(name, .tracked, reachable([hash]).subtracting(reachable([base])))
             }
         }
-        if canInfer, let detached {
-            mark(rootName, .detached, reachable([detached]).subtracting(published))
+        // worktreeごとのdetached HEAD。名前はworktreeのディレクトリ名(parliamentと同じ)。
+        if canInfer {
+            for (head, name) in detached { mark(name, .detached, reachable([head]).subtracting(published)) }
         }
         return result
     }

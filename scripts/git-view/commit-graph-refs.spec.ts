@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { GraphRef } from "./commit-graph";
-import { filterGraphRefs, graphBranchList, graphBranchState } from "./commit-graph-refs";
+import { graphWorktreeRows, type GraphRef, type GraphWorktree } from "./commit-graph";
+import { filterGraphRefs, graphBranchList, graphBranchState, graphRefLabels } from "./commit-graph-refs";
 
 const ref = (name: string, hash: string, rest: Partial<GraphRef> = {}): GraphRef => ({ ref: name, hash, ...rest });
 
@@ -36,6 +36,63 @@ describe("graphBranchList", () => {
     expect(byRef.get("refs/heads/main")).toEqual({ label: "最新" });
     expect(byRef.get("refs/heads/pushed")).toEqual({ ahead: 1 });
     expect(byRef.get("refs/heads/topic")).toEqual({});
+  });
+});
+
+describe("worktree", () => {
+  const tree = (root: string, rest: Partial<GraphWorktree> = {}): GraphWorktree =>
+    ({ root, primary: false, current: false, ...rest });
+  const refs = [
+    ref("refs/heads/old", "a", { merged: true }),
+    ref("refs/heads/side", "b", { merged: true }),
+    ref("refs/heads/main", "c", { merged: true }),
+    ref("refs/heads/work", "d", { merged: false }),
+  ];
+  const worktrees = [
+    tree("/repo", { primary: true, branch: "refs/heads/main", head: "c", dirtyCount: 0 }),
+    tree("/repo-work", { current: true, branch: "refs/heads/work", head: "d", dirtyCount: 2 }),
+    tree("/repo-side", { branch: "refs/heads/side", head: "b", dirtyCount: 1 }),
+    tree("/repo-try", { head: "a" }),
+  ];
+  const graph = { refs, tags: [], branch: "refs/heads/work", defaultBranch: "refs/heads/main", worktrees,
+    commits: [], hasMore: false, unpushed: [] };
+
+  it("Gitビューのブランチ、既定ブランチ、ほかのworktreeのブランチ、ほかの順に並べる", () => {
+    expect(graphBranchList(graph).local.map(r => r.ref))
+      .toEqual(["refs/heads/work", "refs/heads/main", "refs/heads/side"]);
+  });
+
+  it("ほかのworktreeで使っているブランチは取り込み済みに畳まない", () => {
+    expect(graphBranchList(graph).merged.map(r => r.ref)).toEqual(["refs/heads/old"]);
+    expect(graphBranchList(graph).local.find(r => r.ref === "refs/heads/side")?.worktrees.map(t => t.root))
+      .toEqual(["/repo-side"]);
+  });
+
+  it("どれかのworktreeで使っているブランチを塗り、detached HEADのworktreeにHEADを付ける", () => {
+    const labels = graphRefLabels(graph);
+    expect(labels.get("b")?.map(l => [l.name, l.checkedOut])).toEqual([["side", true]]);
+    expect(labels.get("a")?.map(l => [l.name, l.checkedOut ?? false, l.title]))
+      .toEqual([["old", false, "old"], ["HEAD", false, "detached HEAD\n/repo-try"]]);
+  });
+
+  it("チェックアウトの表記違いと、照合できなかったworktreeのブランチも畳まない", () => {
+    const list = graphBranchList({
+      ...graph,
+      worktrees: [tree("/repo", { primary: true, current: true, branch: "refs/heads/Old", head: "a" })],
+      branch: "refs/heads/Old",
+      unresolvedCheckoutRefs: ["refs/heads/side"],
+    });
+    expect(list.merged.map(r => r.ref)).toEqual([]);
+  });
+
+  it("変更の無いworktreeの行は出さず、件数を調べられなかったworktreeは出す", () => {
+    expect(graphWorktreeRows(graph).map(t => t.root)).toEqual(["/repo-work", "/repo-side", "/repo-try"]);
+  });
+
+  it("一覧を取れなかったときは、このGitビューの作業ツリーだけを出す", () => {
+    expect(graphWorktreeRows({ head: "d", branch: "refs/heads/work", dirtyCount: 3 }))
+      .toEqual([{ root: "", head: "d", branch: "refs/heads/work", primary: true, current: true, dirtyCount: 3 }]);
+    expect(graphWorktreeRows({ head: "d", dirtyCount: 0, worktrees: [] })).toEqual([]);
   });
 });
 

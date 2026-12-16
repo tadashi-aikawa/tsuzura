@@ -1,6 +1,13 @@
-import type { CommitGraph, GraphRef } from "./commit-graph";
+import { graphWorktrees, type CommitGraph, type GraphRef, type GraphWorktree } from "./commit-graph";
 
 export const shortGraphRef = (ref: string) => ref.replace(/^refs\/(heads|remotes|tags)\//, "");
+
+/**
+ * チェックアウトしたブランチの照合の鍵。大文字小文字とNFC・NFDを区別しないファイルシステムでは、
+ * worktreeのHEADに書かれた名前とrefの名前の表記がずれうる(parliamentの `checkoutRefKey`)
+ */
+export const checkoutRefKey = (ref: string) =>
+  ref.normalize("NFD").toLowerCase().toUpperCase().normalize("NFD");
 type TrackingCounts = Pick<GraphRef, "ahead" | "behind">;
 
 export type GraphRefLabel = {
@@ -20,9 +27,12 @@ export function graphRefLabels(
 ) {
   const labels = new Map<string, GraphRefLabel[]>();
   const refs = new Map(graph.refs.map(({ ref, hash }) => [ref, hash]));
+  const trees = graphWorktrees(graph);
+  // どれかのworktreeで使っているブランチ。塗ったラベルにし、先に並べる(parliamentと同じ)
+  const checkedOut = new Set(trees.map((tree) => tree.branch));
   const paired = new Set<string>();
   const priority = (ref: string) => {
-    if (ref === graph.branch) return 0;
+    if (checkedOut.has(ref)) return ref === graph.defaultBranch ? 0 : 1;
     return ref === graph.defaultBranch ? 2 : 3;
   };
   const add = (hash: string, label: GraphRefLabel) => {
@@ -39,7 +49,7 @@ export function graphRefLabels(
     const label: GraphRefLabel = {
       ref, name, title: name, kind: "local",
       primary: ref === graph.defaultBranch,
-      checkedOut: ref === graph.branch,
+      checkedOut: checkedOut.has(ref),
     };
     const upstream = branch.upstream;
     if (upstream && refs.has(upstream)) {
@@ -65,8 +75,14 @@ export function graphRefLabels(
     }
     add(hash, label);
   }
-  if (!graph.branch && graph.head) {
-    add(graph.head, { ref: "HEAD", name: "HEAD", title: "detached HEAD", kind: "detached" });
+  // worktreeのdetached HEAD。同じコミットを指すworktreeは1つのラベルにまとめ、ツールチップにルートを並べる
+  const detached = new Map<string, string[]>();
+  for (const { branch, head, root } of trees) {
+    if (branch || !head) continue;
+    detached.set(head, [...(detached.get(head) ?? []), root].filter(Boolean));
+  }
+  for (const [hash, roots] of detached) {
+    add(hash, { ref: "HEAD", name: "HEAD", title: ["detached HEAD", ...roots].join("\n"), kind: "detached" });
   }
   for (const { ref, hash } of graph.refs) {
     if (!isRemoteRef(ref) || paired.has(ref)) continue;
@@ -144,27 +160,45 @@ export type GraphBranchRow = {
   ref: string;
   hash: string;
   branch: GraphRef;
+  /** このブランチを使っているworktree */
+  worktrees: GraphWorktree[];
   status: ReturnType<typeof graphBranchStatus>;
   merged: boolean;
 };
 
 /**
  * ブランチとタグの一覧の「ブランチ」。parliamentの `graphBranchList` を写している。
- * - ローカルは今のブランチ、既定ブランチ、ほかの順。同じ順位ではrefsの先端日時の降順を保つ
- * - 既定ブランチから辿れて、追跡先と同じか追跡先の無いブランチは「取り込み済み」に分ける。今のブランチと既定ブランチは分けない
+ * - ローカルは今のブランチ、既定ブランチ、ほかのworktreeのブランチ、ほかの順。同じ順位ではrefsの先端日時の降順を保つ
+ *   TSUZURA: parliamentは主のworktreeのブランチを先頭にする。TSUZURAはGitビューを開いた作業ツリーのブランチを先頭にする
+ * - 既定ブランチから辿れて、追跡先と同じか追跡先の無いブランチは「取り込み済み」に分ける。
+ *   既定ブランチと、どれかのworktreeで使っているブランチは分けない
  * - リモートのみは、どのローカルブランチの追跡先でもないリモート追跡ref
  */
-export function graphBranchList(graph: Pick<CommitGraph, "refs" | "branch" | "defaultBranch">) {
+export function graphBranchList(
+  graph: Pick<CommitGraph, "refs" | "branch" | "defaultBranch" | "worktrees" | "unresolvedCheckoutRefs" | "head" | "dirtyCount">,
+) {
   const names = new Set(graph.refs.map((r) => r.ref));
   const upstreams = new Set(graph.refs.map((r) => r.upstream));
-  const rank = (ref: string) => (ref === graph.branch ? 0 : ref === graph.defaultBranch ? 1 : 2);
+  const trees = new Map<string, GraphWorktree[]>();
+  // 畳まない判定は表記の違いを丸めて照らし、照合できなかったworktreeのブランチも含める(parliamentと同じ)
+  const checkedOut = new Set(graph.unresolvedCheckoutRefs?.map(checkoutRefKey));
+  for (const tree of graphWorktrees(graph)) {
+    if (!tree.branch) continue;
+    checkedOut.add(checkoutRefKey(tree.branch));
+    trees.set(tree.branch, [...(trees.get(tree.branch) ?? []), tree]);
+  }
+  const rank = (ref: string) =>
+    ref === graph.branch ? 0 : ref === graph.defaultBranch ? 1 : trees.has(ref) ? 2 : 3;
   const local: GraphBranchRow[] = graph.refs
     .filter((r) => r.ref.startsWith("refs/heads/"))
     .map((branch) => {
       const state = graphBranchState(branch, names);
-      const merged = branch.ref !== graph.defaultBranch && branch.ref !== graph.branch && branch.merged === true &&
+      const merged = branch.ref !== graph.defaultBranch && !checkedOut.has(checkoutRefKey(branch.ref)) && branch.merged === true &&
         (state === "upToDate" || state === "noUpstream");
-      return { ref: branch.ref, hash: branch.hash, branch, status: graphBranchStatus(branch, state, merged), merged };
+      return {
+        ref: branch.ref, hash: branch.hash, branch, worktrees: trees.get(branch.ref) ?? [],
+        status: graphBranchStatus(branch, state, merged), merged,
+      };
     })
     .sort((a, b) => rank(a.ref) - rank(b.ref));
   const remote = graph.refs.filter((r) => isRemoteRef(r.ref) && !upstreams.has(r.ref));

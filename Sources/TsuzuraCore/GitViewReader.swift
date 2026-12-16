@@ -29,6 +29,21 @@ package struct GitViewReader: Sendable {
     let executable: URL
     let configurationHome: URL?
     var limits = Limits()
+    /// ほかのworktreeの読み手が開いたときの所属(共通と固有の管理フォルダ)。読むたびに照らし、同じパスが
+    /// 別のリポジトリか別のworktreeに替わっていたら読まない(`opening(worktree:)`)。Gitビューを開いた作業ツリーの読み手では nil。
+    var expectedIdentity: GitWorktreeIdentity.Key?
+
+    /// 同じworktreeを読む読み手か。ルートのパスと所属の両方で照らす。同じパスへ別のworktreeが移ってきたあとに
+    /// 開き直した読み手とは別のものとして扱う(`e` の待ちの間に読み手が替わったときに開かない)。
+    package func sameWorktree(as other: GitViewReader) -> Bool {
+        worktree.root.path.utf8.elementsEqual(other.worktree.root.path.utf8) && expectedIdentity == other.expectedIdentity
+    }
+
+    /// 開いたときと同じworktreeか。替わっていたら、本文・画像・エディターの読み込みも保存もさせない。
+    package func checkIdentity() throws {
+        guard let expectedIdentity else { return }
+        guard GitWorktreeIdentity.key(of: worktree.root) == expectedIdentity else { throw GitViewError.noWorktree }
+    }
 
     package static func open(in directory: URL) async throws -> Self {
         try await background { cancelled in
@@ -41,7 +56,7 @@ package struct GitViewReader: Sendable {
         }
     }
 
-    private static func background<T: Sendable>(
+    static func background<T: Sendable>(
         _ work: @escaping @Sendable (@escaping @Sendable () -> Bool) throws -> T
     ) async throws -> T {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
@@ -56,6 +71,7 @@ package struct GitViewReader: Sendable {
 
     func read<T: Sendable>(bytes: Int, _ work: @escaping @Sendable (GitViewRead) throws -> T) async throws -> T {
         try await Self.background { cancelled in
+            try checkIdentity()
             let read = GitViewRead(self, deadline: .now + limits.timeout, bytes: bytes, cancelled: cancelled)
             let result = try work(read)
             try read.check()
@@ -83,6 +99,44 @@ final class GitViewRead {
     func detail() -> GitViewRead {
         GitViewRead(reader, deadline: min(deadline, .now + reader.limits.detailTimeout),
                     bytes: reader.limits.detailBytes, cancelled: cancelled)
+    }
+
+    /// このGitビューの作業ツリーのルート。シンボリックリンクを解決したもの。
+    var worktreeRoot: URL { reader.worktree.root }
+
+    /// ほかのworktreeで動かす `detail()` の材料。並べて調べるため、スレッドをまたげる値で渡す。
+    /// 期限は調べ始めたときの `detail()` と `until` の短いほう。出力の上限は `detail()` と同じ。
+    /// 一覧で照らした所属を持ち、調べる直前に照らし直す。間に同じパスが替わっていたら調べない。
+    struct OtherDetail: Sendable {
+        let reader: GitViewReader
+        let parent: ContinuousClock.Instant
+        let end: ContinuousClock.Instant
+        let cancelled: @Sendable () -> Bool
+
+        func read() throws -> GitViewRead {
+            try reader.checkIdentity()
+            return GitViewRead(reader, deadline: min(parent, end, .now + reader.limits.detailTimeout),
+                               bytes: reader.limits.detailBytes, cancelled: cancelled)
+        }
+    }
+
+    func detail(in tree: GitWorktree, identity: GitWorktreeIdentity.Key,
+                until end: ContinuousClock.Instant) -> OtherDetail {
+        let other = GitViewReader(root: tree.root, worktree: tree, executable: reader.executable,
+                                  configurationHome: reader.configurationHome, limits: reader.limits,
+                                  expectedIdentity: identity)
+        return OtherDetail(reader: other, parent: deadline, end: end, cancelled: cancelled)
+    }
+
+    /// ほかのworktreeの状態を調べ終える期限。グラフ全体の期限を使い切らないよう、その手前で止める。
+    /// parliamentは8件を2件ずつ750ミリ秒で調べる。最長の3秒に合わせる。
+    var worktreeStatusDeadline: ContinuousClock.Instant {
+        min(deadline - reader.limits.detailTimeout * 2, .now + .seconds(3))
+    }
+
+    /// `git worktree list` のパスから作業ツリーを開く。消えたworktreeとルートでないパスは nil。
+    func openWorktree(_ path: String) -> GitWorktree? {
+        GitWorktree(containing: URL(filePath: path, directoryHint: .isDirectory), onlyRoot: true, isCancelled: cancelled)
     }
 
     func check() throws {

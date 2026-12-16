@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { commitGraphLanes, graphDevelopBranch, graphTrunkCommits, type CommitGraph } from "./commit-graph";
+import {
+  commitGraphLanes, graphDefaultWorktreeIndex, graphDevelopBranch, graphTrunkCommits, graphWorktreeName, graphWorktreeRows,
+  type CommitGraph,
+} from "./commit-graph";
 import { graphRefLabels, shortGraphRef as shortRef } from "./commit-graph-refs";
 import { graphFocusView, type GraphFocus } from "./commit-graph-focus";
 import CommitRefLabels from "./CommitRefLabels.vue";
@@ -26,9 +29,11 @@ const unsearched = computed(() => (props.graph.hasMore ? `${props.graph.commits.
    `pin` はラベルか丸を押したときの固定の対象。選択と固定を1つの知らせで送る */
 const emit = defineEmits<{ select: [index: number, extend: boolean, pin: GraphFocus | null] }>();
 const commits = computed(() => props.graph.commits);
-const heads = computed(() => props.graph.dirtyCount === 0 ? [] : [props.graph.head ?? null]);
+// 未コミット変更の行。worktreeごとに1行で、並びはCoreが決める(parliamentの `graphWorktreeRows`)。
+const trees = computed(() => graphWorktreeRows(props.graph));
+const heads = computed(() => trees.value.map(tree => tree.head ?? null));
 const tipOf = (ref?: string | null) => props.graph.refs.find(r => r.ref === ref)?.hash ?? null;
-const treeIndex = (ref?: string | null) => ref && ref === props.graph.branch && heads.value.length ? 0 : -1;
+const treeIndex = (ref?: string | null) => graphDefaultWorktreeIndex(trees.value, ref);
 const developBranch = computed(() => graphDevelopBranch(props.graph));
 const lanes = computed(() => commitGraphLanes(commits.value, heads.value,
   tipOf(props.graph.defaultBranch), treeIndex(props.graph.defaultBranch),
@@ -58,7 +63,7 @@ function focusOf(index: number, hash: string | null) {
   const faded = hash === null || !view.commits.has(hash);
   return { key: `${+faded}|${lit?.map(Number).join("")}|${aboveLit?.map(Number).join("")}`, faded, lit, aboveLit };
 }
-const worktreeFocus = computed(() => focusOf(0, null));
+const worktreeFocus = computed(() => trees.value.map((_, i) => focusOf(i, null)));
 // 行の組み立て(`rows`)から分ける。固定を替えても `rows` を作り直さず、行の覚えを保つ。
 const commitFocus = computed(() => commits.value.map((c, i) => focusOf(i + heads.value.length, c.hash)));
 const lastFocus = computed(() => focusView.value?.edges.at(-1));
@@ -119,12 +124,14 @@ const rows = computed(() => commitRows.value.map((base, i) => {
 <template>
   <div class="history-list" :style="{ '--lane-width': width + 'px' }">
     <!-- 薄くするかは属性で示す。class を動かすと、Vueが graph.js の手で足した範囲の class まで消す -->
-    <button v-if="heads.length" v-show="!filtering" class="history-row worktree" :data-faded="worktreeFocus.faded || undefined"
-      @click="emit('select', 0, $event.shiftKey, null)">
-      <HistoryLane worktree :row="lanes[0]" :trunk="trunk" :trunk-commits="trunkCommits"
-        :lit="worktreeFocus.lit" :faded="worktreeFocus.faded" />
-      <span class="summary">未コミット変更 {{ graph.dirtyCount == null ? '未計測' : graph.dirtyCount + '件' }}
-        <span class="tree-name"><GraphRefIcon :kind="graph.branch ? 'local' : 'directory'" /><span>{{ graph.branch ? shortRef(graph.branch) : rootName }}</span></span>
+    <!-- worktreeごとの未コミット変更。名前はブランチ、detached HEADならworktreeのディレクトリ名(parliamentと同じ) -->
+    <button v-for="(tree, i) in trees" :key="'worktree:' + tree.root" v-show="!filtering" class="history-row worktree"
+      :data-faded="worktreeFocus[i].faded || undefined" :title="tree.root || undefined"
+      @click="emit('select', i, $event.shiftKey, null)">
+      <HistoryLane worktree :row="lanes[i]" :above="lanes[i - 1]?.edges" :trunk="trunk" :trunk-commits="trunkCommits"
+        :lit="worktreeFocus[i].lit" :above-lit="worktreeFocus[i].aboveLit" :faded="worktreeFocus[i].faded" />
+      <span class="summary">未コミット変更 {{ tree.dirtyCount == null ? '未計測' : tree.dirtyCount + '件' }}
+        <span class="tree-name"><GraphRefIcon :kind="tree.branch ? 'local' : 'directory'" /><span>{{ tree.branch ? shortRef(tree.branch) : graphWorktreeName(tree, rootName) }}</span></span>
       </span>
     </button>
     <!-- 行の覚え。テンプレートが行で読む値をすべてキーに入れる。範囲と選択の印は graph.js が手で付けるので入れない -->

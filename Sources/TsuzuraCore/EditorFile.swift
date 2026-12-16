@@ -201,6 +201,8 @@ enum EditorFileBackup {
 
 extension GitViewReader {
     package func readEditorFile(path: String) throws -> EditorFile {
+        // 開いたあとでworktreeの跡に別のリポジトリが置かれたら、読み直しもしない。保存はファイルの照合で止まる。
+        try checkIdentity()
         let handle = try Self.openWorkFile(root: worktree.root, path: path)
         defer { try? handle.close() }
         let target = worktree.root.appending(path: path, directoryHint: .notDirectory)

@@ -197,6 +197,8 @@ strong[data-v-historyrefs] { min-width: 0; display: flex; align-items: center; g
 }
 .meta .graph-ref-icon[data-v-historyrefs] { vertical-align: -0.125em;
 }
+.meta span + span[data-v-historyrefs]::before { content: " · ";
+}
 .status[data-v-historyrefs], code[data-v-historyrefs] { margin-left: auto; flex: none; font-size: 11px;
 }
 .status[data-v-historyrefs], code[data-v-historyrefs], .meta[data-v-historyrefs], h3[data-v-historyrefs], p[data-v-historyrefs], .merged[data-v-historyrefs] { color: var(--fg-mid);

@@ -17,11 +17,27 @@ export type GraphRef = {
   merged?: boolean;
 };
 
+/** 同じリポジトリのworktree。Coreの `GitCommitGraph.Worktree`。並びは未コミット変更の行の順 */
+export type GraphWorktree = {
+  root: string;
+  head?: string;
+  branch?: string;
+  primary: boolean;
+  /** このGitビューの作業ツリー */
+  current: boolean;
+  /** 無いのは状態の取得失敗。行は出す */
+  dirtyCount?: number;
+};
+
 export type CommitGraph = {
   head?: string;
   branch?: string;
   defaultBranch?: string;
   dirtyCount?: number;
+  /** 空か無ければ一覧を取れなかった。このGitビューの作業ツリーだけを `head` と `dirtyCount` で出す */
+  worktrees?: GraphWorktree[];
+  /** 消えたか、このリポジトリのものと照合できなかったworktreeのブランチ。取り込み済みに畳まないためだけに使う */
+  unresolvedCheckoutRefs?: string[];
   commits: GraphCommit[];
   refs: GraphRef[];
   tags: GraphRef[];
@@ -82,6 +98,29 @@ export function graphTrunkCommits(
 
 /** 幹として左から2番目に置くブランチの候補。既定ブランチと同じ名前は除く */
 const DEVELOP_BRANCHES = ["refs/heads/develop", "refs/heads/development"];
+
+/**
+ * worktreeの一覧。一覧を取れなかったときは、このGitビューの作業ツリーだけを返す。
+ * TSUZURA: 並びはCoreが決めて送る(parliamentの `graphWorktreeRows` の並べ替え)。行の添字をSwiftの選択と1対1に保つため
+ */
+export function graphWorktrees(graph: Pick<CommitGraph, "worktrees" | "head" | "branch" | "dirtyCount">): GraphWorktree[] {
+  if (graph.worktrees?.length) return graph.worktrees;
+  return [{ root: "", head: graph.head, branch: graph.branch, primary: true, current: true, dirtyCount: graph.dirtyCount }];
+}
+
+/** 未コミット変更の行。変更の無いworktreeは出さない。件数を調べられなかったworktreeは出す */
+export function graphWorktreeRows(graph: Pick<CommitGraph, "worktrees" | "head" | "branch" | "dirtyCount">) {
+  return graphWorktrees(graph).filter((tree) => tree.dirtyCount !== 0);
+}
+
+/** 既定ブランチ・developを使っているworktreeの行の添字。レーンの予約に使う(parliamentの `graphDefaultWorktreeIndex`) */
+export function graphDefaultWorktreeIndex(trees: readonly Pick<GraphWorktree, "branch">[], ref: string | null | undefined) {
+  return ref ? trees.findIndex((tree) => tree.branch === ref) : -1;
+}
+
+/** worktreeのディレクトリ名。主の作業ツリーのような名前の無いものは、渡した名前 */
+export const graphWorktreeName = (tree: Pick<GraphWorktree, "root">, fallback: string) =>
+  tree.root.replace(/\/+$/, "").split("/").pop() || fallback;
 
 export function graphDevelopBranch(graph: Pick<CommitGraph, "refs" | "defaultBranch">) {
   return (

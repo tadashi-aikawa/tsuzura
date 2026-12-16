@@ -95,6 +95,22 @@ final class GitView: NSView {
         ["hits": state.filterHits.map { Array($0) } ?? NSNull()]
     }
 
+    /// ほかのworktreeの読み手。グラフの読み込みのたびに、未コミット変更の行を出すworktreeの分を用意する。
+    private var worktreeReaders: [String: GitViewReader] = [:]
+
+    /// その行の差分を読む読み手。ほかのworktreeを開けていなければ nil。
+    func reader(for selection: GitViewSelection) -> GitViewReader? {
+        if case .worktree(let root) = selection { return worktreeReaders[root] }
+        return reader
+    }
+
+    /// 今の行の本文と画像を読む読み手。コミットの中身はどのworktreeからでも同じに読める。
+    /// 開けなかったworktreeでは nil。このGitビューの作業ツリーで代わりに読まない。
+    var diffReader: GitViewReader? {
+        guard let selection = state.selection else { return reader }
+        return reader(for: selection)
+    }
+
     // ブランチとタグの一覧の名前の絞り込みの語(`f`)と、`b` で隠したか。固定は `state.pin`。描くのはページで、値はここが持つ。
     // 送るたびに番号を進め、ページは古い番号の知らせを捨てる。
     private(set) var refsQuery = ""
@@ -154,19 +170,19 @@ final class GitView: NSView {
 
     /// 要求の版の名前の索引。同じ版の間は1回だけ取る。
     private func imageNames(_ request: GitImageRequest, base: GitDiffBase) async -> GitImageNames? {
-        guard images.isCurrent(request) else { return nil }
+        guard images.isCurrent(request), let source = diffReader else { return nil }
         if request.side == .new, base.new == nil {
             if let work = workNames, work.document == request.document, work.generation == request.generation {
                 return await work.names.value
             }
             workNames?.names.cancel()
-            let names = Task { [reader] in try? await reader.imageNames(side: .new, base: base) }
+            let names = Task { try? await source.imageNames(side: .new, base: base) }
             workNames = (request.document, request.generation, names)
             return await names.value
         }
         guard let tree = request.side == .old ? base.old : base.new else { return nil }
         if let index = treeNames.firstIndex(where: { $0.tree == tree }) { return await treeNames[index].names.value }
-        let names = Task { [reader] in try? await reader.imageNames(side: request.side, base: base) }
+        let names = Task { try? await source.imageNames(side: request.side, base: base) }
         treeNames.append((tree, names))
         if treeNames.count > Self.treeNamesKept { treeNames.removeFirst() }
         return await names.value
@@ -186,8 +202,9 @@ final class GitView: NSView {
 
     // 一覧を取得した時点の比較元から読む。待ちから戻ったときと読み終えたときも、今の文書と世代の要求かを照らす。
     private func loadImage(_ request: GitImageRequest) async -> Data? {
+        // ほかのworktreeを開けていなければ、このGitビューの作業ツリーで代わりに読まない。
         guard images.isCurrent(request), readsImages, let base = imageBase,
-              let markdown = markdownPath(request.side) else { return nil }
+              let markdown = markdownPath(request.side), let source = diffReader else { return nil }
         // 画像の並置は、その側のファイルそのものだけを読む。名前では引かず、上限は並置の大きさ。
         var pairLimit: Int?
         if state.fileShowsImage {
@@ -197,11 +214,11 @@ final class GitView: NSView {
             pairLimit = reader.imageBytes
         }
         let worktree = request.side == .new && base.new == nil
-        let data = await images.load(request, locate: { [weak self, reader] in
+        let data = await images.load(request, locate: { [weak self] in
             let lookup = if let pairLimit {
-                try? await reader.locateImage(request.candidates, side: request.side, base: base, limit: pairLimit)
+                try? await source.locateImage(request.candidates, side: request.side, base: base, limit: pairLimit)
             } else {
-                try? await reader.locateImage(request, markdown: markdown, base: base, names: { [weak self] in
+                try? await source.locateImage(request, markdown: markdown, base: base, names: { [weak self] in
                     await self?.imageNames(request, base: base)
                 })
             }
@@ -210,8 +227,8 @@ final class GitView: NSView {
                 for (path, stamp) in lookup.examined { servedStamps[path] = stamp }
             }
             return lookup?.location
-        }, read: { [reader] location in
-            try? await reader.readImage(location)
+        }, read: { location in
+            try? await source.readImage(location)
         })
         return images.isCurrent(request) ? data : nil
     }
@@ -230,11 +247,11 @@ final class GitView: NSView {
         }
         // 名前で引いた画像は、試した候補と見つけたファイルの状態を控えてある。同じ名前のファイルが増えたか減ったかは
         // 確かめなくてよい。追跡と未追跡のファイルの出入りは一覧(未追跡と削除を含む)に出て、一覧が替われば文書が進む。
-        guard !servedStamps.isEmpty else { return }
+        guard !servedStamps.isEmpty, let source = diffReader else { return }
         let document = state.document
         let generation = images.generation(.new)
         let paths = Array(servedStamps.keys)
-        let now = await reader.workStamps(paths)
+        let now = await source.workStamps(paths)
         guard state.revision == request, state.document == document, images.generation(.new) == generation,
               paths.contains(where: { now[$0] != servedStamps[$0] ?? nil }) else { return }
         images.advance(.new)
@@ -471,25 +488,37 @@ final class GitView: NSView {
             do {
                 let graph = try await reader.graph(limit: 2_000)
                 guard !Task.isCancelled, self?.revision == request else { return }
+                // ほかのworktreeの読み手を、行を出す前に用意する。開けなかったworktreeの差分は理由を出す。
+                // 読み込みのたびに開き直し、同じパスが別のリポジトリに替わっていないかを照合し直す。
+                var readers: [String: GitViewReader] = [:]
+                for tree in graph.worktrees where !tree.current && tree.dirtyCount != 0 {
+                    readers[tree.root] = await reader.opening(worktree: tree.root, expected: tree.identity)
+                }
+                guard !Task.isCancelled, let self, revision == request else { return }
                 // 直前の描画が完了していれば、同じ履歴の再送とスクロール位置の変更を避ける。
-                if automatically, let self, displayedRevision != nil, self.graph == graph {
+                if automatically, displayedRevision != nil, self.graph == graph {
+                    // 行は同じなので、読み手だけを替えてから読み直す。
+                    worktreeReaders = readers
                     // 同じ件数でも作業ツリーのパスと本文は変わりうる。
-                    if state.selection == .uncommitted || diffLoading == nil { readFiles(refresh: true) }
+                    if state.selection?.isWorkingTree == true || diffLoading == nil { readFiles(refresh: true) }
                     if !statusMessage.isEmpty { statusMessage = "" }
                     return
                 }
                 let data = try await FileIO.run { Result { try JSONEncoder().encode(graph) } }.get()
                 try Task.checkCancellation()
                 try await web.prepareIfNeeded()
-                guard let self, !Task.isCancelled, request == revision else { return }
+                guard !Task.isCancelled, request == revision else { return }
                 // 旧グラフの行番号を新しいグラフへ送らない。
                 drawing?.cancel()
                 displayedRevision = nil
                 let previous = state.revision
                 let pin = state.pin
+                // 読み手は選択と同時に替える。間に await を挟むと、古い選択を新しい読み手で読みうる。
+                worktreeReaders = readers
                 state.reload(graph, keepingFiles: automatically && treeRevision != nil)
                 // 固定を外したら番号を進める。前の番号の固定つきの知らせが後から届いても、ページは戻さない。
                 if state.pin != pin { viewSequence += 1 }
+                let notice = state.selectionNotice
                 self.graph = graph
                 readFiles(refresh: state.revision == previous)
                 readingGraph = false
@@ -521,7 +550,8 @@ final class GitView: NSView {
                 displayedRevision = request
                 drawnFilter = query
                 web.isHidden = false
-                statusMessage = ""
+                // 選んでいたworktreeの行が消えて選択を移したときは、その理由を残す(parliamentと同じ)。
+                statusMessage = notice ?? ""
                 // 描いている間は選択と語を送らずに待たせている。どちらかが替わっていたら、今の値で描き直す。
                 if query != state.filterQuery || selected != state.revision { drawGraph() }
             } catch {
@@ -737,6 +767,8 @@ final class GitView: NSView {
         readingFiles = true
         if !refresh { invalidateTree() }
         let request = state.revision
+        // ほかのworktreeは、そのworktreeの読み手で読む。開けなかったworktreeを、このGitビューの作業ツリーで読まない。
+        let reader = state.selection.map(reader(for:)) ?? reader
         diffLoading = Task { [weak self, reader, diff, selection = state.selection] in
             do {
                 let files: [GitDiffFile]
@@ -744,6 +776,7 @@ final class GitView: NSView {
                 var message = "変更のあるファイルはありません"
                 do {
                     if let selection {
+                        guard let reader else { throw GitViewError.noWorktree }
                         let listing = try await reader.listing(for: selection, repeating: repeating)
                         files = listing.files
                         base = listing.base
@@ -851,8 +884,11 @@ final class GitView: NSView {
     private func readContent(_ file: GitDiffFile, request: Int, repeating: Bool = false,
                              previous: GitDiffContent? = nil, tree: String? = nil) async throws -> Bool {
         var content: GitDiffContent
+        // 要求の時点の読み手で、本文もSVGの新旧も読む。
+        let source = diffReader
         do {
-            content = try await reader.content(of: file, explicit: state.explicitlyOpened, repeating: repeating)
+            guard let source else { throw GitViewError.noWorktree }
+            content = try await source.content(of: file, explicit: state.explicitlyOpened, repeating: repeating)
         } catch {
             guard !Task.isCancelled, state.revision == request else { return false }
             // 次の自動更新で同じ本文を取得できたときも、エラーのままにしない。
@@ -865,8 +901,9 @@ final class GitView: NSView {
         // SVGは本文をソース差分に使い、並置の新旧は別に調べる。失敗したら並べず、ソース差分だけを出す。
         // 本文が同じでも新旧の在るかと大きさが替われば描き直す(大きすぎた画像が上限の内へ縮んだときなど)。
         // 自動更新のたびに調べ直すので、失敗しても次の自動更新で並べ直せる。
-        let svgFaces = file.isSVG ? try? await reader.imageFaces(of: file) : nil
-        content = reader.svgContent(content, faces: svgFaces)
+        guard let source else { return false }
+        let svgFaces = file.isSVG ? try? await source.imageFaces(of: file) : nil
+        content = source.svgContent(content, faces: svgFaces)
         guard !Task.isCancelled, state.revision == request,
               content != previous || svgFaces != state.svgFaces else { return false }
         state.setContent(content, svgFaces: svgFaces, for: request)
@@ -909,7 +946,7 @@ final class GitView: NSView {
                 if state.fileIsMarkdown {
                     let bases = imageBases(for: file)
                     text["imageBase"] = bases
-                    text["repoRoot"] = reader.root.path
+                    text["repoRoot"] = (diffReader ?? reader).root.path
                     text["homeDir"] = FileManager.default.homeDirectoryForCurrentUser.path
                     sentImages = bases
                 }

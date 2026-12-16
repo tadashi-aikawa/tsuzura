@@ -3,7 +3,18 @@ import Foundation
 package enum GitViewSelection: Equatable, Sendable {
     case commit(String)
     case range(GitCommitRange)
+    /// このGitビューの作業ツリーの未コミット変更
     case uncommitted
+    /// ほかのworktreeの未コミット変更。値は `GitCommitGraph.Worktree.root`
+    case worktree(String)
+
+    /// 未コミット変更の行か。範囲の端にできず、絞り込み中は隠す。
+    package var isWorkingTree: Bool {
+        switch self {
+        case .uncommitted, .worktree: true
+        case .commit, .range: false
+        }
+    }
 }
 
 /// グラフで固定したブランチかコミット。関わる行と線を濃く残し、ほかを薄くする。parliamentの `GraphFocus`。
@@ -127,7 +138,11 @@ package struct GitViewState {
         return true
     }
 
+    /// 直前の読み直しで、選んでいたworktreeの行が消えて選択を移した理由。無ければ nil。
+    package private(set) var selectionNotice: String?
+
     package mutating func reload(_ graph: GitCommitGraph, keepingFiles: Bool = false) {
+        selectionNotice = nil
         rows = graph.rows
         commits = graph.commits
         filterHits = GitCommitFilter.hits(in: commits, query: filterQuery)
@@ -148,7 +163,20 @@ package struct GitViewState {
             if keepingFiles, !changed { return }
             preferredPath = file?.rawPath ?? preferredPath
         } else {
-            selection = graph.initialSelection
+            // ほかのworktreeの変更が無くなったら、そのworktreeのHEADへ移る。worktreeが消えたら、このGitビューのHEADへ移る。
+            // HEADが取得範囲の外なら、最初に選ぶ行へ戻る。移した理由をステータス行に出させる(parliamentと同じ)。
+            if case .worktree(let root) = previous {
+                let tree = graph.worktrees.first { $0.root == root }
+                selectionNotice = tree == nil ? "選んでいたworktreeが見つからなくなりました"
+                    : "選んでいたworktreeの未コミット変更が0件になりました"
+                if let head = tree == nil ? graph.head : tree?.head, rows.contains(.commit(head)) {
+                    selection = .commit(head)
+                } else {
+                    selection = graph.initialSelection
+                }
+            } else {
+                selection = graph.initialSelection
+            }
             rangeAnchor = nil
             preferredPath = nil
             openedPaths.removeAll()
