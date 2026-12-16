@@ -10,8 +10,9 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 - `Tests/TsuzuraCoreTests/` にSwift Testingのテストがあります。
 - `Tests/TsuzuraTests/` に非表示ウィンドウで実行するAppKitの回帰テストがあります。
 - `Resources/Info.plist` と `scripts/make-app.sh` でアプリバンドルを組み立てます。
-  - アプリバンドルの `Contents/Resources/Licenses/` にライセンス文を6ファイル同梱します。GitビューのVue・差分ライブラリ・Pele・アイコンと依存ライブラリのライセンスと、描画差分を写したparliamentの扱いは `git-view.txt` にまとめます。Shikiの文法・テーマ・依存ライブラリのライセンスは `shiki.txt` にまとめます。
+  - アプリバンドルの `Contents/Resources/Licenses/` にライセンス文を6ファイル同梱します。GitビューのVue・差分ライブラリ・Pele・アイコンと依存ライブラリのライセンスと、描画差分を写したparliamentの扱いは `git-view.txt` にまとめます。MarkdownプレビューのPeleも同じ版なので、ここに含めます。Shikiの文法・テーマ・依存ライブラリのライセンスは `shiki.txt` にまとめます。
   - `Resources/markdown-it.min.js` は markdown-it 15.0.3 の公式npm配布版です。`Resources/markdown-preview.js` と `Resources/markdown-preview.css` でMarkdownの本文を描画します。
+  - `Resources/markdown-mermaid.min.js` はMarkdownプレビューのmermaidの図を描くPeleです。`scripts/git-view/` の `npm run bundle` が、描画差分と同じ `markdown/mermaid.ts` から作ります。
   - `Resources/shiki.min.js` はShiki 4.6.1、JavaScriptの正規表現エンジン、プレビューとエディターで使う文法とGitHubのテーマをまとめたものです。ファイル名と文法の対応はCoreの `PreviewLanguage` にあります。
   - `Resources/git-graph.min.js` と `Resources/git-graph.css` でGitビューのコミットグラフを描画します。ファイルツリーとソース差分は `Resources/git-diff.min.js` と `Resources/git-diff.css` で描画します。Vueのコンポーネントとバンドル用のスクリプトは `scripts/git-view/` にあります。
   - `Resources/tomlplusplus-LICENSE.txt` は TOMLKit が含む toml++ のライセンス文です。
@@ -374,6 +375,14 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
     - SVGの `foreignObject` と `desc` のタグも文字にします。`<svg>` の終了タグは、同じインラインのトークン列か、空行を挟んで連続するHTMLブロック内で照合します。段落や見出しをまたいで照合せず、閉じ忘れた開始タグは文字にして後続の本文を残します。
     - Markdownが単独のタグとして読んだ `<command>` や `Array<string>` の型引数は原文で表示します。
     - SVGの色は単色だけを使います。スクリプト、イベント属性、外部リソース、任意のスタイルは除きます。WebViewのCSPとコンテンツルールで通信を遮断し、リンクの遷移を無効にします。
+  - 閉じた ```` ```mermaid ```` のフェンスは、Gitビューの描画差分と同じくPele 1.9.0で描いたSVGをデータURLの `<img>` で表示します。描き方・再利用・描けない図の判定は描画差分の `scripts/git-view/markdown/mermaid.ts` を共用します。
+    - 言語指定の最初の語が大文字小文字を問わず `mermaid` のフェンスが対象です。閉じ行の判定はmarkdown-itのfenceと同じです。
+    - 閉じていないフェンス、Peleが投げた図、タスクが描かれないganttはコードブロックで表示します。生のHTMLで書いた `<pre><code class="language-mermaid">` は図にしません。
+      - フェンスの `<pre>` に描画ごとの乱数の印を付け、許可リストで組み立てるときに印の一致した要素だけを拾います。
+    - 図は描いた大きさのまま中央に置き、幅が足りないときだけ縮めます。描画差分にそろえ、拡大と押して拡大する操作はありません。
+    - 図を描き終えてから本文を差し替えます。差し替えたあとに描くと、図の丈だけ本文が伸び、保ったスクロール位置がずれるためです。描いている間に次の描画が始まったら、古い本文は表示しません。
+    - 配色は `mermaid.ts` の `PREVIEW_PELE_TOKENS` が対応づけるページのCSS変数を、描く時点に色として解いて焼き込みます。描画差分と同じ色にするため、`WebPreview` が区切り線と淡い文字の色を `--mermaid-line`・`--mermaid-dim` として渡します。外観が変わると描き直します。
+    - プレビューのCSPは画像に `data:` も許します。文書の画像の `data:` のURLは、これまでどおり読まずに代替テキストで表示します。
   - 表示中の同じMarkdownの更新日時かサイズが変わったときはスクロール位置を保ちます。ほかの項目を選んでから戻ると先頭を表示します。
   - 全文検索の候補では、一致した行を強調したテキストを表示します。
 - テキストとMarkdownのコードブロックをShikiで色付けします。ライトは `github-light`、ダークは `github-dark` を使います。

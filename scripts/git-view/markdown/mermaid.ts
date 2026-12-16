@@ -62,6 +62,47 @@ export const PELE_TOKENS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * TSUZURA: Markdownプレビュー(`preview-mermaid.ts`)の配色と、それぞれを読むページのCSS変数。
+ *
+ * 図の見た目は描画差分にそろえる。プレビューに無い色は、描画差分と同じ色をSwiftの `WebPreview` が
+ * `--mermaid-*` として渡す(`--mermaid-alert` だけは `markdown-preview.css` の値)。背景は
+ * プレビューの背景にし、図の枠(`.mermaid`)と同じ色にする。
+ */
+export const PREVIEW_PELE_TOKENS: Readonly<Record<string, string>> = {
+  "--pele-bg": "--background",
+  "--pele-fg": "--text",
+  "--pele-muted": "--secondary",
+  "--pele-line": "--secondary",
+  "--pele-surface": "--inset",
+  "--pele-surface-alt": "--mermaid-line",
+  "--pele-border": "--mermaid-dim",
+  "--pele-accent": "--link",
+  "--pele-critical": "--mermaid-alert",
+  "--pele-error": "--mermaid-alert",
+};
+
+/**
+ * TSUZURA: 図の配色を、ページのCSS変数から読む。`<img>` の中のSVGへは外のCSS変数が届かないので、
+ * 値で焼き込む。`light-dark()` を含む変数もあるので、変数の字ではなく色として解いた値を読む
+ * (見えない要素の `color` に当てて、計算された値を取る)。
+ */
+export const readPalette = (tokens: Readonly<Record<string, string>>): PelePalette => {
+  const probe = document.createElement("span");
+  probe.style.display = "none";
+  document.body.append(probe);
+  try {
+    const palette: Record<string, string> = {};
+    for (const [name, token] of Object.entries(tokens)) {
+      probe.style.color = `var(${token})`;
+      palette[name] = getComputedStyle(probe).color;
+    }
+    return palette;
+  } finally {
+    probe.remove();
+  }
+};
+
+/**
  * 配色と書体を根の `style` の**先頭**へ値で足す。Peleは根の `style` で `var(--pele-*, 既定)` を引くので、
  * 同じ要素に宣言した値がそのまま効く。**書体は計測(`fontFamily`)と同じものを渡す**
  * ── ずれると字が箱からはみ出す。

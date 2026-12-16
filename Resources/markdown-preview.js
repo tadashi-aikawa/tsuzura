@@ -107,6 +107,33 @@ markdown.block.ruler.before("fence", "directive_callout", (state, start, end, si
     return true;
 }, { alt: ["paragraph", "reference", "blockquote", "list"] });
 
+// 閉じたmermaidのフェンスだけを図にする。閉じないまま本文が尽きたフェンスは、描画差分と同じくコードブロック。
+const fenceRule = markdown.block.ruler.__rules__.find(rule => rule.name === "fence").fn;
+markdown.block.ruler.at("fence", (state, start, end, silent) => {
+    if (!fenceRule(state, start, end, silent)) return false;
+    if (silent) return true;
+    const token = state.tokens.at(-1);
+    const language = markdown.utils.unescapeAll(token.info).trim().split(/\s+/)[0];
+    if (!/^mermaid$/i.test(language)) return true;
+    // 閉じ行があれば、それがフェンスの最後の行になる。閉じ行の判定はmarkdown-itのfenceと同じ。
+    const last = state.line - 1;
+    if (last <= start || state.sCount[last] - state.blkIndent >= 4) return true;
+    const text = state.src.slice(state.bMarks[last] + state.tShift[last], state.eMarks[last]);
+    const marker = token.markup[0];
+    let length = 0;
+    while (text[length] === marker) length++;
+    if (length >= token.markup.length && /^[ \t]*$/.test(text.slice(length))) token.meta = { mermaid: true };
+    return true;
+}, { alt: ["paragraph", "reference", "blockquote", "list"] });
+
+// 生のHTMLで書いた同じ形のコードブロックと区別するため、描画ごとの乱数を印にする。
+const renderFence = markdown.renderer.rules.fence;
+markdown.renderer.rules.fence = (tokens, index, options, env, self) => {
+    const html = renderFence(tokens, index, options, env, self);
+    if (!tokens[index].meta?.mermaid || !env.mermaid) return html;
+    return html.replace(/^<pre/, '<pre data-mermaid="' + env.mermaid + '"');
+};
+
 function calloutColor(kind) {
     if (["tip", "hint", "success", "check", "done"].includes(kind)) return "tip";
     if (["important", "example"].includes(kind)) return "important";
@@ -289,7 +316,7 @@ function localImageURL(path, base, wiki) {
     return url.href;
 }
 
-function copyMarkup(node, parent, imageBase) {
+function copyMarkup(node, parent, context) {
     if (node.nodeType === Node.TEXT_NODE) {
         parent.append(node.data);
         return;
@@ -299,9 +326,10 @@ function copyMarkup(node, parent, imageBase) {
     const svg = node.namespaceURI === svgNamespace;
     if (svg ? !svgTags.has(tag) : node.namespaceURI !== htmlNamespace || omitContents.has(tag)) return;
     if (!svg && !htmlTags.has(tag)) {
-        for (const child of node.childNodes) copyMarkup(child, parent, imageBase);
+        for (const child of node.childNodes) copyMarkup(child, parent, context);
         return;
     }
+    const imageBase = context.imageBase;
 
     // templateと同じ不活性な文書内で組み立てる。元の要素や属性を表示用の文書へ移さない。
     const clean = parent.ownerDocument.createElementNS(node.namespaceURI, tag);
@@ -349,9 +377,57 @@ function copyMarkup(node, parent, imageBase) {
         }
     }
     parent.append(clean);
-    for (const child of node.childNodes) copyMarkup(child, clean, imageBase);
+    for (const child of node.childNodes) copyMarkup(child, clean, context);
     if (tag === "aside" || tag === "details") decorateCallout(clean, node.getAttribute("data-callout"));
+    if (tag === "pre" && node.getAttribute("data-mermaid") === context.mermaid) context.mermaidBlocks.push(clean);
 }
+
+// 図の原文と、描けなかったときに戻すコードブロック。外観が変わったら同じ原文から描き直す。
+const mermaidFigures = new WeakMap();
+let renderGeneration = 0;
+
+function mermaidSource(pre) {
+    return pre.textContent.replace(/\n$/, "");
+}
+
+async function drawMermaidFigure(pre) {
+    const drawing = await previewMermaid.draw(mermaidSource(pre));
+    const figure = document.createElement("div");
+    figure.className = "mermaid";
+    const image = document.createElement("img");
+    image.alt = "";
+    // 中のSVGの寸法を属性で渡し、画像の読み込みを待たずに図の大きさで配置する。
+    if (drawing.width > 0 && drawing.height > 0) {
+        image.setAttribute("width", String(drawing.width));
+        image.setAttribute("height", String(drawing.height));
+    }
+    image.addEventListener("error", () => figure.replaceWith(pre), { once: true });
+    image.src = drawing.url;
+    figure.append(image);
+    mermaidFigures.set(figure, pre);
+    return figure;
+}
+
+// 本文へ入れる前に描き終える。入れてから描くと、図の丈だけ後から伸びてスクロール位置がずれる。
+async function drawMermaidBlocks(blocks) {
+    if (typeof previewMermaid === "undefined") return;
+    await Promise.all(blocks.map(async pre => {
+        try { pre.replaceWith(await drawMermaidFigure(pre)); }
+        catch { /* Peleが描けない図は、コードブロックのまま残す。 */ }
+    }));
+}
+
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", async () => {
+    const generation = renderGeneration;
+    const figures = [...document.querySelectorAll("div.mermaid")].filter(figure => mermaidFigures.has(figure));
+    const drawn = await Promise.all(figures.map(async figure => {
+        const pre = mermaidFigures.get(figure);
+        try { return await drawMermaidFigure(pre); }
+        catch { return pre; }
+    }));
+    if (generation !== renderGeneration) return;
+    figures.forEach((figure, index) => { if (figure.isConnected) figure.replaceWith(drawn[index]); });
+});
 
 let coloring = Promise.resolve();
 
@@ -404,6 +480,7 @@ function scheduleColors(blocks) {
 }
 
 function renderSource(source, language, matchPosition) {
+    renderGeneration++;
     const code = document.createElement("code");
     const pre = document.createElement("pre");
     pre.className = "source";
@@ -425,8 +502,8 @@ function renderSource(source, language, matchPosition) {
     scheduleColors(language ? [{ code, language, matchLine }] : []);
 }
 
-function renderMarkdown(source, keepsScroll, imageBase) {
-    const top = keepsScroll ? window.scrollY : 0;
+async function renderMarkdown(source, keepsScroll, imageBase) {
+    const generation = ++renderGeneration;
     const fragment = document.createDocumentFragment();
     const header = /^---[ \t]*\n(?:[\s\S]*?\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(source);
     // 区切り線で始まる通常の本文と区別するため、最初のデータ行はYAMLのキーを持つものに限る。
@@ -439,9 +516,11 @@ function renderMarkdown(source, keepsScroll, imageBase) {
         source = source.slice(header[0].length);
     }
     const template = document.createElement("template");
-    template.innerHTML = markdown.render(source);
+    const mark = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    template.innerHTML = markdown.render(source, { mermaid: mark });
     const body = template.content.ownerDocument.createDocumentFragment();
-    for (const node of template.content.childNodes) copyMarkup(node, body, imageBase);
+    const context = { imageBase, mermaid: mark, mermaidBlocks: [] };
+    for (const node of template.content.childNodes) copyMarkup(node, body, context);
     for (const image of body.querySelectorAll("img")) {
         image.addEventListener("error", () => image.replaceWith(image.alt), { once: true });
     }
@@ -467,6 +546,10 @@ function renderMarkdown(source, keepsScroll, imageBase) {
             image.style.height = "auto";
         }
     }
+    await drawMermaidBlocks(context.mermaidBlocks);
+    // 描いている間に次の描画が始まっていれば、古い本文を表示しない。
+    if (generation !== renderGeneration) return;
+    const top = keepsScroll ? window.scrollY : 0;
     document.body.replaceChildren(fragment);
     window.scrollTo(0, top);
     const blocks = [];

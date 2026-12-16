@@ -523,3 +523,108 @@ import WebKit
                                         "nested", "b", "true", "代替名", "true", "説明 missing.png"])
     }
 }
+
+// 閉じたmermaidのフェンスはPeleの図をデータURLの `<img>` で描く。描けない図、閉じていないフェンス、
+// 生のHTMLで書いたコードブロックはコードブロックのまま。図は拡大せず、外観を変えると描き直す。
+@Test @MainActor func markdownDrawsClosedMermaidFencesAsFigures() async throws {
+    try await withBrowser { browser, window in
+        window.appearance = NSAppearance(named: .aqua)
+        let pane = browser.activePane
+        let file = URL(filePath: pane.directoryPath).appending(component: "diagram.md")
+        let source = """
+        ```mermaid
+        flowchart LR
+          始まり --> 終わり
+        ```
+
+        > ~~~~ Mermaid 図
+        > sequenceDiagram
+        >   甲->>乙: 挨拶
+        > ~~~~ \t
+
+        ```mermaid
+        flowchart TD
+          壊れた -->
+        ```
+
+        <pre><code class="language-mermaid">flowchart TD
+          生のHTML --> x</code></pre>
+
+        ![データ](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==)
+        <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" alt="生の画像">
+
+        ```mermaid
+        flowchart TD
+          閉じていない --> x
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        @MainActor func blocks() async throws -> [String] {
+            let result = try await web.callAsyncJavaScript("""
+                const images = [...document.querySelectorAll("div.mermaid img")];
+                await Promise.all(images.map(image => image.decode().catch(() => {})));
+                return [...document.querySelectorAll("body > :not(blockquote), blockquote > *")].map(block => {
+                    const image = block.querySelector(":scope.mermaid > img");
+                    if (!image) return block.tagName + " " + block.textContent.split("\\n")[1]?.trim();
+                    const rect = image.getBoundingClientRect();
+                    const fits = Math.abs(rect.width - Math.min(Number(image.getAttribute("width")), block.clientWidth)) <= 1;
+                    return [image.naturalWidth > 0 ? "drawn" : "blank", fits ? "fits" : "scaled",
+                            decodeURIComponent(image.getAttribute("src"))].join(" ");
+                });
+                """, in: nil, contentWorld: .defaultClient)
+            return try #require(result as? [String])
+        }
+        let light = try await blocks()
+        #expect(light.count == 6, "\(light)")
+        guard light.count == 6 else { return }
+        #expect(light[0].hasPrefix("drawn fits data:image/svg+xml;charset=utf-8,<svg") && light[0].contains("終わり"))
+        #expect(light[1].hasPrefix("drawn fits data:image/svg+xml;charset=utf-8,<svg") && light[1].contains("挨拶"))
+        #expect(Array(light[2...]) == ["PRE 壊れた -->", "PRE 生のHTML --> x", "P 生の画像", "PRE 閉じていない --> x"])
+        // CSPは図のために `data:` を許すが、文書に書いたデータURLの画像は読まずに代替テキストで表示する。
+        let images = try await web.evaluateJavaScript("""
+            [document.images.length, document.querySelectorAll("div.mermaid > img").length,
+             document.body.textContent.includes("データ")].join(" ")
+            """)
+        #expect(images as? String == "2 2 true")
+        #expect(light[0].contains("--pele-bg:rgb(") && light[0].contains("--pele-surface-alt:rgb(")
+                && light[0].contains("--pele-critical:rgb("))
+
+        // 外観を変えると、図を同じ原文から描き直す。
+        window.appearance = NSAppearance(named: .darkAqua)
+        try await waitFor { try await blocks().first != light[0] }
+        let dark = try await blocks()
+        #expect(dark[0].hasPrefix("drawn fits data:image/svg+xml;charset=utf-8,<svg") && dark[0].contains("終わり"))
+        #expect(Array(dark[2...]) == Array(light[2...]))
+    }
+}
+
+// 同じ文書を読み直すときは、図を描き終えてから本文を差し替え、スクロール位置を保つ。
+// 図の前にコードブロックの丈で差し替えると、短くなった本文で位置が切り詰められる。
+@Test @MainActor func markdownKeepsScrollBelowMermaidFigures() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, _ in
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let file = URL(filePath: browser.activePane.directoryPath).appending(component: "tall.md")
+        let figure = "```mermaid\nflowchart TD\n" + (1...12).map { "  n\($0) --> n\($0 + 1)\n" }.joined() + "```\n\n"
+        @MainActor func render(_ tail: String) async throws {
+            try (String(repeating: figure, count: 6) + tail).write(to: file, atomically: true, encoding: .utf8)
+            let preview = try browser.activePane.previewFolderSource.fileSystem.readTextPreview(file)
+            try await web.render(preview, at: file, markdown: true, language: nil, keepsScroll: true)
+        }
+        try await render("末尾\n")
+        let bottom = try await web.callAsyncJavaScript("""
+            window.scrollTo(0, document.documentElement.scrollHeight);
+            return window.scrollY;
+            """, in: nil, contentWorld: .defaultClient) as? Double
+        let scrolled = try #require(bottom)
+        #expect(scrolled > 1000)
+        try await render("末尾の続き\n")
+        let kept = try await web.evaluateJavaScript("window.scrollY") as? Double
+        #expect(kept == scrolled)
+        let figures = try await web.evaluateJavaScript("document.querySelectorAll('div.mermaid').length") as? Int
+        #expect(figures == 6)
+    }
+}

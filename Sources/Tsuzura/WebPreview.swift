@@ -176,7 +176,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
                 if let base = content.gitResource {
                     return ([try Self.resource(base + ".min.js")], try Self.resource(base + ".css"))
                 }
-                let names = ["markdown-it.min.js", "shiki.min.js", "markdown-preview.js"]
+                let names = ["markdown-it.min.js", "shiki.min.js", "markdown-mermaid.min.js", "markdown-preview.js"]
                 return (try names.map(Self.resource), try Self.resource("markdown-preview.css"))
             }
         }.get()
@@ -189,9 +189,9 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             scripts.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd,
                                                forMainFrameOnly: true, in: .defaultClient))
         }
+        // mermaidの図は、PeleのSVGをデータURLの `<img>` で出す。文書の画像はスキームのURLだけを使う。
         let imageSource = switch content {
-        case .preview: "tsuzura-image:"
-        // 描画差分のmermaidの図は、PeleのSVGをデータURLの `<img>` で出す。文書の画像はスキームのURLだけを使う。
+        case .preview: "tsuzura-image: data:"
         case .gitDiff: "\(GitImageRequest.scheme): data:"
         case .gitGraph: "'none'"
         }
@@ -225,6 +225,8 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             ("background", PaneStyle.preview), ("text", .labelColor), ("secondary", .secondaryLabelColor),
             ("inset", PaneStyle.inactiveCursor), ("border", PaneStyle.divider), ("link", .linkColor),
             ("match", PaneStyle.selection),
+            // mermaidの図は描画差分と同じ色で描く(markdown/mermaid.ts の PREVIEW_PELE_TOKENS)。
+            ("mermaid-line", PaneStyle.tabDivider), ("mermaid-dim", PaneStyle.gitDim),
         ]
         var properties = git ? "color-scheme:\(name == .darkAqua ? "dark" : "light");" : ""
         NSAppearance(named: name)?.performAsCurrentDrawingAppearance {

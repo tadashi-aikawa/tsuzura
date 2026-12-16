@@ -42,7 +42,11 @@ for (const file of (await readdir("file-icons")).sort()) {
     if (file.endsWith(".svg")) icons[basename(file, ".svg")] = await readFile("file-icons/" + file, "utf8");
 }
 const bundle = await build({
-    entryPoints: { "git-graph.min": "graph.js", "git-diff.min": "diff.js" }, outdir: resources, plugins: [vue],
+    // Markdownプレビューのmermaidの図も、描画差分と同じ部品(markdown/mermaid.ts)で描く。
+    entryPoints: {
+        "git-graph.min": "graph.js", "git-diff.min": "diff.js", "markdown-mermaid.min": "markdown/preview-mermaid.ts",
+    },
+    outdir: resources, plugins: [vue],
     format: "iife", platform: "browser", target: "safari26",
     bundle: true, minify: true, metafile: true, legalComments: "inline",
     define: {

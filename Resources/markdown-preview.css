@@ -32,7 +32,11 @@
     --md-callout-danger: light-dark(#cf222e, #ff7b72);
 }
 /* markdown-tokens:end */
-:root { color-scheme: light dark; }
+:root {
+    color-scheme: light dark;
+    /* mermaidの図の警告色。描画差分(scripts/git-view/tsuzura.css の --behind)と同じ値。 */
+    --mermaid-alert: light-dark(#a5392f, #e88d84);
+}
 html { background: var(--background); color: var(--text); }
 body {
     margin: 0;
@@ -100,6 +104,16 @@ hr { border: 0; border-top: 1px solid var(--border); }
 img { max-width: 100%; -webkit-user-drag: none; }
 img:not([height]) { height: auto; }
 svg { max-width: 100%; }
+/* mermaidの図。描画差分と同じく、描いた大きさのまま中央に置き、幅が足りないときだけ縮める。 */
+.mermaid {
+    margin: 0 0 var(--md-block-gap);
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--md-code-radius);
+    background: var(--background);
+    line-height: 0;
+}
+.mermaid img { display: block; height: auto; margin: 0 auto; }
 kbd { font: .9em var(--md-mono); border: 1px solid var(--border); border-radius: 3px; padding: 0 3px; }
 .source {
     padding: 0; margin: 0; border-radius: 0; background: transparent;
