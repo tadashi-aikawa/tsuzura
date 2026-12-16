@@ -3066,6 +3066,12 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
   border-top-left-radius: 0; border-top-right-radius: 0;
 }
 
+/* コミットグラフの右にブランチとタグの一覧を置く(parliamentの `HistoryRefSplit`)。
+   幅は既定の320pxで固定する。parliamentにある境目のドラッグは写していない */
+.history-columns { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.history-columns.divided { grid-template-columns: minmax(0, 1fr) 320px; }
+#history-refs { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+
 
 /* markdown-tokens:start
    Markdownの見た目の値。Gitビューの描画差分も同じ値で描く(scripts/git-view/bundle.mjs がこの区画を

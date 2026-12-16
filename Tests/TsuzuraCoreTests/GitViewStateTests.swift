@@ -84,7 +84,11 @@ import Testing
     #expect(keys.interpret(KeyStroke("i"), isRepeat: true) == .consumed)
     #expect(keys.interpret(KeyStroke(" ")) == .flipImage)
     #expect(keys.interpret(KeyStroke(" "), isRepeat: true) == .consumed)
-    for key in ["b", "f", "h", "y", "p", "?", "x", "l"] {
+    #expect(keys.interpret(KeyStroke("b")) == .toggleRefs)
+    #expect(keys.interpret(KeyStroke("b"), isRepeat: true) == .consumed)
+    #expect(keys.interpret(KeyStroke("f")) == .filterRefs)
+    #expect(keys.interpret(KeyStroke("f"), isRepeat: true) == .consumed)
+    for key in ["h", "y", "p", "?", "x", "l"] {
         #expect(keys.interpret(KeyStroke(key)) == .consumed)
         #expect(!keys.isPending)
     }

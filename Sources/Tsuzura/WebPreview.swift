@@ -109,6 +109,15 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         }
     }
 
+    /// ページの関数が返した文字列。文字列でなければ nil。
+    func runScriptString(_ script: String, arguments: [String: Any]) async throws -> String? {
+        try await waitForWebKit { (finish: @escaping @MainActor (Result<String?, Error>) -> Void) in
+            callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { result in
+                finish(result.map { $0 as? String })
+            }
+        }
+    }
+
     /// ページの関数が受け取って反映したら true を返す呼び出し。古い要求として断られたら false。
     func runScriptApplied(_ script: String, arguments: [String: Any]) async throws -> Bool {
         try await waitForWebKit { (finish: @escaping @MainActor (Result<Bool, Error>) -> Void) in

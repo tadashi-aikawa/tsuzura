@@ -83,3 +83,90 @@ export function graphRefLabels(
 function isRemoteRef(ref: string) {
   return ref.startsWith("refs/remotes/") && !/^refs\/remotes\/.+\/HEAD$/.test(ref);
 }
+
+// 語末のΣは小文字化でςになり、語の途中のσと食い違う。同じ字として比べる
+const foldRefName = (text: string) => text.toLowerCase().replaceAll("ς", "σ");
+
+/**
+ * ブランチ・タグの一覧の絞り込み。parliamentの `filterGraphRefs` を写している。
+ * 一覧に出している短い名前だけを見る。空白で割った語をすべて含む行を、大文字小文字を区別せずに残す。
+ */
+export function filterGraphRefs<T extends { ref: string }>(rows: readonly T[], query: string): T[] {
+  const terms: string[] = [];
+  for (const word of foldRefName(query).trim().split(/\s+/)) {
+    if (word && !terms.includes(word)) terms.push(word);
+  }
+  if (!terms.length) return [...rows];
+  return rows.filter((row) => {
+    const name = foldRefName(shortGraphRef(row.ref));
+    return terms.every((term) => name.includes(term));
+  });
+}
+
+/**
+ * 追跡先との関係。parliamentの `pushState` のうち、TSUZURAで判じられるものだけ。
+ * TSUZURAはpushしないので、先行しているブランチは `ahead` と呼ぶ(parliamentの `ready`)。
+ */
+export type GraphBranchState = "noUpstream" | "gone" | "upToDate" | "ahead" | "behind" | "diverged" | "unknown";
+
+export function graphBranchState(branch: GraphRef, refs: ReadonlySet<string>): GraphBranchState {
+  if (!branch.upstream) return "noUpstream";
+  // 追跡先のrefは件数の上限でも落とさない(`GitViewRead.branches`)ので、無ければ消えている
+  if (!refs.has(branch.upstream)) return "gone";
+  const { ahead, behind } = branch;
+  if (ahead == null || behind == null) return "unknown";
+  if (ahead && behind) return "diverged";
+  if (ahead) return "ahead";
+  return behind ? "behind" : "upToDate";
+}
+
+export const GRAPH_UPSTREAM_GONE_LABEL = "追跡先消失";
+
+/** 一覧の行の右に出す状態。parliamentの `branchStatus` と同じ字 */
+export function graphBranchStatus(branch: GraphRef, state: GraphBranchState, merged: boolean): Partial<TrackingCounts> & { label?: string } {
+  switch (state) {
+    case "gone":
+      return { label: GRAPH_UPSTREAM_GONE_LABEL };
+    case "upToDate":
+      return merged ? {} : { label: "最新" };
+    case "behind":
+      return { behind: branch.behind };
+    case "diverged":
+      return { label: "分岐", ahead: branch.ahead, behind: branch.behind };
+    case "ahead":
+      return { ahead: branch.ahead };
+    default:
+      return {};
+  }
+}
+
+export type GraphBranchRow = {
+  ref: string;
+  hash: string;
+  branch: GraphRef;
+  status: ReturnType<typeof graphBranchStatus>;
+  merged: boolean;
+};
+
+/**
+ * ブランチとタグの一覧の「ブランチ」。parliamentの `graphBranchList` を写している。
+ * - ローカルは今のブランチ、既定ブランチ、ほかの順。同じ順位ではrefsの先端日時の降順を保つ
+ * - 既定ブランチから辿れて、追跡先と同じか追跡先の無いブランチは「取り込み済み」に分ける。今のブランチと既定ブランチは分けない
+ * - リモートのみは、どのローカルブランチの追跡先でもないリモート追跡ref
+ */
+export function graphBranchList(graph: Pick<CommitGraph, "refs" | "branch" | "defaultBranch">) {
+  const names = new Set(graph.refs.map((r) => r.ref));
+  const upstreams = new Set(graph.refs.map((r) => r.upstream));
+  const rank = (ref: string) => (ref === graph.branch ? 0 : ref === graph.defaultBranch ? 1 : 2);
+  const local: GraphBranchRow[] = graph.refs
+    .filter((r) => r.ref.startsWith("refs/heads/"))
+    .map((branch) => {
+      const state = graphBranchState(branch, names);
+      const merged = branch.ref !== graph.defaultBranch && branch.ref !== graph.branch && branch.merged === true &&
+        (state === "upToDate" || state === "noUpstream");
+      return { ref: branch.ref, hash: branch.hash, branch, status: graphBranchStatus(branch, state, merged), merged };
+    })
+    .sort((a, b) => rank(a.ref) - rank(b.ref));
+  const remote = graph.refs.filter((r) => isRemoteRef(r.ref) && !upstreams.has(r.ref));
+  return { local: local.filter((r) => !r.merged), merged: local.filter((r) => r.merged), remote };
+}

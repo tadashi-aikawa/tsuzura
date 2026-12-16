@@ -150,8 +150,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let positionLabel = NSTextField(labelWithString: "")
     private let footer = NSStackView()
     private var searchField: NSTextField?
-    // Gitビューのコミットグラフの絞り込みの欄。`/` で開く。
+    // Gitビューの絞り込みの欄。`/` でコミットグラフ、`f` でブランチとタグの一覧を絞り込む。欄は1つで、どちらかに使う。
     private var gitFilterField: NSTextField?
+    private enum GitFilterTarget { case commits, refs }
+    private var gitFilterTarget = GitFilterTarget.commits
+    // f のEnterでページに先頭の行を聞いている間の打鍵の番号。
+    private var gitRefsSubmit = 0
+    private static let narrowRefsMessage = "ウィンドウの幅が足りないため、ブランチとタグの一覧を出せません"
     /// 絞り込みのEnterで出した断り。語を替えたときと選べたときに、まだ出ていれば消す。
     private var gitFilterMessage: String?
     /// 直前に処理したキーの繰り返しを、離すまで捨てさせる。ウィンドウが読んで戻す。
@@ -490,6 +495,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 self?.updateStatus()
             }
             gitView.rowClicked = { [weak self] in
+                // 欄を開いたままクリックで選んだら、待っている f のEnterの答えでは選び直さない。
+                self?.gitRefsSubmit += 1
                 self?.cancelExternalOpen()
                 self?.fileRead?.cancel()
                 self?.statusMessage = ""
@@ -873,6 +880,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 }
             case .cancelRange: gitView.cancelRange()
             case .filter: beginGitFilter()
+            case .toggleRefs:
+                if !gitView.toggleRefs() { setStatus(Self.narrowRefsMessage) }
+            case .filterRefs:
+                if gitView.revealRefs() { beginGitFilter(.refs) } else { setStatus(Self.narrowRefsMessage) }
             case .tab(let action): workspace?.tabCommand?(action)
             case .layout(let action): layoutCommand?(action)
             case .close: workspace?.closeGitView?()
@@ -1736,16 +1747,27 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     /// Gitビューの `/`。ステータス行の上にコミットグラフの絞り込みの欄を開く。打つたびに絞り込み、語は欄を閉じても残す。
     /// もう一度 `/` を打つと、残した語を全選択した欄を開く。
-    private func beginGitFilter() {
+    /// `f` はブランチとタグの一覧の名前を絞り込む欄を開く(parliamentの一覧の欄)。語は一覧が持ち、欄を閉じても残す。
+    private func beginGitFilter(_ target: GitFilterTarget = .commits) {
         guard let gitView else { return }
+        // 別の対象の欄が開いていれば閉じてから開き直す。どちらの語も残す。
+        if gitFilterField != nil, gitFilterTarget != target { closeGitFilter(restoringFocus: false) }
         let field = gitFilterField ?? NSTextField()
         if gitFilterField == nil {
-            field.placeholderString = "件名・作者・hashで絞り込む"
-            field.setAccessibilityLabel("コミットグラフを絞り込む")
+            switch target {
+            case .commits:
+                field.placeholderString = "件名・作者・hashで絞り込む"
+                field.setAccessibilityLabel("コミットグラフを絞り込む")
+                field.stringValue = gitView.state.filterQuery
+            case .refs:
+                field.placeholderString = "ブランチ・タグを名前で絞り込む"
+                field.setAccessibilityLabel("ブランチとタグの一覧を名前で絞り込む")
+                field.stringValue = gitView.refsQuery
+            }
             field.usesSingleLineMode = true
             field.delegate = self
-            field.stringValue = gitView.state.filterQuery
             gitFilterField = field
+            gitFilterTarget = target
             footer.insertArrangedSubview(field, at: 0)
             field.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
         }
@@ -1759,6 +1781,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func closeGitFilter(restoringFocus: Bool = true) {
         guard let field = gitFilterField else { return }
         gitFilterField = nil
+        gitRefsSubmit += 1
         field.abortEditing()
         field.removeFromSuperview()
         if restoringFocus, isActivePane { view.window?.makeFirstResponder(preferredResponder) }
@@ -1772,6 +1795,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if commands.contains(selector), NSApp.currentEvent.map({ $0.type == .keyDown && $0.isARepeat }) == true {
             return true
         }
+        if gitFilterTarget == .refs { return handleGitRefsFilterCommand(selector, in: textView, gitView: gitView) }
         switch selector {
         case #selector(NSResponder.cancelOperation(_:)):
             clearGitFilterMessage()
@@ -1794,6 +1818,52 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             // hashで開くと語を消す。欄を開いたままのときも合わせる。
             if gitFilterField != nil, textView.string != gitView.state.filterQuery {
                 textView.string = gitView.state.filterQuery
+            }
+        default: return false
+        }
+        updateStatus()
+        return true
+    }
+
+    /// ブランチとタグの一覧の欄のEnter・Esc。Enterは一覧の今のタブの先頭の行のコミットを選んで欄を閉じる。
+    /// Escは `/` の欄と同じく、語があれば消し、空なら閉じる。
+    private func handleGitRefsFilterCommand(_ selector: Selector, in textView: NSTextView, gitView: GitView) -> Bool {
+        switch selector {
+        case #selector(NSResponder.cancelOperation(_:)):
+            clearGitFilterMessage()
+            if textView.string.isEmpty {
+                closeGitFilter()
+            } else {
+                textView.string = ""
+                gitView.setRefsFilter("")
+            }
+        case #selector(NSResponder.insertNewline(_:)):
+            gitView.setRefsFilter(textView.string)
+            clearGitFilterMessage()
+            gitRefsSubmit += 1
+            // 欄を開いたあとにウィンドウを狭めると、一覧は隠れている。
+            guard gitView.refsAvailable else {
+                setGitFilterMessage(Self.narrowRefsMessage)
+                break
+            }
+            let submit = gitRefsSubmit
+            Task { [weak self, weak gitView] in
+                guard let gitView, let result = await gitView.firstRef() else { return }
+                // 待つ間に欄を閉じたり、語を替えたり、ほかのEnterを打ったりしていれば、選ばない。
+                guard let self, self.gitView === gitView, gitRefsSubmit == submit else { return }
+                // 変換中の字は変更の知らせが来ないので、ここでも確かめる。
+                guard (gitFilterField?.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+                switch result {
+                case .hash(let hash):
+                    if gitView.selectCommit(hash) {
+                        closeGitFilter()
+                    } else {
+                        setGitFilterMessage(GitView.outsideMessage)
+                    }
+                case .none: setGitFilterMessage("当たるブランチ・タグがありません")
+                case .failed: setGitFilterMessage("ブランチとタグの一覧を読み取れません")
+                }
+                updateStatus()
             }
         default: return false
         }
@@ -1835,8 +1905,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let field = gitFilterField, notification.object as? NSTextField === field {
             // 変換中の字では絞り込まない。確定した字だけで照合する。
             let input = field.currentEditor() as? NSTextView
+            // 先頭の行を聞いている途中のEnterの結果では、もう選ばない。変換を始めただけでも打ち切る。
+            if gitFilterTarget == .refs { gitRefsSubmit += 1 }
             guard input?.hasMarkedText() != true else { return }
-            gitView?.setFilter(input?.string ?? field.stringValue)
+            switch gitFilterTarget {
+            case .commits: gitView?.setFilter(input?.string ?? field.stringValue)
+            case .refs: gitView?.setRefsFilter(input?.string ?? field.stringValue)
+            }
             clearGitFilterMessage()
             updateStatus()
             return

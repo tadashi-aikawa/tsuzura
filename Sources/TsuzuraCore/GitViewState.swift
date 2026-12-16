@@ -321,7 +321,7 @@ package struct GitViewKeys {
     package enum Command: Equatable {
         case moveRow(Int), moveFile(Int), moveHunk(Int), halfPage(Int), top, bottom, reload, open, close
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
-        case cycleImageMode, flipImage
+        case cycleImageMode, flipImage, toggleRefs, filterRefs
         case consumed
     }
 
@@ -375,6 +375,9 @@ package struct GitViewKeys {
         case KeyStroke("\u{1b}"): return .cancelRange
         // parliamentの差分ビューと同じく、/ でコミットグラフの絞り込みの欄へ移る。
         case KeyStroke("/"): return .filter
+        // parliamentの差分ビューと同じく、b でブランチとタグの一覧を出し入れし、f でその名前を絞り込む。
+        case KeyStroke("b"): return .toggleRefs
+        case KeyStroke("f"): return .filterRefs
         case KeyStroke("e"), KeyStroke("\r"): return .open
         case KeyStroke("q"): return .close
         default: return .consumed

@@ -16,6 +16,9 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
         package var remote: String?
         package var ahead: Int?
         package var behind: Int?
+        /// ローカルブランチの先端が既定ブランチから辿れるか。既定ブランチが無いか、調べられなければ nil。
+        /// ブランチとタグの一覧が「取り込み済み」に畳む(parliamentの `mergedIntoDefault`)。
+        package var merged: Bool?
 
         var local: Bool { ref.hasPrefix("refs/heads/") }
     }
@@ -145,6 +148,9 @@ extension GitViewReader {
             let dirty = try? read.detail().dirtyCount()
             let tags = try? read.detail().tags(limit: limits.refs)
             let primary = ["refs/heads/main", "refs/heads/master"].first { tips[$0] != nil }
+            if let primary, let base = tips[primary] {
+                try read.markMerged(&refs, into: base, commits: commits)
+            }
             return GitCommitGraph(head: head, branch: branch, defaultBranch: primary, commits: commits,
                                   hasMore: hasMore, refs: refs, remoteRefsTruncated: truncated, unpushed: unpushed,
                                   tags: tags?.refs ?? [], tagsTruncated: tags?.truncated ?? false,
@@ -184,6 +190,40 @@ private extension GitViewRead {
             return remote <= limit
         }
         return (selected, remote > limit)
+    }
+
+    /// ローカルブランチの先端が `base` から辿れるかを `merged` に書く。どちらも最初の for-each-ref の時点のhashで比べる。
+    /// - 先端が取得した範囲にあれば、範囲の中で辿る(parliamentの `git-graph.ts` と同じ)。範囲の外へは道が無い
+    /// - 範囲の外の先端だけGitに聞く。Gitの答えは今の先端についてなので、先端が動いたブランチは nil にして畳まない
+    /// - Gitが断ったら範囲の外の先端は nil のまま
+    func markMerged(_ refs: inout [Ref], into base: String, commits: [Commit]) throws {
+        guard Self.isHash(base) else { throw GitViewError.invalidOutput }
+        let loaded = Set(commits.map(\.hash))
+        let reachable = GitCommitGraph.visibleAncestors(commits, from: [base])
+        var outside = false
+        for i in refs.indices where refs[i].local {
+            if loaded.contains(refs[i].hash) {
+                refs[i].merged = reachable.contains(refs[i].hash)
+            } else {
+                outside = true
+            }
+        }
+        // --date-order は子が親より先なので、`base` が範囲の外なら範囲の中の先端は `base` の祖先になりえない。
+        guard outside else { return }
+        let data: Data
+        do { data = try git(["for-each-ref", "--merged=\(base)", "--format=%(refname)%00%(objectname)", "refs/heads"]) }
+        catch GitViewError.failed { return }
+        var merged: [String: String] = [:]
+        for record in try Self.records(data, separator: 10) {
+            let fields = record.split(separator: 0, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+            guard fields.count == 2, Self.isHash(fields[1]) else { throw GitViewError.invalidOutput }
+            merged[fields[0]] = fields[1]
+        }
+        for i in refs.indices where refs[i].local && !loaded.contains(refs[i].hash) {
+            // 載っていなければ今の先端は辿れない。先端が動いていても、畳まない側に倒れるだけ。
+            guard let hash = merged[refs[i].ref] else { refs[i].merged = false; continue }
+            refs[i].merged = hash == refs[i].hash ? true : nil
+        }
     }
 
     func history(starts: [String], count: Int) throws -> [Commit] {

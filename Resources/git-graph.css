@@ -145,6 +145,65 @@ circle.filled[data-v-historylane] { fill: var(--tint);
 .lane-cell.pending[data-v-historylane]::after { content: "▹"; color: var(--tint);
 }
 
+.refs-head[data-v-historyrefs] { height: 30px; flex: none; display: flex; align-items: stretch; padding-inline: 8px; border-bottom: 1px solid var(--line);
+}
+[role=tablist][data-v-historyrefs] { display: flex; gap: 8px;
+}
+button[data-v-historyrefs] { cursor: pointer; background: transparent; color: inherit; border: 0; font: inherit;
+}
+[role=tab][data-v-historyrefs] { padding-inline: 5px; color: var(--fg-mid); font-size: 12px; border-bottom: 2px solid transparent;
+}
+[role=tab][aria-selected=true][data-v-historyrefs] { color: var(--fg); font-weight: bold; border-color: currentColor;
+}
+/* 絞り込み中の当たりの件数。主役はタブの名前なので、太字にせず沈める */
+[role=tab] .hits[data-v-historyrefs] { margin-left: 4px; font-size: 11px; font-weight: normal; color: var(--fg-mid); font-variant-numeric: tabular-nums;
+}
+[role=tab] .hits.none[data-v-historyrefs] { color: var(--fg-dim);
+}
+.no-hit[data-v-historyrefs] { overflow-wrap: anywhere;
+}
+section[data-v-historyrefs] { flex: 1; min-height: 0; overflow: auto; padding-block: 3px;
+}
+.fold[data-v-historyrefs] { display: block; text-align: left; margin: 6px 10px 2px; padding: 2px 0; color: var(--fg-mid); font-size: 11px; font-weight: 600;
+}
+.ref-choice[data-v-historyrefs] { display: block; width: 100%; min-width: 0; padding: 5px 10px; text-align: left; color: var(--fg);
+}
+/* TSUZURA: 行の中にボタンが無いので、行そのものを1つのボタンにする */
+.branch-row[data-v-historyrefs] { display: grid; grid-template: 20px auto / minmax(0, 1fr) auto; align-items: center; padding-block: 4px; box-shadow: inset 0 -1px var(--line);
+}
+.branch-row strong[data-v-historyrefs] { grid-area: 1 / 1;
+}
+.branch-row .status[data-v-historyrefs] { grid-area: 1 / 2; margin-left: 8px;
+}
+.ref-choice[data-v-historyrefs]:hover { background: var(--card-2);
+}
+.topline[data-v-historyrefs] { display: flex; align-items: baseline; gap: 8px;
+}
+strong > span[data-v-historyrefs], .meta[data-v-historyrefs] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+strong[data-v-historyrefs] { min-width: 0; display: flex; align-items: center; gap: 4px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.graph-ref-icon[data-v-historyrefs] { color: var(--fg-mid);
+}
+.meta .graph-ref-icon[data-v-historyrefs] { vertical-align: -0.125em;
+}
+.status[data-v-historyrefs], code[data-v-historyrefs] { margin-left: auto; flex: none; font-size: 11px;
+}
+.status[data-v-historyrefs], code[data-v-historyrefs], .meta[data-v-historyrefs], h3[data-v-historyrefs], p[data-v-historyrefs], .merged[data-v-historyrefs] { color: var(--fg-mid);
+}
+.status.count[data-v-historyrefs] { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.status.latest[data-v-historyrefs] { color: var(--fg-dim);
+}
+.meta[data-v-historyrefs] { grid-area: 2 / 1 / 3 / -1; font-size: 11px; line-height: 14px;
+}
+.ref-choice[aria-current=true][data-v-historyrefs] { background: var(--card-2);
+}
+.ref-choice[aria-current=true] strong[data-v-historyrefs] { font-weight: bold; text-decoration: underline; text-underline-offset: 3px;
+}
+h3[data-v-historyrefs], p[data-v-historyrefs] { margin: 8px 10px 4px; font-size: 11px;
+}
+
 :root {
   --ahead: light-dark(#0c6542, #4cba8a);
   --behind: light-dark(#a5392f, #e88d84);
@@ -203,3 +262,9 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 .history-row.history-row[data-v-commithistory].range-row + .range-row {
   border-top-left-radius: 0; border-top-right-radius: 0;
 }
+
+/* コミットグラフの右にブランチとタグの一覧を置く(parliamentの `HistoryRefSplit`)。
+   幅は既定の320pxで固定する。parliamentにある境目のドラッグは写していない */
+.history-columns { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.history-columns.divided { grid-template-columns: minmax(0, 1fr) 320px; }
+#history-refs { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); }

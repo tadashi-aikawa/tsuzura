@@ -13,6 +13,8 @@ export type GraphRef = {
   remote?: string;
   ahead?: number;
   behind?: number;
+  /** ローカルブランチの先端が既定ブランチから辿れるか。分からなければ無い */
+  merged?: boolean;
 };
 
 export type CommitGraph = {

@@ -646,6 +646,109 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
+    @Test func refsListSelectsCommitsAndFiltersByName() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try git(root, "branch", "done", "HEAD~1")
+            try git(root, "switch", "-qc", "work")
+            try git(root, "commit", "--allow-empty", "-qm", "作業")
+            try git(root, "switch", "-q", "main")
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            #expect(view.refsAvailable)
+            @MainActor func rows() async throws -> [String] {
+                let result = try await view.web.evaluateJavaScript("""
+                    [...document.querySelectorAll('#history-refs :is(.fold, h3, .ref-choice strong, p)')].map(e => e.textContent.trim())
+                    """)
+                return result as? [String] ?? []
+            }
+            @MainActor func current() async throws -> [String] {
+                let result = try await view.web.evaluateJavaScript(
+                    "[...document.querySelectorAll('#history-refs .ref-choice[aria-current=true] strong')].map(e => e.textContent)")
+                return result as? [String] ?? []
+            }
+            // 今のブランチ、ほかの順に並べ、既定ブランチから辿れるブランチは畳む。選んだ行のコミットを指す行を示す。
+            try await waitFor { try await rows() == ["main", "work", "› 取り込み済み 1"] }
+            try await waitFor { try await current() == ["main"] }
+            let work = try #require(view.graph?.refs.first { $0.ref == "refs/heads/work" }?.hash)
+            let first = try #require(view.graph?.commits.last?.hash)
+
+            // 行のクリックでそのコミットを選ぶ。
+            _ = try await view.web.evaluateJavaScript(
+                "[...document.querySelectorAll('#history-refs .ref-choice')].find(e => e.textContent.includes('work')).click()")
+            try await waitFor { view.state.selection == .commit(work) }
+            try await waitFor { try await current() == ["work"] }
+
+            // b で隠し、もう一度で出す。隠してもタブの選択は保つ。
+            _ = try await view.web.evaluateJavaScript("document.querySelector('[data-tab=タグ]').click()")
+            try await waitFor { try await rows() == ["v1"] }
+            try sendEditorKeys("b", in: window)
+            try await waitFor {
+                try await view.web.evaluateJavaScript("getComputedStyle(document.querySelector('#history-refs')).display") as? String == "none"
+            }
+            try sendEditorKeys("b", in: window)
+            try await waitFor {
+                try await view.web.evaluateJavaScript("getComputedStyle(document.querySelector('#history-refs')).display") as? String != "none"
+            }
+            #expect(try await rows() == ["v1"])
+            _ = try await view.web.evaluateJavaScript("document.querySelector('[data-tab=ブランチ]').click()")
+            try await waitFor { try await rows().count == 3 }
+
+            // Enterの答えを待つ間に欄を閉じたら、届いた答えでは選ばない。
+            try await view.web.runScript("""
+                const first = globalThis.originalFirst = gitGraph.firstRef;
+                gitGraph.firstRef = async (...args) => {
+                  await new Promise(resolve => { globalThis.releaseFirst = resolve; });
+                  return first(...args);
+                };
+                """, arguments: [:])
+            try sendEditorKeys("fmain\r", in: window)
+            try await waitFor {
+                try await view.web.callAsyncJavaScript("return !!globalThis.releaseFirst", arguments: [:],
+                                                       in: nil, contentWorld: .defaultClient) as? Bool == true
+            }
+            window.makeFirstResponder(view)
+            try await waitFor { !(window.firstResponder is NSTextView) }
+            try await view.web.runScript("releaseFirst(); delete globalThis.releaseFirst", arguments: [:])
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(view.state.selection == .commit(work))
+            // 欄を開いたまま、答えを待つ間にクリックで選んだ行も、届いた答えでは選び直さない。
+            try sendEditorKeys("f\r", in: window)
+            try await waitFor {
+                try await view.web.callAsyncJavaScript("return !!globalThis.releaseFirst", arguments: [:],
+                                                       in: nil, contentWorld: .defaultClient) as? Bool == true
+            }
+            _ = try await view.web.evaluateJavaScript("document.querySelectorAll('.history-row')[2].click()")
+            try await waitFor { view.index == 2 }
+            try await view.web.runScript("releaseFirst(); gitGraph.firstRef = originalFirst", arguments: [:])
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(view.index == 2 && window.firstResponder is NSTextView)
+            try send("\u{1b}", code: 53, to: window)
+            try send("\u{1b}", code: 53, to: window)
+            try await waitFor { try await rows().count == 3 }
+
+            // f で名前を絞り込む。畳んだ行も当たれば出し、タブに件数を出す。Enterで先頭の行を選んで欄を閉じる。
+            try sendEditorKeys("fDON", in: window)
+            #expect((window.firstResponder as? NSTextView)?.string == "DON")
+            try await waitFor { try await rows() == ["取り込み済み 1", "done"] }
+            let tabs = try await view.web.evaluateJavaScript("[...document.querySelectorAll('[role=tab]')].map(e => e.textContent)")
+            #expect(tabs as? [String] == ["ブランチ1", "タグ0"])
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { view.state.selection == .commit(first) }
+            try await waitFor { window.firstResponder === view }
+            #expect(view.refsQuery == "DON")
+
+            // 当たりが無ければEnterで断り、欄を開いたままにする。Escは語を消し、もう一度で閉じる。
+            try sendEditorKeys("fx\r", in: window)
+            try await waitFor { (try? status(pane)) == "当たるブランチ・タグがありません" }
+            #expect(window.firstResponder is NSTextView)
+            try send("\u{1b}", code: 53, to: window)
+            try await waitFor { try await rows() == ["main", "work", "› 取り込み済み 1"] }
+            try send("\u{1b}", code: 53, to: window)
+            #expect(window.firstResponder === view && view.refsQuery == "")
+        }
+    }
+
     @Test func vAndShiftClickSelectARangeAndShowItsRowsAndFiles() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)

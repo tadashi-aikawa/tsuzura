@@ -186,6 +186,34 @@ struct GitViewTests {
         }
     }
 
+    @Test func localBranchesKnowWhetherTheDefaultBranchReachesThem() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("a", "a")
+            try repo.commit("最初")
+            try repo.run("branch", "done")
+            try repo.run("switch", "-qc", "topic")
+            try repo.write("b", "b")
+            try repo.commit("枝")
+            try repo.run("switch", "-q", "main")
+            try repo.write("c", "c")
+            try repo.commit("幹")
+            try repo.run("remote", "add", "origin", home.path)
+            try repo.run("update-ref", "refs/remotes/origin/main", "HEAD")
+            let graph = try await repo.reader.graph()
+            let merged = Dictionary(uniqueKeysWithValues: graph.refs.map { ($0.ref, $0.merged) })
+            #expect(merged == ["refs/heads/done": true, "refs/heads/main": true, "refs/heads/topic": false,
+                               "refs/remotes/origin/main": nil])
+            // 取得した範囲の外の先端はGitに聞く。
+            let small = try await repo.reader.graph(limit: 1)
+            #expect(small.commits.count == 1)
+            #expect(Dictionary(uniqueKeysWithValues: small.refs.map { ($0.ref, $0.merged) }) == merged)
+            // 既定ブランチ(main・master)が無ければ判じない。
+            try repo.run("branch", "-qm", "main", "trunk")
+            #expect(try await repo.reader.graph().refs.allSatisfy { $0.merged == nil })
+        }
+    }
+
     @Test func rootAndMergeCompareWithEmptyTreeAndFirstParent() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)
