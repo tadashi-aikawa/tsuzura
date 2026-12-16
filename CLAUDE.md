@@ -18,6 +18,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
   - `Resources/tomlplusplus-LICENSE.txt` は TOMLKit が含む toml++ のライセンス文です。
 - `Resources/tsuzura.png` は「雀のつづら」の元画像を変換したもので、アプリアイコンとウィンドウ右上の雀に使います。元画像のパスと変換手順は [docs/logo.md](docs/logo.md) にあります。
 - `./scripts/make-icon.sh` で `Resources/tsuzura.png` から `Resources/tsuzura.icns` を再生成します。
+- `./scripts/make-loading.sh` で `Resources/tsuzura.png` から、Gitビューの読み込み中の雀の3枚の層 `Resources/git-loading-{back,sparrow,front}.webp` を再生成します。
 
 ## 設計の前提
 
@@ -123,6 +124,12 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
   - タブの名前は `arrow.triangle.branch` と作業ツリーのルートのフォルダ名です。タイトルバーとウィンドウメニューにはフォルダ名を表示します。
 - Gitビューのタブは1ペインで、プレビューを隠します。Ctrl+W に続く `v`・`s` では分割せず、ステータス行に理由を表示します。
   - コミットグラフには最大2,000件のコミットを表示します。未コミット変更があればその行を、なければHEADのコミットを選びます。
+  - 最初のグラフを描くまで、Gitビューの中央に110×130 ptの雀を出します(`GitLoadingView`)。
+    - ロゴを奥・雀(蓋ごと)・手前の3枚の層に分け、雀だけを手前の縁の上端を軸に動かします。つづらへ引っ込んでから出て、小さく弾んで首をかしげる1.8秒の繰り返しです。
+    - 250ミリ秒より早く読み込めたら出しません。描いたとき、読み込みに失敗したとき、Gitビューを止めたときに0.15秒で消します。
+    - 描いたあとの `r` と自動更新では出しません。初回に失敗したあとも、自動更新では出さず `r` で出します。描けたかは `GitView.drewGraph` が持ちます。
+    - 「視差効果を減らす」が有効なら止めたまま出し、消すときも薄れさせません。出している間に切り替えても合わせます。
+    - 文言は添えません。取得中はステータス行に「コミットを取得中…」が出ています。
   - 同じリポジトリのほかのworktreeも、変更があれば未コミット変更の行を出します。parliamentの `graphWorktreeRows` を写しています。
     - `git worktree list --porcelain -z` を32件まで読みます。Gitビューの作業ツリーの枠は、見つけるまで空けておきます。読めなければGitビューの作業ツリーの行だけを出します。
       - bareは除きます。prunable、このリポジトリのものと照合できなかったworktree、上限で外したworktreeは行にせず、ブランチ名を `GitCommitGraph.unresolvedCheckoutRefs` に入れます。一覧はそのブランチを取り込み済みに畳みません。

@@ -23,6 +23,7 @@ cp "$ROOT/Resources/markdown-it.min.js" "$ROOT/Resources/markdown-preview."{js,c
 cp "$ROOT/Resources/shiki.min.js" "$ROOT/Resources/markdown-mermaid.min.js" "$APP/Contents/Resources/"
 cp "$ROOT/Resources/git-graph."{min.js,css} "$APP/Contents/Resources/"
 cp "$ROOT/Resources/git-diff."{min.js,css} "$APP/Contents/Resources/"
+cp "$ROOT/Resources/git-loading-"{back,sparrow,front}.webp "$APP/Contents/Resources/"
 sed "s/0\.0\.0-development/$VERSION/" "$ROOT/Resources/Info.plist" > "$APP/Contents/Info.plist"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/Licenses/TSUZURA.txt"
 cp "$ROOT/.build/checkouts/TOMLKit/LICENSE" "$APP/Contents/Resources/Licenses/TOMLKit.txt"
@@ -30,7 +31,8 @@ cp "$ROOT/Resources/tomlplusplus-LICENSE.txt" "$APP/Contents/Resources/Licenses/
 cp "$ROOT/Resources/markdown-it-LICENSE.txt" "$APP/Contents/Resources/Licenses/markdown-it.txt"
 cp "$ROOT/Resources/shiki-NOTICE.txt" "$APP/Contents/Resources/Licenses/shiki.txt"
 cp "$ROOT/Resources/git-view-NOTICE.txt" "$APP/Contents/Resources/Licenses/git-view.txt"
-for file in git-graph.min.js git-graph.css git-diff.min.js git-diff.css markdown-mermaid.min.js Licenses/git-view.txt; do
+for file in git-graph.min.js git-graph.css git-diff.min.js git-diff.css markdown-mermaid.min.js Licenses/git-view.txt \
+  git-loading-back.webp git-loading-sparrow.webp git-loading-front.webp; do
   test -s "$APP/Contents/Resources/$file"
 done
 

@@ -127,6 +127,11 @@ final class GitView: NSView {
     /// 一覧を出せる幅か。parliamentと同じくページの幅で決める。値は `graph.js` の `REFS_MIN_PAGE` と同じ。
     var refsAvailable: Bool { web.bounds.width >= 1080 }
 
+    /// 初回の読み込み中に出す雀。グラフを一度描くか、読み込みに失敗したら消す。
+    let loadingArt = GitLoadingView()
+    /// グラフを一度でも描き終えたか。`graph` は描く前に入るので、描くのに失敗したあとの `r` で雀を出せるよう分ける。
+    private var drewGraph = false
+
     override var acceptsFirstResponder: Bool { true }
 
     init(reader: GitViewReader) {
@@ -134,6 +139,7 @@ final class GitView: NSView {
         super.init(frame: .zero)
         addSubview(web)
         addSubview(diff)
+        addSubview(loadingArt)
         diff.configuration.userContentController.add(SelectionHandler(self), contentWorld: .defaultClient,
                                                      name: "diffAction")
         // 描画差分の画像は、今の文書と画像の世代から読む。文書が替わったあとに届いた古い要求には返さない。
@@ -149,6 +155,7 @@ final class GitView: NSView {
         web.processTerminated = { [weak self] in
             self?.stop()
             self?.web.isHidden = true
+            self?.loadingArt.dismiss()
             self?.statusMessage = "コミットグラフの表示が終了しました。rで読み直せます"
         }
     }
@@ -289,6 +296,9 @@ final class GitView: NSView {
         let gap = GitViewSplit.gap
         web.frame = NSRect(x: 0, y: 0, width: bounds.width, height: height)
         diff.frame = NSRect(x: 0, y: height + gap, width: bounds.width, height: max(0, bounds.height - height - gap))
+        let art = GitLoadingView.size
+        loadingArt.frame = NSRect(x: ((bounds.width - art.width) / 2).rounded(), y: ((bounds.height - art.height) / 2).rounded(),
+                                  width: art.width, height: art.height)
         // 帯は自分で塗り、カーソルも帯の位置に合わせる。
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
@@ -451,6 +461,7 @@ final class GitView: NSView {
     }
 
     func stop() {
+        loadingArt.dismiss()
         stopDiff()
         readingGraph = false
         submittedRevision = nil
@@ -478,6 +489,9 @@ final class GitView: NSView {
         readingGraph = true
         revision += 1
         if !automatically { statusMessage = Self.loadingMessage }
+        // 一度も描いていない間の、利用者の読み込みでだけ雀を出す。描いたあとの読み直しでは前のグラフを残す。
+        // 自動更新では新しく出さない(初回に失敗したあとアプリへ戻っただけで出さない)。出している雀はそのまま残す。
+        if !drewGraph, !automatically { loadingArt.schedule() }
         loading = Task { [weak self, reader, web, request = revision] in
             defer {
                 if !Task.isCancelled {
@@ -550,12 +564,15 @@ final class GitView: NSView {
                 displayedRevision = request
                 drawnFilter = query
                 web.isHidden = false
+                drewGraph = true
+                loadingArt.dismiss()
                 // 選んでいたworktreeの行が消えて選択を移したときは、その理由を残す(parliamentと同じ)。
                 statusMessage = notice ?? ""
                 // 描いている間は選択と語を送らずに待たせている。どちらかが替わっていたら、今の値で描き直す。
                 if query != state.filterQuery || selected != state.revision { drawGraph() }
             } catch {
                 guard !Task.isCancelled else { return }
+                self?.loadingArt.dismiss()
                 self?.statusMessage = (error as? GitViewError)?.status ?? "コミットグラフを表示できません"
             }
         }

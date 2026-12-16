@@ -63,6 +63,74 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
+    @Test func sparrowShowsOnlyWhileTheFirstGraphLoads() async throws {
+        #expect(GitLoadingView.hasArtwork)
+        try await withBrowser { browser, window in
+            _ = try repository(browser.activePane)
+            try sendEditorKeys("gl", in: window)
+            try await waitFor { browser.activePane.gitView != nil }
+            let view = try #require(browser.activePane.gitView)
+            // 一度も描いていない間は出す時刻を待ち、描いたら消す
+            #expect(view.loadingArt.isActive)
+            await view.loading?.value
+            try #require(!view.web.isHidden, "\(view.statusMessage)")
+            try await waitFor { !view.loadingArt.isActive }
+            // 描いたあとの読み直しと自動更新では出さない
+            view.reload()
+            #expect(!view.loadingArt.isActive)
+            await view.loading?.value
+            view.reload(automatically: true)
+            #expect(!view.loadingArt.isActive)
+            await view.loading?.value
+            #expect(view.loadingArt.isHidden)
+
+            // 初回の読み込みに失敗したら消す。自動更新では出し直さず、r では出す
+            var reader = view.reader
+            reader.limits.graphBytes = 1
+            let failing = GitView(reader: reader)
+            failing.frame = view.bounds
+            view.addSubview(failing)
+            defer { failing.stop(); failing.removeFromSuperview() }
+            failing.reload()
+            #expect(failing.loadingArt.isActive)
+            await failing.loading?.value
+            #expect(failing.graph == nil)
+            // 失敗までに出していれば薄れて消える
+            try await waitFor { !failing.loadingArt.isActive }
+            failing.reload(automatically: true)
+            #expect(!failing.loadingArt.isActive)
+            await failing.loading?.value
+            failing.reload()
+            #expect(failing.loadingArt.isActive)
+            await failing.loading?.value
+            try await waitFor { !failing.loadingArt.isActive }
+        }
+    }
+
+    @Test func sparrowWaitsBeforeShowingAndHidesWhenDismissed() async throws {
+        try await withBrowser { _, window in
+            let art = GitLoadingView()
+            art.delay = .milliseconds(400)
+            window.contentView?.addSubview(art)
+            defer { art.removeFromSuperview() }
+            art.schedule()
+            #expect(art.isActive && art.isHidden)
+            // 待っている間は出さない
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(art.isActive && art.isHidden)
+            try await waitFor { !art.isHidden }
+            #expect(art.isHopping == !RowFeedbackStyle.reducesMotion)
+            art.dismiss()
+            try await waitFor { art.isHidden }
+            #expect(!art.isActive && !art.isHopping)
+            // 待っている間に消せば出さない
+            art.schedule()
+            art.dismiss()
+            try await Task.sleep(for: art.delay + .milliseconds(100))
+            #expect(art.isHidden && !art.isActive)
+        }
+    }
+
     @Test func insertsToRightNavigatesAndClosesToLeft() async throws {
         try await withBrowser { browser, window in
             let original = browser.activePane
