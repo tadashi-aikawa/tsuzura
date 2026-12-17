@@ -497,7 +497,7 @@ final class GitView: NSView {
         if !automatically { statusMessage = Self.loadingMessage }
         // 一度も描いていない間の、利用者の読み込みでだけ雀を出す。描いたあとの読み直しでは前のグラフを残す。
         // 自動更新では新しく出さない(初回に失敗したあとアプリへ戻っただけで出さない)。出している雀はそのまま残す。
-        if !drewGraph, !automatically { loadingArt.schedule() }
+        if !drewGraph, !automatically { loadingArt.show() }
         authors.start()
         loading = Task { [weak self, reader, web, authors, request = revision] in
             defer {

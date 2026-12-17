@@ -2,10 +2,8 @@ import AppKit
 
 /// Gitビューの初回の読み込み中に出す、つづらの中で雀が動く絵。
 /// ロゴを奥・雀・手前の3枚に分けてあり(`scripts/make-loading.sh`)、雀だけを動かす。
-/// 速い読み込みでちらつかないよう、少し待ってから出す。「視差効果を減らす」が有効なら止めたまま出す。
+/// 「視差効果を減らす」が有効なら止めたまま出す。
 final class GitLoadingView: NSView {
-    /// 出すまで待つ時間。これより早く読み込めたら出さない。テストでは長くして、待つ間に出ていないことを確かめる。
-    var delay: Duration = .milliseconds(250)
     /// 絵の大きさ。層の画像は3倍の330×390 px。
     static let size = NSSize(width: 110, height: 130)
     /// 手前の縁の上端(元画像の585 px)の、絵の下端からの割合。雀はここを軸に伸び縮みする。
@@ -25,10 +23,7 @@ final class GitLoadingView: NSView {
     static var hasArtwork: Bool { layers.allSatisfy { $0 != nil } }
 
     private let back = CALayer(), sparrow = CALayer(), front = CALayer()
-    private var pending: Task<Void, Never>?
 
-    /// 出しているか、出す時刻を待っているか。
-    var isActive: Bool { pending != nil || !isHidden }
     /// 雀が動いているか。
     var isHopping: Bool { sparrow.animation(forKey: "hop") != nil }
 
@@ -62,9 +57,14 @@ final class GitLoadingView: NSView {
 
     private var motionObserver: NSObjectProtocol?
 
-    /// 出しているなら、今の「視差効果を減らす」に合わせて動かすか止める。
-    func applyMotion() {
-        guard !isHidden, pending == nil, alphaValue > 0 else { return }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // タブを開くときはウィンドウに入る前に読み込みが始まる。層のアニメーションは入ってから付ける。
+        applyMotion()
+    }
+
+    private func applyMotion() {
+        guard window != nil, !isHidden, alphaValue > 0 else { return }
         if RowFeedbackStyle.reducesMotion {
             sparrow.removeAnimation(forKey: "hop")
         } else if !isHopping {
@@ -87,27 +87,14 @@ final class GitLoadingView: NSView {
         CATransaction.commit()
     }
 
-    /// 待ってから出す。出していれば何もしない。
-    func schedule() {
-        guard pending == nil else { return }
-        // 消えている途中なら、そのまま残す。
-        guard isHidden else {
-            alphaValue = 1
-            return
-        }
-        pending = Task { [weak self] in
-            try? await Task.sleep(for: self?.delay ?? .zero)
-            guard !Task.isCancelled, let self else { return }
-            pending = nil
-            alphaValue = 1
-            isHidden = false
-            applyMotion()        }
+    /// 読み込みの終わり際に一瞬だけ現れるのを避けるため、開始と同時に出す。
+    func show() {
+        alphaValue = 1
+        isHidden = false
+        applyMotion()
     }
 
-    /// 待っている分を取り消し、出していれば消す。
     func dismiss() {
-        pending?.cancel()
-        pending = nil
         guard !isHidden else { return }
         if RowFeedbackStyle.reducesMotion {
             alphaValue = 0
@@ -122,7 +109,7 @@ final class GitLoadingView: NSView {
 
     // 消えている途中でまた出したら、消さずに残す。
     private func hideAfterFading() {
-        guard alphaValue == 0, pending == nil else { return }
+        guard alphaValue == 0 else { return }
         isHidden = true
         sparrow.removeAllAnimations()
     }
