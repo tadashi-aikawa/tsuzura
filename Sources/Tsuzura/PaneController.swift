@@ -188,7 +188,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             setStatus("作業ツリーの所属を確認できません")
             return
         }
-        guard operations.reserve(repo, action: action) else {
+        guard operations.reserve(repo, action: action, source: gitView) else {
             setStatus("このリポジトリでGitの操作中です")
             return
         }
@@ -196,12 +196,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         setStatus("\(action.rawValue)の準備中…")
         Task {
             var pulling = false, checkout = false, refresh = false
+            var feedback = ""
             var reserved = true
             @MainActor func finish() {
                 guard reserved else { return }
                 reserved = false
                 isOperating = false
-                operations.finishSync(repo, pullStarted: pulling, checkout: checkout, refresh: refresh)
+                operations.finishSync(repo, pullStarted: pulling, checkout: checkout, refresh: refresh, feedback: feedback)
             }
             defer { finish() }
             do {
@@ -227,7 +228,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     let approved = await overlay.confirm { [weak self] in
                         guard let self, !isClosed, isActivePane, self.gitView === gitView, gitView.window === window,
                               fileEditor == nil, window.attachedSheet == nil, !isOperating else { return false }
-                        guard operations.reserve(repo, action: .push) else {
+                        guard operations.reserve(repo, action: .push, source: gitView) else {
                             setStatus("このリポジトリでGitの操作中です")
                             return false
                         }
@@ -245,6 +246,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("\(action.rawValue)中…")
                 let result = try await executeSync(plan)
                 checkout = result.checkedOut
+                feedback = result.feedback
                 if result.pushed { pushPanel?.complete() } else { pushPanel?.dismiss() }
                 setStatus(result.message)
             } catch {

@@ -117,8 +117,22 @@ struct GitSyncWindowTests {
             var fail = false
             var executions = 0
             pane.showSyncFailure = { alert, _ in failures.append(alert) }
+            @MainActor func expectPage(_ expression: String) async throws {
+                try await waitFor(comment: Comment(rawValue: expression)) {
+                    try await view.web.evaluateJavaScript(expression) as? Bool == true
+                }
+            }
             pane.executeSync = { plan in
                 executions += 1
+                if plan.action == .fetch {
+                    try await expectPage("document.querySelector('.fetch[aria-busy=true]')?.textContent.trim() === 'fetch中…'")
+                } else if plan.action == .pull {
+                    try await expectPage("""
+                        document.querySelector('.pull-progress b')?.textContent === 'pull中…' &&
+                        document.querySelectorAll('.pull-progress img').length === 3 &&
+                        [...document.querySelectorAll('.pull-progress img')].every(img => img.naturalWidth > 0)
+                        """)
+                }
                 return try await plan.execute(using: GitTransport(ssh: fail ? "/usr/bin/false" : "/bin/sh '\(ssh.path)'"))
             }
             enum Response { case cancel, switchTab, hide, send, sendInBackground }
@@ -188,6 +202,11 @@ struct GitSyncWindowTests {
                     }
                 }
                 try await waitFor { !pane.isOperating }
+                if !fail && action == .fetch {
+                    try await expectPage("document.querySelector('.fetch:enabled')?.textContent.includes('✓ fetch完了')")
+                } else if !fail && action == .pull {
+                    try await expectPage("document.querySelector('.pull-progress.complete b')?.textContent === '1件をpull'")
+                }
                 if response == .sendInBackground {
                     #expect(browser.activePane.pushPanel == nil)
                     window.sendEvent(next)
@@ -199,6 +218,19 @@ struct GitSyncWindowTests {
             // 合成クリックで実行しない。
             _ = try await view.web.evaluateJavaScript("document.querySelector('.fetch').click()")
             #expect(!pane.isOperating)
+            // 別タブの操作は排他だけ。結果は元のタブだけに出す。
+            let repo = try #require(view.graph?.syncRepository)
+            try #require(pane.operations.reserve(repo, action: .pull))
+            try await expectPage("!!document.querySelector('.fetch:disabled') && !document.querySelector('.pull-progress')")
+            pane.operations.finishSync(repo, pullStarted: false, checkout: false, refresh: false, feedback: "変更なし")
+            try await expectPage("!!document.querySelector('.fetch:enabled') && !document.querySelector('.pull-progress')")
+            // 直前の結果が残っていても次の操作で消える。
+            view.showSync("pull")
+            view.showSync(nil, feedback: "変更なし")
+            try await expectPage("document.querySelector('.pull-progress b')?.textContent === '変更なし'")
+            view.showSync("fetch")
+            try await expectPage("!!document.querySelector('.fetch:disabled') && !document.querySelector('.pull-progress')")
+            view.showSync(nil)
             try await request(.fetch)
             #expect(executions == 1)
             #expect(try status(pane) == "fetchしました")
@@ -207,10 +239,12 @@ struct GitSyncWindowTests {
             for action in [GitSync.Action.fetch, .pull] {
                 try await request(action)
                 #expect(failures.last?.messageText == action.rawValue + "できませんでした")
+                try await expectPage("!document.querySelector('.pull-progress') && document.querySelector('.fetch')?.textContent.trim() === 'fetch'")
             }
             fail = false
             try await request(.pull)
             #expect(try status(pane) == "pullしました")
+            try await expectPage("!document.querySelector('.pull-progress')")
             #expect(failures.count == 2)
             #expect(FileManager.default.fileExists(atPath: root.appending(component: "incoming").path))
             try git(root, "commit", "--allow-empty", "-qm", "local1")

@@ -205,6 +205,80 @@ section[data-v-historyrefs] { flex: 1; min-height: 0; overflow: auto; padding-bl
 }
 .sync[aria-busy=true][data-v-historyrefs] { opacity: 1; border-style: dashed;
 }
+.fetch[aria-busy=true][data-v-historyrefs] { background: var(--ahead); color: var(--bg); border: 1px solid var(--ahead);
+}
+.fetch[aria-busy=true][data-v-historyrefs]::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; vertical-align: -1px;
+  border: 1.5px solid; border-right-color: transparent; border-radius: 50%; animation: spin-historyrefs .75s linear infinite;
+}
+@keyframes spin-historyrefs {
+to { transform: rotate(360deg);
+}
+}
+/* TSUZURA: 今のブランチ直下に重ねる。他の行の位置と一覧のスクロール位置を保つ。 */
+.pull-progress[data-v-historyrefs] {
+  position: absolute; z-index: 1; inset: 100% 0 auto; height: 90px; background: var(--bg);
+  display: flex; align-items: center; justify-content: center; gap: 16px; border-bottom: 1px solid var(--line);
+}
+.summary[data-v-historyrefs] { max-width: 210px; color: var(--fg-mid); font-size: 12px;
+}
+.summary div[data-v-historyrefs] { margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.summary b[data-v-historyrefs] { color: var(--fg); font-size: 14px;
+}
+.complete b[data-v-historyrefs] { color: var(--ahead);
+}
+.art[data-v-historyrefs] { position: relative; width: 49px; height: 58px; margin-top: 16px;
+}
+.art img[data-v-historyrefs] { position: absolute; inset: 0; width: 100%; height: 100%;
+}
+.art i[data-v-historyrefs] { position: absolute; left: 20px; top: -17px; width: 10px; height: 10px; border-radius: 50%; background: var(--behind);
+}
+.complete i[data-v-historyrefs] {
+  top: -19px; left: 14px; width: 22px; height: 22px; color: var(--bg); background: var(--ahead);
+  text-align: center; font: 700 16px/22px system-ui; animation: pop-historyrefs .4s ease-out;
+}
+.pull-progress:not(.complete) i[data-v-historyrefs] { animation: drop-historyrefs 1.12s infinite;
+}
+.pull-progress:not(.complete) .sparrow[data-v-historyrefs] { transform-origin: 50% 59%; animation: catch-ball-historyrefs 1.12s infinite;
+}
+@keyframes drop-historyrefs {
+0% { transform: translateY(-4px); opacity: 0;
+}
+15% { opacity: 1;
+}
+55%, 100% { transform: translateY(32px);
+}
+}
+@keyframes catch-ball-historyrefs {
+0%, 43%, 100% { transform: none;
+}
+57% { transform: translateY(7px) scaleY(.9);
+}
+75% { transform: translateY(-2px);
+}
+}
+@keyframes pop-historyrefs {
+from { opacity: 0; transform: scale(.35);
+}
+}
+@media (prefers-reduced-motion: reduce) {
+.art i[data-v-historyrefs], .art .sparrow[data-v-historyrefs], .fetch[aria-busy=true][data-v-historyrefs]::before { animation: none !important;
+}
+}
+.compact[data-v-historyrefs] { display: none;
+}
+/* グラフを低くしたときは、ブランチ名を隠さずボタンの中で知らせる。 */
+@media (max-height: 196px) {
+.pull-progress[data-v-historyrefs], .compact + span[data-v-historyrefs] { display: none;
+}
+.compact[data-v-historyrefs] { display: inline;
+}
+.pull[aria-busy=true][data-v-historyrefs] { background: var(--behind); color: var(--bg); border: 1px solid var(--behind);
+}
+.pull[data-v-historyrefs]:enabled:has(.compact):not(:hover) { color: var(--ahead);
+}
+}
 .branch-row[data-v-historyrefs] { display: grid; grid-template: 20px auto / minmax(0, 1fr) auto; align-items: center; padding-block: 4px; box-shadow: inset 0 -1px var(--line);
 }
 .branch-row strong[data-v-historyrefs] { grid-area: 1 / 1;

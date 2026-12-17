@@ -10,6 +10,8 @@ import PinMark from "./PinMark.vue";
 const props = defineProps<{
   graph: CommitGraph; selected: string | null;
   running: string | null;
+  feedback: { action: string; label: string } | null;
+  pullBranch: string | null;
   /** 名前の絞り込みの語。TSUZURA: タブ直下に重ねたAppKitの入力欄から届く */
   query: string;
   /** 履歴で固定しているブランチのref。その行にピンを出し、薄くなっている理由と外し方を一覧で示す */
@@ -24,6 +26,11 @@ const emit = defineEmits<{ select: [hash: string, ref: string, extend: boolean];
 function sync(event: MouseEvent, action: string) {
   if (event.isTrusted && !props.running) emit("sync", action);
 }
+// TSUZURA: 結果を表示している間も次の操作は始められる。
+const fetchResult = computed(() => props.feedback?.action === "fetch" ? props.feedback.label : "");
+const pullResult = computed(() => props.feedback?.action === "pull" ? props.feedback.label : "");
+const pulling = computed(() => props.running === "pull" && props.pullBranch === props.graph.branch);
+const mark = (label: string) => label === "変更なし" ? "–" : "✓";
 function canSync(row: GraphBranchRow) {
   return row.ref === props.graph.branch && row.hash === props.graph.head &&
     row.branch.upstream?.startsWith("refs/remotes/") &&
@@ -73,7 +80,10 @@ defineExpose({ first });
         :aria-selected="active === tab" aria-controls="ref-panel" @click="pickTab(tab)">{{ tab }}<span v-if="filtering" class="hits" :class="{ none: !hits[tab] }">{{ hits[tab] }}</span></button>
     </div>
     <button v-if="graph.hasRemote" class="sync fetch" :disabled="!!running" :aria-busy="running === 'fetch'"
-      @click.stop="sync($event, 'fetch')">fetch</button>
+      :aria-label="fetchResult === '変更なし' ? 'fetch 変更なし' : undefined"
+      aria-live="polite" @click.stop="sync($event, 'fetch')">
+      {{ running === 'fetch' ? 'fetch中…' : fetchResult ? mark(fetchResult) + ' ' + fetchResult : 'fetch' }}
+    </button>
   </header>
   <section id="ref-panel" ref="panel" role="tabpanel" :aria-labelledby="'ref-tab-' + tabs.indexOf(active)"
     @click="selectAt($event)">
@@ -103,8 +113,26 @@ defineExpose({ first });
         <div v-if="canSync(row)" class="actions">
           <button v-if="row.status.ahead" class="sync push" :disabled="!!running" :aria-busy="running === 'push'"
             @click.stop="sync($event, 'push')">↑{{ row.status.ahead }} push</button>
-          <button class="sync pull" :disabled="!!running" :aria-busy="running === 'pull'"
-            @click.stop="sync($event, 'pull')">{{ row.status.behind ? '↓' + row.status.behind + ' ' : '' }}pull</button>
+          <button class="sync pull" :disabled="!!running" :aria-busy="pulling"
+            :aria-label="pullResult === '変更なし' ? 'pull 変更なし' : undefined"
+            aria-live="polite" @click.stop="sync($event, 'pull')">
+            <span v-if="row.ref === pullBranch && (pulling || pullResult)" class="compact">{{ pullResult || 'pull中…' }}</span>
+            <span>{{ row.status.behind ? '↓' + row.status.behind + ' ' : '' }}pull</span>
+          </button>
+        </div>
+        <div v-if="row.ref === pullBranch && (pulling || pullResult)" class="pull-progress"
+          role="status" :class="{ complete: pullResult }">
+          <div class="art" aria-hidden="true">
+            <img src="tsuzura-avatar://loading/0" alt="">
+            <i v-if="pulling"></i>
+            <img class="sparrow" src="tsuzura-avatar://loading/1" alt="">
+            <img src="tsuzura-avatar://loading/2" alt="">
+            <i v-if="pullResult">{{ mark(pullResult) }}</i>
+          </div>
+          <div class="summary">
+            <b>{{ pullResult || 'pull中…' }}</b>
+            <div v-if="row.branch.upstream && pullResult !== '変更なし'">{{ shortRef(row.branch.upstream) }} → {{ shortRef(row.ref) }}</div>
+          </div>
         </div>
         </div>
       </template>
@@ -156,6 +184,52 @@ section { flex: 1; min-height: 0; overflow: auto; padding-block: 3px; }
 .sync:enabled:hover { background: var(--fg); border-color: var(--fg); color: var(--bg); }
 .sync:disabled { opacity: .4; cursor: wait; }
 .sync[aria-busy=true] { opacity: 1; border-style: dashed; }
+.fetch[aria-busy=true] { background: var(--ahead); color: var(--bg); border: 1px solid var(--ahead); }
+.fetch[aria-busy=true]::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; vertical-align: -1px;
+  border: 1.5px solid; border-right-color: transparent; border-radius: 50%; animation: spin .75s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+/* TSUZURA: 今のブランチ直下に重ねる。他の行の位置と一覧のスクロール位置を保つ。 */
+.pull-progress {
+  position: absolute; z-index: 1; inset: 100% 0 auto; height: 90px; background: var(--bg);
+  display: flex; align-items: center; justify-content: center; gap: 16px; border-bottom: 1px solid var(--line);
+}
+.summary { max-width: 210px; color: var(--fg-mid); font-size: 12px; }
+.summary div { margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary b { color: var(--fg); font-size: 14px; }
+.complete b { color: var(--ahead); }
+.art { position: relative; width: 49px; height: 58px; margin-top: 16px; }
+.art img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.art i { position: absolute; left: 20px; top: -17px; width: 10px; height: 10px; border-radius: 50%; background: var(--behind); }
+.complete i {
+  top: -19px; left: 14px; width: 22px; height: 22px; color: var(--bg); background: var(--ahead);
+  text-align: center; font: 700 16px/22px system-ui; animation: pop .4s ease-out;
+}
+.pull-progress:not(.complete) i { animation: drop 1.12s infinite; }
+.pull-progress:not(.complete) .sparrow { transform-origin: 50% 59%; animation: catch-ball 1.12s infinite; }
+@keyframes drop {
+  0% { transform: translateY(-4px); opacity: 0; }
+  15% { opacity: 1; }
+  55%, 100% { transform: translateY(32px); }
+}
+@keyframes catch-ball {
+  0%, 43%, 100% { transform: none; }
+  57% { transform: translateY(7px) scaleY(.9); }
+  75% { transform: translateY(-2px); }
+}
+@keyframes pop { from { opacity: 0; transform: scale(.35); } }
+@media (prefers-reduced-motion: reduce) {
+  .art i, .art .sparrow, .fetch[aria-busy=true]::before { animation: none !important; }
+}
+.compact { display: none; }
+/* グラフを低くしたときは、ブランチ名を隠さずボタンの中で知らせる。 */
+@media (max-height: 196px) {
+  .pull-progress, .compact + span { display: none; }
+  .compact { display: inline; }
+  .pull[aria-busy=true] { background: var(--behind); color: var(--bg); border: 1px solid var(--behind); }
+  .pull:enabled:has(.compact):not(:hover) { color: var(--ahead); }
+}
 .branch-row { display: grid; grid-template: 20px auto / minmax(0, 1fr) auto; align-items: center; padding-block: 4px; box-shadow: inset 0 -1px var(--line); }
 .branch-row strong { grid-area: 1 / 1; }
 .branch-row .status { grid-area: 1 / 2; margin-left: 8px; }

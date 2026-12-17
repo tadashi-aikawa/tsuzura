@@ -79,10 +79,9 @@ final class GitView: NSView {
     var rowClicked: (() -> Void)?
     var syncRequested: ((GitSync.Action, GitCommitGraph) -> Void)?
 
-    func showSync(_ value: String?) {
-        Task { [web] in
-            try? await web.runScript("gitGraph.running(action)", arguments: ["action": value ?? ""])
-        }
+    func showSync(_ value: String?, feedback: String = "") {
+        web.callAsyncJavaScript("gitGraph.running(action, feedback)",
+            arguments: ["action": value ?? "", "feedback": feedback], in: nil, in: .defaultClient, completionHandler: nil)
     }
     /// ブランチとタグの一覧のタブを替えた。待っている絞り込み欄のEnterの答えを捨てさせる。
     var refsTabChanged: (() -> Void)?

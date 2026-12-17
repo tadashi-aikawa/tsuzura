@@ -20,6 +20,9 @@ const pageWidth = shallowRef(window.innerWidth);
 window.addEventListener("resize", () => { pageWidth.value = window.innerWidth; });
 const refsList = ref();
 const running = ref(null);
+const feedback = shallowRef(null);
+const pullBranch = ref(null);
+let clearFeedback;
 let version;
 let rootName;
 
@@ -40,7 +43,7 @@ createApp({
     withDirectives(h("aside", { id: "history-refs", "aria-label": "ブランチとタグ" }, [
       h(HistoryRefs, {
         ref: refsList, graph: graph.value, selected: selectedHash.value, query: refsQuery.value,
-        running: running.value, onSync: sync,
+        running: running.value, feedback: feedback.value, pullBranch: pullBranch.value, onSync: sync,
         pinned: pin.value?.kind === "branch" ? pin.value.ref : null, onSelect: selectRef, onTab: pickRefsTab,
       }),
     ]), [[vShow, refsShown.value]]),
@@ -120,7 +123,17 @@ function setView(view) {
 }
 
 globalThis.gitGraph = {
-  running(action) { running.value = action; },
+  running(action, result) {
+    clearTimeout(clearFeedback);
+    const previous = running.value;
+    running.value = action;
+    feedback.value = null;
+    if (action === "pull") pullBranch.value = graph.value?.branch;
+    if (!action && result && (previous === "pull" || previous === "fetch")) {
+      feedback.value = { action: previous, label: result };
+      clearFeedback = setTimeout(() => { feedback.value = null; }, 2100);
+    }
+  },
   async load(json, name, generation, index, range = null, hits = null, view = null, faceValue = null) {
     rootName = name;
     version = generation;

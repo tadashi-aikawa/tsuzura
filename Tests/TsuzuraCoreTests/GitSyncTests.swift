@@ -159,17 +159,44 @@ struct GitSyncTests {
         }
     }
 
+    @Test func fetchFailureReportsCauseWithoutPorcelainRecords() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try SyncFixture(root, home)
+            try repo.advanceRemote()
+            let plan = try await repo.plan(.fetch)
+            try Data().write(to: root.appending(path: ".git/refs/remotes/origin/main.lock"))
+            do {
+                _ = try await plan.execute(using: repo.transport)
+                Issue.record("追跡ブランチのロック中にfetchが成功した")
+            } catch let error as GitSync.Failure {
+                #expect(error.message.contains("cannot lock ref"))
+                #expect(!error.message.split(separator: "\n").contains { $0.hasPrefix("! ") })
+            }
+        }
+    }
+
     @Test func fetchPullAndPush() async throws {
         try await withWorkspace { root, _, home in
             let repo = try SyncFixture(root, home)
             try repo.advanceRemote()
             let fetch = try await repo.plan(.fetch)
-            _ = try await fetch.execute(using: repo.transport)
+            let fetched = try await fetch.execute(using: repo.transport)
+            #expect(fetched.feedback == "fetch完了")
+            let unchanged = try await repo.plan(.fetch).execute(using: repo.transport)
+            #expect(unchanged.feedback == "変更なし")
             let graph = try await repo.reader.graph()
             #expect(graph.refs.first { $0.ref == graph.branch }?.behind == 1)
+            // fetch後にもう1件増えた。表示中の1件ではなく、pullで取り込む2件を知らせる。
+            try repo.run("switch", "-q", "peer")
+            try repo.run("commit", "--allow-empty", "-qm", "another")
+            try repo.run("-C", repo.bare.path, "fetch", "-q", root.path, "peer:refs/heads/main")
+            try repo.run("switch", "-q", "main")
             let pull = try await repo.plan(.pull)
             let result = try await pull.execute(using: repo.transport)
             #expect(result.checkedOut)
+            #expect(result.feedback == "2件をpull")
+            let current = try await repo.plan(.pull).execute(using: repo.transport)
+            #expect(!current.checkedOut && current.feedback == "変更なし")
             #expect(try String(contentsOf: root.appending(component: "incoming"), encoding: .utf8) == "remote")
             try repo.run("commit", "--allow-empty", "-qm", "one")
             try repo.run("commit", "--allow-empty", "-qm", "two")

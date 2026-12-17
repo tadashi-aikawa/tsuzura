@@ -12,11 +12,12 @@ final class PaneOperations {
     }
     private(set) var pulling: URL?
 
-    func reserve(_ repo: String, action: GitSync.Action) -> Bool {
+    func reserve(_ repo: String, action: GitSync.Action, source: GitView? = nil) -> Bool {
         guard activeRepositories[repo] == nil else { return false }
         let views = panes.allObjects.compactMap(\.gitView).filter { $0.graph?.syncRepository == repo }
         activeRepositories[repo] = views
-        for view in views { view.showSync(action.rawValue) }
+        // 同じリポジトリの別のworktreeに、そのブランチをpullしたような表示を出さない。
+        for view in views { view.showSync(view === source ? action.rawValue : "locked") }
         return true
     }
 
@@ -35,9 +36,9 @@ final class PaneOperations {
         for pane in panes.allObjects where pane.fileEditor == nil { pane.fileRead?.cancel() }
     }
 
-    func finishSync(_ repo: String, pullStarted: Bool, checkout: Bool, refresh: Bool) {
+    func finishSync(_ repo: String, pullStarted: Bool, checkout: Bool, refresh: Bool, feedback: String = "") {
         let marked = activeRepositories.removeValue(forKey: repo) ?? []
-        for view in marked { view.showSync(nil) }
+        for view in marked { view.showSync(nil, feedback: feedback) }
         if pullStarted, let tree = pulling {
             pulling = nil
             if checkout { history.discardOperations(in: tree) }

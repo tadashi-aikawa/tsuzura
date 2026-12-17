@@ -6,6 +6,8 @@ extension GitSync {
         package let message: String
         package var checkedOut = false
         package var pushed = false
+        /// ブランチ一覧に短く出す結果。pushは専用のパネルで知らせる。
+        package var feedback = ""
     }
 
     /// 実行後にTaskを取り消しても結果とロックを捨てない。通信とcheckoutは同じ期限を使う。
@@ -37,17 +39,20 @@ extension GitSync {
         switch action {
         case .fetch:
             var failures: [String] = []
+            var updated = false
             for remote in remotes {
                 do {
-                    _ = try write(remote.pin(push: false) + fetch + ["--prune", "--", remote.name,
-                                  "+refs/heads/*:refs/remotes/\(remote.name)/*"])
+                    // --verbose を付けなければ更新・追加・削除したrefだけが出る。
+                    let report = try write(remote.pin(push: false) + fetch + ["--prune", "--porcelain", "--",
+                        remote.name, "+refs/heads/*:refs/remotes/\(remote.name)/*"])
+                    if !report.isEmpty { updated = true }
                 } catch let error as Failure {
                     if error.uncertain { throw error }
                     failures.append("\(remote.name)　\(error.message)")
                 }
             }
             if !failures.isEmpty { throw Failure(failures.joined(separator: "\n")) }
-            return Outcome(message: "fetchしました")
+            return Outcome(message: "fetchしました", feedback: updated ? "fetch完了" : "変更なし")
         case .push:
             guard let t = tracking, let push else { throw Self.changed }
             // leaseだけでは履歴の上書きも通る。prepareで祖先を検証した組だけを完全なhashで送る。
@@ -78,15 +83,18 @@ extension GitSync {
             }) else { throw Self.changed }
             try read.checkPull(location)
             let base = try read.line(["--no-replace-objects", "merge-base", t.source, hash])
-            if base == hash { return Outcome(message: "取り込む変更はありません") }
+            if base == hash { return Outcome(message: "取り込む変更はありません", feedback: "変更なし") }
             guard base == t.source else { throw Failure("履歴が分岐しています。早送りできません") }
+            // グラフの遅れは取得前の件数。今回実際に早送りする範囲を数える。
+            let count = try? read.line(["--no-replace-objects", "rev-list", "--count", "\(t.source)..\(hash)", "--"])
             guard try read.tracking(graph, remotes: remotes, afterFetch: true) == next else { throw Self.changed }
             guard ContinuousClock.now + .seconds(15) < deadline else {
                 throw Failure("早送りの時間が足りません。もう一度pullしてください")
             }
             do {
                 _ = try write(["merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", "--", hash])
-                return Outcome(message: "pullしました", checkedOut: true)
+                return Outcome(message: "pullしました", checkedOut: true,
+                               feedback: count.map { "\($0)件をpull" } ?? "pull完了")
             } catch var error as Failure {
                 if error.uncertain {
                     error = .unknown("""
@@ -166,7 +174,9 @@ struct GitTransport: Sendable {
         var streams = handles.map { pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0) }
         var data = [Data(), Data()]
         func diagnostics() -> String {
-            let details = String(decoding: data[1], as: UTF8.self) + "\n" + String(decoding: data[0], as: UTF8.self)
+            // fetchの標準出力はrefごとの機械処理用の行。pushではhookの標準出力も残す。
+            var details = String(decoding: data[1], as: UTF8.self)
+            if pushing || !args.contains("--porcelain") { details += "\n" + String(decoding: data[0], as: UTF8.self) }
             return details.split(whereSeparator: \.isNewline).map { line in
                 guard line.contains("://") else { return String(line) }
                 return String(line)

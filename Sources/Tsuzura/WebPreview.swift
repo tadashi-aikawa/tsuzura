@@ -12,7 +12,8 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
               {"trigger":{"url-filter":"^about:blank$"},"action":{"type":"ignore-previous-rules"}},
               {"trigger":{"url-filter":"^tsuzura-image://local/","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}},
               {"trigger":{"url-filter":"^tsuzura-git-image://d[0-9]+-[0-9]+-[a-z]+/","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}},
-              {"trigger":{"url-filter":"^tsuzura-avatar://f/[0-9]+-[0-9]+$","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}
+              {"trigger":{"url-filter":"^tsuzura-avatar://f/[0-9]+-[0-9]+$","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}},
+              {"trigger":{"url-filter":"^tsuzura-avatar://loading/[0-2]$","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}
             ]
             """
     private var pageLoad: ((Result<Void, Error>) -> Void)?
@@ -341,15 +342,21 @@ private final class GitImageHandler: NSObject, WKURLSchemeHandler {
 @MainActor
 private final class AuthorImageHandler: NSObject, WKURLSchemeHandler {
     var load: ((URL) -> Data?)?
+    private static let layers = ["git-loading-back", "git-loading-sparrow", "git-loading-front"].map {
+        try? Data(contentsOf: GitLoadingView.artworkURL($0))
+    }
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-        guard let url = task.request.url, let data = load?(url) else {
+        guard let url = task.request.url else { task.didFailWithError(URLError(.badURL)); return }
+        let layer = Self.layers.indices.first { url.absoluteString == "tsuzura-avatar://loading/\($0)" }
+        let mime = layer == nil ? "image/png" : "image/webp"
+        guard let data = layer.map({ Self.layers[$0] }) ?? load?(url) else {
             task.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
-        let headers = ["Content-Type": "image/png", "Content-Length": String(data.count)]
+        let headers = ["Content-Type": mime, "Content-Length": String(data.count)]
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)
-            ?? URLResponse(url: url, mimeType: "image/png", expectedContentLength: data.count, textEncodingName: nil)
+            ?? URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil)
         task.didReceive(response)
         task.didReceive(data)
         task.didFinish()

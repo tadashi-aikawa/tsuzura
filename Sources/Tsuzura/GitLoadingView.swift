@@ -10,11 +10,15 @@ final class GitLoadingView: NSView {
     /// 値は `scripts/make-loading.sh` の切り口と同じ。
     static let rim: CGFloat = 1 - (585 - 128) / 780
 
-    private nonisolated static func artwork(_ name: String) -> CGImage? {
+    nonisolated static func artworkURL(_ name: String) -> URL {
         // swift run・swift testではアプリバンドルを組み立てない。
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "Resources/\(name).webp")
-        let url = Bundle.main.url(forResource: name, withExtension: "webp") ?? source
+        return Bundle.main.url(forResource: name, withExtension: "webp") ?? source
+    }
+
+    private nonisolated static func artwork(_ name: String) -> CGImage? {
+        let url = artworkURL(name)
         guard let file = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(file, 0, nil)
     }
