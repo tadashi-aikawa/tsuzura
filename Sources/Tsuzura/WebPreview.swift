@@ -234,6 +234,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             ("tsz-list", PaneStyle.list), ("tsz-preview", PaneStyle.preview),
             ("tsz-divider", PaneStyle.tabDivider), ("tsz-inactive", PaneStyle.inactiveCursor),
             ("tsz-cursor", PaneStyle.cursor), ("tsz-on-cursor", .white),
+            ("tsz-yank", PaneStyle.yank),
             ("tsz-text", .labelColor), ("tsz-secondary", .secondaryLabelColor),
             ("tsz-dim", PaneStyle.gitDim), ("tsz-blank", PaneStyle.gitBlank),
             // 描画差分はMarkdownプレビューと同じ名前の色で描く(markdown-preview.css の markdown-tokens)。

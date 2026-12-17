@@ -882,7 +882,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 case .absolute: reader.root.appending(path: path, directoryHint: .notDirectory).path
                 case .gitRelative: path
                 }
-                setStatus(writePaths(text, count: 1).message)
+                let written = writePaths(text, count: 1)
+                setStatus(written.message)
+                if written.success { gitView.highlightCopy(scale: feedbackTimeScale) }
             case .openFolder:
                 openGitFolder(in: gitView)
             case .open:
@@ -2291,6 +2293,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     /// 次の打鍵・クリック・入力の取り消しで、表示中と開始待ちの演出を打ち切る。
     func invalidateFeedback() {
+        gitView?.clearCopyHighlight()
         feedbackGeneration &+= 1
         pendingReveal = nil
         pendingSlide = nil

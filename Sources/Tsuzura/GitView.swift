@@ -903,6 +903,24 @@ final class GitView: NSView {
         return ["first": folder.firstFile, "depth": folder.depth]
     }
 
+    // コピー後の最初の入力だけ、Web側で表示中か描画待ちのハイライトを取り消す。
+    private var copyMayBeVisible = false
+
+    func clearCopyHighlight() {
+        guard copyMayBeVisible else { return }
+        copyMayBeVisible = false
+        diff.callAsyncJavaScript("gitDiff.clearCopyHighlight()", arguments: [:],
+                                 in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    func highlightCopy(scale: Double) {
+        copyMayBeVisible = true
+        diff.callAsyncJavaScript("gitDiff.highlightCopy(revision, folder, milliseconds)", arguments: [
+            "revision": state.revision, "folder": folderSelection,
+            "milliseconds": CopiedTextHighlight.milliseconds * scale,
+        ], in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
     private func drawFolderSelection() {
         guard let treeRevision else { return }
         diff.callAsyncJavaScript("gitDiff.selectFolder(generation, folder)", arguments: [

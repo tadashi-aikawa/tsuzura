@@ -85,6 +85,7 @@ struct RowFeedback {
 
 /// `yf`・`yp`・`yr` でコピー元の文字を光らせる対象。
 struct CopiedTextHighlight {
+    static let milliseconds = 150.0
     /// 名前を光らせる項目。
     let targets: FeedbackTargets
     /// ペイン上端のパスのうち光らせる範囲。表示と対応しなければ nil。
@@ -96,7 +97,7 @@ struct CopiedTextHighlight {
         targets = FeedbackTargets(items)
         self.pathRange = pathRange
         self.started = started
-        duration = .milliseconds(150) * scale
+        duration = .milliseconds(Self.milliseconds * scale)
     }
 
     func isVisible(at now: ContinuousClock.Instant) -> Bool { now - started < duration }

@@ -14,6 +14,23 @@ import { renderMarkdownDiff } from "./markdown/render-diff";
 const nodes = shallowRef([]);
 const selected = shallowRef(-1);
 const folder = shallowRef(null);
+const copied = shallowRef(null);
+// pending で request が進んでも、古いツリーの名前を光らせない。
+const drawnSelection = shallowRef(null);
+let copyTimer;
+// j の直後にコピーすると、ファイルの選択より先にコピーの知らせが届くことがある。
+// フォルダを選んでも右の差分の番号は変わらないので、ツリーの位置も照らす。
+const highlight = computed(() => {
+  const target = copied.value;
+  return target && target.revision === drawnSelection.value && target.folder?.first === folder.value?.first &&
+    target.folder?.depth === folder.value?.depth ? target : null;
+});
+
+watch(highlight, target => {
+  clearTimeout(copyTimer);
+  if (target) copyTimer = setTimeout(() => { copied.value = null; }, target.milliseconds);
+});
+
 const content = shallowRef({});
 // Markdownを描画差分で見せるか。決めるのはCoreの GitViewState で、ここは受け取った値で描くだけ。
 const rendered = shallowRef(true);
@@ -332,7 +349,7 @@ function render() {
   const items = outline.value;
   return h("div", { class: "main" }, [
     h("nav", { class: ["side", { "has-outline": items.length > 0 }] }, [
-      h("div", { class: "side-scroll" }, [
+      h("div", { class: ["side-scroll", { copied: !!highlight.value }] }, [
         h(DiffFileTree, {
           key: version, nodes: nodes.value, selected: selected.value, folder: folder.value, onSelect: select,
           onFolder: (first, depth) => post({ first, depth }),
@@ -458,10 +475,17 @@ async function draw(data) {
 }
 
 globalThis.gitDiff = {
+  highlightCopy(revision, folder, milliseconds) {
+    copied.value = { revision, folder, milliseconds };
+  },
+  clearCopyHighlight() {
+    copied.value = null;
+  },
   // 行を移った直後。古い本文の待ちが明けても描かないよう、描画の番も進める
   // (薄い表示のまま古い本文の差分を計算すると、次の select の描画がその分遅れる)。
   pending(revision) {
     if (revision < request) return;
+    drawnSelection.value = null;
     request = revision;
     drawing++;
     keptTop = null;
@@ -483,6 +507,7 @@ globalThis.gitDiff = {
     }
     selected.value = index;
     folder.value = selection;
+    drawnSelection.value = revision;
     request = revision;
     keptTop = null;
     edgeAfterDraw = null;

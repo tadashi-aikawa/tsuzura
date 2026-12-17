@@ -160,6 +160,61 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         }
     }
 
+    @Test func copyFlashesOnlyTheSelectedTreeName() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let folder = root.appending(component: "src", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            for name in ["a", "b"] { try Data().write(to: folder.appending(component: name)) }
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let highlighted = """
+                [...document.querySelectorAll('.side-scroll :is(.name, .dir-name) > span')]
+                  .filter(el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)')
+                  .map(el => el.textContent).join(',')
+                """
+            browser.activePane.feedbackTimeScale = 4
+            try sendEditorKeys("yf", in: window)
+            try await waitFor { try await readDiff(view, highlighted) == "a" }
+            try await waitFor { try await readDiff(view, highlighted).isEmpty }
+
+            browser.activePane.feedbackTimeScale = 100
+            try sendEditorKeys("jyp", in: window)
+            try await waitFor { try await readDiff(view, highlighted) == "b" }
+            try sendEditorKeys("d", in: window)
+            #expect(try await readDiff(view, highlighted).isEmpty)
+            try sendEditorKeys("yp", in: window)
+            try await waitFor { try await readDiff(view, highlighted) == "b" }
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('summary.dir').click()")
+            try await waitFor { view.state.selectedFolder != nil }
+            #expect(try await readDiff(view, highlighted).isEmpty)
+            try sendEditorKeys("yr", in: window)
+            try await waitFor { try await readDiff(view, highlighted) == "src" }
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('summary.dir').click()")
+            try await waitFor { view.state.visibleFiles == [0, 1] }
+            try sendEditorKeys("j", in: window)
+            #expect(try await readDiff(view, highlighted).isEmpty)
+        }
+    }
+
+    @Test func copyWhileRefreshingWaitsForTheNewTree() async throws {
+        let web = WebPreview(content: .gitDiff)
+        try await web.prepareIfNeeded()
+        try await web.runScript("""
+            const files = JSON.stringify([{ path: "old", status: "modified" }]);
+            await gitDiff.select(files, 1, 0, 1);
+            gitDiff.pending(2);
+            gitDiff.highlightCopy(2, null, 10000);
+            """, arguments: [:])
+        let selected = "document.querySelector('.side-scroll.copied .file.on')?.title ?? ''"
+        #expect(try await web.evaluateJavaScript(selected) as? String == "")
+        try await web.runScript("""
+            const files = JSON.stringify([{ path: "new", status: "modified" }]);
+            await gitDiff.select(files, 2, 0, 2);
+            """, arguments: [:])
+        #expect(try await web.evaluateJavaScript(selected) as? String == "new")
+    }
+
     @Test func folderSelectionSurvivesDeferredContentAndReload() async throws {
         let board = NSPasteboard.withUniqueName()
         try await withBrowser(pasteboard: board) { browser, window in

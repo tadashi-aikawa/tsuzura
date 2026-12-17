@@ -27,7 +27,7 @@ const emit = defineEmits<{ select: [index: number]; folder: [first: number, dept
         >
           <DiffTreeIcon class="when-open" name="folder-open" mono />
           <DiffTreeIcon class="when-closed" name="folder" mono />
-          <span class="dir-name">{{ node.name }}</span>
+          <span class="dir-name"><span>{{ node.name }}</span></span>
           <span class="count">{{ node.fileCount }}</span>
         </summary>
         <DiffFileTree
@@ -51,7 +51,7 @@ const emit = defineEmits<{ select: [index: number]; folder: [first: number, dept
           {{ STATUS_MARK[node.file.status] }}
         </span>
         <DiffTreeIcon :name="fileIconName(node.path)" />
-        <span class="name">{{ node.name }}</span>
+        <span class="name"><span>{{ node.name }}</span></span>
         <span v-if="node.file.additions || node.file.deletions" class="nums">
           <span v-if="node.file.additions" class="add">+{{ node.file.additions }}</span>
           <span v-if="node.file.deletions" class="del">−{{ node.file.deletions }}</span>
