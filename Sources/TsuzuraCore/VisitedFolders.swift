@@ -18,6 +18,7 @@ package struct VisitedFolders: Codable, Sendable {
         }
     }
 
+    package static let capacity = 500
     package private(set) var entries: [Entry] = []
     private enum CodingKeys: String, CodingKey { case entries }
 
@@ -51,9 +52,9 @@ package struct VisitedFolders: Codable, Sendable {
             recordedIndex = entries.count
             entries.append(Entry(path: path, count: 1, lastOpened: now))
         }
-        if entries.count > 500 {
+        if entries.count > Self.capacity {
             let recorded = entries.remove(at: recordedIndex)
-            entries = Array(ranked(entries, at: now).prefix(499))
+            entries = Array(ranked(entries, at: now).prefix(Self.capacity - 1))
             entries.append(recorded)
         }
     }
@@ -65,18 +66,26 @@ package struct VisitedFolders: Codable, Sendable {
         return true
     }
 
-    package func candidates(matching query: String, excluding currentPath: String, home: String, at now: Date) -> [PathCandidate] {
+    package func candidates(matching query: String, excluding currentPath: String, home: String, at now: Date,
+                            gitRoots: Set<Data> = []) -> [PathCandidate] {
         let filter = PathListFilter(query)
-        let others = ranked(entries, at: now).lazy.filter { !$0.path.utf8.elementsEqual(currentPath.utf8) }
-        return filter.candidates(in: others.map { (path: $0.path, modificationDate: nil) }, home: home)
+        let others = ranked(entries, at: now, gitRoots: gitRoots).lazy.filter { !$0.path.utf8.elementsEqual(currentPath.utf8) }
+        return filter.candidates(in: others, display: { displayPath($0.path, home: home) }) { entry, display, matches in
+            PathCandidate(path: entry.path, displayPath: display, matches: matches, modificationDate: nil,
+                          isGitRoot: gitRoots.contains(Data(entry.path.utf8)))
+        }
     }
 
     private func index(of path: String) -> Int? {
         entries.firstIndex { $0.path.utf8.elementsEqual(path.utf8) }
     }
 
-    private func ranked(_ entries: [Entry], at now: Date) -> [Entry] {
-        entries.map { (entry: $0, score: $0.score(at: now)) }.sorted { lhs, rhs in
+    private func ranked(_ entries: [Entry], at now: Date, gitRoots: Set<Data> = []) -> [Entry] {
+        // 50件に絞る前に優先する。履歴の間引きにはルートの優先順を使わない。
+        entries.map {
+            (entry: $0, score: $0.score(at: now), root: !gitRoots.isEmpty && gitRoots.contains(Data($0.path.utf8)))
+        }.sorted { lhs, rhs in
+            if lhs.root != rhs.root { return lhs.root }
             if lhs.score != rhs.score { return lhs.score > rhs.score }
             if lhs.entry.lastOpened != rhs.entry.lastOpened { return lhs.entry.lastOpened > rhs.entry.lastOpened }
             return lhs.entry.path.utf8.lexicographicallyPrecedes(rhs.entry.path.utf8)

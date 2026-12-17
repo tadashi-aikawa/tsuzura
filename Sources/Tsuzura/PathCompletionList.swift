@@ -302,6 +302,12 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let id = tableColumn?.identifier else { return nil }
         if tableColumn === gitColumn { return table.gitStatusCell(status(at: row), owner: self) }
+        if tableColumn === iconColumn, candidates.indices.contains(row), candidates[row].isGitRoot {
+            let rootID = NSUserInterfaceItemIdentifier("gitRoot")
+            let icon = tableView.makeView(withIdentifier: rootID, owner: self) as? GitRootIconView ?? GitRootIconView()
+            icon.identifier = rootID
+            return icon
+        }
         let reused = tableView.makeView(withIdentifier: id, owner: self)
         if icons == nil {
             guard words.indices.contains(row), tableColumn === nameColumn else { return nil }
@@ -341,4 +347,14 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
             return label
         }
     }
+}
+
+final class GitRootIconView: NSImageView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Gitの作業ツリーのルート")
+        toolTip = "Gitの作業ツリーのルート"
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 }

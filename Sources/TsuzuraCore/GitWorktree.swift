@@ -277,7 +277,7 @@ package struct GitWorktree {
         return .finished
     }
 
-    static func hasWorktreeMarker(_ directory: URL) -> Bool {
+    package static func hasWorktreeMarker(_ directory: URL) -> Bool {
         FileManager.default.fileExists(atPath: directory.appending(component: ".git").path)
     }
 

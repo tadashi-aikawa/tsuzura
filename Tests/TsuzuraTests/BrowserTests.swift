@@ -2224,6 +2224,92 @@ private func visitFixtureFolder(_ folder: URL, from pane: PaneController) async 
     }
 }
 
+@Test @MainActor func visitedInputShowsGitRootsAndNavigatesToTheSelectedRoot() async throws {
+    let visits = VisitedFolderStore()
+    try await withBrowser(visitedFolders: visits) { browser, window in
+        let pane = browser.activePane
+        let home = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let repo = home.appending(component: "repo", directoryHint: .isDirectory)
+        let child = repo.appending(component: "Sources", directoryHint: .isDirectory)
+        let linked = home.appending(component: "linked", directoryHint: .isDirectory)
+        let manager = FileManager.default
+        try manager.createDirectory(at: child, withIntermediateDirectories: true)
+        try manager.createDirectory(at: repo.appending(component: ".git"), withIntermediateDirectories: false)
+        try manager.createDirectory(at: linked, withIntermediateDirectories: false)
+        try Data("gitdir: ../repo/.git/worktrees/linked\n".utf8).write(to: linked.appending(component: ".git"))
+        for folder in [repo, linked, linked, child, child, child] { visits.record(folder.path) }
+        _ = await visits.refreshGitRoots()
+
+        let editor = try beginVisitedInput(in: window)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        let table = try #require(list.documentView as? NSTableView)
+        #expect(list.selectedPath == linked.path)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let icon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? GitRootIconView)
+        #expect(icon.image != nil && icon.contentTintColor == .white)
+        #expect(table.view(atColumn: 0, row: 1, makeIfNecessary: true) is GitRootIconView)
+        #expect(table.view(atColumn: 0, row: 2, makeIfNecessary: true) is FileIconView)
+        editor.insertText("Sources", replacementRange: editor.selectedRange())
+        #expect(list.selectedPath == child.path)
+        #expect(table.view(atColumn: 0, row: 0, makeIfNecessary: true) is FileIconView)
+        editor.insertText("repo", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        #expect(list.selectedPath == repo.path)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == repo.path && window.firstResponder === pane.table }
+    }
+}
+
+@Test(arguments: [true, false]) @MainActor
+func visitedRootScanOnlyReordersWithinTheDeadline(inTime: Bool) async throws {
+    let visits = VisitedFolderStore()
+    try await withBrowser(visitedFolders: visits) { browser, window in
+        let pane = browser.activePane
+        pane.visitedRootRefreshLimit = inTime ? .seconds(60) : .zero
+        let home = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let repo = home.appending(component: "app-repo", directoryHint: .isDirectory)
+        let child = repo.appending(component: "app-docs", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: repo.appending(component: ".git"), withIntermediateDirectories: false)
+        for folder in [repo, child, child] { visits.record(folder.path) }
+        let editor = try beginVisitedInput(in: window)
+        editor.insertText("app", replacementRange: editor.selectedRange())
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        #expect(list.selectedPath == child.path)
+        let refresh = try #require(pane.visitedRootTask)
+        await refresh.value
+        #expect(editor.string == "app")
+        #expect(list.selectedPath == (inTime ? repo.path : child.path))
+        editor.insertText("-", replacementRange: editor.selectedRange())
+        #expect(list.selectedPath == repo.path)
+    }
+}
+
+@Test @MainActor func visitedRootScanDoesNotMoveAnExplicitSelection() async throws {
+    let visits = VisitedFolderStore()
+    try await withBrowser(visitedFolders: visits) { browser, window in
+        let pane = browser.activePane
+        let home = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let repo = home.appending(component: "repo", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: repo.appending(component: ".git"), withIntermediateDirectories: true)
+        visits.record(repo.path)
+        visits.record(home.appending(component: "other").path)
+        visits.record(home.appending(component: "other").path)
+        pane.visitedRootRefreshLimit = .seconds(60)
+        let editor = try beginVisitedInput(in: window)
+        let refresh = try #require(pane.visitedRootTask)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        #expect(list.selectedPath == repo.path)
+        #expect(refresh.isCancelled)
+        await refresh.value
+        _ = await visits.refreshGitRoots()
+        #expect(list.selectedRow == 1 && list.selectedPath == repo.path)
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        _ = try beginVisitedInput(in: window)
+        #expect(list.selectedRow == 0 && list.selectedPath == repo.path)
+    }
+}
+
 @Test @MainActor func visitedInputDropsMissingFolderAndKeepsTheEditorOpen() async throws {
     let visits = VisitedFolderStore()
     try await withBrowser(visitedFolders: visits) { browser, window in

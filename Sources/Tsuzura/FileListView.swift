@@ -680,6 +680,10 @@ class FileRowView: NSTableRowView {
     }
 
     func updateTextColor(of view: NSView) {
+        if let icon = view as? GitRootIconView {
+            icon.contentTintColor = usesWhiteText ? .white : PaneStyle.gitBranch
+            return
+        }
         guard let label = view as? NSTextField, !label.isEditable else { return }
         // 明るい演出の色を重ねたカーソル行では、無視された項目の灰色も読めなくなるので通常の文字色にする。
         if isSelected && paneActive && !inputActive && feedbackIsLit,

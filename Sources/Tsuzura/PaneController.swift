@@ -141,6 +141,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     /// `open(path:edit:)` で移ったあと、読み込みを待って編集画面を開く処理。利用者の操作で `externalOpenTask` と一緒に取り消す。
     private var externalEditTask: Task<Void, Never>?
     private var recentFileSearchTask: Task<Void, Never>?
+    private(set) var visitedRootTask: Task<Void, Never>?
+    var visitedRootRefreshLimit: Duration = .milliseconds(80)
     private var descendantSearchTask: Task<Void, Never>?
     private var descendantFilterTask: Task<Void, Never>?
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
@@ -1540,6 +1542,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             editor.selectAll(nil)
         }
         updateLocationCandidates(editor.string)
+        if kind == .visited { refreshVisitedRoots() }
         if kind == .recent { startRecentFileSearch() }
         if kind == .descendants { startDescendantSearch() }
     }
@@ -1605,6 +1608,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         cursorDidChange?()
     }
 
+    private func refreshVisitedRoots() {
+        guard let id = locationEntry?.id else { return }
+        // 表示済みの候補を遅れて入れ替えない。期限後は次の絞り込みか次回の z で使う。
+        let deadline = ContinuousClock.now + visitedRootRefreshLimit
+        visitedRootTask = Task { [weak self, visitedFolders] in
+            guard !Task.isCancelled else { return }
+            guard await visitedFolders.refreshGitRoots(),
+                  let self, !Task.isCancelled, locationEntry?.id == id, ContinuousClock.now < deadline,
+                  locationSubmitTask == nil, let editor = pathField.currentEditor() as? NSTextView,
+                  !editor.hasMarkedText() else { return }
+            showListedCandidates(matching: editor.string)
+        }
+    }
+
     private func startRecentFileSearch() {
         guard let id = locationEntry?.id else { return }
         let cutoff = RecentFile.cutoff(at: Date())
@@ -1654,6 +1671,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func cancelLocationSearch() {
+        visitedRootTask?.cancel()
+        visitedRootTask = nil
         grepTask?.cancel()
         grepTask = nil
         recentFileSearchTask?.cancel()
@@ -1791,6 +1810,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func selectLocationCandidate(_ row: Int, in editor: NSTextView) {
+        visitedRootTask?.cancel()
         cancelLocationSubmit()
         if locationEntry?.kind.usesDescendantSnapshot == true {
             locationEntry?.descendantSubmitMessage = nil
@@ -1873,6 +1893,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             submitPath(text, selectedPath: path, requiresFile: true)
             return
         }
+        visitedRootTask?.cancel()
         let request = state.readVisitedFolder(at: path)
         let started = ContinuousClock.now
         locationSubmitTask = Task { [weak self] in

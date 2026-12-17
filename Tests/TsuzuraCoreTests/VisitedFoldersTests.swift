@@ -63,6 +63,33 @@ func visitScoreChangesAtTheSpecifiedBoundaries(age: Int, coefficient: Double) {
     ])
 }
 
+@Test func visitedRootsPrecedeHigherScoresBeforeTheDisplayLimit() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    var folders = VisitedFolders()
+    for i in 0..<55 { folders.record("/home/folder-\(i)", at: now) }
+    folders.record("/home/current", at: now)
+    folders.record("/home/repo", at: now.addingTimeInterval(-700_000))
+    folders.record("/home/worktree", at: now.addingTimeInterval(-7_000))
+    let roots = Set(["/home/repo", "/home/worktree", "/home/current"].map { Data($0.utf8) })
+    let results = folders.candidates(matching: "", excluding: "/home/current", home: "/home", at: now, gitRoots: roots)
+    #expect(results.count == 50)
+    #expect(results.filter(\.isGitRoot).map(\.displayPath) == ["~/worktree", "~/repo"])
+    #expect(results.prefix(3).map(\.displayPath) == ["~/worktree", "~/repo", "~/folder-0"])
+}
+
+@Test func visitedRootsRespectMatchQualityAndPathBytes() {
+    let now = Date()
+    var folders = VisitedFolders()
+    let paths = ["/home/abc", "/home/abc/repo", "/home/a-bc", "/home/ab-c", "/home/a-b-c"]
+    let roots = Set([paths[1], paths[3], paths[4], "/home/ガ"].map { Data($0.utf8) })
+    for path in paths.reversed() { folders.record(path, at: now) }
+    folders.record("/home/カ\u{3099}", at: now)
+    let results = folders.candidates(matching: "abc", excluding: "/", home: "/home", at: now, gitRoots: roots)
+    #expect(results.map(\.path) == [paths[0], paths[1], paths[3], paths[2], paths[4]])
+    let kana = folders.candidates(matching: "ガ", excluding: "/", home: "/home", at: now, gitRoots: roots)
+    #expect(kana.first?.isGitRoot == false)
+}
+
 @Test func pathMatchesUseTheDisplayedPathAfterAbbreviatingHome() throws {
     let home = "/Users/テスト"
     let path = home + "/src/app/src"
