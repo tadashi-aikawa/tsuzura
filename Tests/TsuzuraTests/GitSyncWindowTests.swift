@@ -6,6 +6,48 @@ import WebKit
 
 @MainActor
 struct GitSyncWindowTests {
+    @Test func pushPanelSizesAndDismissal() async throws {
+        try await withBrowser { browser, window in
+            _ = try repository(browser.activePane)
+            let view = try await openGraph(browser, window)
+            let preview = GitSync.PushPreview(route: "main → origin/main",
+                url: "git@github.com:tadashi-aikawa/tsuzura.git", range: "5cdc2dd → e45259c",
+                commits: ["e45259c  fix: Gitビューでpre-pushフックの実行環境とエラー表示を直す",
+                          "ea79c53  feat: Gitビューのfetch・pull・pushを確認なしで実行する",
+                          "eaa74d7  feat: キーマップをキーの形が分かる3列のフローティングパネルにする"])
+            let overlay = GitPushPanel(preview, returningTo: view)
+            browser.activePane.view.addSubview(overlay)
+            for size in [NSSize(width: 420, height: 140), NSSize(width: 1120, height: 600)] {
+                overlay.frame = NSRect(origin: .zero, size: size)
+                overlay.layoutSubtreeIfNeeded()
+                #expect(overlay.panel.contains(overlay.send.frame))
+                #expect(overlay.panel.contains(overlay.cancel.frame))
+                #expect(overlay.scroll.frame.height > 30)
+                #expect(!overlay.scroll.frame.intersects(overlay.send.frame))
+                #expect(overlay.content.frame.width > 300)
+                try capture(overlay, name: "confirm-\(Int(size.width))")
+            }
+            let confirmation = Task { await overlay.confirm { true } }
+            await Task.yield()
+            try await waitFor { window.firstResponder === overlay.cancel }
+            overlay.send.performClick(nil)
+            #expect(await confirmation.value)
+            try capture(overlay, name: "sending")
+            overlay.complete()
+            try capture(overlay, name: "success")
+            try await waitFor { overlay.superview == nil }
+        }
+    }
+
+    private func capture(_ view: NSView, name: String) throws {
+        guard let path = ProcessInfo.processInfo.environment["TSUZURA_PUSH_CAPTURE"] else { return }
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let image = try #require(bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.93]))
+        try image.write(to: URL(fileURLWithPath: path).appending(component: name + ".jpg"))
+    }
+
     @Test func editorInBackgroundTabPreventsPull() async throws {
         try await withBrowser { browser, window in
             let original = browser.activePane
@@ -79,7 +121,9 @@ struct GitSyncWindowTests {
                 executions += 1
                 return try await plan.execute(using: GitTransport(ssh: fail ? "/usr/bin/false" : "/bin/sh '\(ssh.path)'"))
             }
-            @MainActor func request(_ action: GitSync.Action) async throws {
+            enum Response { case cancel, switchTab, hide, send, sendInBackground }
+            let next = try editorKeyEvent("\t", .control, "\t", in: window)
+            @MainActor func request(_ action: GitSync.Action, response: Response = .send) async throws {
                 try await waitFor {
                     try await view.web.evaluateJavaScript(
                         "!!document.querySelector('#history-refs button.\(action.rawValue):enabled')") as? Bool == true
@@ -91,7 +135,8 @@ struct GitSyncWindowTests {
                         return [r.x + r.width / 2, r.y + r.height / 2];
                     })()
                     """)
-                let xy = try #require(center as? [Double])
+                let coordinates = center as? [Double]
+                let xy = try #require(coordinates)
                 let web = view.web
                 let point = NSPoint(x: xy[0], y: web.isFlipped ? xy[1] : web.bounds.height - xy[1])
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -100,8 +145,55 @@ struct GitSyncWindowTests {
                         windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
                     if type == .leftMouseDown { web.mouseDown(with: event) } else { web.mouseUp(with: event) }
                 }
-                try await waitFor { pane.isOperating }
+                try await waitFor { pane.isOperating || pane.pushPanel != nil }
+                if action == .push {
+                    try await waitFor { pane.pushPanel?.phase == .confirming }
+                    let overlay = try #require(pane.pushPanel)
+                    overlay.layoutSubtreeIfNeeded()
+                    #expect(overlay.panel.width == 720)
+                    #expect(overlay.content.string.contains("main → origin/main"))
+                    #expect(overlay.content.string.contains("git@fixture.invalid:repo"))
+                    #expect(overlay.content.string.contains("local1"))
+                    #expect(overlay.content.string.contains("local2"))
+                    #expect(overlay.send.title == "↑ 2件をpush")
+                    #expect(!pane.isOperating)
+                    #expect(!pane.operations.isOperating)
+                    #expect(AppDelegate(browser: browser).applicationShouldTerminate(NSApp) == .terminateNow)
+                    switch response {
+                    case .cancel:
+                        try sendEditorKeys("\r", in: window)
+                    case .switchTab:
+                        window.sendEvent(next)
+                        #expect(browser.activePane !== pane)
+                        window.sendEvent(next)
+                    case .hide:
+                        pane.cancelInput()
+                    case .send, .sendInBackground:
+                        if response == .send {
+                            try sendEditorKeys("\t\r", in: window)
+                        } else {
+                            overlay.send.performClick(nil)
+                        }
+                        #expect(pane.isOperating)
+                        #expect(overlay.phase == .sending)
+                        #expect(!overlay.art.isHidden)
+                        try sendEditorKeys("\u{1b}", in: window)
+                        #expect(overlay.phase == .sending)
+                        if response == .sendInBackground {
+                            try await waitFor { executions == 6 }
+                            try sendEditorKeys("gt", in: window)
+                            #expect(browser.activePane !== pane)
+                            #expect(overlay.window == nil)
+                        }
+                    }
+                }
                 try await waitFor { !pane.isOperating }
+                if response == .sendInBackground {
+                    #expect(browser.activePane.pushPanel == nil)
+                    window.sendEvent(next)
+                    #expect(browser.activePane === pane)
+                    #expect(pane.pushPanel?.art.drawingCheck == !RowFeedbackStyle.reducesMotion)
+                }
                 await view.loading?.value
             }
             // 合成クリックで実行しない。
@@ -133,8 +225,14 @@ struct GitSyncWindowTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
             try git(root, "config", "core.hooksPath", hooks.path)
             let before = try #require(view.graph?.refs.first { $0.ref == "refs/remotes/origin/main" }?.hash)
+            try await request(.push, response: .cancel)
+            try await request(.push, response: .hide)
+            try await request(.push, response: .switchTab)
+            #expect(executions == 4)
+            #expect(pane.pushPanel == nil)
             try await request(.push)
             #expect(executions == 5)
+            #expect(pane.pushPanel == nil)
             let alert = try #require(failures.last)
             #expect(alert.messageText == "pushできませんでした")
             let text = try #require((alert.accessoryView as? NSScrollView)?.documentView as? NSTextView)
@@ -142,9 +240,17 @@ struct GitSyncWindowTests {
             #expect(text.string.contains("hook-stderr"))
             try git(root, "-C", origin.path, "merge-base", "--is-ancestor", "main", before)
             try git(root, "config", "core.hooksPath", "/dev/null")
-            try await request(.push)
+            try await request(.push, response: .sendInBackground)
             #expect(executions == 6)
             #expect(try status(pane) == "2件をpushしました")
+            #expect(pane.pushPanel?.phase == .success)
+            #expect(pane.pushPanel?.art.succeeded == true)
+            try sendEditorKeys("gT", in: window)
+            #expect(browser.activePane !== pane)
+            window.sendEvent(next)
+            try sendEditorKeys("q", in: window)
+            #expect(pane.pushPanel == nil)
+            #expect(browser.activePane === pane)
             #expect(failures.count == 3)
             #expect(view.graph?.refs.first { $0.ref == "refs/remotes/origin/main" }?.hash == view.graph?.head)
         }

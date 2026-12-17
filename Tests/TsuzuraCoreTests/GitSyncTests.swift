@@ -174,10 +174,24 @@ struct GitSyncTests {
             try repo.run("commit", "--allow-empty", "-qm", "one")
             try repo.run("commit", "--allow-empty", "-qm", "two")
             let push = try await repo.plan(.push)
+            #expect(push.push?.commits.map { String($0.suffix(3)) } == ["two", "one"])
             let sent = try await push.execute(using: repo.transport)
+            #expect(sent.pushed)
             #expect(sent.message == "2件をpushしました")
             let tip = try #require(try await repo.reader.graph().head)
             try repo.run("-C", repo.bare.path, "merge-base", "--is-ancestor", tip, "refs/heads/main")
+        }
+    }
+
+    @Test func alreadyPushedTipDoesNotCelebrate() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try SyncFixture(root, home)
+            try repo.run("commit", "--allow-empty", "-qm", "local")
+            let plan = try await repo.plan(.push)
+            try repo.run("-C", repo.bare.path, "fetch", "-q", root.path, "main:refs/heads/main")
+            let result = try await plan.execute(using: repo.transport)
+            #expect(!result.pushed)
+            #expect(result.message == "送信先は更新済みです")
         }
     }
 
@@ -189,8 +203,11 @@ struct GitSyncTests {
             try repo.run("remote", "set-url", "origin", "git@fixture.invalid:other")
             let second = try await repo.plan(.push)
             await #expect(throws: GitSync.Failure.self) { try await push.execute(using: repo.transport) }
-            try repo.run("switch", "-qc", "other")
+            try repo.run("commit", "--allow-empty", "-qm", "moved")
             await #expect(throws: GitSync.Failure.self) { try await second.execute(using: repo.transport) }
+            let third = try await repo.plan(.push)
+            try repo.run("switch", "-qc", "other")
+            await #expect(throws: GitSync.Failure.self) { try await third.execute(using: repo.transport) }
             let expected = try #require(push.tracking?.expected)
             try repo.run("-C", repo.bare.path, "merge-base", "--is-ancestor", "main", expected)
             #expect(try await repo.reader.graph().refs.first { $0.ref == "refs/remotes/origin/main" }?.hash == push.tracking?.expected)

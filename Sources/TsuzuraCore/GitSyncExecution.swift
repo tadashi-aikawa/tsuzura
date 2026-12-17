@@ -5,6 +5,7 @@ extension GitSync {
     package struct Outcome: Sendable {
         package let message: String
         package var checkedOut = false
+        package var pushed = false
     }
 
     /// 実行後にTaskを取り消しても結果とロックを捨てない。通信とcheckoutは同じ期限を使う。
@@ -16,7 +17,7 @@ extension GitSync {
     func execute(using transport: GitTransport) async throws -> Outcome {
         let current = try await Self.prepare(action, reader: reader, graph: graph)
         guard location == current.location, remotes.map(\.endpoints) == current.remotes.map(\.endpoints),
-              tracking == current.tracking, pushCount == current.pushCount else {
+              tracking == current.tracking, push == current.push else {
             throw Self.changed
         }
         return try await FileIO.run {
@@ -48,7 +49,7 @@ extension GitSync {
             if !failures.isEmpty { throw Failure(failures.joined(separator: "\n")) }
             return Outcome(message: "fetchしました")
         case .push:
-            guard let t = tracking else { throw Self.changed }
+            guard let t = tracking, let push else { throw Self.changed }
             // leaseだけでは履歴の上書きも通る。prepareで祖先を検証した組だけを完全なhashで送る。
             let output = try write(t.remote.pin(push: true) + [
                 "-c", "remote.\(t.remote.name).mirror=false", "-c", "push.pushOption=",
@@ -56,10 +57,11 @@ extension GitSync {
                 "--recurse-submodules=no", "--force-with-lease=\(t.destination):\(t.expected)",
                 "--", t.remote.name, "\(t.source):\(t.destination)",
             ])
-            guard output.split(separator: "\n").contains(where: {
-                ($0.hasPrefix(" \t") || $0.hasPrefix("=\t")) && $0.contains(":\(t.destination)\t")
-            }) else { throw Failure.unknown("送信先の更新を確認できません") }
-            return Outcome(message: "\(pushCount)件をpushしました")
+            guard let update = output.split(separator: "\n").first(where: { $0.contains(":\(t.destination)\t") })
+            else { throw Failure.unknown("送信先の更新を確認できません") }
+            if update.hasPrefix("=\t") { return Outcome(message: "送信先は更新済みです") }
+            guard update.hasPrefix(" \t") else { throw Failure.unknown("送信先の更新を確認できません") }
+            return Outcome(message: "\(push.commits.count)件をpushしました", pushed: true)
         case .pull:
             guard let t = tracking else { throw Self.changed }
             // 消えた追跡先の古いrefを使わない。今回取得したブランチ1件のhashを出力と照らす。

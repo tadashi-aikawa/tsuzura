@@ -8,7 +8,7 @@ final class GitLoadingView: NSView {
     static let size = NSSize(width: 110, height: 130)
     /// 手前の縁の上端(元画像の585 px)の、絵の下端からの割合。雀はここを軸に伸び縮みする。
     /// 値は `scripts/make-loading.sh` の切り口と同じ。
-    private static let rim: CGFloat = 1 - (585 - 128) / 780
+    static let rim: CGFloat = 1 - (585 - 128) / 780
 
     private nonisolated static func artwork(_ name: String) -> CGImage? {
         // swift run・swift testではアプリバンドルを組み立てない。
@@ -19,7 +19,7 @@ final class GitLoadingView: NSView {
         return CGImageSourceCreateImageAtIndex(file, 0, nil)
     }
 
-    private static let layers = ["git-loading-back", "git-loading-sparrow", "git-loading-front"].map(artwork)
+    static let layers = ["git-loading-back", "git-loading-sparrow", "git-loading-front"].map(artwork)
     static var hasArtwork: Bool { layers.allSatisfy { $0 != nil } }
 
     private let back = CALayer(), sparrow = CALayer(), front = CALayer()

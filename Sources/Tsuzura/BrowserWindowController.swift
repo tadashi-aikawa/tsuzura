@@ -639,6 +639,7 @@ class BrowserWindow: NSWindow {
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
             if handleTabShortcut(event, in: browser) { return true }
+            if pane.pushPanel != nil { return super.performKeyEquivalent(with: event) }
             if keymap != nil {
                 switch PaneKeys.interpret(KeyStroke(event: event), after: [], mode: .navigation) {
                 case .command(.enterPath), .command(.redo): return true
@@ -677,6 +678,18 @@ class BrowserWindow: NSWindow {
             case .leftMouseUp: bar.mouseUp(with: event); return
             case .leftMouseDown: bar.cancelPress()
             default: break
+            }
+        }
+        if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.pushPanel {
+            if event.type == .keyDown {
+                if handleTabShortcut(event, in: browser) { return }
+                if event.modifierFlags.contains(.command) { sendAppKitEvent(event) }
+                else { panel.handle(event) { browser.handleTab($0) } }
+                return
+            }
+            if panel.bounds.contains(panel.convert(event.locationInWindow, from: nil)) {
+                sendAppKitEvent(event)
+                return
             }
         }
         if let keymap {

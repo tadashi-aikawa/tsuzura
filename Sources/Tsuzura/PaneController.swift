@@ -175,13 +175,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     let operations: PaneOperations
     private var pendingOperationReload: (focus: URL?, removed: [FileReference])?
     private(set) var isOperating = false
+    private(set) var pushPanel: GitPushPanel?
     var showSyncFailure: (NSAlert, NSWindow) async -> Void = { alert, window in
         _ = await alert.beginSheetModal(for: window)
     }
     var executeSync: (GitSync) async throws -> GitSync.Outcome = { try await $0.execute() }
 
     func startSync(_ action: GitSync.Action, graph: GitCommitGraph) {
-        guard !isOperating, isActivePane, let gitView, fileEditor == nil, let window = gitView.window,
+        guard !isOperating, pushPanel == nil, isActivePane, let gitView, fileEditor == nil, let window = gitView.window,
               window.attachedSheet == nil, gitView.graph == graph else { return }
         guard let repo = graph.syncRepository else {
             setStatus("作業ツリーの所属を確認できません")
@@ -195,10 +196,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         setStatus("\(action.rawValue)の準備中…")
         Task {
             var pulling = false, checkout = false, refresh = false
-            var finished = false
+            var reserved = true
             @MainActor func finish() {
-                guard !finished else { return }
-                finished = true
+                guard reserved else { return }
+                reserved = false
                 isOperating = false
                 operations.finishSync(repo, pullStarted: pulling, checkout: checkout, refresh: refresh)
             }
@@ -210,6 +211,32 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     setStatus("Gitの操作を取り消しました")
                     return
                 }
+                if action == .push {
+                    guard let preview = plan.push else { throw GitViewError.invalidOutput }
+                    (window as? BrowserWindow)?.dismissKeymap()
+                    cancelInput()
+                    fileRead?.cancel()
+                    let overlay = GitPushPanel(preview, returningTo: gitView)
+                    overlay.onDismiss = { [weak self] in self?.pushPanel = nil }
+                    overlay.frame = view.bounds
+                    view.addSubview(overlay)
+                    pushPanel = overlay
+                    setStatus("")
+                    // 確認中はタブを閉じたり終了したりできる。送信ボタンで再び排他を取る。
+                    finish()
+                    let approved = await overlay.confirm { [weak self] in
+                        guard let self, !isClosed, isActivePane, self.gitView === gitView, gitView.window === window,
+                              fileEditor == nil, window.attachedSheet == nil, !isOperating else { return false }
+                        guard operations.reserve(repo, action: .push) else {
+                            setStatus("このリポジトリでGitの操作中です")
+                            return false
+                        }
+                        isOperating = true
+                        return true
+                    }
+                    guard approved else { return }
+                    reserved = true
+                }
                 if action == .pull {
                     try operations.beginPull(plan.root)
                     pulling = true
@@ -218,8 +245,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("\(action.rawValue)中…")
                 let result = try await executeSync(plan)
                 checkout = result.checkedOut
+                if result.pushed { pushPanel?.complete() } else { pushPanel?.dismiss() }
                 setStatus(result.message)
             } catch {
+                pushPanel?.dismiss()
                 let failure = error as? GitSync.Failure
                 checkout = failure?.checkoutStarted == true
                 let title = action.rawValue + (failure?.uncertain == true ? "の結果が不明です" : "できませんでした")
@@ -327,6 +356,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func cancelInput() {
+        if pushPanel?.phase == .confirming { pushPanel?.dismiss() }
         if locationEntry != nil { closeLocationEntry(restoringFocus: false); reload() }
         if searchField != nil { finishSearch(committing: nil) }
         // 絞り込みの語は残し、欄だけを閉じる。
@@ -342,6 +372,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func prepareForClose() {
+        pushPanel?.dismiss()
         fileRead?.cancel()
         isClosed = true
         gitView?.stop()

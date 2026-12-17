@@ -67,7 +67,13 @@ package struct GitSync: Sendable {
     let action: Action
     package let root: URL
     let location: Location
-    let pushCount: Int
+    package struct PushPreview: Sendable, Equatable {
+        package let route: String
+        package let url: String
+        package let range: String
+        package let commits: [String]
+    }
+    package let push: PushPreview?
     let remotes: [Remote]
     let tracking: Tracking?
     let reader: GitViewReader
@@ -87,17 +93,29 @@ package struct GitSync: Sendable {
                 throw Failure("graftsがあるリポジトリでは実行できません")
             }
             let tracking = action == .fetch ? nil : try read.tracking(graph, remotes: remotes)
-            var pushCount = 0
+            var push: PushPreview?
             if action == .push, let tracking {
                 guard GitViewRead.ssh(tracking.remote.push) else { throw Failure("pushの送り先はSSHに限ります") }
                 try read.requireAncestor(tracking.expected, of: tracking.source)
                 let range = "\(tracking.expected)..\(tracking.source)"
-                let count = try read.line(["--no-replace-objects", "rev-list", "--count", range, "--"])
-                guard let total = Int(count), total > 0 else { throw Failure("送るコミットがありません") }
-                pushCount = total
+                let data = try read.git(["--no-replace-objects", "log", "--no-show-signature", "--no-notes",
+                                         "-z", "--format=%H %s", range, "--"])
+                let commits = try GitViewRead.records(data).map { bytes in
+                    let text = String(decoding: bytes, as: UTF8.self)
+                    guard let space = text.firstIndex(of: " "), GitViewRead.isHash(String(text[..<space])) else {
+                        throw GitViewError.invalidOutput
+                    }
+                    return "\(text.prefix(7))  \(text[text.index(after: space)...])"
+                }
+                guard !commits.isEmpty else { throw Failure("送るコミットがありません") }
+                let from = tracking.local.dropFirst("refs/heads/".count)
+                let to = tracking.upstream.dropFirst("refs/remotes/".count)
+                push = PushPreview(route: "\(from) → \(to)", url: tracking.remote.push,
+                                   range: "\(tracking.expected.prefix(7)) → \(tracking.source.prefix(7))",
+                                   commits: commits)
             }
             if action == .pull { try read.checkPull(location) }
-            return Self(action: action, root: read.worktreeRoot, location: location, pushCount: pushCount,
+            return Self(action: action, root: read.worktreeRoot, location: location, push: push,
                         remotes: remotes, tracking: tracking, reader: reader, graph: graph)
         }
     }
