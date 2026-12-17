@@ -14,7 +14,8 @@ extension GitSync {
 
     func execute(using transport: GitTransport) async throws -> Outcome {
         let current = try await Self.prepare(action, reader: reader, graph: graph)
-        guard permission == current.permission, tracking == current.tracking, commits == current.commits else {
+        guard location == current.location, remotes.map(\.endpoints) == current.remotes.map(\.endpoints),
+              tracking == current.tracking, pushCount == current.pushCount else {
             throw Self.changed
         }
         return try await FileIO.run {
@@ -23,7 +24,6 @@ extension GitSync {
     }
 
     private func run(_ transport: GitTransport, deadline: ContinuousClock.Instant) throws -> Outcome {
-        let location = permission.location
         let read = GitViewRead(reader, deadline: deadline, bytes: reader.limits.graphBytes, cancelled: { false })
         func write(_ args: [String], reserve: Duration = .zero) throws -> String {
             guard Location(root: root) == location else { throw Self.changed }
@@ -58,7 +58,7 @@ extension GitSync {
             guard output.split(separator: "\n").contains(where: {
                 ($0.hasPrefix(" \t") || $0.hasPrefix("=\t")) && $0.contains(":\(t.destination)\t")
             }) else { throw Failure.unknown("送信先の更新を確認できません") }
-            return Outcome(message: "\(commits.count)件をpushしました")
+            return Outcome(message: "\(pushCount)件をpushしました")
         case .pull:
             guard let t = tracking else { throw Self.changed }
             // 消えた追跡先の古いrefを使わない。今回取得したブランチ1件のhashを出力と照らす。
@@ -107,7 +107,7 @@ extension GitSync.Failure {
     }
 }
 
-/// Graphの読み込み用Gitとは起動経路を分ける。呼び出せるのは許可を得た操作だけ。
+/// ボタンからの操作だけに使い、グラフの読み込み用Gitとは起動経路を分ける。
 struct GitTransport: Sendable {
     var ssh = "/usr/bin/ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"
     var timeout: Duration = .seconds(60)

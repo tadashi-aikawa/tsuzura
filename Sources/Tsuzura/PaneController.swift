@@ -171,8 +171,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     let operations: PaneOperations
     private var pendingOperationReload: (focus: URL?, removed: [FileReference])?
     private(set) var isOperating = false
-    var syncPrompt: (NSAlert, NSWindow) async -> NSApplication.ModalResponse = { alert, window in
-        await alert.beginSheetModal(for: window)
+    var showSyncFailure: (NSAlert, NSWindow) async -> Void = { alert, window in
+        _ = await alert.beginSheetModal(for: window)
     }
     var executeSync: (GitSync) async throws -> GitSync.Outcome = { try await $0.execute() }
 
@@ -201,24 +201,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             defer { finish() }
             do {
                 let plan = try await GitSync.prepare(action, reader: gitView.reader, graph: graph)
-                guard isActivePane, gitView.window === window, gitView.graph == graph else {
-                    setStatus("Gitの操作を取り消しました")
-                    return
-                }
-                if !plan.grants.isSubset(of: operations.trustedGitLocations) {
-                    guard await syncPrompt(GitSyncAlert.permission(plan), window) == .alertSecondButtonReturn else {
-                        setStatus("")
-                        return
-                    }
-                    operations.trustedGitLocations.formUnion(plan.grants)
-                }
-                if action == .push {
-                    guard await syncPrompt(GitSyncAlert.push(plan), window) == .alertSecondButtonReturn else {
-                        setStatus("")
-                        return
-                    }
-                }
-                guard isActivePane, gitView.window === window, fileEditor == nil else {
+                guard isActivePane, gitView.window === window, gitView.graph == graph,
+                      fileEditor == nil, window.attachedSheet == nil else {
                     setStatus("Gitの操作を取り消しました")
                     return
                 }
@@ -238,7 +222,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 let detail = failure?.message ?? (error as? GitViewError)?.status ?? error.localizedDescription
                 setStatus(title)
                 finish()
-                _ = await syncPrompt(GitSyncAlert.failure(title, detail: detail), window)
+                await showSyncFailure(GitSyncAlert.failure(title, detail: detail), window)
             }
         }
     }

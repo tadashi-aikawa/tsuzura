@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-/// 通信を許す前に、閲覧と同じサンドボックスの中で確認内容を組み立てる。
+/// 通信前に閲覧用のサンドボックスで作業ツリーと接続先を照合する。
 package struct GitSync: Sendable {
     package enum Action: String, Sendable { case fetch, pull, push }
 
@@ -12,7 +12,7 @@ package struct GitSync: Sendable {
         init(_ message: String) { self.message = message }
     }
 
-    // 同じパスへの再cloneにも、別worktreeからの付け替えにも許可を引き継がない。
+    // 準備から実行までの間に同じパスで再cloneやworktreeの付け替えがあれば止める。
     struct Location: Sendable, Hashable {
         let common: String
         let gitDir: String
@@ -64,40 +64,14 @@ package struct GitSync: Sendable {
         let remote: Remote
     }
 
-    package struct Permission: Hashable, Sendable {
-        let location: Location
-        let endpoints: [Data]
-    }
-
-    // 全リモートをfetchした後のpullやpushでも、同じ接続先を再確認しない。
-    package var grants: Set<Permission> {
-        Set(remotes.map { Permission(location: permission.location, endpoints: $0.endpoints) })
-    }
-
-    package let action: Action
+    let action: Action
     package let root: URL
-    package let permission: Permission
-    package let commits: [String]
+    let location: Location
+    let pushCount: Int
     let remotes: [Remote]
     let tracking: Tracking?
     let reader: GitViewReader
     let graph: GitCommitGraph
-
-    package var connections: String {
-        remotes.map { remote in
-            let other = remote.fetch == remote.push ? "" : "\n  push　\(remote.push)"
-            return "\(remote.name)　\(remote.fetch)\(other)"
-        }.joined(separator: "\n")
-    }
-
-    package var pushSummary: String? {
-        guard action == .push, let tracking else { return nil }
-        return """
-        \(tracking.remote.push)
-        \(tracking.local.dropFirst(11)) → \(tracking.upstream.dropFirst(13))
-        前回取得した先端　\(tracking.expected)
-        """
-    }
 
     static let changed = Failure("作業ツリー、ブランチまたは接続先が変わりました。グラフを読み直してください")
 
@@ -112,25 +86,18 @@ package struct GitSync: Sendable {
             guard !FileManager.default.fileExists(atPath: location.common + "/info/grafts") else {
                 throw Failure("graftsがあるリポジトリでは実行できません")
             }
-            let permission = Permission(location: location, endpoints: remotes.flatMap(\.endpoints))
             let tracking = action == .fetch ? nil : try read.tracking(graph, remotes: remotes)
-            var commits: [String] = []
+            var pushCount = 0
             if action == .push, let tracking {
                 guard GitViewRead.ssh(tracking.remote.push) else { throw Failure("pushの送り先はSSHに限ります") }
                 try read.requireAncestor(tracking.expected, of: tracking.source)
-                let data = try read.git(["--no-replace-objects", "log", "--no-show-signature", "--no-notes",
-                                         "-z", "--format=%H %s", "\(tracking.expected)..\(tracking.source)", "--"])
-                commits = try GitViewRead.records(data).map {
-                    let text = String(decoding: $0, as: UTF8.self)
-                    guard let space = text.firstIndex(of: " "), GitViewRead.isHash(String(text[..<space])) else {
-                        throw GitViewError.invalidOutput
-                    }
-                    return "\(text.prefix(12))  \(text[text.index(after: space)...])"
-                }
-                guard !commits.isEmpty else { throw Failure("送るコミットがありません") }
+                let range = "\(tracking.expected)..\(tracking.source)"
+                let count = try read.line(["--no-replace-objects", "rev-list", "--count", range, "--"])
+                guard let total = Int(count), total > 0 else { throw Failure("送るコミットがありません") }
+                pushCount = total
             }
             if action == .pull { try read.checkPull(location) }
-            return Self(action: action, root: read.worktreeRoot, permission: permission, commits: commits,
+            return Self(action: action, root: read.worktreeRoot, location: location, pushCount: pushCount,
                         remotes: remotes, tracking: tracking, reader: reader, graph: graph)
         }
     }

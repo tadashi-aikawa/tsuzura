@@ -113,28 +113,26 @@ struct GitSyncTests {
             let graph = try await repo.reader.graph()
             #expect(graph.refs.first { $0.ref == graph.branch }?.behind == 1)
             let pull = try await repo.plan(.pull)
-            #expect(pull.permission == fetch.permission)
             let result = try await pull.execute(using: repo.transport)
             #expect(result.checkedOut)
             #expect(try String(contentsOf: root.appending(component: "incoming"), encoding: .utf8) == "remote")
             try repo.run("commit", "--allow-empty", "-qm", "one")
             try repo.run("commit", "--allow-empty", "-qm", "two")
             let push = try await repo.plan(.push)
-            #expect(push.commits.map { String($0.suffix(3)) } == ["two", "one"])
-            _ = try await push.execute(using: repo.transport)
+            let sent = try await push.execute(using: repo.transport)
+            #expect(sent.message == "2件をpushしました")
             let tip = try #require(try await repo.reader.graph().head)
             try repo.run("-C", repo.bare.path, "merge-base", "--is-ancestor", tip, "refs/heads/main")
         }
     }
 
-    @Test func changedAfterConfirmation() async throws {
+    @Test func changedAfterPreparation() async throws {
         try await withWorkspace { root, _, home in
             let repo = try SyncFixture(root, home)
             try repo.run("commit", "--allow-empty", "-qm", "local")
             let push = try await repo.plan(.push)
             try repo.run("remote", "set-url", "origin", "git@fixture.invalid:other")
             let second = try await repo.plan(.push)
-            #expect(second.permission != push.permission)
             await #expect(throws: GitSync.Failure.self) { try await push.execute(using: repo.transport) }
             try repo.run("switch", "-qc", "other")
             await #expect(throws: GitSync.Failure.self) { try await second.execute(using: repo.transport) }

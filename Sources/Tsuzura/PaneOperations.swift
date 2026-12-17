@@ -6,7 +6,6 @@ final class PaneOperations {
     static let shared = PaneOperations()
     var history = FileUndoHistory()
     private let panes = NSHashTable<PaneController>.weakObjects()
-    var trustedGitLocations: Set<GitSync.Permission> = []
     private var activeRepositories: [String: [GitView]] = [:]
     var blocksHistory: Bool {
         pulling != nil || panes.allObjects.contains { $0.isOperating && $0.gitView == nil }

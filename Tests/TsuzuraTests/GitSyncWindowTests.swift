@@ -71,23 +71,10 @@ struct GitSyncWindowTests {
 
             let view = try await openGraph(browser, window)
             let pane = browser.activePane
-            var prompts: [String] = []
-            var confirm = false
+            var failures: [NSAlert] = []
             var fail = false
             var executions = 0
-            pane.syncPrompt = { alert, _ in
-                prompts.append(alert.messageText)
-                if alert.buttons.count == 2 {
-                    #expect(alert.buttons[0].title == "キャンセル")
-                    #expect(alert.buttons[1].keyEquivalent.isEmpty)
-                }
-                if alert.buttons.last?.title.contains("件をpush") == true {
-                    let text = ((alert.accessoryView as? NSScrollView)?.documentView as? NSTextView)?.string
-                    #expect(text?.contains("local1") == true && text?.contains("local2") == true)
-                    #expect(alert.informativeText.contains("origin/main"))
-                }
-                return confirm ? .alertSecondButtonReturn : .alertFirstButtonReturn
-            }
+            pane.showSyncFailure = { alert, _ in failures.append(alert) }
             pane.executeSync = { plan in
                 executions += 1
                 return try await plan.execute(using: GitTransport(ssh: fail ? "/usr/bin/false" : "/bin/sh '\(ssh.path)'"))
@@ -121,36 +108,44 @@ struct GitSyncWindowTests {
             _ = try await view.web.evaluateJavaScript("document.querySelector('.fetch').click()")
             #expect(!pane.isOperating)
             try await request(.fetch)
-            #expect(executions == 0)
-            confirm = true
-            try await request(.fetch)
+            #expect(executions == 1)
             #expect(try status(pane) == "fetchしました")
-            #expect(prompts.count == 2)
+            #expect(failures.isEmpty)
             fail = true
             for action in [GitSync.Action.fetch, .pull] {
                 try await request(action)
-                #expect(prompts.last == action.rawValue + "できませんでした")
+                #expect(failures.last?.messageText == action.rawValue + "できませんでした")
             }
             fail = false
             try await request(.pull)
             #expect(try status(pane) == "pullしました")
-            #expect(prompts.count == 4)
+            #expect(failures.count == 2)
             #expect(FileManager.default.fileExists(atPath: root.appending(component: "incoming").path))
             try git(root, "commit", "--allow-empty", "-qm", "local1")
             try git(root, "commit", "--allow-empty", "-qm", "local2")
             view.reload()
             await view.loading?.value
-            confirm = false
+            // pre-pushの両方の出力を表示し、拒否されたら自動で再送しない。
+            let hooks = dir.appending(component: "hooks")
+            try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: true)
+            let hook = hooks.appending(component: "pre-push")
+            try "#!/bin/sh\necho hook-stdout\necho hook-stderr >&2\nexit 1\n".write(to: hook, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+            try git(root, "config", "core.hooksPath", hooks.path)
+            let before = try #require(view.graph?.refs.first { $0.ref == "refs/remotes/origin/main" }?.hash)
             try await request(.push)
-            #expect(executions == 4)
-            confirm = true
-            fail = true
+            #expect(executions == 5)
+            let alert = try #require(failures.last)
+            #expect(alert.messageText == "pushできませんでした")
+            let text = try #require((alert.accessoryView as? NSScrollView)?.documentView as? NSTextView)
+            #expect(text.string.contains("hook-stdout"))
+            #expect(text.string.contains("hook-stderr"))
+            try git(root, "-C", origin.path, "merge-base", "--is-ancestor", "main", before)
+            try git(root, "config", "core.hooksPath", "/dev/null")
             try await request(.push)
-            #expect(prompts.last == "pushできませんでした")
-            fail = false
-            try await request(.push)
+            #expect(executions == 6)
             #expect(try status(pane) == "2件をpushしました")
-            #expect(prompts.filter { $0.contains("送信先") }.count == 3)
+            #expect(failures.count == 3)
             #expect(view.graph?.refs.first { $0.ref == "refs/remotes/origin/main" }?.hash == view.graph?.head)
         }
     }
