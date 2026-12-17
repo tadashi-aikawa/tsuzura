@@ -157,6 +157,13 @@
 }
 .body .src .diff-tailwindcss-wrapper .diff-line-hunk-action { color: var(--fg-mid); }
 
+.side-scroll mark {
+  background: light-dark(#bfe5ef, #234756);
+  color: var(--tsz-text);
+  border-radius: 2px;
+}
+.side-scroll .on mark { background: #c5ffff; color: black; }
+.side-scroll.copied .on mark { background: transparent; color: inherit; }
 .side-scroll.copied :is(.dir.on .dir-name, .file.on .name) > span {
   background: var(--tsz-yank);
   color: var(--tsz-text);

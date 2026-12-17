@@ -54,3 +54,35 @@ export function tree(files: FileEntry[], selected?: { first: number; depth: numb
   }
   return roots;
 }
+
+// 相対パスの一致を表示中の名前ごとに切り分ける。親フォルダの同じ位置は子の数だけ重ねない。
+export function treeMatches(nodes: DiffTreeNode[], matches: Record<string, number[]>) {
+  const result = new Map<DiffTreeNode, number[]>();
+  if (!Object.keys(matches).length) return result;
+  function visit(rows: DiffTreeNode[], start: number) {
+    for (const node of rows) {
+      const end = start + node.name.length;
+      const count = node.kind === "dir" ? node.fileCount : 1;
+      for (let i = node.index; i < node.index + count; i++) {
+        const offsets = matches[i];
+        if (!offsets) continue;
+        const local: number[] = [];
+        for (let j = 0; j < offsets.length && offsets[j] < end; j += 2) {
+          if (offsets[j + 1] > start) {
+            local.push(Math.max(start, offsets[j]) - start, Math.min(end, offsets[j + 1]) - start);
+          }
+        }
+        // フォルダ内で完結する一致は全パスで共通。子にまたがる最後の一致は最も長いものを残す。
+        if (!local.length) continue;
+        const previous = result.get(node);
+        if (!previous || local.length > previous.length ||
+            (local.length === previous.length && local.at(-2)! < previous.at(-2)!)) {
+          result.set(node, local);
+        }
+      }
+      if (node.kind === "dir") visit(node.children, end + 1);
+    }
+  }
+  visit(nodes, 0);
+  return result;
+}

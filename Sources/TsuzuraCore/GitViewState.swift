@@ -428,6 +428,25 @@ package struct GitViewState {
         visibleFiles = indices
     }
 
+    /// Webの文字列と同じUTF-16で、相対パス内の一致の開始・終了位置を交互に渡す。
+    package func treeMatches(_ query: String) -> [String: [Int]] {
+        guard !query.isEmpty else { return [:] }
+        var matches: [String: [Int]] = [:]
+        for index in visibleFiles ?? Array(files.indices) {
+            let path = files[index].path
+            var start = path.startIndex
+            var offsets: [Int] = []
+            while start < path.endIndex, let range = path.nameMatch(query, in: start..<path.endIndex),
+                  !range.isEmpty {
+                offsets.append(range.lowerBound.utf16Offset(in: path))
+                offsets.append(range.upperBound.utf16Offset(in: path))
+                start = range.upperBound
+            }
+            if !offsets.isEmpty { matches[String(index)] = offsets }
+        }
+        return matches
+    }
+
     /// 検索中に選択が動いても、入力を始めた位置から探し直す。フォルダはその先頭ファイルの直前。
     package func matchingFile(_ query: String, direction: SearchDirection, from start: Int, inFolder: Bool) -> Int? {
         guard !query.isEmpty else { return nil }

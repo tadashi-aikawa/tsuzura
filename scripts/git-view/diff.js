@@ -4,7 +4,7 @@ import DiffImagePair from "./DiffImagePair.vue";
 import DiffSourceView from "./DiffSourceView.vue";
 import MarkdownOutline from "./markdown/MarkdownOutline.vue";
 import { scrollToHeading, scrollToRow, scrollToSourceRow } from "./diff-scroll";
-import { tree } from "./diff-tree";
+import { tree, treeMatches } from "./diff-tree";
 import { gapCovering, rowBlockAt } from "./markdown/diff-view";
 import { outlineItems } from "./markdown/markdown-outline";
 import MarkdownDiffView from "./markdown/MarkdownDiffView.vue";
@@ -12,6 +12,7 @@ import { drawingsSettled } from "./markdown/mermaid";
 import { renderMarkdownDiff } from "./markdown/render-diff";
 
 const nodes = shallowRef([]);
+const matches = shallowRef(new Map());
 const selected = shallowRef(-1);
 const folder = shallowRef(null);
 const copied = shallowRef(null);
@@ -351,7 +352,7 @@ function render() {
     h("nav", { class: ["side", { "has-outline": items.length > 0 }] }, [
       h("div", { class: ["side-scroll", { copied: !!highlight.value }] }, [
         h(DiffFileTree, {
-          key: version, nodes: nodes.value, selected: selected.value, folder: folder.value, onSelect: select,
+          key: version, nodes: nodes.value, matches: matches.value, selected: selected.value, folder: folder.value, onSelect: select,
           onFolder: (first, depth) => post({ first, depth }),
         }),
       ]),
@@ -475,6 +476,9 @@ async function draw(data) {
 }
 
 globalThis.gitDiff = {
+  highlightTree(generation, offsets) {
+    if (generation === version) matches.value = treeMatches(nodes.value, offsets);
+  },
   highlightCopy(revision, folder, milliseconds) {
     copied.value = { revision, folder, milliseconds };
   },
@@ -496,13 +500,14 @@ globalThis.gitDiff = {
     folder.value = selection;
     nextTick(revealSelectedFile);
   },
-  async select(json, generation, index, revision, data = {}, render = rendered.value, selection = null) {
+  async select(json, generation, index, revision, data = {}, render = rendered.value, selection = null, offsets = {}) {
     if (revision < request || (json === null && generation !== version)) return;
     rendered.value = render;
     if (json !== null) {
       files = JSON.parse(json);
       version = generation;
       nodes.value = tree(files, selection);
+      matches.value = treeMatches(nodes.value, offsets);
       document.body.inert = false;
     }
     selected.value = index;

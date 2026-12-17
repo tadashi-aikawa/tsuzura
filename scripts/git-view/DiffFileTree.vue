@@ -1,5 +1,6 @@
 <script setup lang="ts">
 
+import { h } from "vue";
 import { fileIconName } from "./file-icon";
 import type { DiffTreeNode } from "./diff-tree";
 import DiffTreeIcon from "./DiffTreeIcon.vue";
@@ -7,11 +8,25 @@ import DiffTreeIcon from "./DiffTreeIcon.vue";
 const STATUS_LABEL = { added: "追加", modified: "変更", deleted: "削除", renamed: "改名" };
 const STATUS_MARK = { added: "A", modified: "M", deleted: "D", renamed: "R" };
 
-defineProps<{
+const props = defineProps<{
   nodes: DiffTreeNode[];
+  matches: Map<DiffTreeNode, number[]>;
   selected: number;
   folder: { first: number; depth: number } | null;
 }>();
+
+function TreeName({ node }: { node: DiffTreeNode }) {
+  const offsets = props.matches.get(node);
+  if (!offsets) return h("span", node.name);
+  const parts = [];
+  let from = 0;
+  for (let i = 0; i < offsets.length; i += 2) {
+    parts.push(node.name.slice(from, offsets[i]), h("mark", node.name.slice(offsets[i], offsets[i + 1])));
+    from = offsets[i + 1];
+  }
+  parts.push(node.name.slice(from));
+  return h("span", parts);
+}
 
 const emit = defineEmits<{ select: [index: number]; folder: [first: number, depth: number] }>();
 </script>
@@ -27,11 +42,12 @@ const emit = defineEmits<{ select: [index: number]; folder: [first: number, dept
         >
           <DiffTreeIcon class="when-open" name="folder-open" mono />
           <DiffTreeIcon class="when-closed" name="folder" mono />
-          <span class="dir-name"><span>{{ node.name }}</span></span>
+          <span class="dir-name"><TreeName :node="node" /></span>
           <span class="count">{{ node.fileCount }}</span>
         </summary>
         <DiffFileTree
           :nodes="node.children"
+          :matches="matches"
           :selected="selected"
           :folder="folder"
           @folder="(first, depth) => emit('folder', first, depth)"
@@ -51,7 +67,7 @@ const emit = defineEmits<{ select: [index: number]; folder: [first: number, dept
           {{ STATUS_MARK[node.file.status] }}
         </span>
         <DiffTreeIcon :name="fileIconName(node.path)" />
-        <span class="name"><span>{{ node.name }}</span></span>
+        <span class="name"><TreeName :node="node" /></span>
         <span v-if="node.file.additions || node.file.deletions" class="nums">
           <span v-if="node.file.additions" class="add">+{{ node.file.additions }}</span>
           <span v-if="node.file.deletions" class="del">−{{ node.file.deletions }}</span>

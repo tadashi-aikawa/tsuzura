@@ -736,6 +736,7 @@ final class GitView: NSView {
 
     /// Esc。範囲の起点があれば外し、動かした端の1件の選択にする。無ければ固定を外す。
     func cancelRange() {
+        highlightTree("")
         let previous = state.revision
         if state.cancelRange() {
             if previous != state.revision { drawSelection() }
@@ -914,6 +915,16 @@ final class GitView: NSView {
     }
     private var treeSearch: TreeSearch?
     private var lastSearch: (query: String, direction: SearchDirection)?
+    private var highlightedQuery = ""
+
+    private func highlightTree(_ query: String, refreshing: Bool = false) {
+        guard query != highlightedQuery || refreshing else { return }
+        highlightedQuery = query
+        guard let treeRevision else { return }
+        diff.callAsyncJavaScript("gitDiff.highlightTree(generation, matches)", arguments: [
+            "generation": treeRevision, "matches": state.treeMatches(query),
+        ], in: nil, in: .defaultClient, completionHandler: nil)
+    }
 
     func beginTreeSearch() {
         treeSearch = TreeSearch(origin: treeRevision == nil ? nil : state.searchOrigin())
@@ -952,7 +963,9 @@ final class GitView: NSView {
 
     // 読み込み中は一致の有無を決めず、新しいツリーを描いた時点で最後の入力を適用する。
     private func applyTreeSearch(repeating: Bool = false) -> Bool {
-        guard treeRevision != nil, let search = treeSearch else { return true }
+        guard let search = treeSearch else { return true }
+        highlightTree(search.query)
+        guard treeRevision != nil else { return true }
         defer { discardPendingSearch() }
         guard let origin = search.origin else { return search.query.isEmpty }
         let index = state.matchingFile(search.query, direction: search.direction,
@@ -1157,7 +1170,8 @@ final class GitView: NSView {
             treeSearch?.origin = state.searchOrigin(restoring: search.origin)
         }
         let applied = try await diff.runScriptApplied(
-            "return gitDiff.select(json, revision, index, revision, data, render, folder)", arguments: [
+            "return gitDiff.select(json, revision, index, revision, data, render, folder, matches)", arguments: [
+                "matches": state.treeMatches(highlightedQuery),
                 "folder": folderSelection,
                 "json": tree, "revision": request, "index": state.fileIndex ?? -1, "data": data, "render": render,
             ])
@@ -1208,6 +1222,7 @@ final class GitView: NSView {
               action["version"] as? Int == treeRevision else { return }
         if let indices = action["visible"] as? [Int] {
             state.setVisibleFiles(indices)
+            if !highlightedQuery.isEmpty { highlightTree(highlightedQuery, refreshing: true) }
             return
         }
         rowClicked?()

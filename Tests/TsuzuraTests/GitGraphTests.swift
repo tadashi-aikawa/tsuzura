@@ -667,6 +667,50 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
+    @Test func treeSearchHighlightsVisiblePathFragmentsAndRepeatsAfterEscape() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let dir = root.appending(path: "📁/View")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            for name in ["ViewView.swift", "Other.swift"] {
+                try Data(name.utf8).write(to: dir.appending(component: name))
+            }
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            @MainActor func marks() async throws -> [String] {
+                let script = "[...document.querySelectorAll('.tree mark')].map(m => m.textContent)"
+                return try await view.diff.evaluateJavaScript(script) as? [String] ?? []
+            }
+            try sendEditorKeys("/view", in: window)
+            try await waitFor { try await marks() == ["View", "View", "View"] }
+            try sendEditorKeys("/vi\r", in: window)
+            try await waitFor { try await marks() == ["View", "Vi"] }
+            #expect(view.state.selectedPath == "📁/View/ViewView.swift")
+            try send("\u{1b}", code: 53, to: window)
+            try await waitFor { try await marks().isEmpty }
+            try sendEditorKeys("n", in: window)
+            try await waitFor { try await marks() == ["View", "Vi"] }
+            let background = "getComputedStyle(document.querySelector('.file.on mark')).backgroundColor"
+            for (theme, color) in [("light", "rgb(191, 229, 239)"), ("dark", "rgb(35, 71, 86)")] {
+                _ = try await view.diff.evaluateJavaScript("document.documentElement.style.colorScheme = '\(theme)'")
+                let folder = "getComputedStyle(document.querySelector('.dir mark')).backgroundColor"
+                #expect(try await view.diff.evaluateJavaScript(folder) as? String == color)
+                #expect(try await view.diff.evaluateJavaScript(background) as? String == "rgb(197, 255, 255)")
+            }
+            view.highlightCopy(scale: 5)
+            try await waitFor { try await view.diff.evaluateJavaScript(background) as? String == "rgba(0, 0, 0, 0)" }
+            try await waitFor { try await view.diff.evaluateJavaScript(background) as? String == "rgb(197, 255, 255)" }
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('details').open = false")
+            try await waitFor { try await marks().isEmpty }
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('details').open = true")
+            try await waitFor { try await marks() == ["View", "Vi"] }
+            try sendEditorKeys("?other", in: window)
+            try await waitFor { try await marks() == ["Other"] }
+            try send("\u{1b}", code: 53, to: window)
+            try await waitFor { try await marks().isEmpty }
+        }
+    }
+
     @Test func treeSearchWaitsForFilesAndKeepsItsOriginAcrossRefresh() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
@@ -692,6 +736,8 @@ private func position(_ pane: PaneController) throws -> String {
             try await waitFor { view.state.selectedPath == "z.md" }
             try sendEditorKeys("JKn", in: window)
             try await waitFor { view.state.selectedPath == "z.md" }
+            await view.diffLoading?.value
+            #expect(try await view.diff.evaluateJavaScript("document.querySelector('.file.on mark')?.textContent") as? String == "md")
             try sendEditorKeys("JK/bab", in: window)
             try await waitFor { view.state.selectedPath == "bab.txt" }
             try send("\u{1b}", code: 53, to: window)
