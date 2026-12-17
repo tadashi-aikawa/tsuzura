@@ -192,18 +192,21 @@ section { flex: 1; min-height: 0; overflow: auto; padding-block: 3px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 /* TSUZURA: 今のブランチ直下に重ねる。他の行の位置と一覧のスクロール位置を保つ。 */
 .pull-progress {
-  position: absolute; z-index: 1; inset: 100% 0 auto; height: 90px; background: var(--bg);
+  position: absolute; z-index: 1; inset: 100% 0 auto; background: var(--bg);
+  /* 見出し・絞り込み欄と現在のブランチの行を除いた高さに収める。 */
+  height: clamp(90px, 100vh - 108px, 120px);
   display: flex; align-items: center; justify-content: center; gap: 16px; border-bottom: 1px solid var(--line);
 }
 .summary { max-width: 210px; color: var(--fg-mid); font-size: 12px; }
 .summary div { margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .summary b { color: var(--fg); font-size: 14px; }
 .complete b { color: var(--ahead); }
-.art { position: relative; width: 49px; height: 58px; margin-top: 16px; }
+/* 22pxのマークと雀の間に10px空け、受け取った瞬間も雀の位置を保つ。 */
+.art { position: relative; width: 49px; height: 58px; margin-top: 32px; }
 .art img { position: absolute; inset: 0; width: 100%; height: 100%; }
 .art i { position: absolute; left: 20px; top: -17px; width: 10px; height: 10px; border-radius: 50%; background: var(--behind); }
 .complete i {
-  top: -19px; left: 14px; width: 22px; height: 22px; color: var(--bg); background: var(--ahead);
+  top: -32px; left: 14px; width: 22px; height: 22px; color: var(--bg); background: var(--ahead);
   text-align: center; font: 700 16px/22px system-ui; animation: pop .4s ease-out;
 }
 .pull-progress:not(.complete) i { animation: drop 1.12s infinite; }
@@ -223,6 +226,9 @@ section { flex: 1; min-height: 0; overflow: auto; padding-block: 3px; }
   .art i, .art .sparrow, .fetch[aria-busy=true]::before { animation: none !important; }
 }
 .compact { display: none; }
+@media (max-height: 215px) {
+  .art { transform-origin: center 13px; transform: scale(.8); }
+}
 /* グラフを低くしたときは、ブランチ名を隠さずボタンの中で知らせる。 */
 @media (max-height: 196px) {
   .pull-progress, .compact + span { display: none; }
