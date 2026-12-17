@@ -70,6 +70,61 @@ struct GitSyncTests {
         }
     }
 
+    @Test func timeoutIncludesPrePushOutput() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try SyncFixture(root, home)
+            try repo.run("commit", "--allow-empty", "-qm", "local")
+            let hook = root.appending(path: ".git/hooks/pre-push")
+            try "#!/bin/sh\necho running-tests >&2\nexec /bin/sleep 10\n".write(to: hook, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+            let plan = try await repo.plan(.push)
+            var transport = repo.transport
+            transport.timeout = .seconds(2)
+            do {
+                _ = try await plan.execute(using: transport)
+                Issue.record("時間切れを成功にした")
+            } catch let error as GitSync.Failure {
+                #expect(error.uncertain)
+                #expect(error.message.contains("running-tests"))
+            }
+        }
+    }
+
+    @Test func prePushRunsToolsFromMiseAndCanInspectAnotherRepository() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try SyncFixture(root, home)
+            try repo.run("commit", "--allow-empty", "-qm", "local")
+            let shims = home.appending(path: ".local/share/mise/shims")
+            try FileManager.default.createDirectory(at: shims, withIntermediateDirectories: true)
+            let tool = shims.appending(component: "check-other-repo")
+            try """
+            #!/bin/sh
+            git -C '\(repo.bare.path)' rev-parse --is-bare-repository
+            """.write(to: tool, atomically: true, encoding: .utf8)
+            let hook = root.appending(path: ".git/hooks/pre-push")
+            try """
+            #!/bin/sh
+            echo "bare=$(check-other-repo)"
+            printf 'reason: https://user:secret@example.invalid/rule?token=hidden\\r\\nnext line\\r\\n'
+            exit 1
+            """.write(to: hook, atomically: true, encoding: .utf8)
+            for executable in [tool, hook] {
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            }
+            let plan = try await repo.plan(.push)
+            do {
+                _ = try await plan.execute(using: repo.transport)
+                Issue.record("pre-pushが拒否した変更を送信した")
+            } catch let error as GitSync.Failure {
+                #expect(error.message.contains("bare=true"))
+                #expect(error.message.contains("reason: https://…@example.invalid/rule"))
+                #expect(error.message.contains("next line"))
+                #expect(!error.message.contains("secret"))
+                #expect(!error.message.contains("hidden"))
+            }
+        }
+    }
+
     @Test func postMergeChildDoesNotHoldPullLock() async throws {
         try await withWorkspace { root, _, home in
             let repo = try SyncFixture(root, home)

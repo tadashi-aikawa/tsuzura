@@ -9,7 +9,8 @@ extension GitSync {
 
     /// 実行後にTaskを取り消しても結果とロックを捨てない。通信とcheckoutは同じ期限を使う。
     package func execute() async throws -> Outcome {
-        try await execute(using: GitTransport())
+        // pre-pushでテストを実行する時間を含める。
+        try await execute(using: GitTransport(timeout: .seconds(action == .push ? 300 : 60)))
     }
 
     func execute(using transport: GitTransport) async throws -> Outcome {
@@ -27,7 +28,7 @@ extension GitSync {
         let read = GitViewRead(reader, deadline: deadline, bytes: reader.limits.graphBytes, cancelled: { false })
         func write(_ args: [String], reserve: Duration = .zero) throws -> String {
             guard Location(root: root) == location else { throw Self.changed }
-            return try transport.run(args, reader: reader, deadline: deadline - reserve)
+            return try transport.run(args, pushing: action == .push, reader: reader, deadline: deadline - reserve)
         }
 
         let fetch = ["fetch", "--no-all", "--no-tags", "--no-prune-tags", "--no-recurse-submodules",
@@ -112,7 +113,7 @@ struct GitTransport: Sendable {
     var ssh = "/usr/bin/ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"
     var timeout: Duration = .seconds(60)
 
-    func run(_ args: [String], reader: GitViewReader, deadline: ContinuousClock.Instant) throws -> String {
+    func run(_ args: [String], pushing: Bool, reader: GitViewReader, deadline: ContinuousClock.Instant) throws -> String {
         guard ContinuousClock.now < deadline else { throw GitSync.Failure("実行時間の上限に達しました") }
         var env = ProcessInfo.processInfo.environment.filter {
             ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK"].contains($0.key)
@@ -122,10 +123,22 @@ struct GitTransport: Sendable {
             env["GIT_CONFIG_NOSYSTEM"] = "1"
             env["GIT_CONFIG_GLOBAL"] = "/dev/null"
         }
-        env["GIT_DIR"] = reader.worktree.root.appending(component: ".git").path
-        env["GIT_WORK_TREE"] = reader.worktree.root.path
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        env["GIT_ALLOW_PROTOCOL"] = args.contains("push") ? "ssh" : "https:ssh"
+        let root = reader.worktree.root
+        if pushing {
+            // pre-pushの git -C が別のリポジトリを扱えるよう、親への探索だけを止める。
+            let parent = root.deletingLastPathComponent().path
+            guard !parent.contains(":") else { throw GitSync.Failure("親フォルダのパスに : が含まれています") }
+            env["GIT_CEILING_DIRECTORIES"] = parent
+        } else {
+            env["GIT_DIR"] = root.appending(component: ".git").path
+            env["GIT_WORK_TREE"] = root.path
+        }
+        var path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        if let home = env["HOME"], home.hasPrefix("/"), !home.contains(":") {
+            path += ":\(home)/.local/share/mise/shims"
+        }
+        env["PATH"] = path
+        env["GIT_ALLOW_PROTOCOL"] = pushing ? "ssh" : "https:ssh"
         env["GIT_SSH_COMMAND"] = ssh
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_ASKPASS"] = "/usr/bin/false"
@@ -150,6 +163,15 @@ struct GitTransport: Sendable {
         let group = getpgid(pid) == pid
         var streams = handles.map { pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0) }
         var data = [Data(), Data()]
+        func diagnostics() -> String {
+            let details = String(decoding: data[1], as: UTF8.self) + "\n" + String(decoding: data[0], as: UTF8.self)
+            return details.split(whereSeparator: \.isNewline).map { line in
+                guard line.contains("://") else { return String(line) }
+                return String(line)
+                    .replacingOccurrences(of: #"://[^/\s?#]*@"#, with: "://…@", options: .regularExpression)
+                    .replacingOccurrences(of: #"(://[^\s?#]*)[?#]\S*"#, with: "$1…", options: .regularExpression)
+            }.joined(separator: "\n")
+        }
         var drainUntil: ContinuousClock.Instant?
         var buffer = [UInt8](repeating: 0, count: 32768)
         // hookやsshがパイプを保ったままでも期限を超えてロックを握らない。
@@ -166,7 +188,9 @@ struct GitTransport: Sendable {
                 Thread.sleep(forTimeInterval: 2)
                 if group { _ = kill(-pid, SIGKILL) } else if process.isRunning { _ = kill(pid, SIGKILL) }
                 process.waitUntilExit()
-                throw GitSync.Failure.unknown("時間切れです。実行結果を確認してから再試行してください")
+                let detail = diagnostics()
+                throw GitSync.Failure.unknown("時間切れです。実行結果を確認してから再試行してください"
+                    + (detail.isEmpty ? "" : "\n\n" + detail))
             }
             let ready = streams.withUnsafeMutableBufferPointer { poll($0.baseAddress, 2, 50) }
             if ready <= 0 { continue }
@@ -181,11 +205,7 @@ struct GitTransport: Sendable {
         process.waitUntilExit()
         let output = String(decoding: data[0], as: UTF8.self)
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
-            let details = String(decoding: data[1], as: UTF8.self) + "\n" + output
-            let safe = details.split(separator: "\n").map { line in
-                line.contains("://") && (line.contains("@") || line.contains("?") || line.contains("#"))
-                    ? "（URLを含む行を省略）" : String(line)
-            }.joined(separator: "\n")
+            let safe = diagnostics()
             if process.terminationReason != .exit { throw GitSync.Failure.unknown(safe) }
             throw GitSync.Failure(safe.isEmpty ? "Gitの終了コード \(process.terminationStatus)" : safe)
         }

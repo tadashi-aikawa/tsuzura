@@ -1299,9 +1299,13 @@ final class GitView: NSView {
             guard let version = view.submittedRevision, body["version"] as? Int == version else { return }
             if let raw = body["sync"] as? String {
                 guard message.webView === view.web, message.name == "selectCommit",
-                      version == view.displayedRevision, !view.readingGraph, view.refsAvailable,
+                      version == view.displayedRevision, view.refsAvailable,
                       let action = GitSync.Action(rawValue: raw), let graph = view.graph else { return }
                 view.rowClicked?()
+                guard !view.readingGraph else {
+                    view.statusMessage = "グラフの更新後にもう一度\(raw)してください"
+                    return
+                }
                 view.syncRequested?(action, graph)
                 return
             }
