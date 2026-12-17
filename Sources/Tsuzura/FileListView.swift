@@ -167,6 +167,9 @@ final class GitStatusField: NSTextField {
 
 final class FileNameField: NSTextField {
     var isGitIgnored = false
+    var searchQuery = "" {
+        didSet { if oldValue != searchQuery { needsDisplay = true } }
+    }
 
     var jumpMatch: RowJump.Match? {
         didSet { if oldValue != nil || jumpMatch != nil { needsDisplay = true } }
@@ -189,6 +192,21 @@ final class FileNameField: NSTextField {
             NSBezierPath(roundedRect: chip.intersection(bounds), xRadius: 4, yRadius: 4).fill()
             nameCell.draw(withFrame: bounds, in: self)
             return
+        }
+        if !searchQuery.isEmpty, jumpMatch == nil {
+            var highlighted: NSMutableAttributedString?
+            stringValue.forEachNameMatch(searchQuery) { range in
+                if highlighted == nil { highlighted = NSMutableAttributedString(attributedString: attributedStringValue) }
+                let cursor = textColor == .white || textColor == PaneStyle.gitIgnoredOnCursor
+                highlighted?.addAttributes([.foregroundColor: cursor ? NSColor.black : .labelColor,
+                                            .backgroundColor: cursor ? PaneStyle.jumpCursorMatch : PaneStyle.editorMatch],
+                                           range: range)
+            }
+            if let highlighted, let nameCell = cell?.copy() as? NSTextFieldCell {
+                nameCell.attributedStringValue = highlighted
+                nameCell.draw(withFrame: bounds, in: self)
+                return
+            }
         }
         guard let match = jumpMatch, let nameCell = cell?.copy() as? NSTextFieldCell else { super.draw(dirtyRect); return }
         let labelBackground = match.isEnterTarget ? PaneStyle.jumpEnterBackground : PaneStyle.jumpLabel

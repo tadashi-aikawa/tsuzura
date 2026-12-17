@@ -152,6 +152,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let positionLabel = NSTextField(labelWithString: "")
     private let footer = NSStackView()
     private var searchField: NSTextField?
+    // Escで強調を消しても、再検索には確定済みの state.searchTerm を使う。
+    private var highlightedNameQuery = "" {
+        didSet { if oldValue != highlightedNameQuery { updateRowColors() } }
+    }
     // ステータス行の上の入力欄。検索方向が無ければコミットの絞り込み。
     private var gitFilterField: NSTextField?
     private var treeSearchDirection: SearchDirection?
@@ -1047,6 +1051,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .unhandled: return false
         case .pending: break
         case .command(let command):
+            // ファイル操作中も検索の色だけは消せる。選択の変更は引き続き止める。
+            if command == .cancelSelection { highlightedNameQuery = "" }
             guard closesOrHides || command.isTabCommand || command == .jump || command == .keymap ||
                 (!isOperating && !operations.isReplayingHistory) else { return true }
             if operations.pulling != nil {
@@ -1059,6 +1065,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             let effect = state.handle(command)
             switch command {
+            case .nextMatch, .previousMatch:
+                if !state.isLoading { highlightedNameQuery = state.searchTerm }
             case .copyPath, .copy, .cut, .trash: operations.cancelPathCopy()
             // 読み込み中に予約した履歴移動も、最後に受け付けた移動の世代で端の演出を判定する。
             case .back, .forward: historyGeneration = feedbackGeneration
@@ -2068,6 +2076,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         field.usesSingleLineMode = true
         field.delegate = self
         searchField = field
+        if fileEditor == nil { highlightedNameQuery = "" }
         footer.insertArrangedSubview(field, at: 0)
         field.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
         if let fileEditor { editorSearchMenu = EditorSearchCompletionMenu(in: view, above: field, editor: fileEditor) }
@@ -2106,7 +2115,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if input?.hasMarkedText() != true { editor.previewSearch(input?.string ?? field.stringValue) }
             return
         }
-        let matched = state.updateSearch(field.currentEditor()?.string ?? field.stringValue)
+        let query = field.currentEditor()?.string ?? field.stringValue
+        let matched = state.updateSearch(query)
+        highlightedNameQuery = query
         setStatus(matched ? "" : "一致する項目がありません")
         showCursor()
     }
@@ -2126,6 +2137,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         let matched = query.map { state.updateSearch($0) } ?? true
         state.finishSearch(committing: query)
+        highlightedNameQuery = query ?? ""
         field.abortEditing()
         field.removeFromSuperview()
         view.window?.makeFirstResponder(table)
@@ -2844,6 +2856,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileRow.updateGitStatus(status, in: table)
         if let name = fileRow.view(atColumn: table.indexOfColumn("name")) as? FileNameField {
             name.jumpMatch = match
+            name.searchQuery = jumpQuery == nil ? highlightedNameQuery : ""
         }
         func inRange(_ index: Int) -> Bool {
             state.entries.indices.contains(index) && state.selectedPaths.contains(state.entries[index].path)
@@ -2873,6 +2886,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if id.rawValue == "name" {
             let name = table.nameCell(entry.name, owner: self)
             name.jumpMatch = jumpMatches[row]
+            name.searchQuery = jumpQuery == nil ? highlightedNameQuery : ""
             name.isGitIgnored = gitStatus(for: entry) == .ignored
             name.showsCopiedText = jumpQuery == nil && copiedText?.contains(entry) == true
             return name

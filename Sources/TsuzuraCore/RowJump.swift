@@ -4,6 +4,16 @@ extension String {
     func nameMatch(_ query: String, in range: Range<Index>? = nil) -> Range<Index>? {
         self.range(of: query, options: .caseInsensitive, range: range)
     }
+
+    /// 一覧とGitビューで、移動先を決めたときと同じ照合規則で強調する。
+    package func forEachNameMatch(_ query: String, _ visit: (NSRange) -> Void) {
+        guard !query.isEmpty else { return }
+        var start = startIndex
+        while start < endIndex, let range = nameMatch(query, in: start..<endIndex), !range.isEmpty {
+            visit(NSRange(range, in: self))
+            start = range.upperBound
+        }
+    }
 }
 
 package struct RowJump {

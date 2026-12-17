@@ -612,6 +612,13 @@ func retainedSelectionUsesSingleKeyFileOperations(key: String) throws {
     }
 }
 
+@Test func nameMatchRangesUseTheOriginalUnicodeSpelling() {
+    let name = "📁が-か\u{3099}"
+    var matches: [NSRange] = []
+    name.forEachNameMatch("が") { matches.append($0) }
+    #expect(matches == [NSRange(location: 2, length: 1), NSRange(location: 4, length: 2)])
+}
+
 @Test func searchWrapsBothWaysAndCancelRestoresCursorAndTerm() throws {
     try withFolder { root in
         let folder = root.appending(path: "child")

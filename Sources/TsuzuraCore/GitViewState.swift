@@ -433,14 +433,10 @@ package struct GitViewState {
         guard !query.isEmpty else { return [:] }
         var matches: [String: [Int]] = [:]
         for index in visibleFiles ?? Array(files.indices) {
-            let path = files[index].path
-            var start = path.startIndex
             var offsets: [Int] = []
-            while start < path.endIndex, let range = path.nameMatch(query, in: start..<path.endIndex),
-                  !range.isEmpty {
-                offsets.append(range.lowerBound.utf16Offset(in: path))
-                offsets.append(range.upperBound.utf16Offset(in: path))
-                start = range.upperBound
+            files[index].path.forEachNameMatch(query) { range in
+                offsets.append(range.location)
+                offsets.append(NSMaxRange(range))
             }
             if !offsets.isEmpty { matches[String(index)] = offsets }
         }

@@ -3172,6 +3172,75 @@ func longPathScrollsDuringEditingAndTruncatesAfterClosing(trigger: PathEntryTrig
     }
 }
 
+@Test(arguments: [false, true]) @MainActor
+func nameSearchHighlightsAllMatchesUntilEscape(dark: Bool) async throws {
+    try await withBrowser(fixtureExtension: "View---vIew") { browser, window in
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let pane = browser.activePane
+        let table = pane.table
+        let frame = try #require(window.contentView?.superview)
+        let column = table.indexOfColumn("name")
+        @MainActor func name(_ row: Int) throws -> FileNameField {
+            try #require(table.view(atColumn: column, row: row, makeIfNecessary: true) as? FileNameField)
+        }
+        try sendEditorKeys("/view", in: window)
+        let bitmap = try captureWindow(frame)
+        for row in [0, 1] {
+            let rect = table.convert(table.frameOfCell(atColumn: column, row: row), to: frame)
+            @MainActor func hasMatch(_ x: CGFloat) -> Bool {
+                let sample = NSRect(x: rect.minX + x, y: rect.minY, width: 9, height: rect.height)
+                return pixels(in: sample, frame: frame, bitmap: bitmap).contains {
+                    if row == 0 { return $0.greenComponent > 0.96 && $0.blueComponent - $0.redComponent > 0.16 }
+                    return $0.blueComponent - $0.redComponent > 0.14 && $0.greenComponent < 0.94
+                }
+            }
+            // 0.View---vIew と 1.View---vIew の両方で、区切りのハイフンには色を付けない。
+            #expect(hasMatch(19))
+            #expect(!hasMatch(48))
+            #expect(hasMatch(68))
+        }
+        try sendEditorKeys("x", in: window)
+        #expect(try name(0).searchQuery == "viewx")
+        try send("\u{1b}", code: 53, to: window)
+        try await waitFor { !pane.isLoading }
+        #expect(try name(0).searchQuery.isEmpty)
+        try sendEditorKeys("j?VIEW\r", in: window)
+        try await waitFor { !pane.isLoading }
+        #expect(table.selectedRow == 0)
+        #expect(try name(0).searchQuery == "VIEW")
+        try sendEditorKeys("s", in: window)
+        #expect(try name(0).searchQuery.isEmpty)
+        try send("\u{1b}", code: 53, to: window)
+        #expect(try name(0).searchQuery == "VIEW")
+        try send("\u{1b}", code: 53, to: window)
+        #expect(try name(0).searchQuery.isEmpty)
+        try sendEditorKeys("n", in: window)
+        #expect(table.selectedRow == 34)
+        #expect(try name(34).searchQuery == "VIEW")
+        try sendEditorKeys("N", in: window)
+        #expect(table.selectedRow == 0)
+        #expect(try name(0).searchQuery == "VIEW")
+    }
+}
+
+@Test @MainActor func nameSearchPreservesTruncationAndClearsDuringCopy() async throws {
+    try await withBrowser(fixtureExtension: "View" + String(repeating: "H", count: 120)) { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("/view\r", in: window)
+        try await waitFor { !pane.isLoading }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let field = try #require(pane.table.view(atColumn: pane.table.indexOfColumn("name"), row: 0,
+                                                 makeIfNecessary: true) as? FileNameField)
+        #expect(field.searchQuery == "view")
+        try expectTruncation(field, atHead: false)
+        try sendEditorKeys("yy", in: window)
+        try #require(pane.isOperating)
+        try send("\u{1b}", code: 53, to: window)
+        #expect(field.searchQuery.isEmpty && pane.isOperating)
+        try await waitFor { !pane.isOperating }
+    }
+}
+
 @Test @MainActor func searchEmphasizesCursorAndDarkRangeTextIsLegible() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
