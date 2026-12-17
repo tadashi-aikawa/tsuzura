@@ -83,7 +83,7 @@ struct GitSyncWindowTests {
     }
 
     @Test func syncFromBranchList() async throws {
-        try await withBrowser { browser, window in
+        try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { browser, window in
             let root = try repository(browser.activePane)
             let dir = root.appending(path: ".git")
             let origin = dir.appending(component: "origin.git")

@@ -97,7 +97,7 @@ func withBrowser(preview: PreviewController = PreviewController { nil },
     #expect(!window.isVisible)
 }
 
-private let roomyVisibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
+let roomyVisibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
 
 @MainActor
 func resizeWindowAsUser(_ browser: BrowserWindowController, window: NSWindow, to frame: NSRect) {

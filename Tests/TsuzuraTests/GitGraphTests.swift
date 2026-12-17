@@ -797,6 +797,27 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
+    @Test func keymapFitsWiderLabelsAtDefaultWindowSize() async throws {
+        try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { _, window in
+            let host = try #require(window as? BrowserWindow)
+            host.showKeymap(git: false)
+            let map = try #require(host.keymap)
+            let groups = try #require(map.scroll.documentView?.subviews)
+            try #require(groups.count == 5)
+            // フォントの違いで3列の合計が従来のパネル幅に収まらない場合。
+            for (index, width) in [(0, 311), (2, 310), (4, 330)] {
+                groups[index].frame.size.width = CGFloat(width)
+            }
+            map.needsLayout = true
+            map.layoutSubtreeIfNeeded()
+            #expect(groups[0].frame.maxX < groups[2].frame.minX)
+            #expect(groups[2].frame.maxX < groups[4].frame.minX)
+            #expect(groups[4].frame.maxX <= map.scroll.contentSize.width)
+            #expect(map.panel.frame.minX >= 12)
+            #expect(!map.scroll.hasVerticalScroller)
+        }
+    }
+
     @Test func keymapFollowsTheViewAndConsumesNavigation() async throws {
         try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
             let host = try #require(window as? BrowserWindow)
@@ -914,7 +935,7 @@ private func position(_ pane: PaneController) throws -> String {
     }
 
     @Test func refsFieldFollowsTheTabsAndReleasesFocusWhenNarrow() async throws {
-        try await withBrowser { browser, window in
+        try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { browser, window in
             _ = try repository(browser.activePane)
             let view = try await openGraph(browser, window)
             try await waitFor {
@@ -936,7 +957,7 @@ private func position(_ pane: PaneController) throws -> String {
     }
 
     @Test func refsListSelectsCommitsAndFiltersByName() async throws {
-        try await withBrowser { browser, window in
+        try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { browser, window in
             let root = try repository(browser.activePane)
             try git(root, "branch", "done", "HEAD~1")
             try git(root, "switch", "-qc", "work")
@@ -944,7 +965,7 @@ private func position(_ pane: PaneController) throws -> String {
             try git(root, "switch", "-q", "main")
             let view = try await openGraph(browser, window)
             let pane = browser.activePane
-            #expect(view.refsAvailable && !view.refsField.isHidden)
+            try #require(view.refsAvailable && !view.refsField.isHidden)
             let center = view.convert(NSPoint(x: view.refsField.frame.midX, y: view.refsField.frame.midY), to: view.superview)
             #expect(view.hitTest(center) === view.refsField)
             @MainActor func rows() async throws -> [String] {
@@ -1047,7 +1068,7 @@ private func position(_ pane: PaneController) throws -> String {
     }
 
     @Test func labelsDotsAndRefsListPinWhatToKeepAndEscReleasesIt() async throws {
-        try await withBrowser { browser, window in
+        try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { browser, window in
             let root = try repository(browser.activePane)
             try git(root, "switch", "-qc", "work", "HEAD~1")
             try git(root, "commit", "--allow-empty", "-qm", "作業")

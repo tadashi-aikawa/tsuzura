@@ -220,7 +220,6 @@ final class KeymapView: NSView {
 
     override func layout() {
         super.layout()
-        let width = min(1048, max(0, bounds.width - 24))
         let margin: CGFloat = bounds.height < 400 ? 12 : 28
         let padding = Self.padding
         // 先頭の2組ずつを左右に並べ、タブ操作は両ビューで同じ位置に置く。
@@ -228,8 +227,13 @@ final class KeymapView: NSView {
         let leftWidth = left.map(\.frame.width).max() ?? 0
         let rightWidth = right.map(\.frame.width).max() ?? 0
         let tabWidth = common.frame.width
-        let available = width - 17 // 常時表示するスクロールバーの分を空ける
-        let three = available >= leftWidth + rightWidth + tabWidth + 96
+        // フォントの実測幅が大きいときは、列を減らす前にパネルの左右の余白を使う。
+        let columnsWidth = leftWidth + rightWidth + tabWidth
+        let scrollerWidth: CGFloat = 17
+        let threeColumnWidth = columnsWidth + 96 + scrollerWidth
+        let width = min(max(1048, threeColumnWidth), max(0, bounds.width - 24))
+        let available = width - scrollerWidth
+        let three = width >= threeColumnWidth
         let two = available >= max(leftWidth + rightWidth + 64, tabWidth + padding * 2)
         func place(_ column: ArraySlice<NSView>, x: CGFloat) -> CGFloat {
             var y = padding
@@ -242,8 +246,9 @@ final class KeymapView: NSView {
         let commonOrigin: NSPoint
         let height: CGFloat
         if three {
-            let gap = min(padding, floor((available - leftWidth - rightWidth - tabWidth) / 6))
-            let divider = max(leftWidth + rightWidth + 4 * gap, width - 370)
+            let gap = min(padding, floor((available - columnsWidth) / 6))
+            let divider = min(max(leftWidth + rightWidth + 4 * gap, width - 370),
+                              available - tabWidth - 2 * gap)
             let first = place(left, x: gap)
             let second = place(right, x: floor((divider + leftWidth - rightWidth) / 2))
             commonOrigin = NSPoint(x: divider, y: 0)
