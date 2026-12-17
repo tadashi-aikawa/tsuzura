@@ -747,13 +747,63 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
+    @Test func keymapFitsAndReflowsInBothViews() async throws {
+        try await withBrowser { _, window in
+            let host = try #require(window as? BrowserWindow)
+            for git in [false, true] {
+                host.appearance = NSAppearance(named: git ? .darkAqua : .aqua)
+                window.setContentSize(NSSize(width: 850, height: 700))
+                host.showKeymap(git: git)
+                let map = try #require(host.keymap)
+                let rows = try #require(map.scroll.documentView)
+                let groups = rows.subviews
+                try #require(groups.count == 5)
+                map.scroll.scrollerStyle = .legacy
+                map.needsLayout = true
+                for width in [850, 1120, 850, 420, 1120] {
+                    window.setContentSize(NSSize(width: width, height: 700))
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    map.layoutSubtreeIfNeeded()
+                    let columns = Set(groups.map { $0.frame.minX })
+                    #expect(map.panel.frame.minX > 0 && map.panel.frame.minY > 0)
+                    #expect(abs(map.panel.frame.midX - map.bounds.midX) <= 1)
+                    #expect(rows.frame.width == map.scroll.contentSize.width)
+                    for (index, group) in groups.enumerated() {
+                        for label in group.subviews.compactMap({ $0 as? NSTextField }) where label.stringValue == "or" {
+                            #expect(label.frame.width >= (label.cell?.cellSize.width ?? 0))
+                        }
+                        #expect(group.frame.maxX <= map.scroll.contentSize.width)
+                        #expect(group.frame.maxY <= rows.frame.height)
+                        #expect(!groups.prefix(index).contains { $0.frame.intersects(group.frame) })
+                    }
+                    if width == 1120 {
+                        #expect(groups[0].frame.maxX < groups[2].frame.minX)
+                        #expect(groups[2].frame.maxX < groups[4].frame.minX)
+                        #expect(groups[0].frame.minY == groups[4].frame.minY)
+                        #expect(rows.frame.height <= map.scroll.contentSize.height)
+                        #expect(map.scroll.contentView.bounds.minY == 0)
+                    } else if width == 850 {
+                        #expect(groups[0].frame.minX == groups[4].frame.minX)
+                        #expect(groups[0].frame.maxX < groups[2].frame.minX)
+                        #expect(groups[4].frame.minY > groups[3].frame.maxY)
+                    } else {
+                        #expect(columns.count == 1)
+                        map.handle(KeyStroke("j"))
+                        #expect(map.scroll.contentView.bounds.minY > 0)
+                    }
+                }
+                host.dismissKeymap()
+            }
+        }
+    }
+
     @Test func keymapFollowsTheViewAndConsumesNavigation() async throws {
         try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
             let host = try #require(window as? BrowserWindow)
             _ = try repository(browser.activePane)
             try sendEditorKeys("g?", in: window)
             let explorer = try #require(host.keymap)
-            #expect(explorer.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.contains("エクスプローラーのキーマップ"))
+            #expect(explorer.panel.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.contains("エクスプローラーのキーマップ"))
             for key in ["l", "r"] {
                 let event = try editorKeyEvent(key, .command, key, in: window)
                 #expect(window.performKeyEquivalent(with: event))
@@ -761,6 +811,8 @@ private func position(_ pane: PaneController) throws -> String {
                 #expect(window.firstResponder === browser.activePane.table)
                 #expect(browser.activePane.statusMessage.isEmpty)
             }
+            window.setContentSize(NSSize(width: 800, height: 350))
+            window.contentView?.layoutSubtreeIfNeeded()
             try sendEditorKeys("jdd", in: window)
             #expect(explorer.scroll.contentView.bounds.minY > 0)
             #expect(browser.activePane.table.selectedRow == 0)
@@ -769,10 +821,16 @@ private func position(_ pane: PaneController) throws -> String {
             let view = try await openGraph(browser, window)
             try sendEditorKeys("g?", in: window)
             let git = try #require(host.keymap)
-            #expect(git.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.contains("Gitビューのキーマップ"))
+            #expect(git.panel.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.contains("Gitビューのキーマップ"))
             try sendEditorKeys("JFq", in: window)
             #expect(host.keymap == nil && browser.activePane.gitView === view)
             #expect(view.index == 0 && window.firstResponder === view)
+            try sendEditorKeys("g?", in: window)
+            let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 4, y: 100),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(click)
+            #expect(host.keymap == nil && window.firstResponder === view)
         }
     }
 

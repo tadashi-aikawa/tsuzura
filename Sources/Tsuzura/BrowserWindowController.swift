@@ -692,8 +692,10 @@ class BrowserWindow: NSWindow {
                 }
                 return
             }
-            if event.type == .leftMouseDown, !keymap.frame.contains(event.locationInWindow) { dismissKeymap() }
-            else { sendAppKitEvent(event); return }
+            if event.type == .leftMouseDown, !keymap.panel.frame.contains(keymap.convert(event.locationInWindow, from: nil)) {
+                dismissKeymap()
+                if keymap.frame.contains(event.locationInWindow) { return }
+            } else { sendAppKitEvent(event); return }
         }
         if event.type == .leftMouseDragged, let mousePress {
             if case .preview = mousePress { sendAppKitEvent(event); return }
