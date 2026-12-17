@@ -2073,11 +2073,6 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
 }
 
 /*
- * TSUZURA: 写した元にあったインラインSVGの図と、図を拡大する規則は写していない。
- * 描画差分はSVGをソースの文字として描く。
- */
-
-/*
  * mermaidの図(`MermaidFigure.vue`)。待ちのコンテナも丈を持つ ── 遅れて図が来るので、
  * ここが0だと図の枚数ぶん行が飛ぶ。
  *
@@ -2096,16 +2091,20 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
 }
 
 /*
- * TSUZURA: 図はPeleが描いた大きさ(`<img>` の width・height)のまま中央に置き、幅が足りないときだけ縮める。
+ * TSUZURA: インラインSVGとmermaidの図は中央に置き、幅が足りないときだけ縮める。
  * 写した元は幅いっぱいに伸ばして高さを420pxまでに縮めるが、それだと小さい図ほど字が大きくなり、
  * 高さで縮んだ側とで左右の倍率がそろわない。差分は左右を見比べるためのものなので、幅に収まる図は
  * 左右とも描いた大きさで出す(片側だけが幅を超えたときは、その側だけが縮む)。
  */
+.msg-svg,
 .msg-mermaid img {
   display: block;
   max-width: 100%;
   height: auto;
   margin: 0 auto;
+}
+.msg-svg {
+  margin-block: 7px 3px;
 }
 
 /* 待ちの見た目。**動いて気を引かない**(読んでいる本文の隣で点滅させない) */

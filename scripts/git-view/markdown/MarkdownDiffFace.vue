@@ -21,7 +21,6 @@
  * 反対側のフェイス(緑 / 赤)が既に語っているので、こちらで二度言わない。
  *
  * parliamentの `MarkdownDiffFace.vue` から写し、開く操作・画像の版・投稿のコンテナを外した。
- * TSUZURA: インラインSVGはソースをコードブロックとして見せる。mermaidの図は写した元と同じく描く。
  */
 import { computed, inject, provide } from "vue";
 import { footnoteSideKey } from "./footnote-side";
@@ -33,6 +32,7 @@ import { cellMark } from "./markdown-diff";
 import { MAX_CONTAINER_DEPTH } from "./message-tokens";
 import CalloutIcon from "./CalloutIcon.vue";
 import DiffGutter from "./DiffGutter.vue";
+import InlineSvgFigure from "./InlineSvgFigure.vue";
 import MermaidFigure from "./MermaidFigure.vue";
 import MarkedRuns from "./MarkedRuns.vue";
 import TaskCheckbox from "./TaskCheckbox.vue";
@@ -105,11 +105,8 @@ const headingClass = (block: MarkdownDiffBlock): string | null =>
         v-else-if="block.kind === 'code'"
         class="msg-code"
       ><span v-for="(codeLine, at) in block.lines" :key="at" class="mdd-code-line" :class="`is-${codeLine.status}`">{{ codeLine.text }}</span></pre>
-      <!--
-        インラインSVG。そのフェイスの版のソースを字で見せる(左=変更前 / 右=変更後)。
-        差分のWebViewはCSPで画像を通さないので、写した元のデータURLの `<img>` は使わない。
-      -->
-      <pre v-else-if="block.kind === 'svg'" class="msg-code">{{ block.text }}</pre>
+      <!-- TSUZURA: 原文が替わったら、読めなかった図も新しい画像として読み直す。 -->
+      <InlineSvgFigure v-else-if="block.kind === 'svg'" :key="block.text" :text="block.text" />
       <!--
         mermaidの図。**そのフェイスの版の図**(左=変更前 / 右=変更後。側は `projectBlock` が選ぶ)。
         背景の色はコンテナ(`.mdd-body`)が語るので、図そのものは本文側と同じ描き方。

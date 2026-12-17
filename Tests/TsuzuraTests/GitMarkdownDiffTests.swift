@@ -1309,6 +1309,65 @@ private let kVKT: UInt16 = 17
         }
     }
 
+    @Test func renderedDiffDrawsInlineSVGForEachVersion() async throws {
+        try await withBrowser { browser, window in
+            window.appearance = NSAppearance(named: .aqua)
+            let root = try repository(browser.activePane)
+            let doc = root.appending(path: "figure.md")
+            func write(_ label: String, _ namespace: String) throws {
+                let text = """
+                    <svg
+                      \(namespace)viewBox="0 0 960 100">
+                      <rect width="960" height="100" fill="white"/>
+
+                      <text x="10" y="30" fill="currentColor">\(label)</text>
+                    </svg>
+
+                    <svg><g></svg>
+
+                    ```html
+                    <svg><title>例</title></svg>
+                    ```
+                    """
+                try Data(text.utf8).write(to: doc)
+            }
+            try write("変更前", "xmlns=\"http://www.w3.org/2000/svg\" width='192' ")
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "diagram")
+            try write("変更後", "")
+            let view = try await openGraph(browser, window)
+            try await choose("figure.md", in: view)
+            let drawn = try await view.diff.callAsyncJavaScript("""
+                const images = [...document.querySelectorAll('.mdd img')];
+                const decoded = await Promise.all(images.map(image => image.decode().then(() => true, () => false)));
+                return images.filter((image, i) => decoded[i] && image.clientHeight > 0 && image.clientWidth <= image.parentElement.clientWidth)
+                    .map(image => decodeURIComponent(image.src));
+                """, arguments: [:], in: nil, contentWorld: .defaultClient)
+            let figures = try #require(drawn as? [String])
+            try #require(figures.count == 2)
+            #expect(figures[0].contains(">変更前</text>"))
+            #expect(figures[1].contains(">変更後</text>"))
+            // 変更前は幅だけ指定したので高さを補い、変更後はviewBoxの寸法を使う。
+            #expect(figures.allSatisfy { $0.contains("font-size=\"13px\"") })
+            let sizes = try await readMarkdown(view, """
+                [...document.querySelectorAll('.mdd img')].map(img =>
+                    img.getAttribute('width') + 'x' + img.getAttribute('height')).join(' ')
+                """)
+            #expect(sizes == "192x20 960x100")
+            // 画像はページのスタイルを継承しない。外観を変えた後も本文の色が図に渡る。
+            window.appearance = NSAppearance(named: .darkAqua)
+            try await waitFor {
+                let source = try await readMarkdown(view, "decodeURIComponent(document.querySelector('.mdd img').src)")
+                let color = try await readMarkdown(view, "getComputedStyle(document.querySelector('.mdd')).color")
+                return source != figures[0] && source.contains("color=\"\(color)\"")
+            }
+            let text = try await readMarkdown(view, "document.querySelector('.mdd').textContent")
+            #expect(text.contains("<svg><g></svg>") && text.contains("<svg><title>例</title></svg>"))
+            try sendEditorKeys("t", in: window)
+            try await waitFor { try await readMarkdown(view, "document.querySelector('.src')?.textContent ?? ''").contains("<svg") }
+        }
+    }
+
     @Test func renderedDiffKeepsScriptsLinksAndRemoteImagesInert() async throws {
         let server = try PreviewHTTPProbe()
         defer { server.stop() }
@@ -1327,7 +1386,10 @@ private let kVKT: UInt16 = 17
                 [外](\(remote)/link)
                 ![遠く](\(remote)/remote.png)
                 <a href="\(remote)/anchor">生のリンク</a>
-                <svg><image href="\(remote)/svg.png"/></svg>
+                <svg width="80" height="40" onload="document.title='ran'">
+                  <script>document.title = 'ran'</script>
+                  <image href="\(remote)/svg.png"/>
+                </svg>
 
                 """
             try Data(markdown.utf8).write(to: root.appending(path: "guard.md"))
@@ -1340,15 +1402,19 @@ private let kVKT: UInt16 = 17
                 img.src = url;
                 await img.decode().catch(() => {});
                 const mdd = document.querySelector('.mdd');
+                const figure = mdd.querySelector('img.msg-svg');
+                await figure.decode();
                 return [
-                    !document.querySelector('script, img, iframe, a, image, [href], [src], [onerror]'),
+                    !document.querySelector('script, iframe, a, image, [href], [onerror], [onload], .mdd svg'),
+                    document.querySelectorAll('img, [src]').length === 1 &&
+                        figure.src.startsWith('data:image/svg+xml;charset=utf-8,') && figure.naturalWidth === 80,
                     document.title !== 'ran',
                     mdd.textContent.includes("document.title = 'ran'"),
                     mdd.textContent.includes('押す'),
                     mdd.textContent.includes('遠く'),
                 ];
                 """, arguments: ["url": "\(remote)/probe.png"], in: nil, contentWorld: .defaultClient)
-            #expect(checks as? [Bool] == Array(repeating: true, count: 5))
+            #expect(checks as? [Bool] == Array(repeating: true, count: 6))
             #expect(server.requests == 1)
         }
     }

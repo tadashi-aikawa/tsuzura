@@ -1385,6 +1385,16 @@ describe("インラインSVG", () => {
     ]);
   });
 
+  test("開始タグの途中で改行できる。4つの空白を付けたコードは図にしない", () => {
+    for (const indent of ["", "  ", "   "]) {
+      const text = indent + '<svg\n  viewBox="0 0 96 100">\n</svg>';
+      expect(messageBlocks(text)).toEqual([{ kind: "svg", text }]);
+    }
+    for (const line of ["    <svg></svg>", "<svgfoo></svg>"]) {
+      expect(messageBlocks(line).some(block => block.kind === "svg")).toBe(false);
+    }
+  });
+
   test("前後の本文は従来どおり(図の前後で切れる)", () => {
     expect(messageBlocks(`前\n${svg.join("\n")}\n後`).map((b) => b.kind)).toEqual([
       "line",

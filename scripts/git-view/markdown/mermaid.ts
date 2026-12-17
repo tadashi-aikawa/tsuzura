@@ -185,7 +185,7 @@ const attributeOf = (head: string, name: string): string | undefined =>
   head.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`, "i"))?.[1];
 
 /** 数として読めた正の寸法だけを通す(`100px` は読む。`100%` は読まない) */
-const sizeOf = (width?: string, height?: string): SvgBox | null => {
+export const sizeOf = (width?: string, height?: string): SvgBox | null => {
   const w = numberOf(width);
   const h = numberOf(height);
   return w !== null && h !== null ? { width: w, height: h } : null;
