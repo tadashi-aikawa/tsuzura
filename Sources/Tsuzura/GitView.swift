@@ -134,9 +134,15 @@ final class GitView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
-    init(reader: GitViewReader) {
+    /// 作者の画像。全タブのGitビューで共有する。
+    private let authors: GitAuthorImages
+
+    init(reader: GitViewReader, authors: GitAuthorImages = .shared) {
         self.reader = reader
+        self.authors = authors
         super.init(frame: .zero)
+        authors.register(self)
+        web.loadAuthorImage = { [weak authors] url in authors?.data(for: url) }
         addSubview(web)
         addSubview(diff)
         addSubview(loadingArt)
@@ -492,7 +498,8 @@ final class GitView: NSView {
         // 一度も描いていない間の、利用者の読み込みでだけ雀を出す。描いたあとの読み直しでは前のグラフを残す。
         // 自動更新では新しく出さない(初回に失敗したあとアプリへ戻っただけで出さない)。出している雀はそのまま残す。
         if !drewGraph, !automatically { loadingArt.schedule() }
-        loading = Task { [weak self, reader, web, request = revision] in
+        authors.start()
+        loading = Task { [weak self, reader, web, authors, request = revision] in
             defer {
                 if !Task.isCancelled {
                     self?.readingGraph = false
@@ -500,8 +507,11 @@ final class GitView: NSView {
                 }
             }
             do {
-                let graph = try await reader.graph(limit: 2_000)
+                var read = try await reader.graph(limit: 2_000)
                 guard !Task.isCancelled, self?.revision == request else { return }
+                // 作者の画像の番号は設定から付ける。画像が読めたかはページへ別に知らせ、グラフには入れない。
+                read.assignFaces(authors.faces)
+                let graph = read
                 // ほかのworktreeの読み手を、行を出す前に用意する。開けなかったworktreeの差分は理由を出す。
                 // 読み込みのたびに開き直し、同じパスが別のリポジトリに替わっていないかを照合し直す。
                 var readers: [String: GitViewReader] = [:]
@@ -543,11 +553,11 @@ final class GitView: NSView {
                 drawnFilter = nil
                 pendingGraphLoad = request
                 do {
-                    try await web.runScript("return gitGraph.load(json, name, generation, index, range, hits, view)",
+                    try await web.runScript("return gitGraph.load(json, name, generation, index, range, hits, view, faces)",
                                             arguments: [
                         "json": String(decoding: data, as: UTF8.self), "name": reader.root.lastPathComponent,
                         "generation": request, "index": index ?? -1, "range": rangeMarks ?? NSNull(),
-                        "view": viewArguments,
+                        "view": viewArguments, "faces": faceArguments,
                     ].merging(filterArguments) { $1 })
                 } catch {
                     // 応答が失敗しても、Webは描けているかもしれない。以後の選択は送り、当たりも送り直させる。
@@ -715,6 +725,28 @@ final class GitView: NSView {
         } else if state.releasePin() {
             sendView()
         }
+    }
+
+    /// ページへ渡す作者の画像。設定に作者が1件も無ければ列を出さない。読めた画像の番号とURLだけを載せる。
+    private var faceArguments: [String: Any] {
+        ["enabled": !authors.faces.isEmpty, "urls": authors.urls]
+    }
+
+    /// 作者の設定が替わった。各コミットの画像の番号を付け直すため、描いたことのあるグラフを読み直す。
+    /// 列を出すかは番号と別に先に送る。当たる作者がいないと番号が前と同じで、自動更新はグラフを送り直さない。
+    func authorFacesConfigured() {
+        guard graph != nil || loading != nil else { return }
+        authorImagesChanged()
+        reload(automatically: true)
+    }
+
+    /// 作者の画像が読めたか、読み直して替わった。行は描き直さず、作者の列だけを差し替える。
+    /// 送るのは描いたページだけ。まだ描いていなければ、次の `gitGraph.load` が今の画像を持っていく。
+    /// 送り損ねても、ページは頭文字を出したままで、次の読み込みでそろう。
+    func authorImagesChanged() {
+        guard displayedRevision != nil || pendingGraphLoad != nil else { return }
+        web.callAsyncJavaScript("gitGraph.faces(value)", arguments: ["value": faceArguments],
+                                in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     private func drawSelection(repeating: Bool = false) {

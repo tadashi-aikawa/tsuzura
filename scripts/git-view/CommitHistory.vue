@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import {
   commitGraphLanes, graphDefaultWorktreeIndex, graphDevelopBranch, graphTrunkCommits, graphWorktreeName, graphWorktreeRows,
-  type CommitGraph,
+  type CommitGraph, type GraphFaces,
 } from "./commit-graph";
 import { graphRefLabels, shortGraphRef as shortRef } from "./commit-graph-refs";
 import { graphFocusView, type GraphFocus } from "./commit-graph-focus";
@@ -17,7 +17,12 @@ const props = defineProps<{
   filter?: ReadonlySet<string> | null;
   /** 固定しているブランチかコミット。関わる行と線を濃く残し、ほかを薄くする。値はSwiftが持つ */
   focus?: GraphFocus | null;
+  /** 作者の画像。値はSwiftが持ち、読めるたびに送り直す */
+  faces: GraphFaces;
 }>();
+// 画像の無い作者は名前の1文字目を丸で囲む(parliamentと同じ)。
+const faceURL = (face?: number) => (face == null ? undefined : props.faces.urls[face]);
+const initial = (author: string) => Array.from(author)[0] ?? "";
 const PINNED_TITLE = "固定中: もう一度押すかEscで外す";
 // 絞り込み中は当たらない行を隠し、当たった行の丸だけを元のレーンに残す(parliamentの `dotOnly`)。
 // 行の添字はSwiftの選択と1対1なので、隠す行も要素は残し、v-show で隠す。
@@ -122,7 +127,7 @@ const rows = computed(() => commitRows.value.map((base, i) => {
 </script>
 
 <template>
-  <div class="history-list" :style="{ '--lane-width': width + 'px' }">
+  <div class="history-list" :class="{ 'with-faces': faces.enabled }" :style="{ '--lane-width': width + 'px' }">
     <!-- 薄くするかは属性で示す。class を動かすと、Vueが graph.js の手で足した範囲の class まで消す -->
     <!-- worktreeごとの未コミット変更。名前はブランチ、detached HEADならworktreeのディレクトリ名(parliamentと同じ) -->
     <button v-for="(tree, i) in trees" :key="'worktree:' + tree.root" v-show="!filtering" class="history-row worktree"
@@ -137,12 +142,16 @@ const rows = computed(() => commitRows.value.map((base, i) => {
     <!-- 行の覚え。テンプレートが行で読む値をすべてキーに入れる。範囲と選択の印は graph.js が手で付けるので入れない -->
     <button v-for="row in rows" :key="row.base.commit.hash" v-show="!filter || filter.has(row.base.commit.hash)"
       v-memo="[row, trunk, trunkCommits, filtering, !filter || filter.has(row.base.commit.hash), commitFocus[row.order].key,
-        pinnedCommit === row.base.commit.hash, row.refs.length ? pinnedRef : null]"
+        pinnedCommit === row.base.commit.hash, row.refs.length ? pinnedRef : null, faces.enabled, faceURL(row.base.commit.face)]"
       class="history-row" :data-hash="row.base.commit.hash" :data-faded="commitFocus[row.order].faded || undefined"
         :title="[row.base.commit.subject, row.refs.flatMap(r => [r.name, r.upstream?.fullName]).filter(Boolean).join(', '), row.mark, row.base.commit.author, row.base.commit.at, row.base.commit.hash].filter(Boolean).join('\n')"
       @click="clickRow($event, row.index)">
         <code>{{ row.base.commit.hash.slice(0, 7) }}</code>
         <time :datetime="row.base.commit.at">{{ row.base.at }}</time>
+        <template v-if="faces.enabled">
+          <img v-if="faceURL(row.base.commit.face)" class="face" :src="faceURL(row.base.commit.face)" alt="" />
+          <span v-else class="face author" aria-hidden="true">{{ initial(row.base.commit.author) }}</span>
+        </template>
         <span class="author-name" :title="row.base.commit.author">{{ row.base.commit.author }}</span>
         <HistoryLane :row="row.base.lane" :above="row.base.above" :unpushed="row.unpushed" :trunk="trunk"
         :trunk-commits="trunkCommits" :split-below="row.splitBelow && !filtering" :dot-only="filtering"
@@ -187,7 +196,7 @@ const rows = computed(() => commitRows.value.map((base, i) => {
   --tracking-ahead: var(--ahead-ink); --tracking-behind: var(--behind-ink);
   --ref-fill-ahead: var(--ahead); --ref-fill-behind: var(--behind);
 }
-.history-row:is([aria-current=true]:not(.range-base), .range-row) :is(time, code, .author-name, .tree-name) { color: inherit; }
+.history-row:is([aria-current=true]:not(.range-base), .range-row) :is(time, code, .author, .author-name, .tree-name) { color: inherit; }
 /* 固定したブランチ・コミットに関わらない行。文字を薄くし、線と丸は HistoryLane が薄くする */
 .history-row[data-faded] > :not(.lane-cell) { opacity: .35; }
 .pinned { flex: none; display: inline-flex; }
@@ -196,7 +205,9 @@ const rows = computed(() => commitRows.value.map((base, i) => {
 .summary { overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; }
 .subject { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .summary :deep(.ref-list) { max-width: 62%; overflow-x: auto; scrollbar-width: none; }
-time, code { color: var(--fg-mid); font-size: 11px; }
+.face { flex: none; width: 18px; height: 18px; object-fit: cover; border-radius: 50%; }
+.author { display: grid; place-items: center; border: 1px solid currentColor; line-height: 1; overflow: hidden; }
+time, code, .author { color: var(--fg-mid); font-size: 11px; }
 time, code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 /* 何の名前かをアイコンで言う。ブランチ一覧と同じ記号で、ブランチならgit-branch、detached HEADならディレクトリ */
 .tree-name { display: inline-flex; align-items: center; gap: 3px; min-width: 0; color: var(--fg-mid); }

@@ -12,6 +12,8 @@ const selectedHash = shallowRef(null);
 const refsQuery = shallowRef("");
 const refsHidden = shallowRef(false);
 const pin = shallowRef(null);
+// 作者の画像。読めた画像はSwiftが `tsuzura-avatar:` のURLで渡す。設定が無ければ列ごと出さない。
+const faces = shallowRef({ enabled: false, urls: {} });
 // parliamentの `HistoryRefSplit` と同じく、幅が足りないときは一覧を出さない。
 const REFS_MIN_PAGE = 1080;
 const pageWidth = shallowRef(window.innerWidth);
@@ -31,7 +33,7 @@ const pickRefsTab = () => window.webkit.messageHandlers.selectCommit.postMessage
 
 createApp({
   render: () => graph.value && h("div", { class: ["history-columns", { divided: refsShown.value }] }, [
-    h(CommitHistory, { graph: graph.value, rootName, filter: filter.value, focus: pin.value, onSelect: selectRow }),
+    h(CommitHistory, { graph: graph.value, rootName, filter: filter.value, focus: pin.value, faces: faces.value, onSelect: selectRow }),
     // 隠しても部品は残す。タブの選択と「取り込み済み」の開閉を、出し直したときに保つ(parliamentの `HistoryRefSplit` と同じ)。
     withDirectives(h("aside", { id: "history-refs", "aria-label": "ブランチとタグ" }, [
       h(HistoryRefs, {
@@ -115,10 +117,11 @@ function setView(view) {
 }
 
 globalThis.gitGraph = {
-  async load(json, name, generation, index, range = null, hits = null, view = null) {
+  async load(json, name, generation, index, range = null, hits = null, view = null, faceValue = null) {
     rootName = name;
     version = generation;
     setView(view);
+    if (faceValue) faces.value = faceValue;
     // Vueは同じhashの行の要素を使い回し、手で足した class と title を戻さない。描き直す前に外す。
     unmark();
     graph.value = JSON.parse(json);
@@ -133,6 +136,10 @@ globalThis.gitGraph = {
     return select(index, range);
   },
   select,
+  // 作者の画像が読めた。行の覚えのキーに画像のURLを入れてあるので、作者の列が替わる行だけを描き直す。
+  faces(value) {
+    faces.value = value;
+  },
   // 一覧の語と表示、固定。選んだ行とグラフはそのまま。
   view(view) {
     setView(view);

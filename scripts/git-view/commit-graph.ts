@@ -4,7 +4,12 @@ export type GraphCommit = {
   at: string;
   author: string;
   subject: string;
+  /** TSUZURA: 作者の画像の番号。設定に当たる作者がいなければ無い。照らすのはSwift(`GitAuthorFaces`) */
+  face?: number;
 };
+
+/** TSUZURA: 作者の画像。設定に作者が1件も無ければ列を出さない。`urls` は読めた画像だけで、キーは画像の番号 */
+export type GraphFaces = { enabled: boolean; urls: Readonly<Record<string, string>> };
 
 export type GraphRef = {
   ref: string;

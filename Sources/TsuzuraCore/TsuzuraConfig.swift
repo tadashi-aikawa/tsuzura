@@ -4,6 +4,8 @@ import TOMLKit
 package struct TsuzuraConfig: Sendable {
     package var globalHotKey: GlobalHotKey?
     package var grepCommand: String?
+    /// Gitビューのコミットグラフの作者の画像(`[[git.authors]]`)。読めない行は飛ばし、残りを使う。
+    package var gitAuthors: [GitAuthorFaces.Author] = []
 
     package var errors: [LoadError] = []
 
@@ -73,9 +75,44 @@ package struct TsuzuraConfig: Sendable {
             return path.hasPrefix("~/") ? home.appending(path: String(path.dropFirst(2))).path : path
         }
 
+        // 1件ずつ確かめ、読めない行だけを飛ばす。1行の書き間違いで、ほかの作者の画像まで消さない。
+        func gitAuthors() throws(LoadError) -> ([GitAuthorFaces.Author], [LoadError]) {
+            guard let git = root["git"] else { return ([], []) }
+            guard let table = git.tomlValue.table else { throw fileError("[git] がテーブルではありません") }
+            guard let value = table["authors"] else { return ([], []) }
+            guard let array = value.tomlValue.array else { throw fileError("[[git.authors]] が配列ではありません") }
+            var authors: [GitAuthorFaces.Author] = []
+            var errors: [LoadError] = []
+            for (i, item) in array.enumerated() {
+                func entryError(_ reason: String) -> LoadError { fileError("[[git.authors]] の\(i + 1)件目: \(reason)") }
+                guard let entry = item.tomlValue.table else { errors.append(entryError("テーブルではありません")); continue }
+                let email = entry["email"]
+                let name = entry["name"]
+                guard (email == nil) != (name == nil) else {
+                    errors.append(entryError("email か name のどちらか1つを指定してください"))
+                    continue
+                }
+                guard let text = (email ?? name)?.tomlValue.string, !text.isEmpty, !text.utf8.contains(0) else {
+                    errors.append(entryError("\(email == nil ? "name" : "email") には空でない文字列を指定してください"))
+                    continue
+                }
+                guard let image = entry["image"]?.tomlValue.string.flatMap({ GitAuthorFaces.source($0, home: home) }) else {
+                    errors.append(entryError("image には / か ~/ で始まるパスか、https:// で始まるURLを指定してください"))
+                    continue
+                }
+                authors.append(.init(key: email == nil ? .name(text) : .email(text), image: image))
+            }
+            return (authors, errors)
+        }
+
         var config = Self()
         do { config.globalHotKey = try globalHotKey() } catch { config.errors.append(error) }
         do { config.grepCommand = try grepCommand() } catch { config.errors.append(error) }
+        do {
+            let (authors, errors) = try gitAuthors()
+            config.gitAuthors = authors
+            config.errors += errors
+        } catch { config.errors.append(error) }
         return config
     }
 

@@ -1014,11 +1014,21 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
     return try await openGraph(browser, window)
 }
 
+/// TSUZURA_GRAPH_FACES に設定ファイルを渡すと、その `[[git.authors]]` の作者の画像を出した状態で測る・撮る。
+@MainActor private func configureBenchmarkFaces(_ environment: [String: String]) throws {
+    guard let faces = environment["TSUZURA_GRAPH_FACES"] else { return }
+    let config = try TsuzuraConfig.load(from: URL(filePath: faces), home: FileManager.default.homeDirectoryForCurrentUser)
+    try #require(config.errors.isEmpty && !config.gitAuthors.isEmpty)
+    GitAuthorImages.shared.configure(GitAuthorFaces(config.gitAuthors))
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["TSUZURA_GRAPH_BENCHMARK"] != nil))
 @MainActor func gitGraphHoldJ() async throws {
     let environment = ProcessInfo.processInfo.environment
     let objects = try #require(environment["TSUZURA_GRAPH_BENCHMARK"])
     let head = try #require(environment["TSUZURA_GRAPH_HEAD"])
+    try configureBenchmarkFaces(environment)
+    defer { GitAuthorImages.shared.configure(GitAuthorFaces()) }
     try await withBrowser { browser, window in
         let view = try await isolatedHistory(browser, window, objects: objects, head: head)
         try #require(!window.isVisible && view.state.rows.count == 2_000 && view.index == 0)
@@ -1134,6 +1144,8 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
     let objects = try #require(env["TSUZURA_GRAPH_OBJECTS"])
     let head = try #require(env["TSUZURA_GRAPH_HEAD"])
     let encoder = try #require(env["TSUZURA_CWEBP"])
+    try configureBenchmarkFaces(env)
+    defer { GitAuthorImages.shared.configure(GitAuthorFaces()) }
     for theme in ["light", "dark"] {
         try await withBrowser { browser, window in
             window.appearance = NSAppearance(named: theme == "light" ? .aqua : .darkAqua)

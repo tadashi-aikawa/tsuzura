@@ -419,7 +419,15 @@ struct GitViewTests {
             #expect(graph.defaultBranch == graph.branch)
             #expect(graph.tags.first { $0.ref == "refs/tags/v1" }?.hash == first.hash)
             #expect(graph.tags.first { $0.ref == "refs/tags/v2" }?.hash == merge.hash)
-            #expect(merge.subject == "マージ" && merge.author == "テスト")
+            #expect(merge.subject == "マージ" && merge.author == "テスト" && merge.email == "test@example.invalid")
+            // メールアドレスは画像を引くためだけに持ち、ページへは送らない。画像の番号は当たったときだけ送る。
+            var faced = graph
+            faced.assignFaces(GitAuthorFaces([.init(key: .email("TEST@example.invalid"), image: .file("/a.png"))]))
+            let encoded = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(faced)) as? [String: Any])
+            let commits = try #require(encoded["commits"] as? [[String: Any]])
+            #expect(commits.allSatisfy { $0["email"] == nil && $0["face"] as? Int == 0 })
+            let plain = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(graph)) as? [String: Any])
+            #expect((plain["commits"] as? [[String: Any]])?.allSatisfy { $0["face"] == nil && $0["email"] == nil } == true)
             #expect(merge.parents.count == 2)
             #expect(merge.parents.first == graph.commits.first { $0.subject == "幹" }?.hash)
             #expect(graph.unpushed.isEmpty)

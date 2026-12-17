@@ -8,6 +8,14 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
         package let at: String
         package let author: String
         package let subject: String
+        /// 作者のメールアドレス。作者の画像を引くためだけに使い、ページへは送らない。
+        package var email = ""
+        /// 作者の画像の番号(`GitAuthorFaces.sources` の添字)。設定に当たる作者がいなければ nil。
+        package var face: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case hash, parents, at, author, subject, face
+        }
     }
 
     package struct Ref: Sendable, Encodable, Equatable {
@@ -27,7 +35,7 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
     package let head: String?
     package let branch: String?
     package let defaultBranch: String?
-    package let commits: [Commit]
+    package var commits: [Commit]
     package let hasMore: Bool
     package let refs: [Ref]
     package let remoteRefsTruncated: Bool
@@ -409,15 +417,15 @@ private extension GitViewRead {
         guard !starts.isEmpty else { return [] }
         guard starts.allSatisfy(Self.isHash) else { throw GitViewError.invalidOutput }
         let data = try git(["log", "--date-order", "--no-show-signature", "--no-notes", "--no-decorate",
-                            "--color=never", "-z", "--format=%H%x00%P%x00%aI%x00%an%x00%s", "-n\(count)", "--stdin", "--"],
+                            "--color=never", "-z", "--format=%H%x00%P%x00%aI%x00%an%x00%s%x00%ae", "-n\(count)", "--stdin", "--"],
                            input: Data((starts.joined(separator: "\n") + "\n").utf8))
         let fields = try Self.records(data)
-        guard fields.count.isMultiple(of: 5) else { throw GitViewError.invalidOutput }
-        return try stride(from: 0, to: fields.count, by: 5).map { i in
-            let parts = fields[i..<(i + 5)].map { String(decoding: $0, as: UTF8.self) }
+        guard fields.count.isMultiple(of: 6) else { throw GitViewError.invalidOutput }
+        return try stride(from: 0, to: fields.count, by: 6).map { i in
+            let parts = fields[i..<(i + 6)].map { String(decoding: $0, as: UTF8.self) }
             let parents = parts[1].split(separator: " ").map(String.init)
             guard Self.isHash(parts[0]), parents.allSatisfy(Self.isHash) else { throw GitViewError.invalidOutput }
-            return Commit(hash: parts[0], parents: parents, at: parts[2], author: parts[3], subject: parts[4])
+            return Commit(hash: parts[0], parents: parents, at: parts[2], author: parts[3], subject: parts[4], email: parts[5])
         }
     }
 

@@ -31,12 +31,13 @@ body {
 
 body { display: flex; flex-direction: column; height: 100vh; user-select: none; }
 
-/* 顔絵の列を外した分だけレーンと件名を左へ移す。 */
-.history-row[data-v-commithistory], .history-end[data-v-commithistory] {
+/* 作者の画像の設定が無ければ、顔絵の列を外した分だけレーンと件名を左へ移す。
+   設定があれば(`.with-faces`)parliamentと同じ列のまま、時刻と名前の間に18pxの画像を置く。 */
+.history-list:not(.with-faces) > :is(.history-row, .history-end)[data-v-commithistory] {
   grid-template-columns: 52px 108px 100px var(--visible-lanes) minmax(120px, 1fr) auto;
 }
-.history-row .lane-cell[data-v-historylane], .history-end .lane-cell[data-v-historylane] { grid-column: 4; }
-.history-end[data-v-commithistory] > :last-child { grid-column: 5; }
+.history-list:not(.with-faces) > :is(.history-row, .history-end) .lane-cell[data-v-historylane] { grid-column: 4; }
+.history-list:not(.with-faces) > .history-end[data-v-commithistory] > :last-child { grid-column: 5; }
 
 .history-row.history-row[data-v-commithistory] {
   width: calc(100% - 16px); margin-inline: 8px; border-radius: 6px;

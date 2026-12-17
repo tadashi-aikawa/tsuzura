@@ -98,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch config {
             case .success(let settings):
                 for pane in browser.panes { pane.grepCommand = settings.grepCommand }
+                GitAuthorImages.shared.configure(GitAuthorFaces(settings.gitAuthors))
                 if !settings.errors.isEmpty {
                     browser.activePane.setStatus(settings.errors.map(\.localizedDescription).joined(separator: "　"))
                 }
@@ -130,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         globalHotKey?.applicationDidBecomeActive()
         browser?.panes.forEach { $0.applicationDidBecomeActive() }
+        GitAuthorImages.shared.refresh()
     }
 
     func applicationDidResignActive(_ notification: Notification) {

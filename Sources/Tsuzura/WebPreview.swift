@@ -11,7 +11,8 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
               {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
               {"trigger":{"url-filter":"^about:blank$"},"action":{"type":"ignore-previous-rules"}},
               {"trigger":{"url-filter":"^tsuzura-image://local/","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}},
-              {"trigger":{"url-filter":"^tsuzura-git-image://d[0-9]+-[0-9]+-[a-z]+/","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}
+              {"trigger":{"url-filter":"^tsuzura-git-image://d[0-9]+-[0-9]+-[a-z]+/","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}},
+              {"trigger":{"url-filter":"^tsuzura-avatar://f/[0-9]+-[0-9]+$","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}
             ]
             """
     private var pageLoad: ((Result<Void, Error>) -> Void)?
@@ -20,6 +21,12 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     private var preparation: Task<Void, Error>?
     private let images = PreviewImageHandler()
     private let gitImages = GitImageHandler()
+    private let authorImages = AuthorImageHandler()
+    /// コミットグラフの作者の画像を、`tsuzura-avatar:` のURLから引く。今の世代でなければ `nil` を返す。
+    var loadAuthorImage: ((URL) -> Data?)? {
+        get { authorImages.load }
+        set { authorImages.load = newValue }
+    }
     /// 描画差分の画像を読む。Gitビューが今の文書と画像の世代から読み、文書か世代が古ければ `nil` を返す。
     var loadGitImage: ((GitImageRequest) async -> Data?)? {
         get { gitImages.load }
@@ -48,6 +55,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         if content == .preview { config.setURLSchemeHandler(images, forURLScheme: "tsuzura-image") }
         if content == .gitDiff { config.setURLSchemeHandler(gitImages, forURLScheme: GitImageRequest.scheme) }
+        if content == .gitGraph { config.setURLSchemeHandler(authorImages, forURLScheme: GitAuthorImages.scheme) }
         super.init(frame: .zero, configuration: config)
         navigationDelegate = self
         allowsLinkPreview = false
@@ -202,7 +210,8 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         let imageSource = switch content {
         case .preview: "tsuzura-image: data:"
         case .gitDiff: "\(GitImageRequest.scheme): data:"
-        case .gitGraph: "'none'"
+        // 作者の画像はSwiftが読んで縮めたものだけを渡す。ページから外へは読みに行かない。
+        case .gitGraph: "\(GitAuthorImages.scheme):"
         }
         let html = """
         <!doctype html><html><head><meta charset="utf-8">
@@ -325,6 +334,27 @@ private final class GitImageHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
         reads.removeValue(forKey: ObjectIdentifier(task))?.cancel()
     }
+}
+
+// コミットグラフの作者の画像。読み込みと縮める処理は `GitAuthorImages` が済ませているので、ここは引くだけ。
+@MainActor
+private final class AuthorImageHandler: NSObject, WKURLSchemeHandler {
+    var load: ((URL) -> Data?)?
+
+    func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+        guard let url = task.request.url, let data = load?(url) else {
+            task.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        let headers = ["Content-Type": "image/png", "Content-Length": String(data.count)]
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)
+            ?? URLResponse(url: url, mimeType: "image/png", expectedContentLength: data.count, textEncodingName: nil)
+        task.didReceive(response)
+        task.didReceive(data)
+        task.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
 }
 
 @MainActor
