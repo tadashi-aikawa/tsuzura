@@ -6,6 +6,53 @@ final class PaneOperations {
     static let shared = PaneOperations()
     var history = FileUndoHistory()
     private let panes = NSHashTable<PaneController>.weakObjects()
+    var trustedGitLocations: Set<GitSync.Permission> = []
+    private var activeRepositories: [String: [GitView]] = [:]
+    var blocksHistory: Bool {
+        pulling != nil || panes.allObjects.contains { $0.isOperating && $0.gitView == nil }
+    }
+    private(set) var pulling: URL?
+
+    func reserve(_ repo: String, action: GitSync.Action) -> Bool {
+        guard activeRepositories[repo] == nil else { return false }
+        let views = panes.allObjects.compactMap(\.gitView).filter { $0.graph?.syncRepository == repo }
+        activeRepositories[repo] = views
+        for view in views { view.showSync(action.rawValue) }
+        return true
+    }
+
+    func beginPull(_ root: URL) throws {
+        guard !blocksHistory, !isReplayingHistory, !panes.allObjects.contains(where: \.savingEditor) else {
+            throw GitViewError.failed("ファイル操作中はpullできません")
+        }
+        for pane in panes.allObjects {
+            if let file = pane.fileEditor?.file, FileUndoHistory.overlaps(file.url, tree: root) ||
+                FileUndoHistory.overlaps(file.target, tree: root) {
+                throw GitViewError.failed("pullする作業ツリーのエディターを閉じてください")
+            }
+        }
+        pulling = root
+        // 読み込み開始後にpullをまたいだ古い本文をエディターに渡さない。
+        for pane in panes.allObjects where pane.fileEditor == nil { pane.fileRead?.cancel() }
+    }
+
+    func finishSync(_ repo: String, pullStarted: Bool, checkout: Bool, refresh: Bool) {
+        let marked = activeRepositories.removeValue(forKey: repo) ?? []
+        for view in marked { view.showSync(nil) }
+        if pullStarted, let tree = pulling {
+            pulling = nil
+            if checkout { history.discardOperations(in: tree) }
+        }
+        for pane in panes.allObjects {
+            if let view = pane.gitView {
+                if view.graph?.syncRepository == repo || marked.contains(view) {
+                    if refresh { pane.reload() }
+                }
+            } else if checkout {
+                pane.reloadAfterOperation(focus: nil, removed: [])
+            }
+        }
+    }
     // クリップボードを共有する別のペインでのコピーも、先に始めたGitルートの探索より優先する。
     var pathCopyTask: Task<Void, Never>?
     private(set) var isReplayingHistory = false
@@ -40,7 +87,7 @@ final class PaneOperations {
     }
 
     func beginHistory(_ direction: FileHistoryDirection) -> [FileUndoItem]? {
-        guard !isOperating, let items = history.takeLast(direction) else { return nil }
+        guard !blocksHistory, let items = history.takeLast(direction) else { return nil }
         isReplayingHistory = true
         return items
     }

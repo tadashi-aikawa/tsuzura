@@ -77,6 +77,13 @@ final class GitView: NSView {
     var graphReloaded: (() -> Void)?
     var treeSearchResumed: ((Bool) -> Void)?
     var rowClicked: (() -> Void)?
+    var syncRequested: ((GitSync.Action, GitCommitGraph) -> Void)?
+
+    func showSync(_ value: String?) {
+        Task { [web] in
+            try? await web.runScript("gitGraph.running(action)", arguments: ["action": value ?? ""])
+        }
+    }
     /// ブランチとタグの一覧のタブを替えた。待っている絞り込み欄のEnterの答えを捨てさせる。
     var refsTabChanged: (() -> Void)?
     var index: Int? { state.current.flatMap { state.rows.firstIndex(of: $0) } }
@@ -1275,6 +1282,14 @@ final class GitView: NSView {
                 return
             }
             guard let version = view.submittedRevision, body["version"] as? Int == version else { return }
+            if let raw = body["sync"] as? String {
+                guard message.webView === view.web, message.name == "selectCommit",
+                      version == view.displayedRevision, !view.readingGraph, view.refsAvailable,
+                      let action = GitSync.Action(rawValue: raw), let graph = view.graph else { return }
+                view.rowClicked?()
+                view.syncRequested?(action, graph)
+                return
+            }
             // 押したラベル・丸・一覧の行が指すもの。選ぶのと一緒に固定を付け外しする。
             // Shift+クリックは範囲の選択なので、ページは固定の対象を送らない。
             let pin = Self.pin(body["pin"])

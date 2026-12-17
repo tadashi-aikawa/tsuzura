@@ -180,7 +180,9 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
     - 検索・絞り込みの欄を開いたキーの長押しの続きは、離すまで欄へ渡しません。
     - 絞り込み中はステータス行の右に、位置の代わりに当たりの件数を表示します。
   - コミットグラフのページの右に、幅320 ptのブランチとタグの一覧を置きます。parliamentの `HistoryRefs.vue` を `scripts/git-view/HistoryRefs.vue` へ写し、並べ方と取り込み済みの判定は `commit-graph-refs.ts` の `graphBranchList` にあります。
-    - pushとpullのボタンと幅のドラッグは写していません。先行と遅れは状態の欄に件数で出します。
+    - 幅は固定です。見出しのfetchは全リモート、pullとpushは今の作業ツリーのブランチだけが対象です。操作条件は [docs/git-view.md](docs/git-view.md) にあります。
+    - 閲覧用のサンドボックスは保ちます。`GitSync.prepare` で接続先と対象を調べ、AppKitで実行を許可した操作だけ `GitTransport` で実行します。実行直前に照合し直します。
+    - 許可とリポジトリ単位の排他は全タブ共通の `PaneOperations` が担当します。pushの送信先と全コミットは毎回確認します。
     - 取り込み済みかは、既定ブランチの先端から辿れるかを `GitCommitGraph.Ref.merged` に持ちます。先端が取得した範囲にあれば範囲の中で辿り、外の先端だけ `for-each-ref --merged` で調べます。Gitの答えの先端が最初に取得したhashと違えば判じません。
       - どれかのworktreeで使っているブランチは畳みません(parliamentと同じ)。
     - 先頭はGitビューを開いた作業ツリーのブランチです。parliamentは主のworktreeのブランチを先頭にします。

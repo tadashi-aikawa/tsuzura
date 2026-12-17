@@ -121,7 +121,7 @@ export function filterGraphRefs<T extends { ref: string }>(rows: readonly T[], q
 
 /**
  * 追跡先との関係。parliamentの `pushState` のうち、TSUZURAで判じられるものだけ。
- * TSUZURAはpushしないので、先行しているブランチは `ahead` と呼ぶ(parliamentの `ready`)。
+ * 先行しているブランチのうち今のブランチだけにpushを出す。
  */
 export type GraphBranchState = "noUpstream" | "gone" | "upToDate" | "ahead" | "behind" | "diverged" | "unknown";
 

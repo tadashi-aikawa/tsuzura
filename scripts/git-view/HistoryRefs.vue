@@ -2,13 +2,14 @@
 // parliamentの `HistoryRefs.vue` を写している。TSUZURAで変えた所には `TSUZURA:` のコメントを付ける。
 import { computed, ref, watch } from "vue";
 import type { CommitGraph } from "./commit-graph";
-import { filterGraphRefs, graphBranchList, shortGraphRef as shortRef } from "./commit-graph-refs";
+import { filterGraphRefs, graphBranchList, shortGraphRef as shortRef, type GraphBranchRow } from "./commit-graph-refs";
 import GraphRefIcon from "./GraphRefIcon.vue";
 import GraphTrackingCounts from "./GraphTrackingCounts.vue";
 import PinMark from "./PinMark.vue";
 
 const props = defineProps<{
   graph: CommitGraph; selected: string | null;
+  running: string | null;
   /** 名前の絞り込みの語。TSUZURA: タブ直下に重ねたAppKitの入力欄から届く */
   query: string;
   /** 履歴で固定しているブランチのref。その行にピンを出し、薄くなっている理由と外し方を一覧で示す */
@@ -19,7 +20,15 @@ const PINNED_TITLE = "固定中: もう一度押すかEscで外す";
  * 行を押したら、そのコミットを選び、そのrefを履歴で固定する。TSUZURA: 選択と固定を1つの知らせで送る。
  * `extend` はShift+クリック。履歴と同じく範囲の端を動かすだけで、固定を替えない
  */
-const emit = defineEmits<{ select: [hash: string, ref: string, extend: boolean]; tab: [] }>();
+const emit = defineEmits<{ select: [hash: string, ref: string, extend: boolean]; tab: []; sync: [action: string] }>();
+function sync(event: MouseEvent, action: string) {
+  if (event.isTrusted && !props.running) emit("sync", action);
+}
+function canSync(row: GraphBranchRow) {
+  return row.ref === props.graph.branch && row.hash === props.graph.head &&
+    row.branch.upstream?.startsWith("refs/remotes/") &&
+    (row.status.label === "最新" || (!row.status.label && (row.status.ahead || row.status.behind)));
+}
 /** TSUZURA: タブを替えたらSwiftへ知らせる。待っている絞り込み欄のEnterの答えは前のタブの先頭なので、Swiftが捨てる */
 function pickTab(tab: (typeof tabs)[number]) {
   if (active.value === tab) return;
@@ -63,6 +72,8 @@ defineExpose({ first });
       <button v-for="(tab, i) in tabs" :key="tab" :id="'ref-tab-' + i" :data-tab="tab" role="tab"
         :aria-selected="active === tab" aria-controls="ref-panel" @click="pickTab(tab)">{{ tab }}<span v-if="filtering" class="hits" :class="{ none: !hits[tab] }">{{ hits[tab] }}</span></button>
     </div>
+    <button v-if="graph.hasRemote" class="sync fetch" :disabled="!!running" :aria-busy="running === 'fetch'"
+      @click.stop="sync($event, 'fetch')">fetch</button>
   </header>
   <section id="ref-panel" ref="panel" role="tabpanel" :aria-labelledby="'ref-tab-' + tabs.indexOf(active)"
     @click="selectAt($event)">
@@ -73,12 +84,13 @@ defineExpose({ first });
         <button v-else-if="group.title && group.rows.length" class="fold" :aria-expanded="mergedOpen" @click="mergedOpen = !mergedOpen">
           <span aria-hidden="true">{{ mergedOpen ? '⌄' : '›' }}</span> {{ group.title }} {{ group.rows.length }}
         </button>
-        <button v-for="row in group.title && !mergedOpen && !filtering ? [] : group.rows" :key="row.ref"
+        <div v-for="row in group.title && !mergedOpen && !filtering ? [] : group.rows" :key="row.ref"
+          class="branch-line">
+        <button
           class="ref-choice branch-row" :class="{ merged: row.merged, pinned: pinned === row.ref }" :data-hash="row.hash" :data-ref="row.ref"
           :aria-current="selected === row.hash" :aria-pressed="pinned === row.ref">
           <strong :title="pinned === row.ref ? `${row.ref}\n${PINNED_TITLE}` : row.ref"><GraphRefIcon kind="local" /><span>{{ shortRef(row.ref) }}</span><PinMark v-if="pinned === row.ref" /></strong>
-          <!-- TSUZURA: pushとpullのボタンは無い。先行と遅れも状態の欄に件数で出す -->
-          <span v-if="row.status.label || row.status.ahead || row.status.behind" class="status"
+          <span v-if="!canSync(row) && (row.status.label || row.status.ahead || row.status.behind)" class="status"
             :class="{ count: row.status.ahead || row.status.behind, latest: row.status.label === '最新' }">
             {{ row.status.label }}{{ row.status.label && (row.status.ahead || row.status.behind) ? ' ' : '' }}<GraphTrackingCounts :ahead="row.status.ahead" :behind="row.status.behind" describe />
           </span>
@@ -88,6 +100,13 @@ defineExpose({ first });
             <span v-for="tree in row.worktrees.filter(tree => tree.root)" :key="tree.root" :title="(tree.primary ? '主のworktree · ' : '') + tree.root">{{ tree.root.replace(/\/+$/, '').split('/').pop() }}<template v-if="tree.dirtyCount"> · 変更{{ tree.dirtyCount }}件</template></span>
           </span>
         </button>
+        <div v-if="canSync(row)" class="actions">
+          <button v-if="row.status.ahead" class="sync push" :disabled="!!running" :aria-busy="running === 'push'"
+            @click.stop="sync($event, 'push')">↑{{ row.status.ahead }} push</button>
+          <button class="sync pull" :disabled="!!running" :aria-busy="running === 'pull'"
+            @click.stop="sync($event, 'pull')">{{ row.status.behind ? '↓' + row.status.behind + ' ' : '' }}pull</button>
+        </div>
+        </div>
       </template>
       <!-- 絞り込み中は、元の一覧が空でも語に当たらない旨を先に言う。タブの件数と食い違わせない -->
       <p v-if="filtering && !hits['ブランチ']" class="no-hit">「{{ query.trim() }}」に当たるブランチはありません</p>
@@ -126,7 +145,17 @@ button { cursor: pointer; background: transparent; color: inherit; border: 0; fo
 section { flex: 1; min-height: 0; overflow: auto; padding-block: 3px; }
 .fold { display: block; text-align: left; margin: 6px 10px 2px; padding: 2px 0; color: var(--fg-mid); font-size: 11px; font-weight: 600; }
 .ref-choice { display: block; width: 100%; min-width: 0; padding: 5px 10px; text-align: left; color: var(--fg); }
-/* TSUZURA: 行の中にボタンが無いので、行そのものを1つのボタンにする */
+.branch-line { position: relative; }
+.branch-line:has(.actions) strong { padding-right: 108px; }
+.branch-line:has(.push) strong { padding-right: 150px; }
+.actions { position: absolute; top: 4px; right: 10px; display: flex; gap: 5px; }
+.sync { font-size: 11px; font-weight: 600; line-height: 18px; padding: 0 7px; border: 1px solid; border-radius: 5px; }
+.fetch { margin-left: auto; align-self: center; }
+.push, .fetch { color: var(--ahead); }
+.pull { color: var(--behind); }
+.sync:enabled:hover { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+.sync:disabled { opacity: .4; cursor: wait; }
+.sync[aria-busy=true] { opacity: 1; border-style: dashed; }
 .branch-row { display: grid; grid-template: 20px auto / minmax(0, 1fr) auto; align-items: center; padding-block: 4px; box-shadow: inset 0 -1px var(--line); }
 .branch-row strong { grid-area: 1 / 1; }
 .branch-row .status { grid-area: 1 / 2; margin-left: 8px; }

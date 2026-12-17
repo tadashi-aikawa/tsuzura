@@ -52,6 +52,7 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
     package let tagsUnavailable: Bool
     // nil は状態の取得失敗。クリーンと断定せず、未コミット変更を選べるようにする。
     package let dirtyCount: Int?
+    package var hasRemote = false
 
     /// 同じリポジトリのworktree。parliamentの `GraphWorktree`。このGitビューの作業ツリー(`current`)も含む。
     /// 並びは未コミット変更の行の順で、`GitCommitGraph.ordered` が決める。ページはこの順のまま行にする。
@@ -69,6 +70,7 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
         package let dirtyCount: Int?
         /// 一覧で照らした所属。読み手を開くときも同じ所属かを照らす。ページへは送らない。
         package var identity: GitWorktreeIdentity.Key?
+        var syncLocation: GitSync.Location?
 
         package var selection: GitViewSelection { current ? .uncommitted : .worktree(root) }
 
@@ -172,6 +174,7 @@ extension GitViewReader {
     package func graph(limit: Int? = nil) async throws -> GitCommitGraph {
         let count = min(max(1, limit ?? 300), 2_000)
         return try await read(bytes: limits.graphBytes) { read in
+            let location = GitSync.Location(root: worktree.root)
             let (selected, truncated) = try read.branches(limit: limits.refs)
             var refs = selected
             var tips: [String: String] = [:]
@@ -236,7 +239,7 @@ extension GitViewReader {
             // このGitビューの作業ツリーは、上のHEADと状態にそろえる。一覧と食い違うと行と差分がずれる。
             let trees = listed.contains(where: \.current) ? listed.map { tree in
                 tree.current ? GitCommitGraph.Worktree(root: tree.root, head: head, branch: branch, primary: tree.primary,
-                                                       current: true, dirtyCount: dirty)
+                                                       current: true, dirtyCount: dirty, syncLocation: location)
                     : GitCommitGraph.Worktree(root: tree.root, head: headOf(tree), branch: tree.branch, primary: tree.primary,
                                               current: false, dirtyCount: measuredCounts[tree.root], identity: tree.identity)
             } : []
@@ -251,6 +254,7 @@ extension GitViewReader {
                                        tagsUnavailable: tags == nil, dirtyCount: dirty)
             graph.worktrees = GitCommitGraph.ordered(trees, commits: commits)
             graph.unresolvedCheckoutRefs = found.unresolved
+            graph.hasRemote = (try? read.detail().git(["remote"]).isEmpty) != true
             return graph
         }
     }

@@ -35,6 +35,7 @@ export type GraphWorktree = {
 };
 
 export type CommitGraph = {
+  hasRemote?: boolean;
   head?: string;
   branch?: string;
   defaultBranch?: string;

@@ -171,6 +171,77 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     let operations: PaneOperations
     private var pendingOperationReload: (focus: URL?, removed: [FileReference])?
     private(set) var isOperating = false
+    var syncPrompt: (NSAlert, NSWindow) async -> NSApplication.ModalResponse = { alert, window in
+        await alert.beginSheetModal(for: window)
+    }
+    var executeSync: (GitSync) async throws -> GitSync.Outcome = { try await $0.execute() }
+
+    func startSync(_ action: GitSync.Action, graph: GitCommitGraph) {
+        guard !isOperating, isActivePane, let gitView, fileEditor == nil, let window = gitView.window,
+              window.attachedSheet == nil, gitView.graph == graph else { return }
+        guard let repo = graph.syncRepository else {
+            setStatus("作業ツリーの所属を確認できません")
+            return
+        }
+        guard operations.reserve(repo, action: action) else {
+            setStatus("このリポジトリでGitの操作中です")
+            return
+        }
+        isOperating = true
+        setStatus("\(action.rawValue)の準備中…")
+        Task {
+            var pulling = false, checkout = false, refresh = false
+            var finished = false
+            @MainActor func finish() {
+                guard !finished else { return }
+                finished = true
+                isOperating = false
+                operations.finishSync(repo, pullStarted: pulling, checkout: checkout, refresh: refresh)
+            }
+            defer { finish() }
+            do {
+                let plan = try await GitSync.prepare(action, reader: gitView.reader, graph: graph)
+                guard isActivePane, gitView.window === window, gitView.graph == graph else {
+                    setStatus("Gitの操作を取り消しました")
+                    return
+                }
+                if !plan.grants.isSubset(of: operations.trustedGitLocations) {
+                    guard await syncPrompt(GitSyncAlert.permission(plan), window) == .alertSecondButtonReturn else {
+                        setStatus("")
+                        return
+                    }
+                    operations.trustedGitLocations.formUnion(plan.grants)
+                }
+                if action == .push {
+                    guard await syncPrompt(GitSyncAlert.push(plan), window) == .alertSecondButtonReturn else {
+                        setStatus("")
+                        return
+                    }
+                }
+                guard isActivePane, gitView.window === window, fileEditor == nil else {
+                    setStatus("Gitの操作を取り消しました")
+                    return
+                }
+                if action == .pull {
+                    try operations.beginPull(plan.root)
+                    pulling = true
+                }
+                refresh = true
+                setStatus("\(action.rawValue)中…")
+                let result = try await executeSync(plan)
+                checkout = result.checkedOut
+                setStatus(result.message)
+            } catch {
+                let failure = error as? GitSync.Failure
+                checkout = failure?.checkoutStarted == true
+                let title = action.rawValue + (failure?.uncertain == true ? "の結果が不明です" : "できませんでした")
+                let detail = failure?.message ?? (error as? GitViewError)?.status ?? error.localizedDescription
+                setStatus(title)
+                finish()
+                _ = await syncPrompt(GitSyncAlert.failure(title, detail: detail), window)
+            }
+        }
+    }
     private enum EditKind {
         case rename(FileEntry), create
     }
@@ -314,7 +385,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func canOpenExternalPath() -> Bool {
-        // Gitビュー自身はファイルを操作しない。別のタブでの操作中にも新しいタブを作らない。
+        // Gitビューからは別のタブでの操作中にも新しいタブを作らない。
         let busy = gitView == nil ? isOperating : operations.isOperating
         guard !busy, !operations.isReplayingHistory else {
             setStatus("ファイル操作中は移動できません")
@@ -498,6 +569,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             ])
             gitView.refsField.delegate = self
             gitView.statusChanged = { [weak self] in self?.updateStatus() }
+            gitView.syncRequested = { [weak self] action, graph in
+                self?.startSync(action, graph: graph)
+            }
             gitView.graphReloaded = { [weak self] in
                 self?.clearGitFilterMessage()
                 self?.updateStatus()
@@ -530,6 +604,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func leaveGitView() {
+        guard !isOperating else { setStatus("Gitの操作中は閉じられません"); return }
         guard let gitView else { return }
         fileRead?.cancel()
         gitView.stop()
@@ -906,6 +981,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .openFolder:
                 openGitFolder(in: gitView)
             case .open:
+                guard !isOperating else { return true }
                 if gitView.state.selectedFolder != nil {
                     openGitFolder(in: gitView)
                     break
@@ -989,6 +1065,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .command(let command):
             guard closesOrHides || command.isTabCommand || command == .jump || command == .keymap ||
                 (!isOperating && !operations.isReplayingHistory) else { return true }
+            if operations.pulling != nil {
+                switch command {
+                case .paste, .copy, .cut, .trash, .rename, .create, .undo, .redo:
+                    setStatus("pull中はファイル操作ができません")
+                    return true
+                default: break
+                }
+            }
             let effect = state.handle(command)
             switch command {
             case .copyPath, .copy, .cut, .trash: operations.cancelPathCopy()
@@ -1017,7 +1101,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .grep: beginLocationEntry(.grep)
             case .search(let direction): beginSearch(direction: direction)
             case .undo, .redo:
-                guard !operations.isOperating else { return true }
+                guard !operations.blocksHistory else { return true }
                 let direction: FileHistoryDirection = command == .undo ? .undo : .redo
                 guard let items = operations.beginHistory(direction) else {
                     setStatus(direction == .undo ? "取り消せる操作がありません" : "やり直す操作がありません")
@@ -1188,6 +1272,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 // 他のブランチのファイルを既定のアプリで実行しない。既存のエディターも検査後に探す。
                 switch result {
                 case .success(let file):
+                    guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
                     if focusOpenEditor?(file.url, file) != nil { return }
                     gitEditorPath = path
                     gitEditorReader = reader
@@ -1206,6 +1291,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
     private func openEditor(_ url: URL, grepOffset: Int? = nil, openingExternally: Bool = true) {
+        guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
         func position(_ editor: FileEditorView?) {
             guard let grepOffset, let editor, !editor.model.dirty else { return }
             editor.model.placeCursor(editor.file.editorOffset(forFileOffset: grepOffset))
@@ -1279,6 +1365,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func writeEditor(_ editor: FileEditorView, force: Bool) async -> Bool {
+        guard operations.pulling == nil else { setStatus("pull中は保存できません"); return false }
         let body = editor.model.text, previous = editor.file.applyingFormat(of: editor.model)
         // ほかのworktreeから開いたファイルは、同じパスが別のリポジトリかworktreeに替わっていたら :w! でも書かない。
         let result = await FileIO.run { [fs = state.fileSystem, gitEditorReader] in
@@ -2141,6 +2228,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             reload()
         case #selector(NSResponder.insertNewline(_:)):
             guard !operations.isReplayingHistory else { return true }
+            guard operations.pulling == nil else { setStatus("pull中はファイル操作ができません"); return true }
             let name = textView.string
             closeEditor()
             switch edit.kind {
@@ -2223,7 +2311,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func canDrop(from source: Any?, mask: NSDragOperation) -> Bool {
         mask.contains(.copy) && (source as? NSTableView) !== table && !isClosed &&
-            !isOperating && !operations.isReplayingHistory && !state.isLoading && state.readError == nil &&
+            !isOperating && !operations.isReplayingHistory && operations.pulling == nil && !state.isLoading && state.readError == nil &&
             state.inputMode == .navigation && fileEditor == nil && gitView == nil
     }
 
@@ -2285,6 +2373,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func operate(_ progress: String, marksPaste: Bool = false,
                          _ work: @escaping @MainActor () async -> OperationResult) {
+        guard operations.pulling == nil else { setStatus("pull中はファイル操作ができません"); return }
         // 書き込み中のペインに次の操作や再読込を重ねず、完了時に1回だけ結果の行を復元する。
         isOperating = true
         setStatus(progress)

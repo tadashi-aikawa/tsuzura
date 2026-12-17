@@ -19,6 +19,7 @@ const REFS_MIN_PAGE = 1080;
 const pageWidth = shallowRef(window.innerWidth);
 window.addEventListener("resize", () => { pageWidth.value = window.innerWidth; });
 const refsList = ref();
+const running = ref(null);
 let version;
 let rootName;
 
@@ -30,6 +31,7 @@ const selectRow = (index, extend, focus) =>
 const selectRef = (hash, ref, extend) => window.webkit.messageHandlers.selectCommit.postMessage(
   extend ? { version, hash, extend } : { version, hash, pin: { kind: "branch", ref } });
 const pickRefsTab = () => window.webkit.messageHandlers.selectCommit.postMessage({ version, refsTab: true });
+const sync = action => window.webkit.messageHandlers.selectCommit.postMessage({ version, sync: action });
 
 createApp({
   render: () => graph.value && h("div", { class: ["history-columns", { divided: refsShown.value }] }, [
@@ -38,6 +40,7 @@ createApp({
     withDirectives(h("aside", { id: "history-refs", "aria-label": "ブランチとタグ" }, [
       h(HistoryRefs, {
         ref: refsList, graph: graph.value, selected: selectedHash.value, query: refsQuery.value,
+        running: running.value, onSync: sync,
         pinned: pin.value?.kind === "branch" ? pin.value.ref : null, onSelect: selectRef, onTab: pickRefsTab,
       }),
     ]), [[vShow, refsShown.value]]),
@@ -117,6 +120,7 @@ function setView(view) {
 }
 
 globalThis.gitGraph = {
+  running(action) { running.value = action; },
   async load(json, name, generation, index, range = null, hits = null, view = null, faceValue = null) {
     rootName = name;
     version = generation;

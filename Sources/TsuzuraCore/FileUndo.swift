@@ -26,6 +26,34 @@ public struct FileUndoHistory {
 
     public init() {}
 
+    // フォルダごとの移動やゴミ箱への取り消しは、配下のファイルにも影響する。
+    // リンク自身とリンクを解決した先、移動元と移動先をどちらも調べる。
+    package static func overlaps(_ url: URL, tree: URL) -> Bool {
+        let base = tree.resolvingSymlinksInPath().pathComponents.map { $0.lowercased() }
+        return [url.standardizedFileURL, url.resolvingSymlinksInPath(),
+                url.deletingLastPathComponent().resolvingSymlinksInPath().appending(component: url.lastPathComponent)].contains {
+            let path = $0.pathComponents.map { $0.lowercased() }
+            return path.starts(with: base) || base.starts(with: path)
+        }
+    }
+
+    package mutating func discardOperations(in tree: URL) {
+        for direction in [FileHistoryDirection.undo, .redo] {
+            operations[direction] = operations[direction]?.compactMap { batch in
+                let kept = batch.filter { item in
+                    let paths: [URL] = switch item {
+                    case .trash(let file): [file.url]
+                    case .restore(let file, let to), .restoreFromTrash(let file, let to): [file.url, to]
+                    case .crossVolume(let active, let trashed, let to, let original):
+                        [active.url, trashed.url, to] + [original].compactMap { $0 }
+                    }
+                    return !paths.contains { Self.overlaps($0, tree: tree) }
+                }
+                return kept.isEmpty ? nil : kept
+            }
+        }
+    }
+
     public mutating func record(_ items: [FileUndoItem]) {
         guard !items.isEmpty else { return }
         operations.removeValue(forKey: .redo)

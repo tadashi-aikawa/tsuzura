@@ -1,0 +1,194 @@
+import Darwin
+import Foundation
+
+extension GitSync {
+    package struct Outcome: Sendable {
+        package let message: String
+        package var checkedOut = false
+    }
+
+    /// 実行後にTaskを取り消しても結果とロックを捨てない。通信とcheckoutは同じ期限を使う。
+    package func execute() async throws -> Outcome {
+        try await execute(using: GitTransport())
+    }
+
+    func execute(using transport: GitTransport) async throws -> Outcome {
+        let current = try await Self.prepare(action, reader: reader, graph: graph)
+        guard permission == current.permission, tracking == current.tracking, commits == current.commits else {
+            throw Self.changed
+        }
+        return try await FileIO.run {
+            Result { try run(transport, deadline: .now + transport.timeout) }
+        }.get()
+    }
+
+    private func run(_ transport: GitTransport, deadline: ContinuousClock.Instant) throws -> Outcome {
+        let location = permission.location
+        let read = GitViewRead(reader, deadline: deadline, bytes: reader.limits.graphBytes, cancelled: { false })
+        func write(_ args: [String], reserve: Duration = .zero) throws -> String {
+            guard Location(root: root) == location else { throw Self.changed }
+            return try transport.run(args, reader: reader, deadline: deadline - reserve)
+        }
+
+        let fetch = ["fetch", "--no-all", "--no-tags", "--no-prune-tags", "--no-recurse-submodules",
+                     "--no-auto-maintenance", "--no-write-commit-graph", "--refmap="]
+        switch action {
+        case .fetch:
+            var failures: [String] = []
+            for remote in remotes {
+                do {
+                    _ = try write(remote.pin(push: false) + fetch + ["--prune", "--", remote.name,
+                                  "+refs/heads/*:refs/remotes/\(remote.name)/*"])
+                } catch let error as Failure {
+                    if error.uncertain { throw error }
+                    failures.append("\(remote.name)　\(error.message)")
+                }
+            }
+            if !failures.isEmpty { throw Failure(failures.joined(separator: "\n")) }
+            return Outcome(message: "fetchしました")
+        case .push:
+            guard let t = tracking else { throw Self.changed }
+            // leaseだけでは履歴の上書きも通る。prepareで祖先を検証した組だけを完全なhashで送る。
+            let output = try write(t.remote.pin(push: true) + [
+                "-c", "remote.\(t.remote.name).mirror=false", "-c", "push.pushOption=",
+                "push", "--porcelain", "--no-follow-tags",
+                "--recurse-submodules=no", "--force-with-lease=\(t.destination):\(t.expected)",
+                "--", t.remote.name, "\(t.source):\(t.destination)",
+            ])
+            guard output.split(separator: "\n").contains(where: {
+                ($0.hasPrefix(" \t") || $0.hasPrefix("=\t")) && $0.contains(":\(t.destination)\t")
+            }) else { throw Failure.unknown("送信先の更新を確認できません") }
+            return Outcome(message: "\(commits.count)件をpushしました")
+        case .pull:
+            guard let t = tracking else { throw Self.changed }
+            // 消えた追跡先の古いrefを使わない。今回取得したブランチ1件のhashを出力と照らす。
+            let report = try write(t.remote.pin(push: false) + fetch + [
+                "--no-prune", "--verbose", "--porcelain", "--", t.remote.name, "+\(t.destination):\(t.upstream)",
+            ], reserve: .seconds(20))
+            guard try read.syncRemotes(for: .pull, selected: t.remote.name).map(\.endpoints) == remotes.map(\.endpoints) else {
+                throw Self.changed
+            }
+            let next = try read.tracking(graph, remotes: remotes, afterFetch: true)
+            let hash = next.expected
+            guard report.split(separator: "\n").contains(where: {
+                $0.hasSuffix(" \(hash) \(t.upstream)")
+            }) else { throw Self.changed }
+            try read.checkPull(location)
+            let base = try read.line(["--no-replace-objects", "merge-base", t.source, hash])
+            if base == hash { return Outcome(message: "取り込む変更はありません") }
+            guard base == t.source else { throw Failure("履歴が分岐しています。早送りできません") }
+            guard try read.tracking(graph, remotes: remotes, afterFetch: true) == next else { throw Self.changed }
+            guard ContinuousClock.now + .seconds(15) < deadline else {
+                throw Failure("早送りの時間が足りません。もう一度pullしてください")
+            }
+            do {
+                _ = try write(["merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", "--", hash])
+                return Outcome(message: "pullしました", checkedOut: true)
+            } catch var error as Failure {
+                if error.uncertain {
+                    error = .unknown("""
+                        \(error.message)
+                        早送り先　\(hash)
+                        直前の未コミット変更は0件でした。作業ツリーとHEADを確認してください。
+                        """)
+                }
+                error.checkoutStarted = true
+                throw error
+            }
+        }
+    }
+}
+
+extension GitSync.Failure {
+    static func unknown(_ detail: String) -> Self {
+        var failure = Self(detail)
+        failure.uncertain = true
+        return failure
+    }
+}
+
+/// Graphの読み込み用Gitとは起動経路を分ける。呼び出せるのは許可を得た操作だけ。
+struct GitTransport: Sendable {
+    var ssh = "/usr/bin/ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"
+    var timeout: Duration = .seconds(60)
+
+    func run(_ args: [String], reader: GitViewReader, deadline: ContinuousClock.Instant) throws -> String {
+        guard ContinuousClock.now < deadline else { throw GitSync.Failure("実行時間の上限に達しました") }
+        var env = ProcessInfo.processInfo.environment.filter {
+            ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK"].contains($0.key)
+        }
+        if let home = reader.configurationHome {
+            env["HOME"] = home.path
+            env["GIT_CONFIG_NOSYSTEM"] = "1"
+            env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        }
+        env["GIT_DIR"] = reader.worktree.root.appending(component: ".git").path
+        env["GIT_WORK_TREE"] = reader.worktree.root.path
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["GIT_ALLOW_PROTOCOL"] = args.contains("push") ? "ssh" : "https:ssh"
+        env["GIT_SSH_COMMAND"] = ssh
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_ASKPASS"] = "/usr/bin/false"
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"
+        env["GIT_GRAFT_FILE"] = "/dev/null"
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        env["LC_ALL"] = "C"
+        let process = Process()
+        process.environment = env
+        process.executableURL = reader.executable
+        process.currentDirectoryURL = reader.worktree.root
+        process.arguments = ["--no-pager", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                             "-c", "submodule.recurse=false", "-c", "core.fsmonitor=false"] + args
+        process.standardInput = FileHandle.nullDevice
+        let out = Pipe(), err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        let handles = [out.fileHandleForReading, err.fileHandleForReading]
+        defer { for handle in handles { try? handle.close() } }
+        try process.run()
+        let pid = process.processIdentifier
+        let group = getpgid(pid) == pid
+        var streams = handles.map { pollfd(fd: $0.fileDescriptor, events: Int16(POLLIN), revents: 0) }
+        var data = [Data(), Data()]
+        var drainUntil: ContinuousClock.Instant?
+        var buffer = [UInt8](repeating: 0, count: 32768)
+        // hookやsshがパイプを保ったままでも期限を超えてロックを握らない。
+        while process.isRunning || streams.contains(where: { $0.fd >= 0 }) {
+            if !process.isRunning {
+                // hookの子がパイプを引き継いでも、終了したGitの成否は確定している。
+                if drainUntil == nil { drainUntil = .now + .seconds(1) }
+                if let drainUntil, ContinuousClock.now >= drainUntil {
+                    if group { _ = kill(-pid, SIGTERM) }
+                    break
+                }
+            } else if ContinuousClock.now >= deadline {
+                if group { _ = kill(-pid, SIGTERM) } else if process.isRunning { process.terminate() }
+                Thread.sleep(forTimeInterval: 2)
+                if group { _ = kill(-pid, SIGKILL) } else if process.isRunning { _ = kill(pid, SIGKILL) }
+                process.waitUntilExit()
+                throw GitSync.Failure.unknown("時間切れです。実行結果を確認してから再試行してください")
+            }
+            let ready = streams.withUnsafeMutableBufferPointer { poll($0.baseAddress, 2, 50) }
+            if ready <= 0 { continue }
+            for i in streams.indices where streams[i].revents != 0 {
+                let n = buffer.withUnsafeMutableBytes { Darwin.read(streams[i].fd, $0.baseAddress!, $0.count) }
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 { streams[i].fd = -1; continue }
+                data[i].append(contentsOf: buffer.prefix(n))
+                if data[i].count > 262144 { data[i].removeFirst(data[i].count - 262144) }
+            }
+        }
+        process.waitUntilExit()
+        let output = String(decoding: data[0], as: UTF8.self)
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            let details = String(decoding: data[1], as: UTF8.self) + "\n" + output
+            let safe = details.split(separator: "\n").map { line in
+                line.contains("://") && (line.contains("@") || line.contains("?") || line.contains("#"))
+                    ? "（URLを含む行を省略）" : String(line)
+            }.joined(separator: "\n")
+            if process.terminationReason != .exit { throw GitSync.Failure.unknown(safe) }
+            throw GitSync.Failure(safe.isEmpty ? "Gitの終了コード \(process.terminationStatus)" : safe)
+        }
+        return output
+    }
+}
