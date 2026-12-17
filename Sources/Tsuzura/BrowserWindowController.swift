@@ -188,6 +188,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     fileprivate func handleTab(_ command: TabCommand, gitReader: GitViewReader? = nil) {
         if tabs.items.count == 1 && command != .new { return }
+        (window as? BrowserWindow)?.dismissKeymap()
         tabBar.cancelPress()
         let previous = workspace
         if command != .close { previous.cancelInputForTabChange() }
@@ -572,7 +573,25 @@ class BrowserWindow: NSWindow {
                   styleMask: style, backing: .buffered, defer: false)
     }
 
+    private(set) var keymap: KeymapView?
+
+    func showKeymap(git: Bool) {
+        guard let contentView, keymap == nil else { return }
+        let help = KeymapView(git: git)
+        help.frame = contentLayoutRect
+        help.autoresizingMask = [.width, .height]
+        contentView.addSubview(help)
+        keymap = help
+        help.layoutSubtreeIfNeeded()
+    }
+
+    func dismissKeymap() {
+        keymap?.removeFromSuperview()
+        keymap = nil
+    }
+
     override func resignKey() {
+        dismissKeymap()
         mousePress = nil
         super.resignKey()
     }
@@ -620,6 +639,12 @@ class BrowserWindow: NSWindow {
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
             if handleTabShortcut(event, in: browser) { return true }
+            if keymap != nil {
+                switch PaneKeys.interpret(KeyStroke(event: event), after: [], mode: .navigation) {
+                case .command(.enterPath), .command(.redo): return true
+                default: return super.performKeyEquivalent(with: event)
+                }
+            }
             if browser.workspace.isJumping { return handlePaneKey(event, in: browser) }
             if pane.fileEditor != nil, let redo = event.editorRedoEquivalent {
                 sendEvent(redo)
@@ -653,6 +678,22 @@ class BrowserWindow: NSWindow {
             case .leftMouseDown: bar.cancelPress()
             default: break
             }
+        }
+        if let keymap {
+            if event.type == .keyDown {
+                if let browser = windowController as? BrowserWindowController, handleTabShortcut(event, in: browser) { return }
+                let key = KeyStroke(event: event)
+                if key == KeyStroke("\u{1b}") || key == KeyStroke("q") || key == KeyStroke("?") {
+                    if !event.isARepeat { dismissKeymap() }
+                } else if event.modifierFlags.contains(.command) {
+                    sendAppKitEvent(event)
+                } else {
+                    keymap.handle(key)
+                }
+                return
+            }
+            if event.type == .leftMouseDown, !keymap.frame.contains(event.locationInWindow) { dismissKeymap() }
+            else { sendAppKitEvent(event); return }
         }
         if event.type == .leftMouseDragged, let mousePress {
             if case .preview = mousePress { sendAppKitEvent(event); return }
@@ -771,6 +812,8 @@ class BrowserWindow: NSWindow {
     }
 
     private func hitsWebPreview(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {
+        if let field = browser.activePane.gitView?.refsField, !field.isHiddenOrHasHiddenAncestor,
+           field.bounds.contains(field.convert(event.locationInWindow, from: nil)) { return false }
         let views = browser.activePane.gitView.map { [$0.web, $0.diff] } ?? [browser.preview.webPreview].compactMap { $0 }
         return views.contains { web in
             web.window === self && !web.isHiddenOrHasHiddenAncestor

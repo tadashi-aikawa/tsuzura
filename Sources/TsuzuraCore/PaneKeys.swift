@@ -8,14 +8,14 @@ public enum PaneCommand: Equatable, Sendable {
     case copyPath(PathCopyFormat)
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
     case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, findDescendants
-    case closeOrHide, openExternally, jump, grep
+    case closeOrHide, openExternally, jump, grep, keymap
     case sort(PaneSortOrder), tab(TabCommand)
 
     var canRunWhileLoading: Bool {
         switch self {
         case .parent, .gitRoot, .gitChanges, .gitView, .back, .forward, .undo, .redo, .togglePreview,
              .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants, .grep,
-             .closeOrHide, .jump, .cancelSelection, .sort, .tab: true
+             .closeOrHide, .jump, .keymap, .cancelSelection, .sort, .tab: true
         default: false
         }
     }
@@ -67,6 +67,7 @@ public enum PaneKeys {
         [KeyStroke("g"), KeyStroke("r")]: .gitRoot,
         [KeyStroke("g"), KeyStroke("s")]: .gitChanges,
         [KeyStroke("g"), KeyStroke("l")]: .gitView,
+        [KeyStroke("g"), KeyStroke("?")]: .keymap,
         [KeyStroke("t")]: .tab(.new),
         [KeyStroke("g"), KeyStroke("t")]: .tab(.next),
         [KeyStroke("g"), KeyStroke("t", modifiers: .shift)]: .tab(.previous),

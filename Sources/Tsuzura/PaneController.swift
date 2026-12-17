@@ -152,11 +152,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let positionLabel = NSTextField(labelWithString: "")
     private let footer = NSStackView()
     private var searchField: NSTextField?
-    // Gitビューの絞り込みの欄。`/` でコミットグラフ、`f` でブランチとタグの一覧を絞り込む。欄は1つで、どちらかに使う。
+    // ステータス行の上の入力欄。検索方向が無ければコミットの絞り込み。
     private var gitFilterField: NSTextField?
-    private enum GitFilterTarget { case commits, refs }
-    private var gitFilterTarget = GitFilterTarget.commits
-    // f のEnterでページに先頭の行を聞いている間の打鍵の番号。
+    private var treeSearchDirection: SearchDirection?
+    // ブランチとタグの一覧でEnterの返答を待っている間の打鍵の番号。
     private var gitRefsSubmit = 0
     private static let narrowRefsMessage = "ウィンドウの幅が足りないため、ブランチとタグの一覧を出せません"
     /// 絞り込みのEnterで出した断り。語を替えたときと選べたときに、まだ出ていれば消す。
@@ -272,7 +271,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if locationEntry != nil { closeLocationEntry(restoringFocus: false); reload() }
         if searchField != nil { finishSearch(committing: nil) }
         // 絞り込みの語は残し、欄だけを閉じる。
+        gitView?.discardPendingSearch()
         closeGitFilter(restoringFocus: false)
+        if let gitView, gitView.refsField.currentEditor() != nil {
+            gitRefsSubmit += 1
+            gitView.refsField.abortEditing()
+            gitView.refsField.stringValue = gitView.refsQuery
+        }
         if edit != nil { closeEditor(); reload() }
         cancelPendingKeys()
     }
@@ -491,13 +496,23 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 gitView.topAnchor.constraint(equalTo: view.topAnchor),
                 gitView.bottomAnchor.constraint(equalTo: footer.topAnchor),
             ])
+            gitView.refsField.delegate = self
             gitView.statusChanged = { [weak self] in self?.updateStatus() }
             gitView.graphReloaded = { [weak self] in
                 self?.clearGitFilterMessage()
                 self?.updateStatus()
             }
+            gitView.treeSearchResumed = { [weak self] matched in
+                guard let self else { return }
+                clearGitFilterMessage()
+                if !matched { setGitFilterMessage("一致するファイルがありません") }
+                updateStatus()
+            }
             gitView.rowClicked = { [weak self] in
-                // 欄を開いたままクリックで選んだら、待っている f のEnterの答えでは選び直さない。
+                // 検索前の位置への復元が保留されても、クリックした行の選択を上書きしない。
+                if self?.treeSearchDirection != nil { self?.closeGitFilter() }
+                self?.gitView?.discardPendingSearch()
+                // クリックで選んだら、待っている絞り込み欄のEnterの答えでは選び直さない。
                 self?.gitRefsSubmit += 1
                 self?.cancelExternalOpen()
                 self?.cancelGitNavigation()
@@ -505,7 +520,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 self?.statusMessage = ""
             }
             gitView.refsTabChanged = { [weak self] in
-                // 待っている f のEnterの答えは前のタブの先頭の行なので、選ばない。
+                // 待っている絞り込み欄のEnterの答えは前のタブの先頭の行なので、選ばない。
                 self?.gitRefsSubmit += 1
             }
             gitView.reload()
@@ -521,6 +536,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         gitView.statusChanged = nil
         gitView.graphReloaded = nil
         gitView.rowClicked = nil
+        gitView.treeSearchResumed = nil
         gitView.refsTabChanged = nil
         gitView.removeFromSuperview()
         self.gitView = nil
@@ -858,6 +874,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 return false
             }
             let command = gitView.keys.interpret(key, isRepeat: lastKeyWasRepeat)
+            // Enterの長押しは新しい操作ではない。取得中のツリーに対する検索を残す。
+            if !lastKeyWasRepeat || command != .consumed { gitView.discardPendingSearch() }
             statusMessage = ""
             gitView.clearError()
             defer { if self.gitView === gitView { updateStatus() } }
@@ -907,11 +925,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                         ? "未コミット変更は範囲の端にできません" : "表示していないコミットは範囲の端にできません")
                 }
             case .cancelRange: gitView.cancelRange()
+            case .keymap: (view.window as? BrowserWindow)?.showKeymap(git: true)
+            case .search(let direction):
+                fileRead?.cancel()
+                beginGitFilter(search: direction)
+            case .repeatSearch(let reverse):
+                fileRead?.cancel()
+                if !gitView.repeatTreeSearch(reverse: reverse, repeating: lastKeyWasRepeat) {
+                    setStatus("一致するファイルがありません")
+                }
             case .filter: beginGitFilter()
             case .toggleRefs:
                 if !gitView.toggleRefs() { setStatus(Self.narrowRefsMessage) }
-            case .filterRefs:
-                if gitView.revealRefs() { beginGitFilter(.refs) } else { setStatus(Self.narrowRefsMessage) }
             case .tab(let action): workspace?.tabCommand?(action)
             case .layout(let action): layoutCommand?(action)
             case .close: workspace?.closeGitView?()
@@ -962,7 +987,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .unhandled: return false
         case .pending: break
         case .command(let command):
-            guard closesOrHides || command.isTabCommand || command == .jump ||
+            guard closesOrHides || command.isTabCommand || command == .jump || command == .keymap ||
                 (!isOperating && !operations.isReplayingHistory) else { return true }
             let effect = state.handle(command)
             switch command {
@@ -972,6 +997,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             default: break
             }
             switch effect {
+            case .keymap: (view.window as? BrowserWindow)?.showKeymap(git: false)
             case .jump: workspace?.beginJump()
             case .tab(let action): workspace?.tabCommand?(action); return true
             case .closeOrHide: layoutCommand?(.closeOrHide); return true
@@ -1820,57 +1846,62 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if restoringFocus { view.window?.makeFirstResponder(table) }
     }
 
-    /// Gitビューの `/`。ステータス行の上にコミットグラフの絞り込みの欄を開く。打つたびに絞り込み、語は欄を閉じても残す。
-    /// もう一度 `/` を打つと、残した語を全選択した欄を開く。
-    /// `f` はブランチとタグの一覧の名前を絞り込む欄を開く(parliamentの一覧の欄)。語は一覧が持ち、欄を閉じても残す。
-    private func beginGitFilter(_ target: GitFilterTarget = .commits) {
+    private func beginGitFilter(search direction: SearchDirection? = nil) {
         guard let gitView else { return }
-        // 別の対象の欄が開いていれば閉じてから開き直す。どちらの語も残す。
-        if gitFilterField != nil, gitFilterTarget != target { closeGitFilter(restoringFocus: false) }
-        let field = gitFilterField ?? NSTextField()
-        if gitFilterField == nil {
-            switch target {
-            case .commits:
-                field.placeholderString = "件名・作者・hashで絞り込む"
-                field.setAccessibilityLabel("コミットグラフを絞り込む")
-                field.stringValue = gitView.state.filterQuery
-            case .refs:
-                field.placeholderString = "ブランチ・タグを名前で絞り込む"
-                field.setAccessibilityLabel("ブランチとタグの一覧を名前で絞り込む")
-                field.stringValue = gitView.refsQuery
-            }
-            field.usesSingleLineMode = true
-            field.delegate = self
-            gitFilterField = field
-            gitFilterTarget = target
-            footer.insertArrangedSubview(field, at: 0)
-            field.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
+        let field = NSTextField()
+        if let direction {
+            gitView.beginTreeSearch()
+            field.placeholderString = direction == .forward ? "/ ファイルツリーを下へ検索" : "? ファイルツリーを上へ検索"
+            field.setAccessibilityLabel("ファイルツリーを検索")
+        } else {
+            field.placeholderString = "件名・作者・hashで絞り込む"
+            field.setAccessibilityLabel("コミットグラフを絞り込む")
+            field.stringValue = gitView.state.filterQuery
         }
-        // 押し続けた / の繰り返しを欄の字にしない。入れると全選択した語が /// に置き換わる(parliamentと同じ)。
+        treeSearchDirection = direction
+        field.usesSingleLineMode = true
+        field.delegate = self
+        gitFilterField = field
+        footer.insertArrangedSubview(field, at: 0)
+        field.widthAnchor.constraint(equalTo: footer.widthAnchor).isActive = true
         holdsLastKey = true
         guard view.window?.makeFirstResponder(field) == true else { return closeGitFilter() }
         field.currentEditor()?.selectAll(nil)
     }
 
-    /// 絞り込みの欄を閉じる。語は残す。
+    /// 検索は未確定の移動を取り消す。コミットの絞り込みは語を残す。
     private func closeGitFilter(restoringFocus: Bool = true) {
         guard let field = gitFilterField else { return }
         gitFilterField = nil
-        gitRefsSubmit += 1
+        if treeSearchDirection != nil {
+            gitView?.cancelTreeSearch()
+            treeSearchDirection = nil
+        }
         field.abortEditing()
         field.removeFromSuperview()
         if restoringFocus, isActivePane { view.window?.makeFirstResponder(preferredResponder) }
     }
 
     /// 絞り込みの欄のEnter・Esc。IMEの変換中は呼ばれない。
-    private func handleGitFilterCommand(_ selector: Selector, in textView: NSTextView) -> Bool {
+    private func handleGitFilterCommand(_ selector: Selector, in textView: NSTextView, refs: Bool) -> Bool {
         guard let gitView else { return false }
         let commands = [#selector(NSResponder.cancelOperation(_:)), #selector(NSResponder.insertNewline(_:))]
         // 長押しの続きは受けるだけにする。Escの長押しで語を消したあと欄まで閉じない(parliamentと同じ)。
         if commands.contains(selector), NSApp.currentEvent.map({ $0.type == .keyDown && $0.isARepeat }) == true {
             return true
         }
-        if gitFilterTarget == .refs { return handleGitRefsFilterCommand(selector, in: textView, gitView: gitView) }
+        if refs { return handleGitRefsFilterCommand(selector, in: textView, gitView: gitView) }
+        if let direction = treeSearchDirection {
+            guard commands.contains(selector) else { return false }
+            clearGitFilterMessage()
+            if selector == #selector(NSResponder.insertNewline(_:)),
+               !gitView.searchTree(textView.string, direction: direction, commit: true) {
+                setGitFilterMessage("一致するファイルがありません")
+            }
+            closeGitFilter()
+            updateStatus()
+            return true
+        }
         switch selector {
         case #selector(NSResponder.cancelOperation(_:)):
             clearGitFilterMessage()
@@ -1900,14 +1931,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return true
     }
 
-    /// ブランチとタグの一覧の欄のEnter・Esc。Enterは一覧の今のタブの先頭の行のコミットを選んで欄を閉じる。
-    /// Escは `/` の欄と同じく、語があれば消し、空なら閉じる。
+    /// ブランチとタグの入力欄は常設し、確定したらGitビューへフォーカスを戻す。
     private func handleGitRefsFilterCommand(_ selector: Selector, in textView: NSTextView, gitView: GitView) -> Bool {
         switch selector {
         case #selector(NSResponder.cancelOperation(_:)):
             clearGitFilterMessage()
             if textView.string.isEmpty {
-                closeGitFilter()
+                view.window?.makeFirstResponder(gitView)
             } else {
                 textView.string = ""
                 gitView.setRefsFilter("")
@@ -1927,12 +1957,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 // 待つ間に欄を閉じたり、語を替えたり、ほかのEnterを打ったりしていれば、選ばない。
                 guard let self, self.gitView === gitView, gitRefsSubmit == submit else { return }
                 // 変換中の字は変更の知らせが来ないので、ここでも確かめる。
-                guard (gitFilterField?.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+                guard let input = gitView.refsField.currentEditor() as? NSTextView, !input.hasMarkedText(),
+                      !gitView.refsField.isHidden else { return }
                 switch result {
                 case .row(let hash, let ref):
                     // 行のクリックと同じく、そのブランチ・タグを固定する。固定中のものなら外す。
                     if gitView.selectCommit(hash, pin: .branch(ref)) {
-                        closeGitFilter()
+                        view.window?.makeFirstResponder(gitView)
                     } else {
                         setGitFilterMessage(GitView.outsideMessage)
                     }
@@ -1978,17 +2009,22 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             updateLocationCandidates(pathField.currentEditor()?.string ?? pathField.stringValue)
             return
         }
-        if let field = gitFilterField, notification.object as? NSTextField === field {
-            // 変換中の字では絞り込まない。確定した字だけで照合する。
+        if let field = notification.object as? NSTextField, let gitView,
+           field === gitFilterField || field === gitView.refsField {
             let input = field.currentEditor() as? NSTextView
-            // 先頭の行を聞いている途中のEnterの結果では、もう選ばない。変換を始めただけでも打ち切る。
-            if gitFilterTarget == .refs { gitRefsSubmit += 1 }
+            gitRefsSubmit += 1
             guard input?.hasMarkedText() != true else { return }
-            switch gitFilterTarget {
-            case .commits: gitView?.setFilter(input?.string ?? field.stringValue)
-            case .refs: gitView?.setRefsFilter(input?.string ?? field.stringValue)
-            }
+            let query = input?.string ?? field.stringValue
             clearGitFilterMessage()
+            if field === gitView.refsField {
+                gitView.setRefsFilter(query)
+            } else if let direction = treeSearchDirection {
+                if !gitView.searchTree(query, direction: direction, commit: false) {
+                    setGitFilterMessage("一致するファイルがありません")
+                }
+            } else {
+                gitView.setFilter(query)
+            }
             updateStatus()
             return
         }
@@ -2074,7 +2110,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         default: break
         }
         if locationEntry != nil, control === pathField { return handleLocationCommand(commandSelector, in: textView) }
-        if control === gitFilterField { return handleGitFilterCommand(commandSelector, in: textView) }
+        if control === gitFilterField || control === gitView?.refsField {
+            return handleGitFilterCommand(commandSelector, in: textView, refs: control === gitView?.refsField)
+        }
         if control === searchField {
             switch commandSelector {
             case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
@@ -2133,6 +2171,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField else { return }
+        if field === gitView?.refsField {
+            gitRefsSubmit += 1
+            return
+        }
         if field === pathField {
             guard let id = locationEntry?.id else { return }
             DispatchQueue.main.async { [weak self] in

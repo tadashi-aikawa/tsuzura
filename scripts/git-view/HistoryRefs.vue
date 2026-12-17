@@ -9,7 +9,7 @@ import PinMark from "./PinMark.vue";
 
 const props = defineProps<{
   graph: CommitGraph; selected: string | null;
-  /** 名前の絞り込みの語。TSUZURA: 欄はページに置かず、Swiftのステータス行の上の欄(`f`)から届く */
+  /** 名前の絞り込みの語。TSUZURA: タブ直下に重ねたAppKitの入力欄から届く */
   query: string;
   /** 履歴で固定しているブランチのref。その行にピンを出し、薄くなっている理由と外し方を一覧で示す */
   pinned?: string | null;
@@ -20,7 +20,7 @@ const PINNED_TITLE = "固定中: もう一度押すかEscで外す";
  * `extend` はShift+クリック。履歴と同じく範囲の端を動かすだけで、固定を替えない
  */
 const emit = defineEmits<{ select: [hash: string, ref: string, extend: boolean]; tab: [] }>();
-/** TSUZURA: タブを替えたらSwiftへ知らせる。待っている `f` のEnterの答えは前のタブの先頭なので、Swiftが捨てる */
+/** TSUZURA: タブを替えたらSwiftへ知らせる。待っている絞り込み欄のEnterの答えは前のタブの先頭なので、Swiftが捨てる */
 function pickTab(tab: (typeof tabs)[number]) {
   if (active.value === tab) return;
   active.value = tab;
@@ -113,7 +113,8 @@ defineExpose({ first });
 </template>
 
 <style scoped>
-.refs-head { height: 30px; flex: none; display: flex; align-items: stretch; padding-inline: 8px; border-bottom: 1px solid var(--line); }
+/* タブの直下に GitView.refsField を重ねる。スクロールする行には含めない。 */
+.refs-head { height: 30px; margin-bottom: 30px; flex: none; display: flex; align-items: stretch; padding-inline: 8px; border-bottom: 1px solid var(--line); }
 [role=tablist] { display: flex; gap: 8px; }
 button { cursor: pointer; background: transparent; color: inherit; border: 0; font: inherit; }
 [role=tab] { padding-inline: 5px; color: var(--fg-mid); font-size: 12px; border-bottom: 2px solid transparent; }

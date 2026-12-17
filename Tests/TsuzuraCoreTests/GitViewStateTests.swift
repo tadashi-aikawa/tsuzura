@@ -87,9 +87,9 @@ import Testing
     #expect(keys.interpret(KeyStroke(" "), isRepeat: true) == .consumed)
     #expect(keys.interpret(KeyStroke("b")) == .toggleRefs)
     #expect(keys.interpret(KeyStroke("b"), isRepeat: true) == .consumed)
-    #expect(keys.interpret(KeyStroke("f")) == .filterRefs)
+    #expect(keys.interpret(KeyStroke("f")) == .filter)
     #expect(keys.interpret(KeyStroke("f"), isRepeat: true) == .consumed)
-    for key in ["h", "p", "?", "x", "l"] {
+    for key in ["h", "x", "l"] {
         #expect(keys.interpret(KeyStroke(key)) == .consumed)
         #expect(!keys.isPending)
     }
@@ -113,7 +113,7 @@ import Testing
     }
     _ = keys.interpret(KeyStroke("y"))
     #expect(keys.interpret(KeyStroke("y"), isRepeat: true) == .consumed)
-    #expect(keys.interpret(KeyStroke("f")) == .filterRefs)
+    #expect(keys.interpret(KeyStroke("f")) == .filter)
 }
 
 @Test func gitViewHoldingGReleasesPrefixBeforeTheNextMovement() {
@@ -131,7 +131,7 @@ import Testing
     var keys = GitViewKeys()
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
         (KeyStroke("g"), .top), (KeyStroke("t"), .tab(.next)), (KeyStroke("t", modifiers: .shift), .tab(.previous)),
-        (KeyStroke("q"), .consumed),
+        (KeyStroke("q"), .consumed), (KeyStroke("?"), .keymap),
     ] {
         #expect(keys.interpret(KeyStroke("g")) == .consumed)
         #expect(keys.isPending)
@@ -436,7 +436,11 @@ import Testing
     state.requestDeferredContent()
     state.setContent(.binary, for: implicit)
     #expect(state.revision > implicit && state.content == nil)
+    #expect(state.matchingFile("dir/", direction: .forward, from: 0, inFolder: true) == 0)
+    #expect(state.matchingFile("dir/", direction: .backward, from: 0, inFolder: true) == 1)
     state.setVisibleFiles([2])
+    #expect(state.matchingFile("dir/", direction: .forward, from: 0, inFolder: true) == nil)
+    #expect(state.matchingFile("c", direction: .backward, from: 2, inFolder: false) == 2)
     state.moveFile(by: 1)
     #expect(state.fileIndex == 2)
     state.moveFile(by: -1)

@@ -632,7 +632,105 @@ private func position(_ pane: PaneController) throws -> String {
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitRangeTests {
-    @Test func slashFiltersTheGraphAndEnterSelectsTheFirstHit() async throws {
+    @Test func treeSearchWrapsInBothDirectionsAndRestoresOnEscape() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            for name in ["a.txt", "b.md", "c.txt", "d.txt"] {
+                try Data(name.utf8).write(to: root.appending(component: name))
+            }
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            #expect(view.state.selectedPath == "a.txt")
+            try sendEditorKeys("/TXT", in: window)
+            #expect(view.state.selectedPath == "c.txt")
+            try sendEditorKeys("\rn", in: window)
+            #expect(view.state.selectedPath == "d.txt")
+            try sendEditorKeys("n", in: window)
+            #expect(view.state.selectedPath == "a.txt")
+            try sendEditorKeys("N", in: window)
+            #expect(view.state.selectedPath == "d.txt")
+            try sendEditorKeys("?txt\rn", in: window)
+            #expect(view.state.selectedPath == "a.txt")
+            try sendEditorKeys("p", in: window)
+            #expect(view.state.selectedPath == "c.txt")
+            try sendEditorKeys("/md", in: window)
+            #expect(view.state.selectedPath == "b.md")
+            try send("\u{1b}", code: 53, to: window)
+            #expect(view.state.selectedPath == "c.txt" && window.firstResponder === view)
+            try sendEditorKeys("n", in: window)
+            #expect(view.state.selectedPath == "a.txt")
+            try sendEditorKeys("/missing\r", in: window)
+            #expect(view.state.selectedPath == "a.txt" && view.state.filterHits == nil)
+            #expect(try status(browser.activePane) == "一致するファイルがありません")
+            await view.diffLoading?.value
+            #expect(try await view.diff.evaluateJavaScript("document.querySelector('.file.on').title") as? String == "a.txt")
+        }
+    }
+
+    @Test func treeSearchWaitsForFilesAndKeepsItsOriginAcrossRefresh() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            for name in ["a.txt", "ba.txt", "bab.txt", "z.md"] {
+                try Data(name.utf8).write(to: root.appending(component: name))
+            }
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            try sendEditorKeys("/b", in: window)
+            #expect(view.state.selectedPath == "ba.txt")
+            try Data().write(to: root.appending(component: "0.txt"))
+            view.reload(automatically: true)
+            await view.loading?.value
+            await view.diffLoading?.value
+            try sendEditorKeys("a", in: window)
+            #expect(view.state.selectedPath == "ba.txt")
+            try send("\u{1b}", code: 53, to: window)
+            #expect(view.state.selectedPath == "a.txt")
+
+            try sendEditorKeys("JK/md\r", in: window)
+            window.sendEvent(try editorKeyEvent("\r", [], "\r", isARepeat: true, in: window))
+            #expect(try status(browser.activePane) != "一致するファイルがありません")
+            try await waitFor { view.state.selectedPath == "z.md" }
+            try sendEditorKeys("JKn", in: window)
+            try await waitFor { view.state.selectedPath == "z.md" }
+            try sendEditorKeys("JK/bab", in: window)
+            try await waitFor { view.state.selectedPath == "bab.txt" }
+            try send("\u{1b}", code: 53, to: window)
+            try await waitFor { view.state.selectedPath == "0.txt" }
+            await view.diffLoading?.value
+            #expect(try await view.diff.evaluateJavaScript("document.querySelector('.file.on').title") as? String == "0.txt")
+        }
+    }
+
+    @Test func keymapFollowsTheViewAndConsumesNavigation() async throws {
+        try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+            let host = try #require(window as? BrowserWindow)
+            _ = try repository(browser.activePane)
+            try sendEditorKeys("g?", in: window)
+            let explorer = try #require(host.keymap)
+            #expect(explorer.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.contains("エクスプローラーのキーマップ"))
+            for key in ["l", "r"] {
+                let event = try editorKeyEvent(key, .command, key, in: window)
+                #expect(window.performKeyEquivalent(with: event))
+                #expect(browser.activePane.inputMode == .navigation)
+                #expect(window.firstResponder === browser.activePane.table)
+                #expect(browser.activePane.statusMessage.isEmpty)
+            }
+            try sendEditorKeys("jdd", in: window)
+            #expect(explorer.scroll.contentView.bounds.minY > 0)
+            #expect(browser.activePane.table.selectedRow == 0)
+            try send("\u{1b}", code: 53, to: window)
+            #expect(host.keymap == nil)
+            let view = try await openGraph(browser, window)
+            try sendEditorKeys("g?", in: window)
+            let git = try #require(host.keymap)
+            #expect(git.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.contains("Gitビューのキーマップ"))
+            try sendEditorKeys("JFq", in: window)
+            #expect(host.keymap == nil && browser.activePane.gitView === view)
+            #expect(view.index == 0 && window.firstResponder === view)
+        }
+    }
+
+    @Test func fFiltersTheGraphAndEnterSelectsTheFirstHit() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
             for subject in ["fix: a", "feat: b", "fix: c"] {
@@ -654,7 +752,7 @@ private func position(_ pane: PaneController) throws -> String {
             let field = { window.firstResponder as? NSTextView }
 
             // 打つたびに当たらない行を隠し、当たった行の丸だけを残す。件数は右に出す。選んだ行と差分はそのまま。
-            try sendEditorKeys("/fix", in: window)
+            try sendEditorKeys("Ffix", in: window)
             #expect(field()?.isFieldEditor == true && field()?.string == "fix")
             try await waitFor { try await shown() == ["fix: c", "fix: a"] }
             let lines = try await view.web.evaluateJavaScript(
@@ -678,8 +776,8 @@ private func position(_ pane: PaneController) throws -> String {
             try sendEditorKeys("K", in: window)
             #expect(view.index == 2)
 
-            // もう一度 / で語を全選択した欄を開く。Escは語を消し、もう一度のEscで欄を閉じる。
-            try sendEditorKeys("/", in: window)
+            // もう一度 f で語を全選択した欄を開く。Escは語を消し、もう一度のEscで欄を閉じる。
+            try sendEditorKeys("f", in: window)
             #expect(field()?.string == "fix a" && field()?.selectedRange() == NSRange(location: 0, length: 5))
             try send("\u{1b}", code: 53, to: window)
             try await waitFor { try await shown().count == 5 }
@@ -690,11 +788,11 @@ private func position(_ pane: PaneController) throws -> String {
 
             // hashの形の語は、そのコミットを開いて語を消す。読み込んだコミットに無ければ知らせる。
             let first = try #require(view.graph?.commits.last?.hash)
-            try sendEditorKeys("/" + first.prefix(7) + "\r", in: window)
+            try sendEditorKeys("F" + first.prefix(7) + "\r", in: window)
             try await waitFor { view.state.selection == .commit(first) }
             #expect(view.state.filterQuery == "" && window.firstResponder === view)
             try await waitFor { try await shown().count == 5 }
-            try sendEditorKeys("/0000000\r", in: window)
+            try sendEditorKeys("F0000000\r", in: window)
             #expect(try status(pane) == "読み込んだコミットに 0000000 はありません")
             try await waitFor { try await text(".filter-none") == "一致なし" }
             // 断りは語を替えると消す。
@@ -711,6 +809,28 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
+    @Test func refsFieldFollowsTheTabsAndReleasesFocusWhenNarrow() async throws {
+        try await withBrowser { browser, window in
+            _ = try repository(browser.activePane)
+            let view = try await openGraph(browser, window)
+            try await waitFor {
+                try await view.web.evaluateJavaScript("document.getElementById('ref-panel').getBoundingClientRect().top") as? Double == 60
+            }
+            #expect(view.web.frame.maxY - view.refsField.frame.maxY >= 30)
+            #expect(view.web.frame.maxY - view.refsField.frame.minY <= 60)
+            try #require(window.makeFirstResponder(view.refsField))
+            try sendEditorKeys("main", in: window)
+            window.setContentSize(NSSize(width: 1000, height: 700))
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(view.refsField.isHidden && window.firstResponder === view)
+            try sendEditorKeys("Ffix\r", in: window)
+            #expect(view.state.filterQuery == "fix" && view.refsQuery == "main")
+            window.setContentSize(NSSize(width: 1120, height: 700))
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(!view.refsField.isHidden && view.refsField.stringValue == "main")
+        }
+    }
+
     @Test func refsListSelectsCommitsAndFiltersByName() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
@@ -720,7 +840,9 @@ private func position(_ pane: PaneController) throws -> String {
             try git(root, "switch", "-q", "main")
             let view = try await openGraph(browser, window)
             let pane = browser.activePane
-            #expect(view.refsAvailable)
+            #expect(view.refsAvailable && !view.refsField.isHidden)
+            let center = view.convert(NSPoint(x: view.refsField.frame.midX, y: view.refsField.frame.midY), to: view.superview)
+            #expect(view.hitTest(center) === view.refsField)
             @MainActor func rows() async throws -> [String] {
                 let result = try await view.web.evaluateJavaScript("""
                     [...document.querySelectorAll('#history-refs :is(.fold, h3, .ref-choice strong, p)')].map(e => e.textContent.trim())
@@ -748,6 +870,7 @@ private func position(_ pane: PaneController) throws -> String {
             _ = try await view.web.evaluateJavaScript("document.querySelector('[data-tab=タグ]').click()")
             try await waitFor { try await rows() == ["v1"] }
             try sendEditorKeys("b", in: window)
+            #expect(view.refsField.isHidden)
             try await waitFor {
                 try await view.web.evaluateJavaScript("getComputedStyle(document.querySelector('#history-refs')).display") as? String == "none"
             }
@@ -755,6 +878,7 @@ private func position(_ pane: PaneController) throws -> String {
             try await waitFor {
                 try await view.web.evaluateJavaScript("getComputedStyle(document.querySelector('#history-refs')).display") as? String != "none"
             }
+            #expect(!view.refsField.isHidden)
             #expect(try await rows() == ["v1"])
             _ = try await view.web.evaluateJavaScript("document.querySelector('[data-tab=ブランチ]').click()")
             try await waitFor { try await rows().count == 3 }
@@ -767,7 +891,8 @@ private func position(_ pane: PaneController) throws -> String {
                   return first(...args);
                 };
                 """, arguments: [:])
-            try sendEditorKeys("fmain\r", in: window)
+            try #require(window.makeFirstResponder(view.refsField))
+            try sendEditorKeys("main\r", in: window)
             try await waitFor {
                 try await view.web.callAsyncJavaScript("return !!globalThis.releaseFirst", arguments: [:],
                                                        in: nil, contentWorld: .defaultClient) as? Bool == true
@@ -778,7 +903,8 @@ private func position(_ pane: PaneController) throws -> String {
             try await Task.sleep(for: .milliseconds(200))
             #expect(view.state.selection == .commit(work))
             // 欄を開いたまま、答えを待つ間にクリックで選んだ行も、届いた答えでは選び直さない。
-            try sendEditorKeys("f\r", in: window)
+            try #require(window.makeFirstResponder(view.refsField))
+            try sendEditorKeys("\r", in: window)
             try await waitFor {
                 try await view.web.callAsyncJavaScript("return !!globalThis.releaseFirst", arguments: [:],
                                                        in: nil, contentWorld: .defaultClient) as? Bool == true
@@ -792,8 +918,9 @@ private func position(_ pane: PaneController) throws -> String {
             try send("\u{1b}", code: 53, to: window)
             try await waitFor { try await rows().count == 3 }
 
-            // f で名前を絞り込む。畳んだ行も当たれば出し、タブに件数を出す。Enterで先頭の行を選んで欄を閉じる。
-            try sendEditorKeys("fDON", in: window)
+            // タブ直下の常設欄で名前を絞り込む。畳んだ行も当たれば出し、タブに件数を出す。Enterで先頭の行を選んで欄を閉じる。
+            try #require(window.makeFirstResponder(view.refsField))
+            try sendEditorKeys("DON", in: window)
             #expect((window.firstResponder as? NSTextView)?.string == "DON")
             try await waitFor { try await rows() == ["取り込み済み 1", "done"] }
             let tabs = try await view.web.evaluateJavaScript("[...document.querySelectorAll('[role=tab]')].map(e => e.textContent)")
@@ -804,7 +931,8 @@ private func position(_ pane: PaneController) throws -> String {
             #expect(view.refsQuery == "DON")
 
             // 当たりが無ければEnterで断り、欄を開いたままにする。Escは語を消し、もう一度で閉じる。
-            try sendEditorKeys("fx\r", in: window)
+            try #require(window.makeFirstResponder(view.refsField))
+            try sendEditorKeys("x\r", in: window)
             try await waitFor { (try? status(pane)) == "当たるブランチ・タグがありません" }
             #expect(window.firstResponder is NSTextView)
             try send("\u{1b}", code: 53, to: window)
@@ -874,7 +1002,7 @@ private func position(_ pane: PaneController) throws -> String {
             #expect(view.state.pin == nil)
             try await waitFor { try await pins() == 0 }
 
-            // 一覧の行と f のEnterも、そのブランチを固定する。
+            // 一覧の行と絞り込み欄のEnterも、そのブランチを固定する。
             _ = try await view.web.evaluateJavaScript(
                 "[...document.querySelectorAll('#history-refs .ref-choice')].find(e => e.textContent.includes('work')).click()")
             try await waitFor { view.state.pin == .branch("refs/heads/work") }
@@ -902,7 +1030,8 @@ private func position(_ pane: PaneController) throws -> String {
                 };
                 """, arguments: [:])
             let selected = view.state.selection
-            try sendEditorKeys("f\r", in: window)
+            try #require(window.makeFirstResponder(view.refsField))
+            try sendEditorKeys("\r", in: window)
             try await waitFor {
                 try await view.web.callAsyncJavaScript("return !!globalThis.releaseFirst", arguments: [:],
                                                        in: nil, contentWorld: .defaultClient) as? Bool == true
@@ -919,7 +1048,8 @@ private func position(_ pane: PaneController) throws -> String {
             _ = try await view.web.evaluateJavaScript("document.querySelector('[data-tab=ブランチ]').click()")
 
             // 既定ブランチは、ほかの幹を除いた自分の履歴を残す。
-            try sendEditorKeys("fmain\r", in: window)
+            try #require(window.makeFirstResponder(view.refsField))
+            try sendEditorKeys("main\r", in: window)
             try await waitFor { view.state.pin == .branch("refs/heads/main") && window.firstResponder === view }
             try await waitFor { try await faded() == [work] }
 

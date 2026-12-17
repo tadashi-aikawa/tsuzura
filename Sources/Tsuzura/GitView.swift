@@ -75,8 +75,9 @@ final class GitView: NSView {
     var statusChanged: (() -> Void)?
     /// 取得したグラフをCoreへ反映した。当たりが替わりうるので、絞り込みの断りを消させる。
     var graphReloaded: (() -> Void)?
+    var treeSearchResumed: ((Bool) -> Void)?
     var rowClicked: (() -> Void)?
-    /// ブランチとタグの一覧のタブを替えた。待っている f のEnterの答えを捨てさせる。
+    /// ブランチとタグの一覧のタブを替えた。待っている絞り込み欄のEnterの答えを捨てさせる。
     var refsTabChanged: (() -> Void)?
     var index: Int? { state.current.flatMap { state.rows.firstIndex(of: $0) } }
 
@@ -111,8 +112,9 @@ final class GitView: NSView {
         return reader(for: selection)
     }
 
-    // ブランチとタグの一覧の名前の絞り込みの語(`f`)と、`b` で隠したか。固定は `state.pin`。描くのはページで、値はここが持つ。
+    // ブランチとタグの一覧の名前の絞り込みの語と、`b` で隠したか。固定は `state.pin`。描くのはページで、値はここが持つ。
     // 送るたびに番号を進め、ページは古い番号の知らせを捨てる。
+    let refsField = NSTextField()
     private(set) var refsQuery = ""
     private(set) var refsHidden = false
     private(set) var viewSequence = 0
@@ -145,6 +147,12 @@ final class GitView: NSView {
         web.loadAuthorImage = { [weak authors] url in authors?.data(for: url) }
         addSubview(web)
         addSubview(diff)
+        refsField.placeholderString = "ブランチ・タグを名前で絞り込む"
+        refsField.setAccessibilityLabel("ブランチとタグの一覧を名前で絞り込む")
+        refsField.usesSingleLineMode = true
+        refsField.font = .systemFont(ofSize: 12)
+        refsField.isHidden = true
+        addSubview(refsField)
         addSubview(loadingArt)
         diff.configuration.userContentController.add(SelectionHandler(self), contentWorld: .defaultClient,
                                                      name: "diffAction")
@@ -161,6 +169,7 @@ final class GitView: NSView {
         web.processTerminated = { [weak self] in
             self?.stop()
             self?.web.isHidden = true
+            self?.layoutRefsField()
             self?.loadingArt.dismiss()
             self?.statusMessage = "コミットグラフの表示が終了しました。rで読み直せます"
         }
@@ -296,11 +305,20 @@ final class GitView: NSView {
         NSRect(x: 0, y: web.frame.maxY, width: bounds.width, height: GitViewSplit.gap)
     }
 
+    // HistoryRefs.vue のタブの高さ30 ptと、tsuzura.css の幅320 pt・入力欄の余白30 ptに合わせる。
+    private func layoutRefsField() {
+        let hidden = !refsAvailable || refsHidden || !drewGraph || web.isHidden
+        if hidden, refsField.currentEditor() != nil { window?.makeFirstResponder(self) }
+        refsField.isHidden = hidden
+        refsField.frame = NSRect(x: web.frame.maxX - 312, y: web.frame.maxY - 56, width: 304, height: 22)
+    }
+
     override func layout() {
         super.layout()
         let height = split.graph(in: bounds.height)
         let gap = GitViewSplit.gap
         web.frame = NSRect(x: 0, y: 0, width: bounds.width, height: height)
+        layoutRefsField()
         diff.frame = NSRect(x: 0, y: height + gap, width: bounds.width, height: max(0, bounds.height - height - gap))
         let art = GitLoadingView.size
         loadingArt.frame = NSRect(x: ((bounds.width - art.width) / 2).rounded(), y: ((bounds.height - art.height) / 2).rounded(),
@@ -575,6 +593,7 @@ final class GitView: NSView {
                 drawnFilter = query
                 web.isHidden = false
                 drewGraph = true
+                layoutRefsField()
                 loadingArt.dismiss()
                 // 選んでいたworktreeの行が消えて選択を移したときは、その理由を残す(parliamentと同じ)。
                 statusMessage = notice ?? ""
@@ -606,7 +625,7 @@ final class GitView: NSView {
         return true
     }
 
-    /// `/` の欄の語が替わった。照合はCoreで行い、当たりをWebへ送って描き直させる。選んだ行と差分はそのまま。
+    /// `F` の欄の語が替わった。照合はCoreで行い、当たりをWebへ送って描き直させる。選んだ行と差分はそのまま。
     func setFilter(_ query: String) {
         guard query != state.filterQuery else { return }
         state.setFilter(query)
@@ -635,21 +654,12 @@ final class GitView: NSView {
     func toggleRefs() -> Bool {
         guard refsAvailable else { return false }
         refsHidden.toggle()
+        layoutRefsField()
         sendView()
         return true
     }
 
-    /// f の欄を開いた。隠していた一覧を出す。幅が足りなければ false。
-    func revealRefs() -> Bool {
-        guard refsAvailable else { return false }
-        if refsHidden {
-            refsHidden = false
-            sendView()
-        }
-        return true
-    }
-
-    /// f の欄の語が替わった。照合はページが行う(parliamentの `filterGraphRefs`)。
+    /// 一覧の絞り込み欄の語が替わった。照合はページが行う(parliamentの `filterGraphRefs`)。
     func setRefsFilter(_ query: String) {
         guard query != refsQuery else { return }
         refsQuery = query
@@ -668,7 +678,7 @@ final class GitView: NSView {
 
     enum RefsFirst: Equatable { case row(hash: String, ref: String), none, failed }
 
-    /// f の欄のEnter。一覧の今のタブの先頭の行のコミットとrefを聞く。parliamentの「先頭の行を押す」と同じ行。
+    /// 一覧の絞り込み欄のEnter。一覧の今のタブの先頭の行のコミットとrefを聞く。parliamentの「先頭の行を押す」と同じ行。
     /// 選ぶのは呼び手で、待つ間に欄を閉じていないかを確かめてから `selectCommit` を呼ぶ。
     /// 待つ間にグラフを読み直したり語を替えたりしたら nil で、何もしない。ページに描いた世代と語の番号とも照らす。
     func firstRef() async -> RefsFirst? {
@@ -699,7 +709,7 @@ final class GitView: NSView {
         return .row(hash: parts[0], ref: parts[1])
     }
 
-    /// 一覧の行・ラベル・丸のクリックと f のEnter。そのコミットの行を選んで見える位置へ出す。
+    /// 一覧の行・ラベル・丸のクリックと絞り込み欄のEnter。そのコミットの行を選んで見える位置へ出す。
     /// `pin` があれば、同じものを固定していれば外し、ほかなら付け替える(parliamentと同じ)。
     /// 範囲の起点は外す。読み込んだコミットに無ければ何もせず false。
     func selectCommit(_ hash: String, pin: GitGraphPin? = nil) -> Bool {
@@ -889,6 +899,69 @@ final class GitView: NSView {
         statusMessage = "差分を表示できません。rで読み直せます"
     }
 
+    private struct TreeSearch {
+        var origin: GitViewState.SearchOrigin?
+        var query = ""
+        var direction: SearchDirection = .forward
+        var finished = false
+    }
+    private var treeSearch: TreeSearch?
+    private var lastSearch: (query: String, direction: SearchDirection)?
+
+    func beginTreeSearch() {
+        treeSearch = TreeSearch(origin: treeRevision == nil ? nil : state.searchOrigin())
+    }
+
+    func searchTree(_ query: String, direction: SearchDirection, commit: Bool) -> Bool {
+        let term = commit && query.isEmpty ? lastSearch?.query ?? "" : query
+        if commit, !term.isEmpty { lastSearch = (term, direction) }
+        treeSearch?.query = term
+        treeSearch?.direction = direction
+        treeSearch?.finished = commit
+        return applyTreeSearch()
+    }
+
+    func cancelTreeSearch() {
+        guard treeSearch?.finished == false else { return }
+        treeSearch?.query = ""
+        treeSearch?.finished = true
+        _ = applyTreeSearch()
+    }
+
+    // 確定後、一覧を待つ間に次の操作があれば、遅れて届く結果で選択を動かさない。
+    func discardPendingSearch() {
+        if treeSearch?.finished == true { treeSearch = nil }
+    }
+
+    func repeatTreeSearch(reverse: Bool, repeating: Bool) -> Bool {
+        guard let lastSearch else { return true }
+        let forward = (lastSearch.direction == .forward) != reverse
+        beginTreeSearch()
+        treeSearch?.direction = forward ? .forward : .backward
+        treeSearch?.query = lastSearch.query
+        treeSearch?.finished = true
+        return applyTreeSearch(repeating: repeating)
+    }
+
+    // 読み込み中は一致の有無を決めず、新しいツリーを描いた時点で最後の入力を適用する。
+    private func applyTreeSearch(repeating: Bool = false) -> Bool {
+        guard treeRevision != nil, let search = treeSearch else { return true }
+        defer { discardPendingSearch() }
+        guard let origin = search.origin else { return search.query.isEmpty }
+        let index = state.matchingFile(search.query, direction: search.direction,
+                                       from: origin.folder?.firstFile ?? origin.file, inFolder: origin.folder != nil)
+        selectSearchResult(index ?? origin.file, folder: index == nil ? origin.folder : nil, repeating: repeating)
+        return index != nil || search.query.isEmpty
+    }
+
+    private func selectSearchResult(_ index: Int, folder: GitViewState.Folder? = nil, repeating: Bool = false) {
+        let previous = state.revision
+        state.selectFile(at: index)
+        if let folder { state.selectFolder(firstFile: folder.firstFile, depth: folder.depth) }
+        if state.revision != previous { updateFile(repeating: repeating) }
+        else { drawFolderSelection() }
+    }
+
     func moveFile(by offset: Int, repeating: Bool) {
         guard treeRevision != nil else { return }
         let previous = state.revision
@@ -1073,6 +1146,9 @@ final class GitView: NSView {
         }
         // ツリーだけ先に差し替えると本文の取得中に空白が見える。両方を同じ描画で更新する。
         treeRevision = request
+        if let search = treeSearch {
+            treeSearch?.origin = state.searchOrigin(restoring: search.origin)
+        }
         let applied = try await diff.runScriptApplied(
             "return gitDiff.select(json, revision, index, revision, data, render, folder)", arguments: [
                 "folder": folderSelection,
@@ -1082,6 +1158,10 @@ final class GitView: NSView {
         guard treeRevision == request else { return applied }
         diff.alphaValue = 1
         diff.isHidden = false
+        if treeSearch != nil, state.revision == request {
+            let matched = applyTreeSearch()
+            treeSearchResumed?(matched)
+        }
         return applied
     }
 
@@ -1188,7 +1268,7 @@ final class GitView: NSView {
                 return
             }
             guard let body = message.body as? [String: Any] else { return }
-            // 一覧のタブを替えた。待っている f のEnterの答えは前のタブの先頭なので捨てさせる。
+            // 一覧のタブを替えた。待っている絞り込み欄のEnterの答えは前のタブの先頭なので捨てさせる。
             // 選び直しはしないので、読み直しの最中でグラフの世代が合わなくても受ける。
             if body["refsTab"] as? Bool == true {
                 view.refsTabChanged?()

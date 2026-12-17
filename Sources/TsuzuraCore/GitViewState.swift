@@ -44,7 +44,7 @@ package struct GitViewState {
         if case .range(let range) = selection { return .commit(range.edge) }
         return selection
     }
-    /// 絞り込みの語。`/` の欄で打ち、Escか空欄で外す。グラフを取り直しても残す。
+    /// 絞り込みの語。`F` の欄で打ち、Escか空欄で外す。グラフを取り直しても残す。
     package private(set) var filterQuery = ""
     /// 絞り込みで当たったコミット。語が無ければ nil。
     package private(set) var filterHits: Set<String>?
@@ -244,7 +244,7 @@ package struct GitViewState {
         return true
     }
 
-    /// ラベル・丸・一覧の行のクリックと、一覧の f のEnter。同じものを固定していれば外し、ほかなら付け替える。
+    /// ラベル・丸・一覧の行のクリックと、一覧の絞り込み欄のEnter。同じものを固定していれば外し、ほかなら付け替える。
     /// 読み込んだコミットの外を指すものは固定せず false を返す。
     @discardableResult
     package mutating func togglePin(_ next: GitGraphPin) -> Bool {
@@ -350,11 +350,7 @@ package struct GitViewState {
         let path = preferredPath ?? file?.rawPath
         let folder = preferredFolder ?? selectedFolder
         files = listing
-        selectedFolder = folder.flatMap { folder in
-            files.firstIndex { $0.rawPath.starts(with: folder.prefix) }.map {
-                Folder(firstFile: $0, depth: folder.depth, prefix: folder.prefix)
-            }
-        }
+        selectedFolder = folder.flatMap(resolveFolder)
         preferredFolder = nil
         visibleFiles = nil
         fileIndex = path.flatMap { path in files.firstIndex { $0.rawPath == path } }
@@ -362,6 +358,28 @@ package struct GitViewState {
         content = nil
         preferredPath = nil
         revision += 1
+    }
+
+    private func resolveFolder(_ folder: Folder) -> Folder? {
+        files.firstIndex { $0.rawPath.starts(with: folder.prefix) }.map {
+            Folder(firstFile: $0, depth: folder.depth, prefix: folder.prefix)
+        }
+    }
+
+    /// 検索中に一覧が入れ替わっても、入力前に選んでいたパスから探し直す。
+    package struct SearchOrigin {
+        fileprivate let path: Data
+        package let file: Int
+        package let folder: Folder?
+    }
+
+    package func searchOrigin(restoring origin: SearchOrigin? = nil) -> SearchOrigin? {
+        guard let fileIndex else { return nil }
+        guard let origin else {
+            return SearchOrigin(path: files[fileIndex].rawPath, file: fileIndex, folder: selectedFolder)
+        }
+        let index = files.firstIndex { $0.rawPath == origin.path } ?? fileIndex
+        return SearchOrigin(path: files[index].rawPath, file: index, folder: origin.folder.flatMap(resolveFolder))
     }
 
     package mutating func selectFolder(firstFile: Int, depth: Int) {
@@ -410,6 +428,21 @@ package struct GitViewState {
         visibleFiles = indices
     }
 
+    /// 検索中に選択が動いても、入力を始めた位置から探し直す。フォルダはその先頭ファイルの直前。
+    package func matchingFile(_ query: String, direction: SearchDirection, from start: Int, inFolder: Bool) -> Int? {
+        guard !query.isEmpty else { return nil }
+        let rows = visibleFiles ?? Array(files.indices)
+        guard !rows.isEmpty else { return nil }
+        let next = rows.firstIndex { inFolder ? $0 >= start : $0 > start } ?? rows.count
+        let previous = rows.lastIndex { $0 < start } ?? -1
+        let first = direction == .forward ? next : previous
+        for offset in rows.indices {
+            let index = rows[(first + direction.step * offset + rows.count) % rows.count]
+            if files[index].path.nameMatch(query) != nil { return index }
+        }
+        return nil
+    }
+
     // ツリーの開閉で隠れたファイルを飛ばす。添字は Core の一覧に対するもの。
     package mutating func moveFile(by offset: Int, visible: [Int]? = nil) {
         guard let index = fileIndex else { return }
@@ -437,7 +470,8 @@ package struct GitViewKeys {
         case openFolder, copyPath(PathCopyFormat)
         case moveRow(Int), moveFile(Int), moveHunk(Int), halfPage(Int), top, bottom, reload, open, close
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
-        case cycleImageMode, flipImage, toggleRefs, filterRefs
+        case cycleImageMode, flipImage, toggleRefs, keymap
+        case search(SearchDirection), repeatSearch(reverse: Bool)
         case consumed
     }
 
@@ -477,6 +511,7 @@ package struct GitViewKeys {
         if previous == .g {
             switch key {
             case KeyStroke("g"): return .top
+            case KeyStroke("?"): return .keymap
             case KeyStroke("t"): return .tab(.next)
             case KeyStroke("t", modifiers: .shift): return .tab(.previous)
             default: return .consumed
@@ -498,11 +533,12 @@ package struct GitViewKeys {
         // 一覧の v と同じく、今いる行を起点にして J・K で範囲を広げる。
         case KeyStroke("v"): return .toggleRange
         case KeyStroke("\u{1b}"): return .cancelRange
-        // parliamentの差分ビューと同じく、/ でコミットグラフの絞り込みの欄へ移る。
-        case KeyStroke("/"): return .filter
-        // parliamentの差分ビューと同じく、b でブランチとタグの一覧を出し入れし、f でその名前を絞り込む。
+        case KeyStroke("/"): return .search(.forward)
+        case KeyStroke("?"): return .search(.backward)
+        case KeyStroke("f"), KeyStroke("f", modifiers: .shift): return .filter
+        // yp の2打目を長押ししても、コピーした項目から移らない。
+        case KeyStroke("p"), KeyStroke("p", modifiers: .shift): return .repeatSearch(reverse: true)
         case KeyStroke("b"): return .toggleRefs
-        case KeyStroke("f"): return .filterRefs
         case KeyStroke("e"), KeyStroke("\r"): return .open
         case KeyStroke("q"): return .close
         default: return .consumed
@@ -513,6 +549,8 @@ package struct GitViewKeys {
         switch key {
         case KeyStroke("j", modifiers: .shift): .moveRow(1)
         case KeyStroke("k", modifiers: .shift): .moveRow(-1)
+        case KeyStroke("n"): .repeatSearch(reverse: false)
+        case KeyStroke("n", modifiers: .shift): .repeatSearch(reverse: true)
         case KeyStroke("j"): .moveFile(1)
         case KeyStroke("k"): .moveFile(-1)
         // 変更のかたまりの移動はparliamentと同じ。どこに居るかは差分のページが持つ。

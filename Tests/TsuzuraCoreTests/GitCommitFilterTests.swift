@@ -119,10 +119,15 @@ import Testing
     #expect(state.selection == .commit("abc1234aaaa"))
 }
 
-@Test func gitViewSlashOpensTheFilter() {
+@Test func gitViewSeparatesTreeSearchFromTheCommitFilter() {
     var keys = GitViewKeys()
-    let first = keys.interpret(KeyStroke("/"))
+    #expect(keys.interpret(KeyStroke("/")) == .search(.forward))
+    #expect(keys.interpret(KeyStroke("?")) == .search(.backward))
+    #expect(keys.interpret(KeyStroke("n")) == .repeatSearch(reverse: false))
+    #expect(keys.interpret(KeyStroke("n", modifiers: .shift)) == .repeatSearch(reverse: true))
+    #expect(keys.interpret(KeyStroke("p")) == .repeatSearch(reverse: true))
+    let first = keys.interpret(KeyStroke("f", modifiers: .shift))
     // 長押しの続きでは開き直さない。
-    let repeated = keys.interpret(KeyStroke("/"), isRepeat: true)
+    let repeated = keys.interpret(KeyStroke("f", modifiers: .shift), isRepeat: true)
     #expect(first == .filter && repeated == .consumed)
 }

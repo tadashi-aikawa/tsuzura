@@ -14,7 +14,7 @@ public enum PaneEffect {
     case none
     case open(URL)
     case read(DirectoryRead)
-    case findGitRoot, gitChanges, gitView
+    case findGitRoot, gitChanges, gitView, keymap
     case readHistory(DirectoryHistoryRead), noPreviousDirectory, noNextDirectory
     case copy([FileReference])
     case copyPath(PathCopyFormat, [FileReference])
@@ -235,6 +235,7 @@ public struct PaneState {
             entries = listing.rows(in: order)
         case .tab(let action): return .tab(action)
         case .jump: return isSelecting ? .none : .jump
+        case .keymap: return .keymap
         case .closeOrHide: return .closeOrHide
         case .enterPath: return .enterPath(.selectCurrentPath)
         case .enterEmptyPath: return .enterPath(.empty)

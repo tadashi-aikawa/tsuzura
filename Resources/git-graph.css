@@ -159,7 +159,8 @@ circle.filled[data-v-historylane] { fill: var(--tint);
 .lane-cell.pending[data-v-historylane]::after { content: "▹"; color: var(--tint);
 }
 
-.refs-head[data-v-historyrefs] { height: 30px; flex: none; display: flex; align-items: stretch; padding-inline: 8px; border-bottom: 1px solid var(--line);
+/* タブの直下に GitView.refsField を重ねる。スクロールする行には含めない。 */
+.refs-head[data-v-historyrefs] { height: 30px; margin-bottom: 30px; flex: none; display: flex; align-items: stretch; padding-inline: 8px; border-bottom: 1px solid var(--line);
 }
 [role=tablist][data-v-historyrefs] { display: flex; gap: 8px;
 }
