@@ -10,16 +10,21 @@ const STATUS_MARK = { added: "A", modified: "M", deleted: "D", renamed: "R" };
 defineProps<{
   nodes: DiffTreeNode[];
   selected: number;
+  folder: { first: number; depth: number } | null;
 }>();
 
-const emit = defineEmits<{ select: [index: number] }>();
+const emit = defineEmits<{ select: [index: number]; folder: [first: number, depth: number] }>();
 </script>
 
 <template>
   <ul class="tree">
     <li v-for="node in nodes" :key="node.kind + node.index">
       <details v-if="node.kind === 'dir'" open>
-        <summary class="dir">
+        <summary
+          class="dir"
+          :class="{ on: folder?.first === node.index && folder.depth === node.depth }"
+          @click="emit('folder', node.index, node.depth)"
+        >
           <DiffTreeIcon class="when-open" name="folder-open" mono />
           <DiffTreeIcon class="when-closed" name="folder" mono />
           <span class="dir-name">{{ node.name }}</span>
@@ -28,6 +33,8 @@ const emit = defineEmits<{ select: [index: number] }>();
         <DiffFileTree
           :nodes="node.children"
           :selected="selected"
+          :folder="folder"
+          @folder="(first, depth) => emit('folder', first, depth)"
           @select="emit('select', $event)"
         />
       </details>
@@ -35,7 +42,7 @@ const emit = defineEmits<{ select: [index: number] }>();
         v-else
         type="button"
         class="file"
-        :class="{ on: node.index === selected }"
+        :class="{ on: !folder && node.index === selected }"
         :title="node.path"
         :data-index="node.index"
         @click="emit('select', node.index)"
@@ -99,7 +106,7 @@ details[open] > .dir .count {
   display: none;
 }
 
-details:not([open]) > .dir {
+details:not([open]) > .dir:not(.on) {
   color: var(--fg-dim);
 }
 

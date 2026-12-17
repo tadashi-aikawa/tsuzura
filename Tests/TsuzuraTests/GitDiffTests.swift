@@ -109,6 +109,119 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         #expect(index as? String == "3")
     }
 
+    @Test func treePathsAndListingFollowFilesAndCollapsedFolders() async throws {
+        let board = NSPasteboard.withUniqueName()
+        try await withBrowser(pasteboard: board) { browser, window in
+            let root = try repository(browser.activePane)
+            let folder = root.appending(path: "src/sub dir", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appending(component: ".secret.txt")
+            try Data("text".utf8).write(to: file)
+            try Data("next".utf8).write(to: folder.appending(component: "next.txt"))
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let pane = browser.activePane
+            try #require(view.state.file?.path == "src/sub dir/.secret.txt")
+
+            @MainActor func checkCopies(_ name: String, _ absolute: String, _ relative: String) throws {
+                for (keys, expected) in [("yf", name), ("yp", absolute), ("yr", relative)] {
+                    try sendEditorKeys(keys, in: window)
+                    #expect(board.string(forType: .string) == expected)
+                    #expect(browser.activePane === pane && window.firstResponder === view)
+                }
+            }
+            try checkCopies(".secret.txt", file.path, "src/sub dir/.secret.txt")
+            try sendEditorKeys("o", in: window)
+            let held = try editorKeyEvent("o", [], "o", isARepeat: true, in: window)
+            window.sendEvent(held)
+            try await waitFor { browser.activePane !== pane && !browser.activePane.isLoading }
+            window.sendEvent(held)
+            #expect(browser.activePane.inputMode == .navigation)
+            #expect(browser.activePane.directoryPath == folder.path)
+            #expect(browser.activePane.previewEntry?.path == file.path)
+            #expect(browser.activePane.fileEditor == nil)
+            try sendEditorKeys("q", in: window)
+            #expect(browser.activePane.gitView === view)
+
+            let click = "document.querySelector('summary.dir').click()"
+            _ = try await view.diff.evaluateJavaScript(click)
+            try await waitFor { view.state.visibleFiles == [] && view.state.selectedFolder != nil }
+            #expect(try await readDiff(view, "document.querySelector('.dir.on .dir-name').textContent") == "src/sub dir")
+            try checkCopies("sub dir", folder.path, "src/sub dir")
+            try sendEditorKeys("o", in: window)
+            try await waitFor { browser.activePane !== pane && !browser.activePane.isLoading }
+            #expect(browser.activePane.directoryPath == folder.path)
+            try sendEditorKeys("q", in: window)
+            _ = try await view.diff.evaluateJavaScript(click)
+            try await waitFor { view.state.visibleFiles == [0, 1] }
+            try sendEditorKeys("jyr", in: window)
+            #expect(board.string(forType: .string) == "src/sub dir/.secret.txt")
+            #expect(try await readDiff(view, "document.querySelector('.file.on').title") == "src/sub dir/.secret.txt")
+        }
+    }
+
+    @Test func folderSelectionSurvivesDeferredContentAndReload() async throws {
+        let board = NSPasteboard.withUniqueName()
+        try await withBrowser(pasteboard: board) { browser, window in
+            let root = try repository(browser.activePane)
+            let sub = root.appending(path: "src/sub", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            try Data(String(repeating: "line\n", count: 5001).utf8).write(to: sub.appending(component: "many"))
+            let sibling = root.appending(path: "src/other")
+            try Data().write(to: sibling)
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            try #require(view.state.content == .deferred)
+            let previous = view.state.revision
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('summary.dir').click()")
+            try await waitFor { view.state.selectedPath == "src" }
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('.body-open').click()")
+            try await waitFor { view.state.revision > previous }
+            let selected = "document.querySelector('.dir.on .dir-name')?.textContent ?? ''"
+            #expect(try await readDiff(view, selected) == "src")
+            try sendEditorKeys("yr", in: window)
+            #expect(board.string(forType: .string) == "src")
+
+            // 分岐が消えても src/sub へまとめず、選んだ src の行を残す。
+            try FileManager.default.removeItem(at: sibling)
+            view.reload(automatically: true)
+            await view.loading?.value
+            #expect(try await readDiff(view, selected) == "src")
+            try sendEditorKeys("r", in: window)
+            await view.loading?.value
+            #expect(try await readDiff(view, selected) == "src")
+            try sendEditorKeys("e", in: window)
+            try await waitFor { browser.activePane.gitView == nil && !browser.activePane.isLoading }
+            window.sendEvent(try editorKeyEvent("e", [], "e", isARepeat: true, in: window))
+            #expect(browser.activePane.inputMode == .navigation)
+            #expect(browser.activePane.directoryPath == root.appending(component: "src").path)
+        }
+    }
+
+    @Test func deletedFileStillHasAPathButMissingOrLinkedFolderDoesNotOpen() async throws {
+        let board = NSPasteboard.withUniqueName()
+        try await withBrowser(pasteboard: board) { browser, window in
+            let root = try repository(browser.activePane)
+            let folder = root.appending(component: "gone", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data().write(to: folder.appending(component: "old"))
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "add")
+            try git(root, "rm", "-qr", "gone")
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let pane = browser.activePane
+            try sendEditorKeys("yro", in: window)
+            #expect(board.string(forType: .string) == "gone/old")
+            await pane.gitRootTask?.value
+            #expect(browser.activePane === pane)
+            try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: root)
+            try sendEditorKeys("o", in: window)
+            await pane.gitRootTask?.value
+            #expect(browser.activePane === pane)
+        }
+    }
+
     @Test func selectionFollowsTreeAndSurvivesReload() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
@@ -508,7 +621,8 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
     }
 
     @Test func otherWorktreeRowReadsAndOpensItsOwnFiles() async throws {
-        try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let board = NSPasteboard.withUniqueName()
+        try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, window in
             let root = try repository(browser.activePane)
             let outside = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
@@ -530,6 +644,13 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(view.state.selection?.isWorkingTree == true)
             #expect(view.state.file?.path == "0.txt")
             #expect(view.state.content == .text(old: "text", new: "worktreeの変更"))
+            try sendEditorKeys("ypo", in: window)
+            let sideFile = side.appending(component: "0.txt").resolvingSymlinksInPath().path
+            #expect(board.string(forType: .string) == sideFile)
+            try await waitFor { browser.activePane !== pane && !browser.activePane.isLoading }
+            #expect(browser.activePane.previewEntry?.path == sideFile)
+            try sendEditorKeys("q", in: window)
+            #expect(browser.activePane === pane)
             try sendEditorKeys("e", in: window)
             try await waitFor { pane.fileEditor != nil }
             #expect(pane.fileEditor?.model.text == "worktreeの変更")

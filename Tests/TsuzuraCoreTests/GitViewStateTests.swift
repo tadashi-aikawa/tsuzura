@@ -71,6 +71,7 @@ import Testing
     }
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
         (KeyStroke("\r"), .open), (KeyStroke("e"), .open), (KeyStroke("r"), .reload),
+        (KeyStroke("o"), .openFolder),
         (KeyStroke("q"), .close), (KeyStroke("g", modifiers: .shift), .bottom),
     ] {
         #expect(keys.interpret(key) == command)
@@ -88,12 +89,31 @@ import Testing
     #expect(keys.interpret(KeyStroke("b"), isRepeat: true) == .consumed)
     #expect(keys.interpret(KeyStroke("f")) == .filterRefs)
     #expect(keys.interpret(KeyStroke("f"), isRepeat: true) == .consumed)
-    for key in ["h", "y", "p", "?", "x", "l"] {
+    for key in ["h", "p", "?", "x", "l"] {
         #expect(keys.interpret(KeyStroke(key)) == .consumed)
         #expect(!keys.isPending)
     }
     #expect(keys.interpret(KeyStroke("d", modifiers: .shift)) == .consumed)
     #expect(keys.interpret(nil) == .consumed)
+}
+
+@Test func gitViewCopiesOnlyPathsAfterY() {
+    var keys = GitViewKeys()
+    for (key, format): (String, PathCopyFormat) in [("f", .name), ("p", .absolute), ("r", .gitRelative)] {
+        #expect(keys.interpret(KeyStroke("y")) == .consumed)
+        #expect(keys.isPending)
+        #expect(keys.interpret(KeyStroke(key)) == .copyPath(format))
+        #expect(!keys.isPending)
+        #expect(keys.interpret(KeyStroke(key), isRepeat: true) == .consumed)
+    }
+    for key in ["y", "q", "o", "\u{1b}"] {
+        _ = keys.interpret(KeyStroke("y"))
+        #expect(keys.interpret(KeyStroke(key)) == .consumed)
+        #expect(!keys.isPending)
+    }
+    _ = keys.interpret(KeyStroke("y"))
+    #expect(keys.interpret(KeyStroke("y"), isRepeat: true) == .consumed)
+    #expect(keys.interpret(KeyStroke("f")) == .filterRefs)
 }
 
 @Test func gitViewHoldingGReleasesPrefixBeforeTheNextMovement() {

@@ -13,6 +13,7 @@ import { renderMarkdownDiff } from "./markdown/render-diff";
 
 const nodes = shallowRef([]);
 const selected = shallowRef(-1);
+const folder = shallowRef(null);
 const content = shallowRef({});
 // Markdownを描画差分で見せるか。決めるのはCoreの GitViewState で、ここは受け取った値で描くだけ。
 const rendered = shallowRef(true);
@@ -249,7 +250,7 @@ const outline = computed(() => {
 
 // ファイルツリーの選択行を表示範囲へ移す。
 function revealSelectedFile() {
-  document.querySelector(".file.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  document.querySelector(".file.on, .dir.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 // 目次が現れるか開くと、ツリーが列の55%まで縮む。選択行がツリーの表示範囲の外へ出たら戻す。
@@ -332,7 +333,10 @@ function render() {
   return h("div", { class: "main" }, [
     h("nav", { class: ["side", { "has-outline": items.length > 0 }] }, [
       h("div", { class: "side-scroll" }, [
-        h(DiffFileTree, { key: version, nodes: nodes.value, selected: selected.value, onSelect: select }),
+        h(DiffFileTree, {
+          key: version, nodes: nodes.value, selected: selected.value, folder: folder.value, onSelect: select,
+          onFolder: (first, depth) => post({ first, depth }),
+        }),
       ]),
       // 畳んだ目次は、目次を出している間は別のファイルへ移っても畳んだままにする(parliamentと同じ)。
       items.length > 0 && h(MarkdownOutline, { items, current: outlineCurrent.value, onGoto: gotoHeading }),
@@ -463,16 +467,22 @@ globalThis.gitDiff = {
     keptTop = null;
     document.body.inert = true;
   },
-  async select(json, generation, index, revision, data = {}, render = rendered.value) {
+  selectFolder(generation, selection) {
+    if (generation !== version || document.body.inert) return;
+    folder.value = selection;
+    nextTick(revealSelectedFile);
+  },
+  async select(json, generation, index, revision, data = {}, render = rendered.value, selection = null) {
     if (revision < request || (json === null && generation !== version)) return;
     rendered.value = render;
     if (json !== null) {
       files = JSON.parse(json);
       version = generation;
-      nodes.value = tree(files);
+      nodes.value = tree(files, selection);
       document.body.inert = false;
     }
     selected.value = index;
+    folder.value = selection;
     request = revision;
     keptTop = null;
     edgeAfterDraw = null;

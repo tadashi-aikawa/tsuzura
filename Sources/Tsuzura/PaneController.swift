@@ -500,6 +500,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 // 欄を開いたままクリックで選んだら、待っている f のEnterの答えでは選び直さない。
                 self?.gitRefsSubmit += 1
                 self?.cancelExternalOpen()
+                self?.cancelGitNavigation()
                 self?.fileRead?.cancel()
                 self?.statusMessage = ""
             }
@@ -870,7 +871,25 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .halfPage(let step): gitView.scrollDiff(step)
             case .top: gitView.scrollDiff("top")
             case .bottom: gitView.scrollDiff("bottom")
+            case .copyPath(let format):
+                operations.cancelPathCopy()
+                guard let path = gitView.state.selectedPath, let reader = gitView.diffReader else {
+                    setStatus("コピーする項目がありません")
+                    break
+                }
+                let text = switch format {
+                case .name: (path as NSString).lastPathComponent
+                case .absolute: reader.root.appending(path: path, directoryHint: .notDirectory).path
+                case .gitRelative: path
+                }
+                setStatus(writePaths(text, count: 1).message)
+            case .openFolder:
+                openGitFolder(in: gitView)
             case .open:
+                if gitView.state.selectedFolder != nil {
+                    openGitFolder(in: gitView)
+                    break
+                }
                 guard let file = gitView.state.file else { break }
                 guard let path = file.worktreePath else { setStatus("作業ツリーにありません"); break }
                 openGitEditor(path, in: gitView)
@@ -1082,6 +1101,37 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func setStatus(_ message: String) {
         statusMessage = message
         updateStatus()
+    }
+
+    private func openGitFolder(in view: GitView) {
+        // 一覧へ移ったあとも、離すまで o・e・Enter の繰り返しを渡さない。
+        holdsLastKey = true
+        fileRead?.cancel()
+        guard let reader = view.diffReader, let path = view.state.selectedPath else {
+            setStatus("開けるフォルダがありません")
+            return
+        }
+        let isFolder = view.state.selectedFolder != nil
+        gitRootTask = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.gitRootTask = nil } }
+            let result = await FileIO.run { Result { try reader.listingDestination(path: path, isFolder: isFolder) } }
+            while view.isReadingFileList && !Task.isCancelled { await view.waitForFileList() }
+            guard let self, !Task.isCancelled, !isClosed, isActivePane, gitView === view, fileEditor == nil else { return }
+            guard view.diffReader?.sameWorktree(as: reader) == true,
+                  view.state.selectedPath?.utf8.elementsEqual(path.utf8) == true,
+                  (view.state.selectedFolder != nil) == isFolder else {
+                setStatus("選択中の項目が変わったため開けません")
+                return
+            }
+            switch result {
+            case .success(let destination):
+                workspace?.openListingTab?()?.open(destination, edit: false)
+            case .failure(let error as POSIXError) where error.code == .ELOOP:
+                setStatus("Gitビューではシンボリックリンクをたどれません")
+            case .failure:
+                setStatus("作業ツリーのフォルダを開けません")
+            }
+        }
     }
 
     private func openGitEditor(_ path: String, in view: GitView) {

@@ -892,8 +892,22 @@ final class GitView: NSView {
     func moveFile(by offset: Int, repeating: Bool) {
         guard treeRevision != nil else { return }
         let previous = state.revision
+        let fromFolder = state.selectedFolder != nil
         state.moveFile(by: offset)
         if previous != state.revision { updateFile(repeating: repeating) }
+        else if fromFolder { drawFolderSelection() }
+    }
+
+    private var folderSelection: Any {
+        guard let folder = state.selectedFolder else { return NSNull() }
+        return ["first": folder.firstFile, "depth": folder.depth]
+    }
+
+    private func drawFolderSelection() {
+        guard let treeRevision else { return }
+        diff.callAsyncJavaScript("gitDiff.selectFolder(generation, folder)", arguments: [
+            "generation": treeRevision, "folder": folderSelection,
+        ], in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     private func updateFile(repeating: Bool = false) {
@@ -922,8 +936,8 @@ final class GitView: NSView {
 
     private func drawFile() async throws {
         guard let treeRevision else { return }
-        try await diff.runScript("return gitDiff.select(null, generation, index, revision)", arguments: [
-            "generation": treeRevision,
+        try await diff.runScript("return gitDiff.select(null, generation, index, revision, {}, undefined, folder)", arguments: [
+            "generation": treeRevision, "folder": folderSelection,
             "index": state.fileIndex ?? -1, "revision": state.revision,
         ])
     }
@@ -1042,7 +1056,8 @@ final class GitView: NSView {
         // ツリーだけ先に差し替えると本文の取得中に空白が見える。両方を同じ描画で更新する。
         treeRevision = request
         let applied = try await diff.runScriptApplied(
-            "return gitDiff.select(json, revision, index, revision, data, render)", arguments: [
+            "return gitDiff.select(json, revision, index, revision, data, render, folder)", arguments: [
+                "folder": folderSelection,
                 "json": tree, "revision": request, "index": state.fileIndex ?? -1, "data": data, "render": render,
             ])
         // 同じツリー内のファイル移動で取得タスクだけが取り消されても、薄い表示を解除する。
@@ -1094,9 +1109,14 @@ final class GitView: NSView {
         keys = GitViewKeys()
         clearError()
         statusChanged?()
-        if let index = action["index"] as? Int, state.files.indices.contains(index), index != state.fileIndex {
+        if let first = action["first"] as? Int, let depth = action["depth"] as? Int {
+            state.selectFolder(firstFile: first, depth: depth)
+            drawFolderSelection()
+        } else if let index = action["index"] as? Int, state.files.indices.contains(index) {
+            let previous = state.revision
             state.selectFile(at: index)
-            updateFile()
+            if state.revision != previous { updateFile() }
+            else { drawFolderSelection() }
         } else if action["explicit"] as? Int == state.revision, state.content == .deferred {
             state.requestDeferredContent()
             updateFile()

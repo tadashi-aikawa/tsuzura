@@ -600,9 +600,25 @@ extension GitViewReader {
         return allowsBinary || !probesOversize ? nil : min(8_000, limit + 1)
     }
 
+    /// 削除済みのファイルでも親フォルダが残っていれば一覧を開ける。ファイル自体は開かない。
+    package func listingDestination(path: String, isFolder: Bool) throws -> PathDestination {
+        try checkIdentity()
+        let url = root.appending(path: path, directoryHint: isFolder ? .isDirectory : .notDirectory)
+        if isFolder || path.utf8.contains(47) {
+            let folder = isFolder ? path : (path as NSString).deletingLastPathComponent
+            let handle = try Self.openWorkFile(root: worktree.root, path: folder, directoryOnly: true)
+            try handle.close()
+        } else {
+            let fd = Darwin.open(worktree.root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            close(fd)
+        }
+        return isFolder ? .directory(url) : .file(url)
+    }
+
     // 差分とエディターで同じ fd の開き方を使う。パスを事前に検査してから開き直すと、
     // その間に途中のフォルダがリンクへ変わった場合に作業ツリー外を読んでしまう。
-    static func openWorkFile(root: URL, path: String) throws -> FileHandle {
+    static func openWorkFile(root: URL, path: String, directoryOnly: Bool = false) throws -> FileHandle {
         // 区切りに結合文字が続いても、openat と同じバイト単位で相対パスを確かめる。
         guard !path.utf8.contains(0), !path.utf8.split(separator: 47, omittingEmptySubsequences: false).contains(where: {
             $0.isEmpty || $0.elementsEqual(".".utf8) || $0.elementsEqual("..".utf8)
@@ -611,7 +627,8 @@ extension GitViewReader {
         let directory = Darwin.open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         defer { close(directory) }
-        let fd = openat(directory, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)
+        let flags = O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY
+        let fd = openat(directory, path, directoryOnly ? flags | O_DIRECTORY : flags)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }

@@ -59,6 +59,18 @@ package struct GitViewState {
         return []
     }
     package private(set) var files: [GitDiffFile] = []
+    // フォルダの開閉では右の差分を残す。ツリーでの操作対象だけを切り替える。
+    package struct Folder {
+        package let firstFile: Int
+        package let depth: Int
+        let prefix: Data  // 同名のファイルを含めないよう末尾の / まで持つ。
+        var path: String? { String(bytes: prefix.dropLast(), encoding: .utf8) }
+    }
+    package private(set) var selectedFolder: Folder?
+    package var selectedPath: String? {
+        if let selectedFolder { return selectedFolder.path }
+        return file?.worktreePath
+    }
     package private(set) var fileIndex: Int?
     package var file: GitDiffFile? { fileIndex.map { files[$0] } }
     package private(set) var content: GitDiffContent? {
@@ -87,6 +99,7 @@ package struct GitViewState {
     // 自動更新で一覧が同じでも、本文が替われば進むので、`revision` だけでは足りない。
     package private(set) var document = 0
     private var preferredPath: Data?
+    private var preferredFolder: Folder?
     private var openedPaths = Set<Data>()
     package var explicitlyOpened: Bool { file.map { openedPaths.contains($0.rawPath) } ?? false }
     // MarkdownとSVGを描いた姿で見るか。Markdownは描画差分、SVGは画像の並置で、false ならどちらもソース差分。
@@ -162,6 +175,7 @@ package struct GitViewState {
             // 自動更新で行が残ったときは、一覧の取得後に差し替えの要否を決める。
             if keepingFiles, !changed { return }
             preferredPath = file?.rawPath ?? preferredPath
+            preferredFolder = selectedFolder ?? preferredFolder
         } else {
             // ほかのworktreeの変更が無くなったら、そのworktreeのHEADへ移る。worktreeが消えたら、このGitビューのHEADへ移る。
             // HEADが取得範囲の外なら、最初に選ぶ行へ戻る。移した理由をステータス行に出させる(parliamentと同じ)。
@@ -179,9 +193,11 @@ package struct GitViewState {
             }
             rangeAnchor = nil
             preferredPath = nil
+            preferredFolder = nil
             openedPaths.removeAll()
         }
         files = []
+        selectedFolder = nil
         visibleFiles = nil
         fileIndex = nil
         content = nil
@@ -263,6 +279,8 @@ package struct GitViewState {
         selection = next
         openedPaths.removeAll()
         preferredPath = nil
+        preferredFolder = nil
+        selectedFolder = nil
         files = []
         visibleFiles = nil
         fileIndex = nil
@@ -330,7 +348,14 @@ package struct GitViewState {
     package mutating func setFiles(_ listing: [GitDiffFile], for request: Int) {
         guard request == revision, selection != nil else { return }
         let path = preferredPath ?? file?.rawPath
+        let folder = preferredFolder ?? selectedFolder
         files = listing
+        selectedFolder = folder.flatMap { folder in
+            files.firstIndex { $0.rawPath.starts(with: folder.prefix) }.map {
+                Folder(firstFile: $0, depth: folder.depth, prefix: folder.prefix)
+            }
+        }
+        preferredFolder = nil
         visibleFiles = nil
         fileIndex = path.flatMap { path in files.firstIndex { $0.rawPath == path } }
             ?? files.indices.first
@@ -339,8 +364,19 @@ package struct GitViewState {
         revision += 1
     }
 
+    package mutating func selectFolder(firstFile: Int, depth: Int) {
+        guard files.indices.contains(firstFile), depth > 0 else { return }
+        // Webから受け取るのは位置だけ。a/b/c と1行に畳んだときは c までを元のバイト列から切り出す。
+        let raw = files[firstFile].rawPath
+        let slashes = raw.indices.filter { raw[$0] == 47 }
+        guard depth <= slashes.count else { return }
+        selectedFolder = Folder(firstFile: firstFile, depth: depth, prefix: Data(raw[...slashes[depth - 1]]))
+    }
+
     package mutating func selectFile(at index: Int) {
-        guard files.indices.contains(index), fileIndex != index else { return }
+        guard files.indices.contains(index) else { return }
+        selectedFolder = nil
+        guard fileIndex != index else { return }
         fileIndex = index
         content = nil
         revision += 1
@@ -377,6 +413,16 @@ package struct GitViewState {
     // ツリーの開閉で隠れたファイルを飛ばす。添字は Core の一覧に対するもの。
     package mutating func moveFile(by offset: Int, visible: [Int]? = nil) {
         guard let index = fileIndex else { return }
+        if let folder = selectedFolder {
+            let first = folder.firstFile
+            if let indices = visible ?? visibleFiles {
+                let next = offset > 0 ? indices.first { $0 >= first } : indices.last { $0 < first }
+                if let next { selectFile(at: next) }
+            } else {
+                selectFile(at: offset > 0 ? first : first - 1)
+            }
+            return
+        }
         guard let visible = visible ?? visibleFiles else { return selectFile(at: index + offset) }
         if let i = visible.firstIndex(of: index) {
             if visible.indices.contains(i + offset) { selectFile(at: visible[i + offset]) }
@@ -388,6 +434,7 @@ package struct GitViewState {
 
 package struct GitViewKeys {
     package enum Command: Equatable {
+        case openFolder, copyPath(PathCopyFormat)
         case moveRow(Int), moveFile(Int), moveHunk(Int), halfPage(Int), top, bottom, reload, open, close
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
         case cycleImageMode, flipImage, toggleRefs, filterRefs
@@ -395,23 +442,24 @@ package struct GitViewKeys {
     }
 
     private var prefix = PanePrefixKeys()
-    private var pendingG = false
+    private enum Pending { case g, y }
+    private var pending: Pending?
     package var commandLine: String? { prefix.commandLine }
     // 一覧と同じく、メニューのショートカットを消費するのは : と Ctrl+W の途中だけ。
     package var awaitingPrefixKey: Bool { prefix.isPending }
-    package var isPending: Bool { pendingG || prefix.isPending }
+    package var isPending: Bool { pending != nil || prefix.isPending }
     package init() {}
 
     // 未割り当てのキーもここで消費する。一覧のファイル操作へは渡さない。
     package mutating func interpret(_ key: KeyStroke?, isRepeat: Bool = false) -> Command {
         if isRepeat {
-            // 長押しでは gg を発火させず、指を離した後の1打を g の続きにも使わない。
-            if key == KeyStroke("g") { pendingG = false }
+            // 長押しで2打目を実行せず、指を離した後の1打にも持ち越さない。
+            if key == KeyStroke("g") || key == KeyStroke("y") { pending = nil }
             guard !isPending else { return .consumed }
             return Self.movement(key) ?? .consumed
         }
-        let afterG = pendingG
-        pendingG = false
+        let previous = pending
+        pending = nil
         switch prefix.interpret(key, mode: .navigation) {
         case .consumed: return .consumed
         case .command(let layout): return .layout(layout)
@@ -420,7 +468,13 @@ package struct GitViewKeys {
         case .paneCommand: return .consumed
         case .pass: break
         }
-        if afterG {
+        if previous == .y {
+            if case .command(.copyPath(let format)) = PaneKeys.interpret(key, after: [KeyStroke("y")], mode: .navigation) {
+                return .copyPath(format)
+            }
+            return .consumed
+        }
+        if previous == .g {
             switch key {
             case KeyStroke("g"): return .top
             case KeyStroke("t"): return .tab(.next)
@@ -430,7 +484,9 @@ package struct GitViewKeys {
         }
         if let movement = Self.movement(key) { return movement }
         switch key {
-        case KeyStroke("g"): pendingG = true; return .consumed
+        case KeyStroke("g"): pending = .g; return .consumed
+        case KeyStroke("y"): pending = .y; return .consumed
+        case KeyStroke("o"): return .openFolder
         case KeyStroke("g", modifiers: .shift): return .bottom
         case KeyStroke("r"): return .reload
         // 長押しでは切り替えない。キーリピートは上の movement だけを通す。

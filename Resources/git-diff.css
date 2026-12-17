@@ -770,7 +770,7 @@
 details[open] > .dir .count[data-v-difffiletree] {
   display: none;
 }
-details:not([open]) > .dir[data-v-difffiletree] {
+details:not([open]) > .dir[data-v-difffiletree]:not(.on) {
   color: var(--fg-dim);
 }
 .dir[data-v-difffiletree]::marker,
@@ -3267,7 +3267,9 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 }
 .body .src .diff-tailwindcss-wrapper .diff-line-hunk-action { color: var(--fg-mid); }
 
+.dir.on[data-v-difffiletree],
 .file.on[data-v-difffiletree] { background: var(--tsz-cursor); color: var(--tsz-on-cursor); font-weight: 400; }
+.dir.on[data-v-difffiletree] :is(.count, .tree-icon),
 .file.on[data-v-difffiletree] :is(.badge, .add, .del),
 .file.on[data-v-difffiletree] .tree-icon { color: var(--tsz-on-cursor); }
 .file[data-v-difffiletree] { height: 26px; padding: 0 8px; font-size: 13px; gap: 6px; }
