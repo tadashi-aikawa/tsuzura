@@ -24,6 +24,130 @@ private extension VimEditor {
     }
 }
 
+private func commentEditor(_ text: String, extension ext: String = "swift") throws -> VimEditor {
+    let url = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString + "." + ext)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try Data(text.utf8).write(to: url)
+    return VimEditor(file: try LocalFileSystem { _ in throw CocoaError(.featureUnsupported) }.readEditorFile(url))
+}
+
+@Test func editorCommentsParagraphWithoutJoiningTheNextOne() throws {
+    let text = "  一\n    // 二\n \t\n三"
+    let editor = try commentEditor(text)
+    editor.type("yyjgcap")
+    #expect(editor.text == "  // 一\n  //   // 二\n \t\n三")
+    #expect(editor.cursor == 2 && editor.register == .init("  一\n", linewise: true))
+    editor.type("u")
+    #expect(editor.text == text && !editor.dirty)
+    editor.type("\u{12}gcap")
+    #expect(editor.text == text && !editor.dirty)
+}
+
+@Test func editorCommentsVisualRowsAndRepeatsByHeight() throws {
+    let editor = try commentEditor("\t🐈\n  二\n三\n四\n五")
+    editor.type("jvkgc")
+    #expect(editor.mode == .normal && editor.text == "// \t🐈\n//   二\n三\n四\n五")
+    editor.type("jj.")
+    #expect(editor.text == "// \t🐈\n//   二\n// 三\n// 四\n五")
+    editor.type("Vjgcgg.")
+    #expect(!editor.dirty)
+}
+
+@Test func editorCommentsWithCountsMotionsAndCancellation() throws {
+    let editor = try commentEditor("a\nb\nc\nd\ne")
+    editor.type("gc")
+    #expect(editor.pending == "gc" && !editor.dirty)
+    editor.type("\u{1b}gcag")
+    #expect(editor.pending.isEmpty && !editor.dirty)
+    editor.type("2gc2c")
+    #expect(editor.text == "// a\n// b\n// c\n// d\ne")
+    editor.type("u2.")
+    #expect(editor.text == "// a\n// b\nc\nd\ne")
+    editor.type("gcjGgcgg")
+    #expect(editor.text == "// a\n// b\n// c\n// d\n// e")
+    editor.type("gcGgc/d\r")
+    #expect(editor.text == "// a\n// b\n// c\nd\ne")
+}
+
+@Test(arguments: [
+    ("py", "# 猫"), ("ts", "// 猫"), ("lua", "-- 猫"), ("sql", "-- 猫"), ("ini", "; 猫"),
+    ("md", "<!-- 猫 -->"), ("css", "/* 猫 */"), ("jsonc", "// 猫"),
+])
+func editorCommentUsesFileSyntax(_ ext: String, _ expected: String) throws {
+    let editor = try commentEditor("\t猫", extension: ext)
+    editor.type("gcc")
+    #expect(editor.text == "\t" + expected)
+    editor.type("gcc")
+    #expect(!editor.dirty)
+}
+
+@Test func editorCommentKeepsDirectivesAndRecognizesCompactComments() throws {
+    let script = VimEditor("#!/usr/bin/env python3\nprint(1)")
+    script.type("gcG")
+    #expect(script.text == "# #!/usr/bin/env python3\n# print(1)")
+    script.type("gcG")
+    #expect(!script.dirty)
+    let editor = try commentEditor("  //猫\n\t//  a  \n\n  //")
+    editor.type("gcG")
+    #expect(editor.text == "  猫\n\t a  \n\n")
+    let css = try commentEditor(" /**/ \n/*a*/  \n/* b  */", extension: "css")
+    css.type("gcG")
+    #expect(css.text == "\na  \nb ")
+    let doc = try commentEditor("/// 説明")
+    doc.type("gcc")
+    #expect(doc.text == "// /// 説明")
+    doc.type("gcc")
+    #expect(!doc.dirty)
+}
+
+@Test func editorCommentOnBlankRowsReplacesPreviousDotCommand() throws {
+    let editor = try commentEditor("x\n\nb\nc")
+    editor.type("ddgccj.")
+    #expect(editor.text == "\n// b\nc")
+    let visual = try commentEditor("a\nb\n\n\nc\nd")
+    visual.type("Vjgcjj.")
+    #expect(visual.row == 2 && visual.mode == .normal)
+    visual.type("jj.")
+    #expect(visual.text == "// a\n// b\n\n\n// c\n// d")
+}
+
+@Test func editorCommentRestoresCursorAfterAbortedVisualRepeat() throws {
+    let editor = try commentEditor("a\nb\ncat\n/*/\ne", extension: "css")
+    editor.type("Vjgcjjl.")
+    #expect(editor.row == 2 && editor.column == 1 && editor.mode == .normal)
+    #expect(editor.text == "/* a */\n/* b */\ncat\n/*/\ne")
+}
+
+@Test(arguments: ["md", "html"])
+func editorCommentsDoubleHyphensOutsideXML(_ ext: String) throws {
+    let editor = try commentEditor("npm run --watch\n| --- |", extension: ext)
+    editor.type("gcap")
+    #expect(editor.text == "<!-- npm run --watch -->\n<!-- | --- | -->")
+    editor.type("gcap")
+    #expect(!editor.dirty)
+}
+
+@Test(arguments: [("css", "/*/"), ("css", "/* a */ b /* c */"), ("md", "a --> b"), ("html", "--!>"), ("xml", "a -- b")])
+func editorCommentRejectsDelimiterCollisionsAtomically(_ ext: String, _ line: String) throws {
+    let editor = try commentEditor("a\n" + line, extension: ext)
+    editor.type("gccuggVjgc")
+    #expect(!editor.dirty && !editor.message.isEmpty && editor.mode == .normal)
+    editor.type("gg.")
+    #expect(editor.dirty)
+}
+
+@Test func editorCommentRejectsUnknownLanguagesAndOversizedEdits() throws {
+    let unknown = try commentEditor("{}", extension: "json")
+    unknown.type("gcc")
+    #expect(!unknown.dirty && !unknown.message.isEmpty)
+    let blank = try commentEditor(" \t\n\nx")
+    blank.type("gcj")
+    #expect(!blank.dirty)
+    let full = try commentEditor("猫\n" + String(repeating: "a", count: EditorFile.limit - 9))
+    full.type("gcG")
+    #expect(!full.dirty && full.message.contains("1 MiB"))
+}
+
 @Test func editorShiftsCountedLinesWithoutChangingTheRegister() {
     let editor = VimEditor("一\n   二\n\n  \n五")
     editor.type("yy2>2>")

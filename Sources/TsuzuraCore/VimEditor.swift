@@ -90,7 +90,7 @@ package final class VimEditor {
     }
     private var countedInsert: CountedInsert?
     private static let repeatSizeMessage = "繰り返すと本文が1 MiBを超えます"
-    private static let operators = "dcy_><"
+    private let comment: EditorComment?
     private static let jumpMotions = "gGnN*#{}%"
     private static let arrowMotions: [Character: Character] = [
         "\u{f700}": "k", "\u{f701}": "j", "\u{f702}": "h", "\u{f703}": "l"
@@ -164,7 +164,7 @@ package final class VimEditor {
     private struct Prompt {
         let keys: String
         let prefix: Character
-        let op: Character?
+        let op: String?
         let count: Int
         let origin: Int
         var originalMatches: EditorSearchMatches?
@@ -214,12 +214,14 @@ package final class VimEditor {
 
     package init(_ text: String, searchHistory: EditorSearchHistory = .init()) {
         self.searchHistory = searchHistory
+        comment = PreviewLanguage.shebang(in: text).flatMap(EditorComment.init)
         buffer = EditorBuffer(text)
         saved = buffer.string
     }
 
     package init(file: EditorFile, searchHistory: EditorSearchHistory = .init()) {
         self.searchHistory = searchHistory
+        comment = (PreviewLanguage.file(file.url) ?? PreviewLanguage.shebang(in: file.text)).flatMap(EditorComment.init)
         buffer = EditorBuffer(file.text, starts: file.starts, mixedEndings: file.mixedEndings, defaultEnding: file.defaultEnding)
         saved = buffer.string
         savedEndings = file.mixedEndings
@@ -521,10 +523,10 @@ package final class VimEditor {
         pending.append(key == "\u{7f}" || key == "\u{08}" ? "h" : Self.arrowMotions[key] ?? key)
         var input = pending[...]
         let firstCount = Self.count(&input)
-        guard let first = input.popFirst() else { return nil }
-        let op = Self.operators.contains(first) && !visual ? first : nil
+        guard let first = input.first else { return nil }
+        let op = visual ? nil : Self.takeOperator(&input)
         let secondCount = op != nil ? Self.count(&input) : nil
-        guard let motion = op != nil ? input.popFirst() : first else { return nil }
+        guard let motion = input.popFirst() else { return nil }
         let needsArgument = "ftFTrgZz".contains(motion) || ((op != nil || visual) && "ia".contains(motion))
         let argument = input.popFirst()
         if needsArgument && argument == nil { return nil }
@@ -555,11 +557,15 @@ package final class VimEditor {
             return nil
         }
         var previous = snapshot
-        let linewise = mode == .visualLine || (visual && (motion == ">" || motion == "<"))
+        let visualComment = visual && motion == "g" && argument == "c"
+        let linewise = mode == .visualLine || visualComment || (visual && (motion == ">" || motion == "<"))
         let length = visualRange.map { linewise ? abs(buffer.line(anchor) - row) + 1 : buffer.slice($0).count }
         var change = Change(keys: keys, visualLength: length, linewise: linewise)
         var modified = true
-        if let op, op == motion {
+        if visualComment {
+            let other = buffer.line(anchor)
+            toggleComment(change, in: min(row, other)...max(row, other))
+        } else if let op, op.last == motion {
             let last = row + min(lineCount - 1 - row, count - 1)
             operate(op, change, range: lineRange(row, last), lastLine: last)
         } else if (op != nil || visual), "ia".contains(motion), let argument {
@@ -718,7 +724,7 @@ package final class VimEditor {
                     if mode == .visualLine && (motion == "d" || motion == "x") {
                         previous.cursor = row < buffer.line(anchor) ? cursor : range.lowerBound
                     }
-                    operate(motion == "x" ? "d" : motion, change, range: range,
+                    operate(motion == "x" ? "d" : String(motion), change, range: range,
                             lastLine: mode == .visualLine ? max(row, buffer.line(anchor)) : nil, yankEmpty: true)
                 } else if motion == "x" {
                     let end = advanced(cursor, by: count, limit: buffer.lineEnd(row))
@@ -782,8 +788,8 @@ package final class VimEditor {
                     if let firstCount, !repeatSelection {
                         _ = Self.count(&keys)
                         var prefix = String(firstCount)
-                        if lastChange.visualLength == nil, let op = keys.first, Self.operators.contains(op) {
-                            prefix.append(keys.removeFirst())
+                        if lastChange.visualLength == nil, let op = Self.takeOperator(&keys) {
+                            prefix += op
                             _ = Self.count(&keys)
                         }
                         keys = Substring(prefix + keys)
@@ -812,7 +818,7 @@ package final class VimEditor {
                 modified = false
             }
         }
-        if op != nil || !"jk$gG\u{0f}\t".contains(commandKey) { desiredColumn = nil }
+        if op != nil || visualComment || !"jk$gG\u{0f}\t".contains(commandKey) { desiredColumn = nil }
         if mode == .insert {
             beforeInsert = previous; currentChange = change
             insertCount = op == nil && "iaIAoO".contains(motion) ? count : 1
@@ -823,6 +829,15 @@ package final class VimEditor {
             if modified { remember(previous, change: change) }
         }
         return nil
+    }
+
+    private static func takeOperator(_ input: inout Substring) -> String? {
+        if input.hasPrefix("gc") {
+            input.removeFirst(2)
+            return "gc"
+        }
+        guard let key = input.first, "dcy_><".contains(key) else { return nil }
+        return String(input.removeFirst())
     }
 
     private static func count(_ input: inout Substring) -> Int? {
@@ -884,11 +899,34 @@ package final class VimEditor {
         lastChange = change
     }
 
-    private func operate(_ op: Character, _ change: Change, range: Range<Int>, lastLine: Int? = nil, yankEmpty: Bool = false) {
-        if op == ">" || op == "<" {
+    private func toggleComment(_ change: Change, in rows: ClosedRange<Int>) {
+        if replayingChange && visual { cursor = anchor }
+        mode = .normal
+        guard let comment else {
+            message = "このファイル形式ではコメントを切り替えられません"
+            return
+        }
+        do {
+            if let edit = try comment.toggle(in: buffer, rows: rows) {
+                replace(edit.range, with: edit.text)
+            }
+            // 空白行だけでも、次の行でドットを打てばコメントを切り替える。
+            lastChange = change
+            cursor = buffer.firstNonblank(rows.lowerBound)
+        } catch {
+            message = error.message
+        }
+    }
+
+    private func operate(_ op: String, _ change: Change, range: Range<Int>, lastLine: Int? = nil, yankEmpty: Bool = false) {
+        if op == ">" || op == "<" || op == "gc" {
             let first = buffer.line(range.lowerBound)
             let last = lastLine ?? buffer.line(max(range.lowerBound, range.upperBound - 1))
-            shiftIndent(op, change, rows: first...last, count: 1)
+            if op == "gc" {
+                toggleComment(change, in: first...last)
+            } else {
+                shiftIndent(Character(op), change, rows: first...last, count: 1)
+            }
             return
         }
         if op == "_" {
@@ -977,7 +1015,7 @@ package final class VimEditor {
         mode = .normal
     }
 
-    private func selectParagraph(around: Bool, count: Int, op: Character?, change: Change, before: inout Snapshot) {
+    private func selectParagraph(around: Bool, count: Int, op: String?, change: Change, before: inout Snapshot) {
         let anchorRow = buffer.line(anchor)
         if visual && row != anchorRow {
             let target = buffer.extendParagraphSelection(from: row, toward: row < anchorRow ? -1 : 1,
@@ -1004,7 +1042,7 @@ package final class VimEditor {
         }
     }
 
-    private func operateParagraphMotion(_ op: Character, _ change: Change, end: Int, inclusive: Bool, before: inout Snapshot) {
+    private func operateParagraphMotion(_ op: String, _ change: Change, end: Int, inclusive: Bool, before: inout Snapshot) {
         let first = min(cursor, end), last = max(cursor, end)
         let firstRow = buffer.line(first), lastRow = buffer.line(last)
         let selectionEnd = inclusive ? buffer.next(last) : last
@@ -1117,7 +1155,7 @@ package final class VimEditor {
     private var verticalColumn: Int { desiredColumn ?? buffer.displayColumn(at: cursor) }
 
     private func movement(_ key: Character, _ arg: Character?, _ count: Int, counted: Bool,
-                          op: Character?) -> (end: Int, inclusive: Bool, lines: Bool)? {
+                          op: String?) -> (end: Int, inclusive: Bool, lines: Bool)? {
         var p = cursor
         var inclusive = false, lines = false
         switch key {
@@ -1144,7 +1182,7 @@ package final class VimEditor {
             desiredColumn = verticalColumn
             p = buffer.position(in: target, column: verticalColumn); lines = true
         case "w", "b", "e", "W", "B", "E":
-            if (op == ">" || op == "<"), (key == "b" || key == "B"), cursor == 0 { return nil }
+            if (op == ">" || op == "<" || op == "gc"), (key == "b" || key == "B"), cursor == 0 { return nil }
             let forward = key == "w" || key == "W"
             let bigWord = key.isUppercase
             let changeWord = forward && op == "c" && buffer.wordKind(cursor, bigWord: bigWord) != .space

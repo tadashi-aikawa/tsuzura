@@ -1588,6 +1588,30 @@ func fileEditorIgnoresShiftArrowsInNormalAndVisualModes(right: Bool) async throw
     }
 }
 
+@Test @MainActor func fileEditorTogglesCommentsAndSavesMixedLineEndings() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withBrowser(fixtureExtension: "swift", pasteboard: board) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("  一\r\n    二\n\r\n三\r\n".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let changeCount = board.changeCount
+        try sendEditorKeys("gcc", in: window)
+        #expect(editor.textView.string == "  // 一\n    二\n\n三")
+        try sendEditorKeys("gccjVkgc", in: window)
+        #expect(editor.textView.string == "  // 一\n  //   二\n\n三")
+        #expect(editor.textView.selectedRange() == NSRange(location: 2, length: 0))
+        try sendEditorKeys("gcap", in: window)
+        #expect(!pane.editorDirty && board.changeCount == changeCount)
+        try sendEditorKeys("gcap:wq\r", in: window)
+        try await waitFor { pane.fileEditor == nil }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "  // 一\r\n  //   二\n\r\n三\r\n")
+    }
+}
+
 @Test @MainActor func fileEditorShiftsIndentAndSavesMixedLineEndings() async throws {
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }
