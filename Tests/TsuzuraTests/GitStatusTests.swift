@@ -588,7 +588,9 @@ func gitChangesShowsPartialResultsAndTheLimitInTheStatusLine(_ end: GitWorktree.
         let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
         let label = try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.last)
         let icon = try #require(label.subviews.compactMap { $0 as? NSImageView }.first)
-        try #require(icon.image != nil && !icon.isHidden)
+        let branch = try #require(icon.image)
+        #expect(branch === GitIcons.branch && branch.isTemplate)
+        #expect(!icon.isHidden)
         #expect(try status(pane) == "fixture")
         #expect(icon.contentTintColor == label.attributedStringValue.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
 

@@ -1,0 +1,11 @@
+Git™ Logo by Jason Long
+https://git-scm.com/community/logos
+https://git-scm.com/images/logos/downloads/Git-Icon-Black.svg
+
+Licensed under Creative Commons Attribution 3.0 Unported (CC BY 3.0).
+https://creativecommons.org/licenses/by/3.0/
+
+TSUZURA scales the black logomark and tints it to match the interface.
+
+Git and the Git logo are trademarks of Software Freedom Conservancy, Inc.
+TSUZURA is independent of the Git Project and is not endorsed by it.

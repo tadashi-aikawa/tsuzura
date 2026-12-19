@@ -352,7 +352,8 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
 final class GitRootIconView: NSImageView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Gitの作業ツリーのルート")
+        image = GitIcons.repository
+        setAccessibilityLabel("Gitの作業ツリーのルート")
         toolTip = "Gitの作業ツリーのルート"
     }
 

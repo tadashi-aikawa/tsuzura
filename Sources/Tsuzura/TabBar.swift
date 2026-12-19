@@ -59,8 +59,8 @@ final class TabBar: NSView {
 
     private final class Tab: NSView {
         let label = NSTextField(labelWithString: "")
-        let branch = NSImageView()
-        var iconWidth: CGFloat { branch.isHidden ? 0 : 18 }
+        let repositoryIcon = NSImageView()
+        var iconWidth: CGFloat { repositoryIcon.isHidden ? 0 : 18 }
         let button = CloseButton(frame: .zero)
         private var selected = false
 
@@ -69,9 +69,10 @@ final class TabBar: NSView {
             label.lineBreakMode = .byTruncatingTail
             label.usesSingleLineMode = true
             label.setAccessibilityElement(false)
-            branch.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "Gitビュー")
+            repositoryIcon.image = GitIcons.repository
+            repositoryIcon.setAccessibilityElement(false)
             addSubview(label)
-            addSubview(branch)
+            addSubview(repositoryIcon)
             button.target = self
             button.action = #selector(closeTab)
             addSubview(button)
@@ -89,8 +90,8 @@ final class TabBar: NSView {
             label.stringValue = title
             label.font = selected ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: 13)
             label.textColor = color
-            branch.isHidden = !git
-            branch.contentTintColor = color
+            repositoryIcon.isHidden = !git
+            repositoryIcon.contentTintColor = color
             button.normalColor = color
             button.setAccessibilityLabel("\(title)を閉じる")
             setAccessibilityLabel(git ? "Gitビュー　\(title)" : title)
@@ -187,8 +188,8 @@ final class TabBar: NSView {
             let label = tab.label
             let height = label.intrinsicContentSize.height
             let leftInset = padding + tab.iconWidth
-            tab.branch.frame = NSRect(x: padding, y: floor((bounds.height - 13) / 2),
-                                      width: min(13, max(0, buttonX - gap - padding)), height: 13)
+            tab.repositoryIcon.frame = NSRect(x: padding, y: floor((bounds.height - 13) / 2),
+                                              width: min(13, max(0, buttonX - gap - padding)), height: 13)
             label.frame = NSRect(x: leftInset, y: floor((bounds.height - height) / 2),
                                  width: max(0, buttonX - gap - leftInset), height: height)
         }

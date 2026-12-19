@@ -10,7 +10,8 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 - `Tests/TsuzuraCoreTests/` にSwift Testingのテストがあります。
 - `Tests/TsuzuraTests/` に非表示ウィンドウで実行するAppKitの回帰テストがあります。
 - `Resources/Info.plist` と `scripts/make-app.sh` でアプリバンドルを組み立てます。
-  - アプリバンドルの `Contents/Resources/Licenses/` にライセンス文を6ファイル同梱します。GitビューのVue・差分ライブラリ・Pele・アイコンと依存ライブラリのライセンスと、描画差分を写したparliamentの扱いは `git-view.txt` にまとめます。MarkdownプレビューのPeleも同じ版なので、ここに含めます。Shikiの文法・テーマ・依存ライブラリのライセンスは `shiki.txt` にまとめます。
+  - アプリバンドルの `Contents/Resources/Licenses/` にライセンス文を7ファイル同梱します。GitビューのVue・差分ライブラリ・Pele・アイコンと依存ライブラリのライセンスと、描画差分を写したparliamentの扱いは `git-view.txt` にまとめます。MarkdownプレビューのPeleも同じ版なので、ここに含めます。Shikiの文法・テーマ・依存ライブラリのライセンスは `shiki.txt` にまとめます。
+  - `Resources/git-logo.svg` はGit公式ロゴです。作者と利用条件を `git-logo.txt` に同梱します。`Resources/git-branch.svg` はGitビューの `GraphRefIcon.vue` と同じOcticonsの `git-branch` です。ライセンスは `git-view.txt` に含めます。
   - `Resources/markdown-it.min.js` は markdown-it 15.0.3 の公式npm配布版です。`Resources/markdown-preview.js` と `Resources/markdown-preview.css` でMarkdownの本文を描画します。
   - `Resources/markdown-mermaid.min.js` はMarkdownプレビューのmermaidの図を描くPeleです。`scripts/git-view/` の `npm run bundle` が、描画差分と同じ `markdown/mermaid.ts` から作ります。
   - `Resources/shiki.min.js` はShiki 4.6.1、JavaScriptの正規表現エンジン、プレビューとエディターで使う文法とGitHubのテーマをまとめたものです。ファイル名と文法の対応はCoreの `PreviewLanguage` にあります。
@@ -126,7 +127,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 - 一覧の `gl` は、今のフォルダを含む最も内側のGitの作業ツリーを、今のタブの右隣の新しいタブにGitビューで開きます。
   - 作業ツリーの探し方と探索を取り消す条件は `gs` と同じです。作業ツリーの外ではタブを開かず、ステータス行に知らせます。
   - 読み込み中も使えます。選択モード・テキスト入力中・エディターでは開始しません。
-  - タブの名前は `arrow.triangle.branch` と作業ツリーのルートのフォルダ名です。タイトルバーとウィンドウメニューにはフォルダ名を表示します。
+  - タブにはGit公式ロゴと作業ツリーのルートのフォルダ名を表示します。タイトルバーとウィンドウメニューにはフォルダ名を表示します。
 - Gitビューのタブは1ペインで、プレビューを隠します。Ctrl+W に続く `v`・`s` では分割せず、ステータス行に理由を表示します。
   - コミットグラフには最大2,000件のコミットを表示します。未コミット変更があればその行を、なければHEADのコミットを選びます。
   - 設定の `[[git.authors]]` に作者があれば、時刻と作者名の間に18 ptの丸で作者の画像を出します。parliamentの顔絵の列を戻したもので、無ければ列を外します(`tsuzura.css` の `.with-faces`)。
@@ -394,7 +395,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
   - 移動先の `.` と `..` はパス文字列上で畳み、各要素を親フォルダで列挙した名前に合わせます。シンボリックリンクはその名前を保ちます。
   - 確定した移動先は、一覧から移るときと同じ履歴に積みます。ファイルを指定したときは親フォルダへ移動して、そのファイルにカーソルを合わせます。
 - パス入力と `z`、`e`、`f`、`F`、`gs` の候補はペイン一覧と同じ方法でアイコンを表示します。同じパスと種類の取得は1本にまとめ、2秒で応答がなければ取得枠を返します。
-  - `z` のGitの作業ツリーのルートだけ、フォルダアイコンの位置にGitビューのタブと同じ `arrow.triangle.branch` を表示します。
+  - `z` のGitの作業ツリーのルートだけ、フォルダアイコンの位置にGitビューのタブと同じGit公式ロゴを表示します。
   - タイムアウトした取得も含め、アプリ全体の未完了の取得は最大16件です。アイコンは専用キューで読み込みます。
   - ペインごとに256件のLRUキャッシュを持ち、再読み込みでは取得済みのアイコンを表示したまま更新します。
 - カーソルはパスで追跡します。選択は同じパス、ボリューム、ファイルIDがそろった行に引き継ぎます。
@@ -514,7 +515,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
   - 親の作業ツリーではサブモジュールのコミットの変更を表示します。サブモジュール内の未追跡ファイルや編集は、そのフォルダを開くと表示します。
   - 同じフォルダへの同時の問い合わせをまとめます。再読み込み中は前の結果を保ち、フォルダを移ったあとに届いた結果は破棄します。
   - 応答待ちが3秒か出力が8 MiBに達した場合、Gitを使えない場合、作業ツリーの外では、通常の一覧を表示します。
-  - ステータス行の左にSF Symbolsの `arrow.triangle.branch` とブランチ名を表示します。「隠しファイルを非表示」はその右に並びます。
+  - 一覧とGitビューのステータス行の左にOcticonsの `git-branch` とブランチ名を表示します。一覧の「隠しファイルを非表示」はその右に並びます。
     - アイコンとブランチ名は同じグレーです。ライトでは `#404040`、ダークでは `#d1d1d1` を使い、ほかのステータス行の文言よりコントラストを高くします。
     - detached HEADでは12桁のコミットhashだけを表示します。
     - 一時的な状態・メッセージ・コマンドの入力はブランチ表示より優先です。
@@ -732,7 +733,7 @@ open .build/TSUZURA.app
   - タグを作成する前に、`git push --dry-run` で tap への認証を確認します。
 - Release ワークフローには `MACOS_CERT_P12_BASE64`、`MACOS_CERT_PASSWORD`、`TAP_GITHUB_TOKEN` が必要です。署名に使う PKCS#12 には `tsuzura-dev` と対応する秘密鍵を含めます。
 - `./scripts/build_release.sh <version>` で `dist/TSUZURA-<version>.zip` を作ります。`CI=true` では `tsuzura-dev` の署名が必要です。
-  - ZIPを展開し、ライセンス文6ファイルとプレビュー・Gitビュー用のJS・CSSを検証します。
+  - ZIPを展開し、ライセンス文7ファイルとGitのアイコン、プレビュー・Gitビュー用のJS・CSSを検証します。
 - `./scripts/render_cask.sh <version> <sha256>` で Cask を標準出力に書き出します。
 - semantic-release の依存は `.github/release/package.json` と `pnpm-lock.yaml` で固定します。pnpm を更新するときは `release.yml` と `package.json` のバージョンをそろえ、lockfile を作り直します。
 

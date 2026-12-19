@@ -2969,9 +2969,7 @@ private final class PaneStatusField: NSTextField {
     private let branchIcon = NSImageView()
 
     func configureBranchIcon() {
-        guard let font else { return }
-        branchIcon.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .regular, scale: .small))
+        branchIcon.image = GitIcons.branch
         branchIcon.contentTintColor = PaneStyle.gitBranch
         branchIcon.imageScaling = .scaleNone
         branchIcon.setAccessibilityElement(false)
