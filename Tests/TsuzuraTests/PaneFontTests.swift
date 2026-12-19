@@ -85,7 +85,7 @@ import WebKit
     defer { PaneFont.configure([:]) }
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
-        try sendEditorKeys("r", in: window)
+        try sendEditorKeys("c", in: window)
         let name = try #require(window.firstResponder as? NSTextView)
         let selection = name.selectedRange()
         PaneFont.configure([.list: .init(size: 32)])

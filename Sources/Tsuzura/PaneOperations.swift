@@ -5,6 +5,7 @@ import TsuzuraCore
 final class PaneOperations {
     static let shared = PaneOperations()
     var history = FileUndoHistory()
+    var editorHistory = EditorFileHistory()
     private let panes = NSHashTable<PaneController>.weakObjects()
     private var activeRepositories: [String: [GitView]] = [:]
     var blocksHistory: Bool {

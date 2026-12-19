@@ -701,7 +701,7 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
         try sendRedo()
         #expect(!original.isOperating && !original.awaitingPrefixKey)
 
-        for (key, code, flags): (String, UInt16, NSEvent.ModifierFlags) in [("r", 15, []), ("l", 37, .command)] {
+        for (key, code, flags): (String, UInt16, NSEvent.ModifierFlags) in [("c", 8, []), ("l", 37, .command)] {
             try send(key, code: code, modifiers: flags, to: window)
             let editor = try #require(window.firstResponder as? NSTextView)
             #expect(editor.isFieldEditor)
@@ -907,7 +907,7 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
     }
 }
 
-@Test(arguments: ["path", "z", "e", "/", "r", "o"]) @MainActor
+@Test(arguments: ["path", "z", "e", "/", "r", "c", "o"]) @MainActor
 func textInputKeepsColonQuitKeyAndControlWAndClickingPeerCancels(mode: String) async throws {
     try await withBrowser { browser, window in
         let original = browser.activePane

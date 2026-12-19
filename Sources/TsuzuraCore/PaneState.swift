@@ -27,7 +27,7 @@ public enum PaneEffect {
     case create
     case search(SearchDirection)
     case enterPath(PathEntryStart)
-    case noMatch, togglePreview, visitFolder, recentFiles, findDescendants, grep
+    case noMatch, togglePreview, visitFolder, recentFiles, editorHistory, findDescendants, grep
     case closeOrHide, jump, tab(TabCommand)
     case targetsChanged([String])
 }
@@ -249,6 +249,7 @@ public struct PaneState {
         case .appendPath: return .enterPath(.appendToCurrentPath)
         case .visitFolder: return .visitFolder
         case .recentFiles: return .recentFiles
+        case .editorHistory: return .editorHistory
         case .findDescendants: return .findDescendants
         case .grep: return .grep
         case .togglePreview: return .togglePreview

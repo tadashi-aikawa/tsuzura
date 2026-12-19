@@ -339,7 +339,7 @@ func hidingWithTheGlobalHotKeyCancelsInput(entry: String) async throws {
                                                environment: fixture.environment, register: fixture.register)
         let press = try #require(fixture.press)
         let pane = browser.activePane
-        _ = pane.handle(key: entry == "rename" ? KeyStroke("r") : KeyStroke("l", modifiers: .command))
+        _ = pane.handle(key: entry == "rename" ? KeyStroke("c") : KeyStroke("l", modifiers: .command))
         let editor = try #require(window.firstResponder as? NSTextView)
         try #require(editor.isFieldEditor)
         editor.string = "unconfirmed"

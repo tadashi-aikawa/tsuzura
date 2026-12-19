@@ -70,7 +70,7 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     #expect(PaneKeys.interpret(r, after: [g], mode: .navigation) == .command(.gitRoot))
     #expect(PaneKeys.interpret(r, after: [g], mode: .navigation, isSelecting: true) == .command(.gitRoot))
     #expect(PaneKeys.interpret(r, after: [g], mode: .textEntry) == .unhandled)
-    #expect(PaneKeys.interpret(r, after: [], mode: .navigation) == .command(.rename))
+    #expect(PaneKeys.interpret(r, after: [], mode: .navigation) == .command(.editorHistory))
     #expect(PaneKeys.interpret(KeyStroke("q"), after: [], mode: .navigation) == .command(.closeOrHide))
     #expect(PaneKeys.interpret(nil, after: [g], mode: .navigation) == .unhandled)
     #expect(PaneKeys.interpret(g, after: [g], mode: .textEntry) == .unhandled)

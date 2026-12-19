@@ -703,6 +703,10 @@ class FileRowView: NSTableRowView {
     }
 
     func updateTextColor(of view: NSView) {
+        if let candidate = view as? FileCandidateView {
+            candidate.updateTextColor(selected: usesWhiteText)
+            return
+        }
         if let icon = view as? GitRootIconView {
             icon.contentTintColor = usesWhiteText ? .white : PaneStyle.gitBranch
             return

@@ -141,7 +141,7 @@ func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsS
 @Test @MainActor func rowJumpRespectsTextSelectionEditorAndLayoutKeys() async throws {
     try await withBrowser(preview: PreviewController { nil }, fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
-        for (key, code): (String, UInt16) in [("i", 34), ("/", 44), ("r", 15)] {
+        for (key, code): (String, UInt16) in [("i", 34), ("/", 44), ("r", 15), ("c", 8)] {
             try send(key, code: code, to: window)
             let field = try #require(window.firstResponder as? NSTextView)
             try send("s", code: 1, to: window)

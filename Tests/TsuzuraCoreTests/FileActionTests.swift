@@ -31,7 +31,7 @@ func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> Void) asy
 }
 
 @Test func fileCommandsRespectPrefixesModifiersAndTextEntry() {
-    for (keys, command): (String, PaneCommand) in [("yy", .copy), ("x", .cut), ("dd", .trash), ("p", .paste), ("r", .rename), ("o", .create), ("u", .undo)] {
+    for (keys, command): (String, PaneCommand) in [("yy", .copy), ("x", .cut), ("dd", .trash), ("p", .paste), ("c", .rename), ("o", .create), ("u", .undo)] {
         let strokes = keys.map { KeyStroke(String($0)) }
         let prefix = Array(strokes.dropLast())
         if let first = prefix.first {
@@ -40,16 +40,13 @@ func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> Void) asy
         #expect(PaneKeys.interpret(strokes.last, after: prefix, mode: .navigation) == .command(command))
         #expect(PaneKeys.interpret(strokes.last, after: prefix, mode: .textEntry) == .unhandled)
         let modified = KeyStroke(String(keys.suffix(1)), modifiers: .command)
-        let expected: KeyResult = switch command {
-        case .create: .command(.back)
-        case .rename: .command(.redo)
-        default: .unhandled
-        }
+        let expected: KeyResult = command == .create ? .command(.back) : .unhandled
         #expect(PaneKeys.interpret(modified, after: prefix, mode: .navigation) == expected)
     }
-    let controlR = KeyStroke("r", modifiers: .control)
-    #expect(PaneKeys.interpret(controlR, after: [], mode: .navigation) == .command(.redo))
-    #expect(PaneKeys.interpret(controlR, after: [], mode: .textEntry) == .unhandled)
+    for redo in [KeyStroke("r", modifiers: .control), KeyStroke("r", modifiers: .command)] {
+        #expect(PaneKeys.interpret(redo, after: [], mode: .navigation) == .command(.redo))
+        #expect(PaneKeys.interpret(redo, after: [], mode: .textEntry) == .unhandled)
+    }
 }
 
 private func crossVolume(_ fs: LocalFileSystem) -> LocalFileSystem {

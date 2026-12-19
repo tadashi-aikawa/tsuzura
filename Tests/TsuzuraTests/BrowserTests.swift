@@ -1079,7 +1079,7 @@ func pathClickImmediatelySendsTypingToEditor(lowerPane: Bool) async throws {
     #expect(row.redrawRequests > initialRequests)
 }
 
-@Test(arguments: ["r", "path"], [false, true]) @MainActor
+@Test(arguments: ["c", "path"], [false, true]) @MainActor
 func previewDoesNotConsumeKeyEquivalents(command: String, split: Bool) async throws {
     try await withBrowser(preview: PreviewController {
         KeyConsumingPreviewView(frame: .zero, style: .compact)
@@ -1633,7 +1633,7 @@ func grepPickerStopsTheRunningProcess(_ action: String) async throws {
 @Test @MainActor func renameRightArrowMovesFromTheSelectionAndAppendsToTheName() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
-        #expect(pane.handle(key: KeyStroke("r")))
+        #expect(pane.handle(key: KeyStroke("c")))
         let editor = try #require(window.firstResponder as? NSTextView)
         #expect(editor.string == "0.txt")
         #expect(editor.selectedRange() == NSRange(location: 0, length: 1))
@@ -1645,7 +1645,7 @@ func grepPickerStopsTheRunningProcess(_ action: String) async throws {
     }
 }
 
-@Test(arguments: ["r", "o"]) @MainActor func nameInputUsesTextMovementAndSelection(command: String) async throws {
+@Test(arguments: ["c", "o"]) @MainActor func nameInputUsesTextMovementAndSelection(command: String) async throws {
     try await withBrowser { browser, window in
         #expect(browser.activePane.handle(key: KeyStroke(command)))
         let editor = try #require(window.firstResponder as? NSTextView)
@@ -1699,7 +1699,7 @@ func renameFieldSelectsTheNameUpToTheLastExtension(name: String, isDirectory: Bo
             (pane.table.view(atColumn: pane.table.indexOfColumn("name"), row: row, makeIfNecessary: true) as? NSTextField)?.stringValue == name
         })
         pane.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        #expect(pane.handle(key: KeyStroke("r")))
+        #expect(pane.handle(key: KeyStroke("c")))
         let editor = try #require(window.firstResponder as? NSTextView)
         #expect(editor.string == name)
         #expect((editor.string as NSString).substring(with: editor.selectedRange()) == expected)
@@ -1707,7 +1707,7 @@ func renameFieldSelectsTheNameUpToTheLastExtension(name: String, isDirectory: Bo
     }
 }
 
-@Test(arguments: ["r", "o"]) @MainActor func nameInputDefersToIMEAndCancelsWhenFocusLeaves(command: String) async throws {
+@Test(arguments: ["c", "o"]) @MainActor func nameInputDefersToIMEAndCancelsWhenFocusLeaves(command: String) async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane
         #expect(pane.handle(key: KeyStroke(command)))
@@ -2070,17 +2070,25 @@ func descendantEnterWithNoMatchExpiresBeforeLaterCandidatesArrive(whileMatching:
         #expect(table.tableColumns.first?.identifier.rawValue == "icon")
         #expect(table.rect(ofColumn: 0).width == 34)
         let icon = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSImageView)
-        let first = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        let first = try #require(table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? FileCandidateView)
         let modified = try #require(table.view(atColumn: 2, row: 0, makeIfNecessary: true) as? NSTextField)
         try await waitFor { icon.image === guideIcon }
-        #expect(first.stringValue == "~/Work/guide.rtfd")
-        #expect(first.lineBreakMode == .byTruncatingHead)
+        #expect(first.name.stringValue == "guide.rtfd")
+        #expect(first.folder.stringValue == "~/Work")
+        #expect(first.folder.lineBreakMode == .byTruncatingHead)
+        #expect(first.name.frame.maxX < first.folder.frame.minX && first.folder.frame.width > 0)
+        let title = try #require(first.name.cell?.titleRect(forBounds: first.name.bounds))
+        #expect(title.width >= first.name.attributedStringValue.size().width)
+        if !first.effectiveAppearance.hasHighContrast {
+            #expect(first.name.alphaValue > first.folder.alphaValue)
+        }
         #expect(modified.stringValue == FileListDate.string(now))
         let metadata = try #require(browser.preview.view.subviews.compactMap { $0 as? NSStackView }.first)
         let grid = try #require(metadata.arrangedSubviews.compactMap { $0 as? NSGridView }.first)
         let previewDate = try #require(grid.cell(atColumnIndex: 1, rowIndex: 2).contentView as? NSTextField)
         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
         #expect(list.selectedRow == 1)
+        #expect(first.name.textColor != first.folder.textColor)
         #expect(previewDate.stringValue == FileListDate.string(noteDate))
         #expect(try await previewSource(browser.preview) == "recent note\n")
         editor.doCommand(by: #selector(NSResponder.insertTab(_:)))

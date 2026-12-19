@@ -86,7 +86,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var grepCommand: String?
     private var grepTask: Task<Void, Never>?
     private enum LocationEntryKind {
-        case path, visited, recent, descendants, gitChanges, grep
+        case path, visited, recent, editorHistory, descendants, gitChanges, grep
 
         var usesDescendantSnapshot: Bool { self == .descendants || self == .gitChanges }
     }
@@ -478,8 +478,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileRead?.cancel()
         fileRead = Task { [weak self, readTask] in
             await readTask?.value
-            guard let self, !Task.isCancelled, isActivePane, !isClosed, state.inputMode == .navigation,
-                  state.cursorPath == url.path else { return }
+            guard let self, !Task.isCancelled, isActivePane, !isClosed, state.inputMode == .navigation else { return }
+            guard state.cursorPath == url.path else {
+                setStatus("ファイルが見つかりません")
+                return
+            }
             openEditor(url, openingExternally: false)
             // ファイルの読み込みも、利用者の操作で取り消せるようにする。
             externalEditTask = fileRead
@@ -1172,6 +1175,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .enterPath(let start): beginLocationEntry(.path, pathStart: start)
             case .visitFolder: beginLocationEntry(.visited)
             case .recentFiles: beginLocationEntry(.recent)
+            case .editorHistory: beginLocationEntry(.editorHistory)
             case .findDescendants: beginLocationEntry(.descendants)
             case .grep: beginLocationEntry(.grep)
             case .search(let direction): beginSearch(direction: direction)
@@ -1490,6 +1494,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                   state.inputMode == .navigation, !state.isSelecting else { return }
             guard let file else {
                 if grepOffset == nil && openingExternally { openExternally(url) }
+                if !openingExternally { setStatus("このファイルはエディターで開けません") }
                 return
             }
             if let existing = focusOpenEditor?(url, file) {
@@ -1501,6 +1506,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func showEditor(_ file: EditorFile) -> FileEditorView {
+        operations.editorHistory.record(file.url.path)
         let editor = FileEditorView(file: file, board: clipboard.board)
         fileEditor = editor
         editor.statusChanged = { [weak self] in self?.updateStatus() }
@@ -1682,6 +1688,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .recent:
             pathField.stringValue = ""
             pathField.placeholderString = "最近のファイルを絞り込む"
+        case .editorHistory:
+            pathField.stringValue = ""
+            pathField.placeholderString = "エディターで開いたファイルを絞り込む"
         case .grep:
             pathField.stringValue = ""
             pathField.placeholderString = "このフォルダの配下を全文検索"
@@ -1912,6 +1921,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .visited:
             let candidates = visitedFolders.candidates(matching: query, excluding: directoryPath, home: home.path)
             pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead)
+        case .editorHistory:
+            let candidates = operations.editorHistory.candidates(matching: query, home: home.path)
+            pathCompletionList.show(candidates, areDirectories: false, fileNameFirst: true)
+            setStatus(operations.editorHistory.paths.isEmpty ? "編集履歴がありません" : "")
         case .recent:
             guard let files = entry.recentFiles else {
                 setStatus("検索中…")
@@ -1920,7 +1933,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 return
             }
             let candidates = RecentFile.candidates(matching: query, in: files, home: home.path)
-            pathCompletionList.show(candidates, areDirectories: false, lineBreakMode: .byTruncatingHead)
+            pathCompletionList.show(candidates, areDirectories: false, fileNameFirst: true)
             setStatus(files.isEmpty ? "最近のファイルが見つかりません" : "")
         }
         if pathCompletionList.numberOfCandidates > 0 { pathCompletionList.select(0) }
@@ -1998,16 +2011,34 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func submitPath(_ text: String, selectedPath: String? = nil, requiresFile: Bool = false, grepOffset: Int? = nil) {
-        guard let directory = locationEntry?.directory, locationSubmitTask == nil else { return }
+        guard let entry = locationEntry, locationSubmitTask == nil else { return }
         locationEntry?.queuedCommands.removeAll()
-        let input = PathInput(selectedPath ?? text, directory: directory, home: home)
+        let input = PathInput(selectedPath ?? text, directory: entry.directory, home: home)
+        let edit = entry.kind == .editorHistory
+        if edit, let selectedPath {
+            guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
+            // ディスクから消えていても、開いたままの未保存の本文に戻れるようにする。
+            if focusOpenEditor?(URL(filePath: selectedPath, directoryHint: .notDirectory), nil) != nil { return }
+        }
         locationSubmitTask = Task { [weak self, fileSystem = state.fileSystem] in
             guard !Task.isCancelled else { return }
             let destination = await input.destination(in: fileSystem)
+            var missing = false
+            if edit, destination == nil, let selectedPath {
+                // 移動先が取得できないだけでは、権限や一時的なI/Oエラーと区別できない。
+                missing = await FileIO.run {
+                    var info = stat()
+                    return lstat(selectedPath, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
+                }
+            }
             guard let self, canApplyLocationSubmit(text) else { return }
             if requiresFile {
                 guard case .file = destination else {
-                    setStatus("ファイルが見つかりません")
+                    if missing, let selectedPath {
+                        operations.editorHistory.remove(selectedPath)
+                        showListedCandidates(matching: text)
+                    }
+                    setStatus(edit && !missing ? "このファイルはエディターで開けません" : "ファイルが見つかりません")
                     return
                 }
             }
@@ -2016,6 +2047,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 return
             }
             closeLocationEntry()
+            if edit {
+                open(destination, edit: true)
+                return
+            }
             let request = state.navigate(to: destination)
             render()
             load(request)
@@ -2051,10 +2086,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         if entry.kind == .recent, entry.recentFiles == nil { return }
         guard let path = pathCompletionList.selectedPath else {
-            setStatus(entry.kind == .recent ? "一致するファイルがありません" : "一致するフォルダがありません")
+            setStatus(entry.kind == .visited ? "一致するフォルダがありません" : "一致するファイルがありません")
             return
         }
-        if entry.kind == .recent {
+        if entry.kind == .recent || entry.kind == .editorHistory {
             submitPath(text, selectedPath: path, requiresFile: true)
             return
         }

@@ -15,6 +15,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     fileprivate let keyWindowCheck: ((NSWindow) -> Bool)?
     fileprivate let defaults: UserDefaults
     static let lastDirectoryKey = "lastDirectoryPath"
+    static let editorHistoryKey = "editorFileHistory"
     static let windowSizeKey = "windowSize"
     static let previewFractionKey = "previewFraction"
     static let gitGraphHeightKey = "gitGraphHeight"
@@ -62,6 +63,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
          startupVisibleFrame: NSRect? = nil, warmUpPreviewOnFirstDraw: Bool = false) {
         self.preview = preview
         self.defaults = defaults
+        pane.operations.editorHistory = EditorFileHistory(paths: defaults.object(forKey: Self.editorHistoryKey) as? [String] ?? [])
         if let saved = defaults.object(forKey: Self.previewFractionKey) as? Double,
            saved.isFinite, saved > 0, saved < 1 {
             savedPreviewFraction = CGFloat(saved)
@@ -168,6 +170,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             guard let id = tab.editorID(for: url, file: file) else { continue }
             tab.focusPane(id)
             selectTab(index)
+            if let editor = tab.activePane.fileEditor {
+                tab.activePane.operations.editorHistory.record(editor.file.url.path)
+            }
             return tab.activePane
         }
         return nil
@@ -331,6 +336,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     func saveWindowState() {
         // 隠したまま強制終了しても、アクティブなペインのフォルダを次回の起動で開けるようにする。
         defaults.set(activePane.directoryPath, forKey: Self.lastDirectoryKey)
+        defaults.set(activePane.operations.editorHistory.paths, forKey: Self.editorHistoryKey)
         if let userPreviewFraction {
             defaults.set(Double(userPreviewFraction), forKey: Self.previewFractionKey)
         }

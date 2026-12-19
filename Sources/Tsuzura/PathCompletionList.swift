@@ -127,6 +127,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     private var candidates: [PathCandidate] = []
     private(set) var words: [String] = []
     private var areDirectories = true
+    private var fileNameFirst = false
     private var lineBreakMode: NSLineBreakMode = .byTruncatingTail
     private lazy var listHeight = heightAnchor.constraint(equalToConstant: 0)
     var chooseRow: ((Int) -> Void)?
@@ -207,7 +208,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     }
 
     func show(_ candidates: [PathCandidate], areDirectories: Bool = true,
-              lineBreakMode: NSLineBreakMode = .byTruncatingTail, gitDirectory: URL? = nil) {
+              lineBreakMode: NSLineBreakMode = .byTruncatingTail, gitDirectory: URL? = nil, fileNameFirst: Bool = false) {
         // 絞り込みや途中経過で行が入れ替わっても、同じパスの印は次の結果が届くまで保つ。
         if let previous = self.gitDirectory,
            gitDirectory?.path.utf8.elementsEqual(previous.path.utf8) != true || candidates.isEmpty {
@@ -226,6 +227,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         self.gitDirectory = gitDirectory
         self.candidates = candidates
         self.areDirectories = areDirectories
+        self.fileNameFirst = fileNameFirst
         self.lineBreakMode = lineBreakMode
         modifiedColumn.isHidden = !candidates.contains { $0.modificationDate != nil }
         reload()
@@ -334,7 +336,8 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
             icon.identifier = rootID
             return icon
         }
-        let reused = tableView.makeView(withIdentifier: id, owner: self)
+        let cellID = fileNameFirst && tableColumn === nameColumn ? NSUserInterfaceItemIdentifier("fileCandidate") : id
+        let reused = tableView.makeView(withIdentifier: cellID, owner: self)
         if icons == nil {
             guard words.indices.contains(row), tableColumn === nameColumn else { return nil }
             let label = reused as? NSTextField ?? NSTextField(labelWithString: "")
@@ -361,17 +364,76 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
             label.stringValue = candidate.modificationDate.map(FileListDate.string) ?? ""
             return label
         } else {
-            let label = reused as? FileNameField ?? FileNameField(labelWithString: "")
-            label.identifier = id
-            label.isGitIgnored = status(at: row) == .ignored
-            label.lineBreakMode = lineBreakMode
             let text = NSMutableAttributedString(string: candidate.displayPath, attributes: [.font: PaneFont.list])
             for range in candidate.matches {
                 text.addAttribute(.font, value: PaneFont.listBold, range: range)
             }
+            if fileNameFirst {
+                let view = reused as? FileCandidateView ?? FileCandidateView()
+                view.identifier = cellID
+                view.show(text)
+                return view
+            }
+            let label = reused as? FileNameField ?? FileNameField(labelWithString: "")
+            label.identifier = id
+            label.isGitIgnored = status(at: row) == .ignored
+            label.lineBreakMode = lineBreakMode
             label.setSingleLineText(text)
             return label
         }
+    }
+}
+
+final class FileCandidateView: NSView {
+    let name = NSTextField(labelWithString: "")
+    let folder = NSTextField(labelWithString: "")
+    private var selected = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        name.lineBreakMode = .byTruncatingMiddle
+        folder.lineBreakMode = .byTruncatingHead
+        addSubview(name)
+        addSubview(folder)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    func show(_ path: NSAttributedString) {
+        // 照合範囲は元のパスのUTF-16位置。強調してから分けると、親と名前にまたがる一致も保てる。
+        let slash = (path.string as NSString).range(of: "/", options: .backwards)
+        let start = slash.location == NSNotFound ? 0 : NSMaxRange(slash)
+        let parentLength = start == 0 ? 0 : max(1, start - 1)
+        let fileName = path.attributedSubstring(from: NSRange(location: start, length: path.length - start))
+        let parent = path.attributedSubstring(from: NSRange(location: 0, length: parentLength))
+        name.setSingleLineText(NSMutableAttributedString(attributedString: fileName))
+        folder.setSingleLineText(NSMutableAttributedString(attributedString: parent))
+        toolTip = path.string
+        needsLayout = true
+    }
+
+    func updateTextColor(selected: Bool) {
+        self.selected = selected
+        name.textColor = selected ? .white : .labelColor
+        folder.textColor = selected ? .white : .secondaryLabelColor
+        folder.alphaValue = effectiveAppearance.hasHighContrast ? 1 : (selected ? 0.82 : 0.75)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateTextColor(selected: selected)
+    }
+
+    override func layout() {
+        super.layout()
+        // 同名の長いファイルも見分けられるよう、親フォルダの末尾を残す。
+        let parentWidth = min(ceil(folder.intrinsicContentSize.width), floor(bounds.width / 3))
+        // 属性付き文字列が収まる幅に、テキストセルの左右の余白を加える。
+        let nameWidth = ceil(name.attributedStringValue.size().width) + 6
+        let width = min(max(0, bounds.width - parentWidth - 6), nameWidth)
+        name.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        let x = width + 6
+        folder.frame = NSRect(x: x, y: 0, width: max(0, bounds.width - x), height: bounds.height)
     }
 }
 

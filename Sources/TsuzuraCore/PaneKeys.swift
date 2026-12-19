@@ -8,14 +8,14 @@ public enum PaneCommand: Equatable, Sendable {
     case copy, cut, paste, trash, rename, create, undo, redo
     case copyPath(PathCopyFormat)
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
-    case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, findDescendants
+    case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, editorHistory, findDescendants
     case closeOrHide, openExternally, jump, grep, keymap
     case sort(PaneSortOrder), tab(TabCommand)
 
     var canRunWhileLoading: Bool {
         switch self {
         case .parent, .gitRoot, .gitChanges, .gitView, .back, .forward, .undo, .redo, .togglePreview,
-             .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .findDescendants, .grep,
+             .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .editorHistory, .findDescendants, .grep,
              .closeOrHide, .jump, .keymap, .cancelSelection, .sort, .tab: true
         default: false
         }
@@ -81,13 +81,13 @@ public enum PaneKeys {
         [KeyStroke("i", modifiers: .command)]: .forward, [KeyStroke("i", modifiers: .control)]: .forward,
         [KeyStroke("l", modifiers: .command)]: .enterPath,
         [KeyStroke("i")]: .enterEmptyPath, [KeyStroke("a")]: .appendPath,
-        [KeyStroke("z")]: .visitFolder, [KeyStroke("e")]: .recentFiles,
+        [KeyStroke("z")]: .visitFolder, [KeyStroke("e")]: .recentFiles, [KeyStroke("r")]: .editorHistory,
         [KeyStroke("f")]: .findDescendants, [KeyStroke("f", modifiers: .shift)]: .grep, [KeyStroke("s")]: .jump,
         [KeyStroke("y"), KeyStroke("y")]: .copy, [KeyStroke("x")]: .cut, [KeyStroke("p")]: .paste,
         [KeyStroke("y"), KeyStroke("f")]: .copyPath(.name),
         [KeyStroke("y"), KeyStroke("p")]: .copyPath(.absolute),
         [KeyStroke("y"), KeyStroke("r")]: .copyPath(.gitRelative),
-        [KeyStroke("d"), KeyStroke("d")]: .trash, [KeyStroke("r")]: .rename, [KeyStroke("o")]: .create,
+        [KeyStroke("d"), KeyStroke("d")]: .trash, [KeyStroke("c")]: .rename, [KeyStroke("o")]: .create,
         [KeyStroke("u")]: .undo,
         [KeyStroke("r", modifiers: .command)]: .redo, [KeyStroke("r", modifiers: .control)]: .redo,
         [KeyStroke("v")]: .toggleSelection, [KeyStroke("\u{1b}")]: .cancelSelection,
