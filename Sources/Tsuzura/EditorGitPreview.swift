@@ -9,7 +9,7 @@ final class EditorGitPreview: NSView {
     init(_ previews: [EditorGitBase.Preview], beside line: NSRect, in editor: FileEditorView) {
         let text = NSMutableAttributedString()
         for preview in previews {
-            if text.length > 0 { text.append(NSAttributedString(string: "\n\n", attributes: [.font: PaneFont.preview])) }
+            if text.length > 0 { text.append(NSAttributedString(string: "\n\n", attributes: [.font: PaneFont.defaultPreview])) }
             text.append(Self.formatted(preview))
         }
         let x = editor.scrollView.frame.minX + 4
@@ -77,7 +77,7 @@ final class EditorGitPreview: NSView {
             ]))
             if truncated || !body.hasSuffix("\n") {
                 result.append(NSAttributedString(string: truncated ? "\n… 以下省略" : "\n\\ 末尾に改行なし",
-                    attributes: [.font: PaneFont.preview, .foregroundColor: NSColor.secondaryLabelColor]))
+                    attributes: [.font: PaneFont.defaultPreview, .foregroundColor: NSColor.secondaryLabelColor]))
             }
         }
         append(preview.before, prefix: "- ", color: PaneStyle.gitConflict)

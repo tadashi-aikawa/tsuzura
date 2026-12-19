@@ -130,6 +130,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
     private var lineBreakMode: NSLineBreakMode = .byTruncatingTail
     private lazy var listHeight = heightAnchor.constraint(equalToConstant: 0)
     var chooseRow: ((Int) -> Void)?
+    var availableHeight: (() -> CGFloat)?
     var numberOfCandidates: Int { icons == nil ? words.count : candidates.count }
     var selectedRow: Int? { table.selectedRow >= 0 ? table.selectedRow : nil }
     var selectedPath: String? { selectedCandidate?.path }
@@ -156,7 +157,9 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         scroll.autohidesScrollers = true
         addSubview(scroll)
         table.style = .plain
-        table.rowHeight = 26
+        table.rowHeight = PaneFont.listRowHeight
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshFonts),
+                                               name: PaneFont.didChange(.list), object: nil)
         table.backgroundColor = PaneStyle.candidates
         table.headerView = nil
         table.refusesFirstResponder = true
@@ -194,7 +197,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         super.layout()
         scroll.frame = NSRect(x: 5, y: 5, width: max(0, bounds.width - 10), height: max(0, bounds.height - 10))
         let width = floor(scroll.contentView.bounds.width)
-        let dateWidth = modifiedColumn.isHidden ? 0 : min(102, floor(width * 0.45))
+        let dateWidth = modifiedColumn.isHidden ? 0 : min(ceil(92 * PaneFont.fileMetadata.pointSize / 12) + 10, floor(width * 0.45))
         let iconWidth: CGFloat = iconColumn.isHidden ? 0 : (showsGitMarks ? 24 : 34)
         let markWidth = showsGitMarks ? GitStatusField.columnWidth : 0
         let nameWidth = max(0, width - markWidth - iconWidth - dateWidth)
@@ -225,7 +228,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         self.areDirectories = areDirectories
         self.lineBreakMode = lineBreakMode
         modifiedColumn.isHidden = !candidates.contains { $0.modificationDate != nil }
-        reload(maxRows: 6)
+        reload()
         updateGitMarks()
     }
 
@@ -265,17 +268,31 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
         return statuses[Data(candidates[row].path.utf8)]
     }
 
-    func show(words: [String], maxRows: Int) {
+    func show(words: [String]) {
         self.words = words
-        reload(maxRows: maxRows)
+        reload()
     }
 
-    private func reload(maxRows: Int) {
+    @objc private func refreshFonts() {
+        let selected = selectedRow
+        table.rowHeight = PaneFont.listRowHeight
+        reload()
+        if let selected { select(selected) }
+    }
+
+    private func reload() {
         table.reloadData()
         table.deselectAll(nil)
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
-        listHeight.constant = numberOfCandidates == 0 ? 0 : CGFloat(min(maxRows, numberOfCandidates)) * table.rowHeight + 10
+        // 候補は隣のペインにも重ねる。大きなフォントのときは一度に見せる行数を減らす。
+        let rows: Int
+        if let height = availableHeight?() {
+            rows = min(6, max(1, Int((height - 10) / table.rowHeight)))
+        } else {
+            rows = min(6, max(1, Int(6 * 26 / PaneFont.listRowHeight)))
+        }
+        listHeight.constant = numberOfCandidates == 0 ? 0 : CGFloat(min(rows, numberOfCandidates)) * table.rowHeight + 10
         isHidden = numberOfCandidates == 0
         needsLayout = true
     }
@@ -322,7 +339,7 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
             guard words.indices.contains(row), tableColumn === nameColumn else { return nil }
             let label = reused as? NSTextField ?? NSTextField(labelWithString: "")
             label.identifier = id
-            label.font = .systemFont(ofSize: 13)
+            label.font = PaneFont.list
             label.lineBreakMode = .byTruncatingTail
             label.stringValue = words[row]
             return label
@@ -348,9 +365,9 @@ final class PathCompletionList: NSView, @MainActor NSTableViewDataSource, NSTabl
             label.identifier = id
             label.isGitIgnored = status(at: row) == .ignored
             label.lineBreakMode = lineBreakMode
-            let text = NSMutableAttributedString(string: candidate.displayPath, attributes: [.font: NSFont.systemFont(ofSize: 13)])
+            let text = NSMutableAttributedString(string: candidate.displayPath, attributes: [.font: PaneFont.list])
             for range in candidate.matches {
-                text.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 13), range: range)
+                text.addAttribute(.font, value: PaneFont.listBold, range: range)
             }
             label.setSingleLineText(text)
             return label

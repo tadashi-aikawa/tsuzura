@@ -7,6 +7,22 @@ package struct TsuzuraConfig: Sendable {
     }
 
     package var appearance: Appearance = .system
+    package enum FontTarget: String, CaseIterable, Sendable {
+        case editor, list, preview, markdown
+        case gitDiff = "git_diff", gitSidebar = "git_sidebar", gitGraph = "git_graph"
+    }
+
+    package struct FontSetting: Equatable, Sendable {
+        package var family: String?
+        package var size: Double?
+
+        package init(family: String? = nil, size: Double? = nil) {
+            self.family = family
+            self.size = size
+        }
+    }
+
+    package var fonts: [FontTarget: FontSetting] = [:]
     package var globalHotKey: GlobalHotKey?
     package var grepCommand: String?
     /// Gitビューのコミットグラフの作者の画像(`[[git.authors]]`)。読めない行は飛ばし、残りを使う。
@@ -121,6 +137,39 @@ package struct TsuzuraConfig: Sendable {
 
         var config = Self()
         do { config.appearance = try appearance() } catch { config.errors.append(error) }
+        if let section = root["fonts"] {
+            if let fonts = section.tomlValue.table {
+                for target in FontTarget.allCases {
+                    guard let entry = fonts[target.rawValue] else { continue }
+                    let key = "[fonts] の \(target.rawValue)"
+                    guard let table = entry.tomlValue.table else {
+                        config.errors.append(fileError("\(key) がテーブルではありません"))
+                        continue
+                    }
+                    var setting = FontSetting()
+                    if let family = table["family"] {
+                        if let name = family.tomlValue.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !name.isEmpty, name.rangeOfCharacter(from: .controlCharacters) == nil {
+                            setting.family = name
+                        } else {
+                            config.errors.append(fileError("\(key).family にフォントのファミリー名を指定してください"))
+                        }
+                    }
+                    if let size = table["size"] {
+                        let value = size.tomlValue
+                        if let points = value.double ?? value.int.map({ Double($0) }),
+                           points.isFinite, (8...32).contains(points) {
+                            setting.size = points
+                        } else {
+                            config.errors.append(fileError("\(key).size に8〜32の数値を指定してください"))
+                        }
+                    }
+                    if setting != FontSetting() { config.fonts[target] = setting }
+                }
+            } else {
+                config.errors.append(fileError("[fonts] がテーブルではありません"))
+            }
+        }
         do { config.globalHotKey = try globalHotKey() } catch { config.errors.append(error) }
         do { config.grepCommand = try grepCommand() } catch { config.errors.append(error) }
         do {

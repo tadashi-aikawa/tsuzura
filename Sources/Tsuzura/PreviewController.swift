@@ -583,6 +583,8 @@ final class PreviewController: NSViewController {
         let font = PaneFont.preview
         if textScroll == nil {
             let text = PreviewTextView()
+            NotificationCenter.default.addObserver(text, selector: #selector(PreviewTextView.refreshFonts),
+                                                   name: PaneFont.didChange(.preview), object: nil)
             text.isEditable = false
             text.isSelectable = true
             text.textColor = .labelColor
@@ -728,6 +730,7 @@ private extension FileEntry {
 }
 
 private final class PreviewTextView: NSTextView {
+    @objc func refreshFonts() { applyTextFont(PaneFont.preview) }
     override var acceptsFirstResponder: Bool { false }
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
 }

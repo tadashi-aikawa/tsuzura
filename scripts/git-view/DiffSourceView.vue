@@ -16,6 +16,7 @@ const props = defineProps<{
   oldText: string;
   newText: string;
   theme: "light" | "dark";
+  fontSize: number;
   layout: DiffLayout;
   /** いま居るかたまり(`hunks` の添字)。範囲の外(-1・件数)は現在地なしで、栞を出さない */
   current: number;
@@ -125,7 +126,7 @@ const onClick = (event: MouseEvent): void => {
       :diff-view-theme="theme"
       :diff-view-wrap="true"
       :diff-view-highlight="true"
-      :diff-view-font-size="12.5"
+      :diff-view-font-size="fontSize"
       :diff-view-add-widget="false"
     />
   </div>

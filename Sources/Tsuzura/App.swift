@@ -108,8 +108,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 TsuzuraApp.applyAppearance(settings.appearance)
                 for pane in browser.panes { pane.grepCommand = settings.grepCommand }
                 GitAuthorImages.shared.configure(GitAuthorFaces(settings.gitAuthors))
-                if !settings.errors.isEmpty {
-                    browser.activePane.setStatus(settings.errors.map(\.localizedDescription).joined(separator: "　"))
+                let errors = settings.errors.map(\.localizedDescription) + PaneFont.configure(settings.fonts)
+                if !errors.isEmpty {
+                    browser.activePane.setStatus(errors.joined(separator: "　"))
                 }
                 globalHotKey.configure(.success(settings.globalHotKey))
             case .failure(let error):

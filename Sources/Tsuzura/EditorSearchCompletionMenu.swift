@@ -13,6 +13,7 @@ final class EditorSearchCompletionMenu {
     init(in pane: NSView, above field: NSTextField, editor: FileEditorView) {
         self.field = field
         self.editor = editor
+        list.availableHeight = { [weak editor] in editor?.bounds.height ?? 0 }
         list.translatesAutoresizingMaskIntoConstraints = false
         pane.addSubview(list)
         NSLayoutConstraint.activate([
@@ -26,7 +27,7 @@ final class EditorSearchCompletionMenu {
     func dismiss() {
         scan?.cancel()
         scan = nil
-        if !list.isHidden { list.show(words: [], maxRows: 6) }
+        if !list.isHidden { list.show(words: []) }
     }
 
     func close() {
@@ -55,9 +56,8 @@ final class EditorSearchCompletionMenu {
     }
 
     private func show(_ words: [String]) {
-        guard !words.isEmpty, let editor, field?.currentEditor() != nil else { return }
-        let rows = min(6, max(1, Int((editor.bounds.height - 10) / 26)))
-        list.show(words: words, maxRows: rows)
+        guard !words.isEmpty, editor != nil, field?.currentEditor() != nil else { return }
+        list.show(words: words)
         select((offset % words.count + words.count) % words.count)
     }
 

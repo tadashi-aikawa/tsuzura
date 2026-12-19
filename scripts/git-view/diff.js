@@ -12,6 +12,7 @@ import { drawingsSettled } from "./markdown/mermaid";
 import { renderMarkdownDiff } from "./markdown/render-diff";
 
 const nodes = shallowRef([]);
+const sourceFontSize = shallowRef(12.5);
 const matches = shallowRef(new Map());
 const selected = shallowRef(-1);
 const folder = shallowRef(null);
@@ -417,6 +418,7 @@ function render() {
     view = h("div", { class: "state" }, data.unchanged);
   } else if (text) {
     view = h(DiffSourceView, { key: renderID, oldPath: file.oldPath ?? path, newPath: path,
+      fontSize: sourceFontSize.value,
       oldText: data.oldText, newText: data.newText, theme: theme.value,
       layout: layout.value, current: cursor.value, hunkLabel: hunkLabel.value, onHunks: onSourceHunks });
   } else {
@@ -555,6 +557,7 @@ async function draw(data) {
 }
 
 globalThis.gitDiff = {
+  fontSize(size = 12.5) { sourceFontSize.value = size; },
   showOutline(show, doc) {
     if (document.body.inert || doc !== shownDocument || !outline.value.length) return;
     showingOutline.value = show;

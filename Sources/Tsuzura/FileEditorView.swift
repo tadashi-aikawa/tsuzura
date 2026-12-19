@@ -10,6 +10,20 @@ extension NSParagraphStyle {
     }
 }
 
+extension NSTextView {
+    func applyTextFont(_ newFont: NSFont) {
+        let paragraph = NSParagraphStyle.editorTabs(for: newFont)
+        font = newFont
+        defaultParagraphStyle = paragraph
+        if let storage = textStorage, storage.length > 0 {
+            storage.addAttributes([.font: newFont, .paragraphStyle: paragraph],
+                                  range: NSRange(location: 0, length: storage.length))
+        }
+        typingAttributes[.font] = newFont
+        typingAttributes[.paragraphStyle] = paragraph
+    }
+}
+
 @MainActor
 final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     var file: EditorFile {
@@ -240,11 +254,9 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
-        let font = PaneFont.editor
-        textView.font = font
-        let paragraph = NSParagraphStyle.editorTabs(for: font)
-        textView.defaultParagraphStyle = paragraph
-        textView.typingAttributes[.paragraphStyle] = paragraph
+        textView.applyTextFont(PaneFont.editor)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshFonts),
+                                               name: PaneFont.didChange(.editor), object: nil)
         textView.textColor = .labelColor
         textView.backgroundColor = PaneStyle.list
         updateSelectionColor()
@@ -292,6 +304,15 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         syntaxDrawing.refresh()
+    }
+
+    @objc private func refreshFonts() {
+        guard textView.font != PaneFont.editor else { return }
+        textView.applyTextFont(PaneFont.editor)
+        updateLineNumbers()
+        if !textView.hasMarkedText() { textView.scrollRangeToVisible(textView.selectedRange()) }
+        layoutSubtreeIfNeeded()
+        jumpScrolled?()
     }
 
     private func updateSelectionColor() {
@@ -531,7 +552,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
 
     private func updateLineNumbers() {
-        let width = CGFloat(max(2, String(model.lineCount).count) * 8 + 10)
+        let digit = ceil(("0" as NSString).size(withAttributes: [.font: PaneFont.lineNumber]).width)
+        let width = CGFloat(max(2, String(model.lineCount).count)) * max(8, digit) + 10
         if lineNumberWidth.constant != width { lineNumberWidth.constant = width }
         lineNumbers.needsDisplay = true
     }
@@ -757,7 +779,7 @@ final class EditorTextView: NSTextView {
         dirtyRect.fill()
         let text = string as NSString
         let origin = textContainerOrigin
-        let labelFont = PaneFont.jumpLabel
+        let labelFont = PaneFont.editorJumpLabel
         let width = ("a" as NSString).size(withAttributes: [.font: labelFont]).width
         var labels = [(NSString, NSRect, Bool)]()
         for match in matches {
@@ -859,7 +881,10 @@ final class EditorTextView: NSTextView {
         } else { rect = layoutManager.extraLineFragmentRect }
         rect.origin.x += textContainerOrigin.x
         rect.origin.y += textContainerOrigin.y
-        if glyph.isEmpty || glyph == "\n" { rect.size = NSSize(width: 8, height: lineHeight) }
+        if glyph.isEmpty || glyph == "\n" {
+            let width = (" " as NSString).size(withAttributes: [.font: font ?? PaneFont.editor]).width
+            rect.size = NSSize(width: ceil(width), height: lineHeight)
+        }
         guard rect.intersects(dirtyRect) else { return }
         if jumpMatches != nil {
             // 一致の直後にカーソルがある場合もラベルと起点の両方を残す。

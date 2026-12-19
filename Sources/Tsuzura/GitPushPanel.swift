@@ -48,9 +48,9 @@ final class GitPushPanel: NSView {
             ]))
         }
         append(preview.route, font: .systemFont(ofSize: 16, weight: .semibold))
-        append(preview.url, font: PaneFont.preview, color: .secondaryLabelColor, spacing: 16)
+        append(preview.url, font: PaneFont.defaultPreview, color: .secondaryLabelColor, spacing: 16)
         for commit in preview.commits {
-            append(commit, font: PaneFont.editor, spacing: 8)
+            append(commit, font: PaneFont.defaultEditor, spacing: 8)
         }
         content.textStorage?.setAttributedString(text)
         for button in [cancel, send] {
@@ -60,7 +60,7 @@ final class GitPushPanel: NSView {
             button.sizeToFit()
         }
         title.font = .systemFont(ofSize: 15, weight: .semibold)
-        detail.font = PaneFont.preview
+        detail.font = PaneFont.defaultPreview
         detail.textColor = .secondaryLabelColor
         for label in [title, detail] {
             label.alignment = .center

@@ -2944,6 +2944,13 @@ body {
 
 body { display: flex; flex-direction: column; height: 100vh; user-select: none; }
 
+/* 行高28pxを座標の基準にするグラフの線・丸・クリック範囲も、件名と同じ倍率にする。
+   右のブランチとタグの一覧には適用しない。 */
+.history-list {
+  font-family: var(--git_graph-family, inherit);
+  zoom: calc(var(--git_graph-size, 13px) / 13px);
+}
+
 /* 作者の画像の設定が無ければ、顔絵の列を外した分だけレーンと件名を左へ移す。
    設定があれば(`.with-faces`)parliamentと同じ列のまま、時刻と名前の間に18pxの画像を置く。 */
 .history-list:not(.with-faces) > :is(.history-row, .history-end)[data-v-commithistory] {
@@ -3179,6 +3186,10 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
   --diff-hunk-content-color--: var(--fg-mid);
 }
 .body .src .diff-tailwindcss-wrapper .diff-line-hunk-action { color: var(--fg-mid); }
+/* 行番号はライブラリがMenloで幅を計測する。本文だけ指定のファミリーにする。 */
+.src :is(.diff-line-content, .diff-line-old-content, .diff-line-new-content) {
+  font-family: var(--git_diff-family, inherit);
+}
 
 .side mark {
   background: light-dark(#bfe5ef, #234756);
@@ -3197,10 +3208,20 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 .dir.on[data-v-difffiletree] :is(.count, .tree-icon),
 .file.on[data-v-difffiletree] :is(.badge, .add, .del),
 .file.on[data-v-difffiletree] .tree-icon { color: var(--tsz-on-cursor); }
-.file[data-v-difffiletree] { height: 26px; padding: 0 8px; font-size: 13px; gap: 6px; }
-.dir[data-v-difffiletree] { height: 26px; padding: 0 8px; font-size: 12px; }
+.side { font-family: var(--git_sidebar-family, inherit); --file-size: var(--git_sidebar-size, 13px); }
+.side-tabs { height: auto; min-height: 30px; flex-wrap: wrap; }
+.side-tabs button { font-size: calc(var(--file-size) * 12 / 13); }
+.file[data-v-difffiletree], .dir[data-v-difffiletree] {
+  height: max(26px, calc(var(--file-size) * 1.55 + 5px)); padding: 0 8px;
+}
+.file[data-v-difffiletree] { font-size: var(--file-size); gap: 6px; }
+.dir[data-v-difffiletree] { font-size: calc(var(--file-size) * 12 / 13); }
+.side .outline-list button[data-v-markdownoutline] { font-size: calc(var(--file-size) * 11.5 / 13); }
+.side .outline-list li:is(.is-d1,.is-d2,.is-d3) button[data-v-markdownoutline] {
+  font-size: calc(var(--file-size) * 11 / 13);
+}
 .tree-icon[data-v-difftreeicon], .tree-icon[data-v-difftreeicon] svg { width: 16px; height: 16px; }
-.nums[data-v-difffiletree] { font-size: 11px; }
+.nums[data-v-difffiletree] { font-size: calc(var(--file-size) * 11 / 13); }
 
 /*
  * 上段を最小(GitViewSplit.minimumUpperHeight)近くまで縮めたとき。パスの行と本文の上下の余白だけで

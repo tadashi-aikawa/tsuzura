@@ -31,6 +31,13 @@ body {
 
 body { display: flex; flex-direction: column; height: 100vh; user-select: none; }
 
+/* 行高28pxを座標の基準にするグラフの線・丸・クリック範囲も、件名と同じ倍率にする。
+   右のブランチとタグの一覧には適用しない。 */
+.history-list {
+  font-family: var(--git_graph-family, inherit);
+  zoom: calc(var(--git_graph-size, 13px) / 13px);
+}
+
 /* 作者の画像の設定が無ければ、顔絵の列を外した分だけレーンと件名を左へ移す。
    設定があれば(`.with-faces`)parliamentと同じ列のまま、時刻と名前の間に18pxの画像を置く。 */
 .history-list:not(.with-faces) > :is(.history-row, .history-end)[data-v-commithistory] {

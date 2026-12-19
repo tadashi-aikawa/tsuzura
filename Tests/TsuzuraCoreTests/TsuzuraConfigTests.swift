@@ -2,6 +2,51 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
+@Test func configLoadsIndependentFonts() async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        let toml = """
+        [fonts]
+        editor = { family = " Menlo ", size = 16 }
+        list = { size = 15.5 }
+        preview = { family = "Monaco" }
+        markdown = { size = 32 }
+        git_diff = { size = 8 }
+        git_sidebar = { size = 14 }
+        git_graph = { size = 17 }
+        unknown = false
+        """
+        try Data(toml.utf8).write(to: url)
+        let config = try TsuzuraConfig.load(from: url, home: root)
+        #expect(config.errors.isEmpty)
+        #expect(config.fonts == [
+            .editor: .init(family: "Menlo", size: 16), .list: .init(size: 15.5),
+            .preview: .init(family: "Monaco"), .markdown: .init(size: 32),
+            .gitDiff: .init(size: 8), .gitSidebar: .init(size: 14), .gitGraph: .init(size: 17),
+        ])
+    }
+}
+
+@Test(arguments: ["nan", "inf", "-inf", "0", "32.1", "true", "\"16\""])
+func invalidFontFieldsKeepValidSiblings(_ invalid: String) async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        let toml = """
+        [fonts]
+        editor = { family = "Menlo", size = \(invalid) }
+        list = { family = " ", size = 16 }
+        git_graph = 12
+        [appearance]
+        mode = "dark"
+        """
+        try Data(toml.utf8).write(to: url)
+        let config = try TsuzuraConfig.load(from: url, home: root)
+        #expect(config.fonts == [.editor: .init(family: "Menlo"), .list: .init(size: 16)])
+        #expect(config.appearance == .dark)
+        #expect(config.errors.count == 3)
+    }
+}
+
 @Test func missingConfigUsesDefaultsWithoutCreatingAFile() async throws {
     try await withWorkspace { home, _, _ in
         let url = TsuzuraConfig.fileURL(in: home)

@@ -1,6 +1,187 @@
 import AppKit
 import Testing
+@testable import TsuzuraCore
+import WebKit
 @testable import Tsuzura
+
+@Test @MainActor func configuredFontsUpdateAnOpenListAndUnsavedEditor() async throws {
+    defer { PaneFont.configure([:]) }
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("x", in: window)
+        let text = editor.textView
+        let selection = text.selectedRange()
+        let errors = PaneFont.configure([
+            .editor: .init(family: "Menlo", size: 32), .list: .init(family: "Helvetica", size: 24),
+            .preview: .init(family: "TSUZURA-No-Such-Font", size: 16.5),
+        ])
+        #expect(errors.count == 1 && errors.first?.contains("preview.family") == true)
+        #expect(PaneFont.preview.pointSize == 16.5 && PaneFont.preview.isFixedPitch)
+        #expect(text.font?.familyName == "Menlo" && text.font?.pointSize == 32)
+        #expect(text.defaultParagraphStyle?.defaultTabInterval == NSParagraphStyle.editorTabs(for: PaneFont.editor).defaultTabInterval)
+        #expect(text.string == "ext" && text.selectedRange() == selection)
+        #expect(PaneFont.lineNumber.pointSize > 24 && PaneFont.position.pointSize == 11)
+        try sendEditorKeys(":q!\r", in: window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let table = pane.table
+        let name = try #require(table.view(atColumn: table.indexOfColumn("name"), row: 0, makeIfNecessary: true) as? NSTextField)
+        #expect(name.font?.familyName == "Helvetica" && name.font?.pointSize == 24)
+        #expect(table.rowHeight > 26 && name.bounds.height >= name.intrinsicContentSize.height)
+        #expect(PaneFont.fileMetadata.pointSize > 20)
+    }
+}
+
+@Test @MainActor func configuredFontsRefreshJumpTargetsOnlyForChangedViews() async throws {
+    defer { PaneFont.configure([:]) }
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        window.setContentSize(NSSize(width: 740, height: 340))
+        window.contentView?.layoutSubtreeIfNeeded()
+        pane.table.scrollRowToVisible(34)
+        let origin = pane.table.visibleRect.origin
+        #expect(origin.y > 0)
+        PaneFont.configure([.markdown: .init(size: 18)])
+        #expect(pane.table.visibleRect.origin == origin)
+        let file = try #require(pane.previewEntry?.url)
+        try Data(String(repeating: "word\n", count: 100).utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("swo", in: window)
+        let before = try #require(editor.textView.jumpMatches?.count)
+        PaneFont.configure([.editor: .init(size: 32)])
+        let after = try #require(editor.textView.jumpMatches?.count)
+        #expect(after > 0 && after < before)
+        #expect(try status(pane).contains("swo"))
+    }
+}
+
+@Test @MainActor func configuredFontsPreserveMarkedTextAndNameInput() async throws {
+    defer { PaneFont.configure([:]) }
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("r", in: window)
+        let name = try #require(window.firstResponder as? NSTextView)
+        let selection = name.selectedRange()
+        PaneFont.configure([.list: .init(size: 32)])
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(window.firstResponder === name && name.selectedRange() == selection)
+        #expect(name.string == "0.txt" && name.font?.pointSize == 32)
+        try sendEditorKeys("\u{1b}", in: window)
+        try await waitFor { !pane.isLoading }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("i", in: window)
+        let replacement = NSRange(location: NSNotFound, length: 0)
+        editor.textView.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: replacement)
+        PaneFont.configure([.editor: .init(family: "Menlo", size: 20)])
+        #expect(editor.textView.hasMarkedText())
+        editor.textView.insertText("日本", replacementRange: replacement)
+        #expect(editor.model.text == "日本text")
+    }
+}
+
+@Test @MainActor func configuredFontsKeepOpenSearchCompletionsInsideTheEditor() async throws {
+    defer { PaneFont.configure([:]) }
+    try await withBrowser { browser, window in
+        window.setContentSize(NSSize(width: 740, height: 250))
+        let pane = browser.activePane
+        let url = try #require(pane.previewEntry?.url)
+        try Data("here wordA wordB wordC wordD wordE wordF".utf8).write(to: url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("/word\t", in: window)
+        let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first { !$0.isHidden })
+        #expect(list.words.count == 6)
+        PaneFont.configure([.list: .init(size: 32)])
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(list.bounds.height <= editor.bounds.height)
+        #expect(list.selectedRow == 0)
+    }
+}
+
+@Test @MainActor func configuredFontsSeparateTextFromMarkdownInOneWebView() async throws {
+    defer { PaneFont.configure([:]) }
+    try await withBrowser(fixtureExtension: "txt") { browser, _ in
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        PaneFont.configure([.preview: .init(family: "Menlo", size: 17.5), .markdown: .init(family: "Helvetica", size: 21)])
+        try await waitFor {
+            try await web.runScriptApplied("""
+                const font = getComputedStyle(document.querySelector(".source code"));
+                return font.fontSize === "17.5px" && font.fontFamily.includes("Menlo");
+                """, arguments: [:])
+        }
+        let pane = browser.activePane
+        let url = URL(filePath: pane.directoryPath).appending(component: "fonts.md")
+        try Data("本文".utf8).write(to: url)
+        pane.open(path: url.path)
+        try await waitFor { pane.previewEntry?.url == url }
+        _ = try await previewSource(browser.preview)
+        let applied = try await web.runScriptApplied("""
+            const font = getComputedStyle(document.querySelector("p"));
+            return font.fontSize === "21px" && font.fontFamily.includes("Helvetica");
+            """, arguments: [:])
+        #expect(applied)
+    }
+}
+
+@Test(.enabled(if: GitWorktree.executable() != nil))
+@MainActor func configuredFontsSeparateGraphSidebarAndSourceDiff() async throws {
+    defer { PaneFont.configure([:]) }
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let root = try repository(browser.activePane)
+        try Data("変更".utf8).write(to: root.appending(component: "0.txt"))
+        PaneFont.configure([.gitGraph: .init(family: "Helvetica", size: 19.5),
+                            .gitSidebar: .init(family: "Menlo", size: 16),
+                            .gitDiff: .init(family: "Monaco", size: 17)])
+        let graph = try await openGraph(browser, window)
+        await graph.diffLoading?.value
+        let rows = try await graph.web.runScriptApplied("""
+            const row = document.querySelector(".history-row");
+            const height = row.getBoundingClientRect().height;
+            return getComputedStyle(row).fontFamily.includes("Helvetica") && Math.abs(height - 42) < 1
+                && Math.abs(row.querySelector(".lanes").getBoundingClientRect().height - height) < 1;
+            """, arguments: [:])
+        #expect(rows)
+        let diff = try await graph.diff.runScriptApplied("""
+            const file = getComputedStyle(document.querySelector(".file.on"));
+            const body = getComputedStyle(document.querySelector(".diff-line-content, .diff-line-new-content"));
+            return file.fontSize === "16px" && file.fontFamily.includes("Menlo") &&
+                body.fontSize === "17px" && body.fontFamily.includes("Monaco");
+            """, arguments: [:])
+        #expect(diff)
+    }
+}
+
+@Test(.enabled(if: GitWorktree.executable() != nil))
+@MainActor func configuredFontsResizeHeadingsWithoutChangingRenderedDiff() async throws {
+    defer { PaneFont.configure([:]) }
+    try await withBrowser { browser, window in
+        let root = try repository(browser.activePane)
+        try Data("# 見出し\n\n本文".utf8).write(to: root.appending(path: "doc.md"))
+        let graph = try await openGraph(browser, window)
+        try await waitFor { graph.state.outline == .hidden }
+        try sendEditorKeys("\t", in: window)
+        let script = """
+            const node = document.querySelector(".outline-list button");
+            if (!node || !node.getClientRects().length) return false;
+            const font = getComputedStyle(node);
+            return font.fontSize === "23px" && font.fontFamily.includes("Menlo")
+                && getComputedStyle(document.querySelector(".mdd")).fontSize === "13px";
+            """
+        PaneFont.configure([.gitSidebar: .init(family: "Menlo", size: 26),
+                            .markdown: .init(size: 21), .gitDiff: .init(size: 18)])
+        try await waitFor { try await graph.diff.runScriptApplied(script, arguments: [:]) }
+    }
+}
 
 @Test @MainActor func paneFontsMatchSystemFonts() {
     for (font, size, weight, digitsOnly): (NSFont, CGFloat, NSFont.Weight, Bool) in [

@@ -58,6 +58,10 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         if content == .gitDiff { config.setURLSchemeHandler(gitImages, forURLScheme: GitImageRequest.scheme) }
         if content == .gitGraph { config.setURLSchemeHandler(authorImages, forURLScheme: GitAuthorImages.scheme) }
         super.init(frame: .zero, configuration: config)
+        for target in fontTargets {
+            NotificationCenter.default.addObserver(self, selector: #selector(refreshFonts),
+                                                   name: PaneFont.didChange(target), object: nil)
+        }
         navigationDelegate = self
         allowsLinkPreview = false
         underPageBackgroundColor = content.gitResource == nil ? PaneStyle.preview : PaneStyle.list
@@ -226,7 +230,41 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             pageLoad = finish
             pageNavigation = loadHTMLString(html, baseURL: nil)
         }
+        if fontTargets.contains(where: { PaneFont.settings[$0] != nil }) { try await applyFonts() }
         ready = true
+    }
+
+    @objc private func refreshFonts() {
+        guard ready else { return }
+        Task { try? await applyFonts() }
+    }
+
+    private var fontTargets: [TsuzuraConfig.FontTarget] {
+        switch content {
+        case .preview: [.preview, .markdown]
+        case .gitDiff: [.gitDiff, .gitSidebar]
+        case .gitGraph: [.gitGraph]
+        }
+    }
+
+    // 設定値をHTMLやスクリプトに埋め込まず、ページが使う分だけを引数で渡す。
+    private func applyFonts() async throws {
+        var fonts: [String: [String: Any]] = [:]
+        for target in fontTargets {
+            let setting = PaneFont.settings[target]
+            var values: [String: Any] = [:]
+            values["family"] = setting?.family
+            values["size"] = setting?.size
+            fonts[target.rawValue] = values
+        }
+        try await runScript("""
+            const style = document.documentElement.style;
+            for (const [name, {family, size}] of Object.entries(fonts)) {
+                style.setProperty("--" + name + "-family", family ? JSON.stringify(family) : "");
+                style.setProperty("--" + name + "-size", size ? size + "px" : "");
+            }
+            if (fonts.git_diff) gitDiff.fontSize(fonts.git_diff.size);
+            """, arguments: ["fonts": fonts])
     }
 
     private func palette(_ name: NSAppearance.Name) -> String {

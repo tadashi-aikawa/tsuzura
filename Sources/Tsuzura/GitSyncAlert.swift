@@ -20,7 +20,7 @@ enum GitSyncAlert {
         view.autoresizingMask = [.width]
         view.textContainer?.widthTracksTextView = true
         view.textContainerInset = NSSize(width: 5, height: 6)
-        view.font = PaneFont.preview
+        view.font = PaneFont.defaultPreview
         view.string = text
         scroll.documentView = view
         return scroll

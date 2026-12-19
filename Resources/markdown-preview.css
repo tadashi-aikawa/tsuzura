@@ -46,7 +46,7 @@ html { background: var(--background); color: var(--text); }
 body {
     margin: 0;
     padding: 4px 2px 12px;
-    font: var(--md-font-size)/var(--md-line-height) -apple-system, sans-serif;
+    font: var(--markdown-size, var(--md-font-size))/var(--md-line-height) var(--markdown-family, -apple-system), sans-serif;
     overflow-wrap: anywhere;
     -webkit-user-select: text;
 }
@@ -122,8 +122,10 @@ svg { max-width: 100%; }
 kbd { font: .9em var(--md-mono); border: 1px solid var(--border); border-radius: 3px; padding: 0 3px; }
 .source {
     padding: 0; margin: 0; border-radius: 0; background: transparent;
-    font: 12px/1.45 ui-monospace, Menlo, monospace; tab-size: 8; white-space: normal;
+    font: var(--preview-size, 12px)/1.45 var(--preview-family, ui-monospace), Menlo, monospace;
+    tab-size: 8; white-space: normal;
 }
+.source > code { font-family: inherit; }
 .source .line { display: block; min-height: 1lh; white-space: pre-wrap; overflow-wrap: anywhere; }
 .source .match { background: var(--match); }
 .line > span { color: var(--light); }

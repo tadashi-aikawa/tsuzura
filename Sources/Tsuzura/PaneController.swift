@@ -515,7 +515,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.configureBranchIcon()
-        positionLabel.font = PaneFont.lineNumber
+        positionLabel.font = PaneFont.position
         positionLabel.textColor = .secondaryLabelColor
         positionLabel.alignment = .right
         positionLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -563,6 +563,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         pathField.setEditing(false)
 
         table.configureList()
+        NotificationCenter.default.addObserver(self, selector: #selector(jumpViewportChanged),
+                                               name: PaneFont.didChange(.list), object: nil)
         table.addColumn(GitStatusField.columnID, title: "")
         table.addColumn("icon", title: "")
         table.addColumn("name", title: "名前")
@@ -2378,6 +2380,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let field = NSTextField()
         field.delegate = self
         field.usesSingleLineMode = true
+        field.font = PaneFont.list
         field.focusRingType = .none
         let row: Int
         switch kind {

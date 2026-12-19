@@ -33,13 +33,34 @@ class FileTableView: NSTableView {
     func configureList() {
         style = .plain
         headerView = nil
-        rowHeight = 26
+        rowHeight = PaneFont.listRowHeight
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshFonts),
+                                               name: PaneFont.didChange(.list), object: nil)
         intercellSpacing = .zero
         backgroundColor = PaneStyle.list
         columnAutoresizingStyle = .noColumnAutoresizing
         autoresizingMask = [.width]
         allowsColumnReordering = false
         allowsTypeSelect = false
+    }
+
+    @objc private func refreshFonts() {
+        rowHeight = PaneFont.listRowHeight
+        enclosingScrollView?.tile()
+        // 名前の入力中に設定が届いても、編集中のセルと選択を破棄しない。
+        enumerateAvailableRowViews { rowView, _ in
+            for (index, column) in self.tableColumns.enumerated() {
+                guard let label = rowView.view(atColumn: index) as? NSTextField else { continue }
+                switch column.identifier.rawValue {
+                case "name":
+                    label.font = PaneFont.list
+                    label.currentEditor()?.font = PaneFont.list
+                case "modified", "size": label.font = PaneFont.fileMetadata
+                default: break
+                }
+            }
+        }
+        if selectedRow >= 0 { scrollRowToVisible(selectedRow) }
     }
 
     func addColumn(_ id: String, title: String) {
@@ -56,7 +77,7 @@ class FileTableView: NSTableView {
         let id = NSUserInterfaceItemIdentifier("name")
         let label = makeView(withIdentifier: id, owner: owner) as? FileNameField ?? FileNameField(labelWithString: "")
         label.identifier = id
-        label.font = .systemFont(ofSize: 13)
+        label.font = PaneFont.list
         label.lineBreakMode = .byTruncatingTail
         label.stringValue = name
         return label
@@ -187,7 +208,8 @@ final class FileNameField: NSTextField {
             nameCell.attributedStringValue = name
             let title = nameCell.titleRect(forBounds: bounds)
             let width = min(ceil(nameCell.cellSize(forBounds: bounds).width), bounds.width)
-            let chip = NSRect(x: title.minX - 1, y: floor(bounds.midY - 9), width: width + 2, height: 18)
+            let height = max(18, bounds.height - 2)
+            let chip = NSRect(x: title.minX - 1, y: floor(bounds.midY - height / 2), width: width + 2, height: height)
             PaneStyle.yank.setFill()
             NSBezierPath(roundedRect: chip.intersection(bounds), xRadius: 4, yRadius: 4).fill()
             nameCell.draw(withFrame: bounds, in: self)
@@ -258,15 +280,16 @@ final class FileListScrollView: NSScrollView {
             return
         }
         guard table.numberOfColumns == 5 else { return }
-        let hideSize = (superview?.bounds.width ?? 0) < 380
+        let scale = PaneFont.fileMetadata.pointSize / 12
+        let hideSize = (superview?.bounds.width ?? 0) < 380 + max(0, scale - 1) * 154
         let sizeColumn = table.tableColumns[table.indexOfColumn("size")]
         if sizeColumn.isHidden != hideSize { sizeColumn.isHidden = hideSize }
-        let size: CGFloat = hideSize ? 0 : 62
+        let size: CGFloat = hideSize ? 0 : ceil(62 * scale)
         let mark = GitStatusField.columnWidth
         let icon: CGFloat = 24
         // 左の余白に収まらなかった印の幅は、最小幅付近では更新日時から取る。
         let dateReduction = hideSize ? min(mark + icon - 34, max(0, 214 - available)) : 0
-        let date = 92 - dateReduction
+        let date = min(ceil(92 * scale) - dateReduction, max(0, available - mark - icon - size - 66))
         let widths: [CGFloat] = [mark, icon, max(0, available - mark - icon - date - size - 10),
                                  hideSize ? date + 10 : date, size + 10]
         for (column, width) in zip(table.tableColumns, widths) where !column.isHidden && column.width != width {
