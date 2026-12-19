@@ -627,6 +627,7 @@ class BrowserWindow: NSWindow {
         guard [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
               let browser = windowController as? BrowserWindowController else { return }
         for pane in browser.panes {
+            if event.type != .keyDown { pane.fileEditor?.dismissGitPreview(outsideClickAt: event.locationInWindow) }
             pane.invalidateFeedback()
             pane.lastKeyWasRepeat = event.type == .keyDown && event.isARepeat
         }
@@ -764,7 +765,11 @@ class BrowserWindow: NSWindow {
             }
             browser.dispatchPaneClick {
                 browser.workspace.focusPane(at: event.locationInWindow)
-                if let path = contentView?.superview?.hitTest(event.locationInWindow) as? PathField, !path.isEditable {
+                let hit = contentView?.superview?.hitTest(event.locationInWindow)
+                if let gutter = hit as? EditorLineNumbers {
+                    // アクティブでないペインでも、フォーカス移動に使ったクリックをガターに渡す。
+                    gutter.mouseDown(with: event)
+                } else if let path = hit as? PathField, !path.isEditable {
                     mousePress = .path(path, boundsInWindow: path.convert(path.bounds, to: nil))
                 } else {
                     sendAppKitEvent(event)

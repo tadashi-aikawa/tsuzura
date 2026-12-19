@@ -5,6 +5,117 @@ import Testing
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct EditorGitGutterTests {
+    private func click(_ row: Int, offset: CGFloat? = nil, in editor: FileEditorView) throws {
+        let window = try #require(editor.window)
+        let line = try #require(editor.textView.lineFragment(at: editor.model.start(of: row)))
+        let y = offset.map { line.minY + $0 } ?? line.midY
+        let point = NSPoint(x: editor.convert(NSPoint.zero, to: nil).x + 2,
+                            y: editor.textView.convert(NSPoint(x: 0, y: y), to: nil).y)
+        let hit = try #require(window.contentView?.superview?.hitTest(point))
+        try #require(hit.superview === editor && hit !== editor.scrollView, "ガターのクリック先は \(hit)")
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+        }
+    }
+
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func editorGitPreviewShowsOneHunkWithoutMovingTheCursor(_ appearance: NSAppearance.Name) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            window.appearance = NSAppearance(named: appearance)
+            let pane = browser.activePane
+            let url = try #require(pane.previewEntry?.url)
+            try Data("先頭\n旧1\n間\n削除\n末尾\n消す\n".utf8).write(to: url)
+            _ = try repository(pane)
+            try Data("先頭\n新1\n新2\n間\n末尾\n".utf8).write(to: url)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            let editor = try #require(pane.fileEditor)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try sendEditorKeys("jjgd", in: window)
+            try await waitFor { editor.gitPreview != nil }
+            let preview = try #require(editor.gitPreview)
+            #expect(preview.content.string == "- 旧1\n+ 新1\n+ 新2")
+            #expect(editor.bounds.contains(preview.frame))
+            #expect(window.firstResponder === editor.textView)
+            let cursor = editor.model.cursor
+            try sendEditorKeys("\u{1b}", in: window)
+            #expect(editor.gitPreview == nil)
+
+            try click(1, in: editor)
+            try await waitFor { editor.gitPreview?.content.string == preview.content.string }
+            try #require(editor.gitDiff.added.contains(2))
+            try click(2, in: editor)
+            try await waitFor { editor.gitPreview?.content.string == preview.content.string }
+            try click(4, offset: -2, in: editor)
+            try await waitFor { editor.gitPreview?.content.string == "- 削除" }
+            #expect(editor.model.cursor == cursor && !editor.model.dirty)
+            try click(0, in: editor)
+            #expect(editor.gitPreview == nil)
+            try sendEditorKeys("jjgd", in: window)
+            try await waitFor { editor.gitPreview?.content.string == "- 削除\n\n- 消す" }
+            try sendEditorKeys("k", in: window)
+            #expect(editor.gitPreview == nil && editor.model.row == 3)
+            try sendEditorKeys("ggxgd", in: window)
+            try await waitFor { editor.gitPreview?.content.string == "- 先頭\n- 旧1\n+ 頭\n+ 新1\n+ 新2" }
+            try sendEditorKeys("ugdj", in: window)
+            try await waitFor { !editor.model.dirty && !editor.gitDiff.modified.contains(0) }
+            #expect(editor.gitPreview == nil)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func editorGitPreviewOpensOnEmptyLastLineInInactivePane(_ deletion: Bool) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let url = try #require(pane.previewEntry?.url)
+            let old = deletion ? "a\n\nb\n" : "a\nb\n"
+            try Data(old.utf8).write(to: url)
+            _ = try repository(pane)
+            try Data("a\n\n".utf8).write(to: url)
+            try command("v", code: 9, in: window)
+            let other = browser.activePane
+            try await waitFor { !other.isLoading }
+            try command("h", code: 4, in: window)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            let editor = try #require(pane.fileEditor)
+            try await waitFor { editor.gitDiff != EditorGitDiff() }
+            try command("l", code: 37, in: window)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try #require(browser.activePane === other)
+            let line = try #require(editor.textView.lineFragment(at: editor.model.start(of: 1)))
+            try click(1, offset: deletion ? line.height - 1 : nil, in: editor)
+            #expect(browser.activePane === pane)
+            try await waitFor { editor.gitPreview != nil }
+            #expect(editor.gitPreview?.content.string == (deletion ? "- b" : "- b\n+ "))
+        }
+    }
+
+    @Test func editorGitPreviewShowsDeletionAtEndAndScrollsLargeHunks() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let url = try #require(browser.activePane.previewEntry?.url)
+            try Data(("keep\n" + String(repeating: "gone\n", count: 200)).utf8).write(to: url)
+            _ = try repository(browser.activePane)
+            try Data("keep\n".utf8).write(to: url)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { browser.activePane.fileEditor != nil }
+            let editor = try #require(browser.activePane.fileEditor)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try sendEditorKeys("gd", in: window)
+            try await waitFor { editor.gitPreview != nil }
+            let panel = try #require(editor.gitPreview)
+            panel.layoutSubtreeIfNeeded()
+            #expect(panel.content.string.split(separator: "\n").count == 200)
+            #expect(panel.content.frame.height > panel.scroll.contentSize.height)
+            #expect(editor.bounds.contains(panel.frame))
+            browser.activePane.cancelPendingKeys()
+            #expect(editor.gitPreview == nil)
+        }
+    }
+
     @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
     func editorGitGutterDrawsStagedAndWorkingChanges(_ appearance: NSAppearance.Name) async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in

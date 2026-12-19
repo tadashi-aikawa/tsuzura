@@ -12,6 +12,11 @@ private func compare(_ head: String, _ text: String, finalNewline: Bool = true) 
     #expect(Array(diff.modified) == [1, 5])
     #expect(Array(diff.added) == [2])
     #expect(Array(diff.deleted) == [4, 6])
+    #expect(diff.hunk(at: 1, lineCount: 8) == .init(old: 1..<2, new: 1..<3))
+    #expect(diff.hunk(atDeletion: 4) == .init(old: 3..<4, new: 4..<4))
+    #expect(diff.hunk(atDeletion: 6) == .init(old: 5..<7, new: 5..<6))
+    #expect(diff.hunk(at: 5, lineCount: 8) == diff.hunk(atDeletion: 6))
+    #expect(diff.hunk(at: 3, lineCount: 8) == nil)
 }
 
 @Test func editorGitDiffKeepsBothEdgesAndEmptyLines() throws {
@@ -49,6 +54,7 @@ private func compare(_ head: String, _ text: String, finalNewline: Bool = true) 
     let diff = try compare("first\nkeep\n\(middle)last\n", "new\nkeep\n\(additions)\(middle)changed")
     #expect(Array(diff.modified) == [0, 3619])
     #expect(Array(diff.added) == Array(2..<19))
+    #expect(diff.hunk(at: 3619, lineCount: 3620) == .init(old: 3602..<3603, new: 3619..<3620))
     #expect(diff.deleted.isEmpty)
 }
 
@@ -58,4 +64,18 @@ private func compare(_ head: String, _ text: String, finalNewline: Bool = true) 
     let new = (0..<1000).map { "\(prefix)-\($0)" }.joined(separator: "\n")
     let diff = try compare(old, new, finalNewline: false)
     #expect(diff.modified.count == 1000)
+}
+
+@Test func editorGitPreviewOnlyUsesBareGDInNormalMode() {
+    let editor = VimEditor("one\ntwo")
+    #expect(editor.key("g") == nil)
+    #expect(editor.key("d") == .showGitDiff)
+    #expect(editor.pending.isEmpty && editor.cursor == 0 && !editor.dirty)
+    for keys in ["2gd", "dgd", "vgd"] {
+        for key in keys { #expect(editor.key(key) != .showGitDiff) }
+        editor.key("\u{1b}")
+        #expect(editor.text == "one\ntwo")
+    }
+    for key in "igd" { editor.key(key) }
+    #expect(editor.text == "gdone\ntwo")
 }

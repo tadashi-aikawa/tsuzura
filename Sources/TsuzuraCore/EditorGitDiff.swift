@@ -6,9 +6,29 @@ package struct EditorGitDiff: Sendable, Equatable {
     package private(set) var modified = IndexSet()
     package private(set) var deleted = IndexSet()
 
+    package struct Hunk: Sendable, Equatable {
+        let old: Range<Int>
+        let new: Range<Int>
+        package var deletion: Int? { old.count > new.count ? new.upperBound : nil }
+    }
+    private var hunks: [Hunk] = []
+
+    package func hunk(atDeletion boundary: Int) -> Hunk? {
+        hunks.first { $0.deletion == boundary }
+    }
+
+    package func hunk(at row: Int, lineCount: Int) -> Hunk? {
+        // 削除は赤い三角の直下から開く。末尾の削除には直下の行がない。
+        if let change = hunks.first(where: { $0.new.contains(row) }) { return change }
+        return hunk(atDeletion: row) ?? (row == lineCount - 1 ? hunk(atDeletion: lineCount) : nil)
+    }
+
     package init() {}
 
-    private mutating func mark(at row: Int, removed: Int, inserted: Int) {
+    private mutating func mark(at row: Int, oldRow: Int, removed: Int, inserted: Int) {
+        if removed > 0 {
+            hunks.append(Hunk(old: oldRow..<(oldRow + removed), new: row..<(row + inserted)))
+        }
         let changed = min(removed, inserted)
         modified.insert(integersIn: row..<(row + changed))
         added.insert(integersIn: (row + changed)..<(row + inserted))
@@ -21,7 +41,7 @@ package struct EditorGitDiff: Sendable, Equatable {
         while let line = a.first, line == b.first { a.removeFirst(); b.removeFirst() }
         while let line = a.last, line == b.last { a.removeLast(); b.removeLast() }
         guard !a.isEmpty, !b.isEmpty else {
-            mark(at: b.startIndex, removed: a.count, inserted: b.count)
+            mark(at: b.startIndex, oldRow: a.startIndex, removed: a.count, inserted: b.count)
             return
         }
 
@@ -30,7 +50,7 @@ package struct EditorGitDiff: Sendable, Equatable {
         if a.count + b.count > 2048 {
             let split = a.count >= b.count ? Self.anchor(a, b) : Self.anchor(b, a).map { ($1, $0) }
             guard let (i, j) = split else {
-                mark(at: b.startIndex, removed: a.count, inserted: b.count)
+                mark(at: b.startIndex, oldRow: a.startIndex, removed: a.count, inserted: b.count)
                 return
             }
             compare(a[..<i], b[..<j])
@@ -54,7 +74,7 @@ package struct EditorGitDiff: Sendable, Equatable {
             while i < a.count, removals[i] { i += 1 }
             while j < b.count, insertions[j] { j += 1 }
             if i != before || j != start {
-                mark(at: b.startIndex + start, removed: i - before, inserted: j - start)
+                mark(at: b.startIndex + start, oldRow: a.startIndex + before, removed: i - before, inserted: j - start)
             }
             i += 1
             j += 1
@@ -145,6 +165,28 @@ package struct EditorGitBase: Sendable {
 
     @concurrent package func changes(in text: String, file: EditorFile) async -> EditorGitDiff {
         diff(text: text, finalNewline: file.hasFinalNewline)
+    }
+
+    package struct Preview: Sendable, Equatable {
+        package let before: String
+        package let after: String
+    }
+
+    // 開いた箇所だけを文字列に戻す。行末の改行の有無も表示側で区別する。
+    @concurrent package func preview(_ hunk: EditorGitDiff.Hunk, text: String, file: EditorFile) async -> Preview {
+        func body(_ bytes: [UInt8], _ range: Range<Int>) -> String {
+            guard !range.isEmpty else { return "" }
+            var start = 0, row = 0
+            for i in bytes.indices where bytes[i] == 10 {
+                row += 1
+                if row == range.lowerBound { start = i + 1 }
+                if row == range.upperBound { return String(decoding: bytes[start...i], as: UTF8.self) }
+            }
+            return String(decoding: bytes[start...], as: UTF8.self)
+        }
+        var current = Array(text.utf8)
+        if file.hasFinalNewline { current.append(10) }
+        return Preview(before: body(bytes, hunk.old), after: body(current, hunk.new))
     }
 
     package static func load(_ file: EditorFile) async throws -> Self? {

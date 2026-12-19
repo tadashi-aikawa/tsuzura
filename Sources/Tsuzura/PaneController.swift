@@ -349,6 +349,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func cancelPendingKeys() {
+        fileEditor?.dismissGitPreview()
         invalidateFeedback()
         cancelGitNavigation()
         workspace?.cancelJump()
@@ -943,6 +944,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func handle(_ key: KeyStroke?, in editor: FileEditorView) -> Bool {
+        if editor.dismissGitPreview(), key?.editorCharacter == "\u{1b}" { return true }
         editor.clearYankHighlight()
         if awaitingPrefixKey || key == KeyStroke("w", modifiers: .control) {
             if searchField != nil { finishSearch(committing: nil) }
@@ -978,6 +980,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
         case .close(let force): leaveEditor(force: force)
         case .tab(let command): workspace?.tabCommand?(command)
+        case .showGitDiff: editor.showGitPreview(row: model.row)
         case nil:
             if let direction = editor.model.searchInput, searchField == nil { beginSearch(direction: direction) }
         }

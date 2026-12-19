@@ -2,7 +2,7 @@ import AppKit
 import TsuzuraCore
 
 extension NSParagraphStyle {
-    static func editorTabs(for font: NSFont) -> NSParagraphStyle {
+    static func editorTabs(for font: NSFont) -> NSMutableParagraphStyle {
         let paragraph = NSMutableParagraphStyle()
         paragraph.tabStops = []
         paragraph.defaultTabInterval = (" " as NSString).size(withAttributes: [.font: font]).width * CGFloat(VimEditor.tabWidth)
@@ -33,6 +33,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private var gitBase: EditorGitBase?
     private var gitLoad: Task<Void, Never>?
     private var gitComparison: Task<Void, Never>?
+    private var gitPreviewTask: Task<Void, Never>?
+    private(set) var gitPreview: EditorGitPreview?
     private(set) var gitDiff = EditorGitDiff() {
         didSet { lineNumbers.needsDisplay = true }
     }
@@ -40,9 +42,11 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     deinit {
         gitLoad?.cancel()
         gitComparison?.cancel()
+        gitPreviewTask?.cancel()
     }
 
     @objc private func reloadGitBase() {
+        dismissGitPreview()
         gitLoad?.cancel()
         gitComparison?.cancel()
         gitBase = nil
@@ -56,6 +60,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
 
     private func compareGitLines(immediately: Bool = false) {
+        if !immediately { dismissGitPreview() }
         guard let gitBase else { return }
         gitComparison?.cancel()
         gitComparison = Task { [weak self, file] in
@@ -65,6 +70,57 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             guard !Task.isCancelled else { return }
             self?.gitDiff = result
         }
+    }
+
+    @discardableResult func dismissGitPreview() -> Bool {
+        let open = gitPreview != nil || gitPreviewTask != nil
+        gitPreviewTask?.cancel()
+        gitPreviewTask = nil
+        gitPreview?.removeFromSuperview()
+        gitPreview = nil
+        return open
+    }
+
+    func dismissGitPreview(outsideClickAt point: NSPoint) {
+        // 差分内のスクロールバーはそのまま操作できる。
+        if let panel = gitPreview, panel.bounds.contains(panel.convert(point, from: nil)) { return }
+        dismissGitPreview()
+    }
+
+    func showGitPreview(row: Int, deletion: Int? = nil) {
+        dismissGitPreview()
+        // 編集直後のgdでも、前の本文の行番号で現在の本文を切り出さない。
+        gitPreviewTask = Task { [weak self, gitLoad] in
+            await gitLoad?.value
+            guard !Task.isCancelled else { return }
+            await self?.gitComparison?.value
+            guard let self, !Task.isCancelled else { return }
+            defer { if !Task.isCancelled { gitPreviewTask = nil } }
+            guard let gitBase, row >= 0, row < model.lineCount else { return }
+            let hunk = if let deletion { gitDiff.hunk(atDeletion: deletion) }
+                       else { gitDiff.hunk(at: row, lineCount: model.lineCount) }
+            guard let hunk else { return }
+            let source = model.text
+            var previews = [await gitBase.preview(hunk, text: source, file: file)]
+            // 最終行を挟む2つの削除は、gdでは同じ行からしか開けない。
+            if deletion == nil, row == model.lineCount - 1, hunk.deletion == row,
+               let tail = gitDiff.hunk(atDeletion: row + 1) {
+                previews.append(await gitBase.preview(tail, text: source, file: file))
+            }
+            window?.contentView?.layoutSubtreeIfNeeded()
+            guard !Task.isCancelled, active, window != nil, let fragment = lineFragment(row) else { return }
+            let line = convert(fragment, from: textView)
+            guard line.maxY > bounds.minY, line.minY < bounds.maxY else { return }
+            let panel = EditorGitPreview(previews, beside: line, in: self)
+            addSubview(panel)
+            gitPreview = panel
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        // 別のペインのクリック直後にプレビューの有無で幅が変わる。表示待ちは残す。
+        if newSize != frame.size, gitPreview != nil { dismissGitPreview() }
+        super.setFrameSize(newSize)
     }
 
     private func refreshSearchHighlights() {
@@ -113,7 +169,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
     var active = true {
         didSet {
-            if !active { clearYankHighlight() }
+            if !active { clearYankHighlight(); dismissGitPreview() }
             updateSelectionColor()
             textView.needsDisplay = true
         }
@@ -435,7 +491,13 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         lineNumbers.needsDisplay = true
     }
 
-    @objc private func scrollBoundsChanged(_: Notification) { lineNumbers.needsDisplay = true }
+    private var lastScrollOrigin = NSPoint.zero
+    @objc private func scrollBoundsChanged(_: Notification) {
+        let origin = scrollView.contentView.bounds.origin
+        if origin != lastScrollOrigin { dismissGitPreview() }
+        lastScrollOrigin = origin
+        lineNumbers.needsDisplay = true
+    }
 
     func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                      range editedRange: NSRange, changeInLength delta: Int) {
@@ -687,12 +749,34 @@ final class EditorTextView: NSTextView {
     }
 }
 
-private final class EditorLineNumbers: NSView {
+final class EditorLineNumbers: NSView {
     weak var editor: FileEditorView?
     override var isFlipped: Bool { true }
 
     override func scrollWheel(with event: NSEvent) {
         editor?.scrollView.scrollWheel(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let editor, !editor.model.isEnteringText, editor.model.pending.isEmpty else { return }
+        let view = editor.textView
+        let y = view.convert(event.locationInWindow, from: nil).y
+        guard let offset = view.characterIndex(atY: y) else { return }
+        var row = editor.model.line(at: offset)
+        // TextKitの空の最終行にはグリフがなく、characterIndexは前の行を指す。
+        let last = editor.model.lineCount - 1
+        if editor.model.start(of: last) == (view.string as NSString).length,
+           let extra = view.lineFragment(at: editor.model.start(of: last)), y >= extra.minY { row = last }
+        guard let line = view.lineFragment(at: editor.model.start(of: row)) else { return }
+        // 三角の上半分はひとつ前の行にかかる。最終行の下端も同じ判定にする。
+        if abs(y - line.minY) <= 5, editor.gitDiff.deleted.contains(row) {
+            editor.showGitPreview(row: row, deletion: row)
+        } else if abs(y - line.maxY) <= 5, editor.gitDiff.deleted.contains(row + 1) {
+            editor.showGitPreview(row: row, deletion: row + 1)
+        } else if y >= line.minY, y < line.maxY,
+                  editor.gitDiff.modified.contains(row) || editor.gitDiff.added.contains(row) {
+            editor.showGitPreview(row: row)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {

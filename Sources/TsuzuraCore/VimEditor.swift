@@ -16,7 +16,7 @@ package final class VimEditor {
     package static let indentWidth = 4
     package static let scrollContext = 5
     package enum Mode: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", visualLine = "VISUAL LINE" }
-    package enum Action: Equatable { case save(force: Bool, close: Bool), close(force: Bool), tab(TabCommand) }
+    package enum Action: Equatable { case save(force: Bool, close: Bool), close(force: Bool), tab(TabCommand), showGitDiff }
     package enum ScrollRequest: Equatable { case top, center, bottom, halfPage(topRow: Int?) }
     package struct Register: Equatable {
         package let text: String
@@ -547,6 +547,7 @@ package final class VimEditor {
         if mode == .normal {
             if keys == "gt" { return .tab(.next) }
             if keys == "gT" { return .tab(.previous) }
+            if keys == "gd" { return .showGitDiff }
         }
         // 選択中に使える編集は選択範囲に適用する。通常モード専用の変更で起点を無効にしない。
         if visual && "IArJu.\u{12}DCZ".contains(motion) { return nil }
