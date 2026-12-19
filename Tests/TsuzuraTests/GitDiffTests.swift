@@ -702,7 +702,8 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
     }
 
     @Test func listingOpensCleanWorktreeForBranchAndChecksItAgainBeforeOpening() async throws {
-        try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let board = NSPasteboard.withUniqueName()
+        try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, window in
             let root = try repository(browser.activePane)
             let side = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
             defer { try? FileManager.default.removeItem(at: side) }
@@ -740,6 +741,12 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             try #require(view.selectCommit(common))
             await view.diffLoading?.value
             try #require(view.state.selectedPath != nil)
+            try sendEditorKeys("e", in: window)
+            view.cancelRange()
+            await pane.fileRead?.value
+            #expect(pane.fileEditor == nil)
+            #expect(pane.statusMessage == "選択中のファイルが変わったため開けません")
+            try #require(view.selectCommit(common, pin: .branch("refs/heads/side")))
             try sendEditorKeys("o", in: window)
             view.cancelRange()
             await pane.gitRootTask?.value
@@ -751,6 +758,9 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             await view.diffLoading?.value
             _ = try await view.diff.evaluateJavaScript("document.querySelector('summary.dir').click()")
             try await waitFor { view.state.activeFolder != nil }
+            try sendEditorKeys("yp", in: window)
+            await pane.operations.pathCopyTask?.value
+            #expect(board.string(forType: .string) == folder.resolvingSymlinksInPath().path)
             try sendEditorKeys("e", in: window)
             await pane.gitRootTask?.value
             try #require(browser.activePane !== pane)
@@ -763,6 +773,179 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             await pane.gitRootTask?.value
             #expect(browser.activePane === pane)
             #expect(pane.statusMessage == "side のworktreeを確認できません")
+        }
+    }
+
+    @Test func commitEditorAndAbsolutePathFollowTheSameWorktree() async throws {
+        let board = NSPasteboard.withUniqueName()
+        try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, window in
+            let root = try repository(browser.activePane)
+            let side = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            defer { try? FileManager.default.removeItem(at: side) }
+            try git(root, "worktree", "add", "-q", "-b", "side", side.path)
+            let file = side.appending(component: "0.txt")
+            for value in ["middle", "latest"] {
+                try Data(value.utf8).write(to: file)
+                try git(side, "commit", "-qam", value)
+            }
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let head = try #require(view.graph?.worktrees.first { !$0.current }?.head)
+            let middle = try #require(view.graph?.commits.first { $0.hash == head }?.parents.first)
+            let common = try #require(view.graph?.commits.first { $0.parents.isEmpty }?.hash)
+            let sidePath = file.resolvingSymlinksInPath().path
+            for (hash, key) in [(head, "e"), (common, "\r"), (middle, "\r")] {
+                // 共通のコミットだけ固定が必要。途中のコミットでは外す。
+                try #require(view.selectCommit(hash, pin: hash == head ? nil : .branch("refs/heads/side")))
+                await view.diffLoading?.value
+                try #require(view.state.selectedPath == "0.txt")
+                try sendEditorKeys("yp", in: window)
+                await pane.operations.pathCopyTask?.value
+                #expect(board.string(forType: .string) == sidePath)
+                try sendEditorKeys(key, in: window)
+                await pane.fileRead?.value
+                let editor = try #require(pane.fileEditor)
+                #expect(editor.file.url.path == sidePath)
+                #expect(editor.model.text == "latest")
+                if hash != middle { try sendEditorKeys("ZQ", in: window) }
+            }
+            try sendEditorKeys("x:w\r", in: window)
+            try await waitFor { !pane.savingEditor && !pane.editorDirty }
+            #expect(try String(contentsOf: file, encoding: .utf8) == "atest")
+            #expect(try String(contentsOf: root.appending(component: "0.txt"), encoding: .utf8) == "text")
+            await view.loading?.value
+            await view.diffLoading?.value
+            // 同じパス・同じファイルのままブランチだけが替わっても保存しない。
+            try git(side, "switch", "-qc", "another")
+            try sendEditorKeys("x:w!\r", in: window)
+            try await waitFor { !pane.savingEditor && pane.statusMessage.contains("保存しません") }
+            #expect(pane.editorDirty && pane.fileEditor?.model.text == "test")
+            #expect(try String(contentsOf: file, encoding: .utf8) == "atest")
+            try git(side, "switch", "-q", "side")
+            try sendEditorKeys(":wq\r", in: window)
+            try await waitFor { pane.fileEditor == nil }
+            #expect(try String(contentsOf: file, encoding: .utf8) == "test")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func reopeningGitEditorAfterBranchSwitchPreservesUnsavedText(dirty: Bool) async throws {
+        let board = NSPasteboard.withUniqueName()
+        try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(component: "0.txt")
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let first = try #require(view.graph?.commits.first { $0.parents.isEmpty }?.hash)
+            try #require(view.selectCommit(first, pin: .branch("refs/heads/main")))
+            await view.diffLoading?.value
+            try sendEditorKeys("yp", in: window)
+            await pane.operations.pathCopyTask?.value
+            #expect(board.string(forType: .string) == view.reader.root.appending(component: "0.txt").path)
+            try sendEditorKeys("e", in: window)
+            await pane.fileRead?.value
+            let editor = try #require(pane.fileEditor)
+            #expect(editor.file.gitReader?.expectedBranch == "refs/heads/main")
+            if dirty { try sendEditorKeys("x", in: window) }
+            try sendEditorKeys("gt", in: window)
+            try git(root, "switch", "-qc", "another")
+            try Data("another".utf8).write(to: file)
+            try git(root, "commit", "-qam", "another")
+            if !dirty {
+                pane.applicationDidBecomeActive()
+                await pane.fileRead?.value
+                #expect(pane.statusMessage.contains("main のworktree"))
+                #expect(editor.model.text == "text")
+            }
+            let second = try await openGraph(browser, window)
+            let otherPane = browser.activePane
+            let head = try #require(second.graph?.head)
+            try #require(second.selectCommit(head, pin: .branch("refs/heads/another")))
+            await second.diffLoading?.value
+            try sendEditorKeys("\r", in: window)
+            await otherPane.fileRead?.value
+            #expect(browser.activePane === pane && pane.fileEditor === editor)
+            #expect(editor.model.text == (dirty ? "ext" : "another"))
+            #expect(editor.file.gitReader?.expectedBranch == (dirty ? "refs/heads/main" : "refs/heads/another"))
+            #expect(dirty ? pane.statusMessage.contains("main で開いた本文") : pane.statusMessage.isEmpty)
+            if dirty {
+                try sendEditorKeys(":w!\r", in: window)
+                try await waitFor { !pane.savingEditor && pane.statusMessage.contains("main のworktree") }
+                #expect(pane.editorDirty)
+                #expect(try String(contentsOf: file, encoding: .utf8) == "another")
+            }
+        }
+    }
+
+    @Test func openingSameVersionFromPinnedBranchPreservesUndo() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("edited".utf8).write(to: root.appending(component: "0.txt"))
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let pane = browser.activePane
+            try sendEditorKeys("e", in: window)
+            await pane.fileRead?.value
+            let editor = try #require(pane.fileEditor)
+            try sendEditorKeys("x:w\r", in: window)
+            try await waitFor { !pane.savingEditor && !pane.editorDirty }
+            try sendEditorKeys("gt", in: window)
+            let second = try await openGraph(browser, window)
+            let first = try #require(second.graph?.commits.first { $0.parents.isEmpty }?.hash)
+            try #require(second.selectCommit(first, pin: .branch("refs/heads/main")))
+            await second.diffLoading?.value
+            try sendEditorKeys("e", in: window)
+            await browser.activePane.fileRead?.value
+            #expect(browser.activePane === pane && pane.fileEditor === editor)
+            #expect(editor.file.gitReader?.expectedBranch == "refs/heads/main")
+            try sendEditorKeys("u", in: window)
+            #expect(editor.model.text == "edited")
+        }
+    }
+
+    @Test func absolutePathFromBranchAllowsDeletedPathsAndRespectsNewerCopies() async throws {
+        let board = NSPasteboard.withUniqueName()
+        try await withBrowser(pasteboard: board) { browser, window in
+            let root = try repository(browser.activePane)
+            let side = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            defer { try? FileManager.default.removeItem(at: side) }
+            try git(root, "worktree", "add", "-q", "-b", "side", side.path)
+            try FileManager.default.createDirectory(at: side.appending(component: "gone"), withIntermediateDirectories: false)
+            try Data("x".utf8).write(to: side.appending(path: "gone/deleted.txt"))
+            try git(side, "add", "gone")
+            try git(side, "commit", "-qm", "add")
+            try git(side, "rm", "-qr", "gone")
+            try git(side, "commit", "-qm", "delete")
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let head = try #require(view.graph?.worktrees.first { !$0.current }?.head)
+            try #require(view.selectCommit(head))
+            await view.diffLoading?.value
+            try sendEditorKeys("ypJ", in: window)
+            await pane.operations.pathCopyTask?.value
+            #expect(board.string(forType: .string) == side.resolvingSymlinksInPath().path + "/gone/deleted.txt")
+            try #require(view.selectCommit(head))
+            await view.diffLoading?.value
+            try sendEditorKeys("yp", in: window)
+            let pending = try #require(pane.operations.pathCopyTask)
+            try sendEditorKeys("yf", in: window)
+            await pending.value
+            #expect(board.string(forType: .string) == "deleted.txt")
+            try sendEditorKeys("yp", in: window)
+            board.clearContents()
+            board.setString("外部", forType: .string)
+            await pane.operations.pathCopyTask?.value
+            #expect(board.string(forType: .string) == "外部")
+            try git(side, "switch", "-qc", "another")
+            try sendEditorKeys("ypJ", in: window)
+            await pane.operations.pathCopyTask?.value
+            #expect(board.string(forType: .string) == "外部")
+            #expect(pane.statusMessage == "side のworktreeを確認できません")
+            try #require(view.selectCommit(head))
+            await view.diffLoading?.value
+            try sendEditorKeys("e", in: window)
+            await pane.fileRead?.value
+            #expect(pane.fileEditor == nil && pane.statusMessage == "side のworktreeを確認できません")
         }
     }
 

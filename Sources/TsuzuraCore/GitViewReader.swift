@@ -32,17 +32,60 @@ package struct GitViewReader: Sendable {
     /// ほかのworktreeの読み手が開いたときの所属(共通と固有の管理フォルダ)。読むたびに照らし、同じパスが
     /// 別のリポジトリか別のworktreeに替わっていたら読まない(`opening(worktree:)`)。Gitビューを開いた作業ツリーの読み手では nil。
     var expectedIdentity: GitWorktreeIdentity.Key?
+    /// ブランチから移動先を決めたときだけ保持する。グラフや差分の読み手には設定しない。
+    package private(set) var expectedBranch: String?
 
     /// 同じworktreeを読む読み手か。ルートのパスと所属の両方で照らす。同じパスへ別のworktreeが移ってきたあとに
     /// 開き直した読み手とは別のものとして扱う(`e` の待ちの間に読み手が替わったときに開かない)。
     package func sameWorktree(as other: GitViewReader) -> Bool {
         worktree.root.path.utf8.elementsEqual(other.worktree.root.path.utf8) && expectedIdentity == other.expectedIdentity
+            && expectedBranch == other.expectedBranch
     }
 
     /// 開いたときと同じworktreeか。替わっていたら、本文・画像・エディターの読み込みも保存もさせない。
     package func checkIdentity() throws {
         guard let expectedIdentity else { return }
         guard GitWorktreeIdentity.key(of: worktree.root) == expectedIdentity else { throw GitViewError.noWorktree }
+    }
+
+    /// git switch では管理フォルダも、両ブランチで同じ内容のファイルの更新日時も変わらない。
+    package func checkTarget() throws {
+        try checkIdentity()
+        guard let expectedBranch else { return }
+        let read = GitViewRead(self, deadline: .now + limits.detailTimeout, bytes: limits.detailBytes, cancelled: { false })
+        let ref = try? read.line(["symbolic-ref", "--quiet", "HEAD"])
+        guard ref?.utf8.elementsEqual(expectedBranch.utf8) == true else { throw GitViewError.noWorktree }
+    }
+
+    /// キー入力時に決めたworktreeを開く。未コミット変更のないworktreeはここで初めて読み手を作る。
+    package func withWorktree<T: Sendable>(
+        _ source: GitCommitGraph.WorktreeSource, _ work: @escaping @Sendable (Self) throws -> T
+    ) async -> Result<T, Error> {
+        var reader = self
+        switch source {
+        case .row: break
+        case .current(let ref, let identity):
+            reader.expectedBranch = ref
+            reader.expectedIdentity = identity
+        case .other(let ref, let root, let identity):
+            guard let other = await opening(worktree: root, expected: identity) else { return .failure(GitViewError.noWorktree) }
+            reader = other
+            reader.expectedBranch = ref
+        case .unavailable: return .failure(GitViewError.noWorktree)
+        }
+        guard !Task.isCancelled else { return .failure(GitViewError.cancelled) }
+        return await FileIO.run { [reader] in
+            Result {
+                var target = reader
+                if target.expectedBranch != nil, target.expectedIdentity == nil {
+                    // サブモジュールなどでworktree一覧に今の作業ツリーが無い場合も、保存時に照合できるようにする。
+                    guard let key = GitWorktreeIdentity.key(of: target.worktree.root) else { throw GitViewError.noWorktree }
+                    target.expectedIdentity = key
+                }
+                try target.checkTarget()
+                return try work(target)
+            }
+        }
     }
 
     package static func open(in directory: URL) async throws -> Self {

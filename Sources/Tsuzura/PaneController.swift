@@ -35,8 +35,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private(set) var fileEditor: FileEditorView?
     private(set) var fileRead: Task<Void, Never>?
     private var gitEditorPath: String?
-    /// Gitビューから開いたファイルの作業ツリーの読み手。ほかのworktreeの未コミット変更からは、そのworktreeで開く。
-    private var gitEditorReader: GitViewReader?
     private(set) var savingEditor = false
     var editorDirty: Bool { fileEditor?.model.dirty == true }
     var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
@@ -664,14 +662,23 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let editor = fileEditor, !editorDirty, !savingEditor {
             fileRead?.cancel()
             let previous = editor.file
-            fileRead = Task { [weak self, fs = state.fileSystem, reader = gitEditorReader, gitEditorPath] in
-                let file = await FileIO.run {
-                    if let reader, let gitEditorPath { return try? reader.readEditorFile(path: gitEditorPath) }
-                    return try? fs.readEditorFile(previous.url)
+            fileRead = Task { [weak self, fs = state.fileSystem, gitEditorPath] in
+                let result = await FileIO.run {
+                    Result {
+                        if let reader = previous.gitReader, let gitEditorPath { return try reader.readEditorFile(path: gitEditorPath) }
+                        return try fs.readEditorFile(previous.url)
+                    }
                 }
                 guard let self, !Task.isCancelled, fileEditor === editor, !editorDirty, !savingEditor,
                       previous.sameVersion(editor.file) else { return }
-                guard let file else { setStatus("ファイルを読み直せません"); return }
+                guard case .success(let file) = result else {
+                    if case .failure(GitViewError.noWorktree) = result, let ref = previous.gitReader?.expectedBranch {
+                        setStatus("\(ref.dropFirst("refs/heads/".count)) のworktreeを確認できません。ブランチを戻すか :q で閉じて開き直してください")
+                    } else {
+                        setStatus("ファイルを読み直せません")
+                    }
+                    return
+                }
                 if !file.sameVersion(previous) {
                     if searchField != nil { finishSearch(committing: nil) }
                     editor.reload(file)
@@ -1036,19 +1043,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 gitView.moveSidebar(move, repeating: lastKeyWasRepeat)
             case .halfPage(let step): gitView.scrollDiff(step)
             case .copyPath(let format):
-                operations.cancelPathCopy()
-                guard let path = gitView.state.selectedPath, let reader = gitView.diffReader else {
-                    setStatus("コピーする項目がありません")
-                    break
-                }
-                let text = switch format {
-                case .name: (path as NSString).lastPathComponent
-                case .absolute: reader.root.appending(path: path, directoryHint: .notDirectory).path
-                case .gitRelative: path
-                }
-                let written = writePaths(text, count: 1)
-                setStatus(written.message)
-                if written.success { gitView.highlightCopy(scale: feedbackTimeScale) }
+                copyGitPath(format, in: gitView)
             case .openFolder:
                 openGitFolder(in: gitView)
             case .visitFolder:
@@ -1307,11 +1302,70 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         updateStatus()
     }
 
+    private func showUnavailableWorktree(_ source: GitCommitGraph.WorktreeSource) {
+        switch source {
+        case .row: setStatus("このworktreeを確認できません")
+        case .current(let ref, _), .other(let ref, _, _), .unavailable(let ref):
+            setStatus("\(ref.dropFirst("refs/heads/".count)) のworktreeを確認できません")
+        }
+    }
+
+    private func copyGitPath(_ format: PathCopyFormat, in view: GitView) {
+        operations.cancelPathCopy()
+        guard let path = view.state.selectedPath, let reader = view.diffReader else {
+            setStatus("コピーする項目がありません")
+            return
+        }
+        func copy(_ text: String) {
+            let written = writePaths(text, count: 1)
+            setStatus(written.message)
+            if written.success { view.highlightCopy(scale: feedbackTimeScale) }
+        }
+        switch format {
+        case .name: copy((path as NSString).lastPathComponent)
+        case .gitRelative: copy(path)
+        case .absolute:
+            guard let source = view.worktreeSource else { setStatus("コピーする項目がありません"); return }
+            if source == .row {
+                copy(reader.root.appending(path: path, directoryHint: .notDirectory).path)
+                return
+            }
+            let count = clipboard.board.changeCount
+            let generation = operations.copyGeneration
+            let feedback = feedbackGeneration
+            let revision = view.state.revision
+            let isFolder = view.state.activeFolder != nil
+            operations.pathCopyTask = Task { [weak self, weak operations] in
+                // 削除済みでもコピーできるように、worktreeだけを照合してファイルや親フォルダは開かない。
+                let result = await reader.withWorktree(source) { $0.root.appending(path: path, directoryHint: .notDirectory).path }
+                guard !Task.isCancelled, operations?.copyGeneration == generation else { return }
+                operations?.pathCopyTask = nil
+                guard let self, !isClosed, clipboard.board.changeCount == count else { return }
+                // 一覧のyrと同じく入力時の項目をコピーする。移動後に別の項目を光らせない。
+                let active = isActivePane && gitView === view && fileEditor == nil
+                switch result {
+                case .success(let text):
+                    let written = writePaths(text, count: 1)
+                    guard active else { return }
+                    if written.success {
+                        guard feedback == feedbackGeneration, revision == view.state.revision,
+                              view.state.selectedPath?.utf8.elementsEqual(path.utf8) == true,
+                              (view.state.activeFolder != nil) == isFolder, view.worktreeSource == source else { return }
+                        view.highlightCopy(scale: feedbackTimeScale)
+                    }
+                    if statusMessage.isEmpty { setStatus(written.message) }
+                case .failure:
+                    if active && statusMessage.isEmpty { showUnavailableWorktree(source) }
+                }
+            }
+        }
+    }
+
     private func openGitFolder(in view: GitView) {
         // 一覧へ移ったあとも、離すまで o・e・Enter の繰り返しを渡さない。
         holdsLastKey = true
         fileRead?.cancel()
-        guard let reader = view.diffReader, let source = view.listingSource, let path = view.state.selectedPath else {
+        guard let reader = view.diffReader, let source = view.worktreeSource, let path = view.state.selectedPath else {
             setStatus("開けるフォルダがありません")
             return
         }
@@ -1320,12 +1374,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             defer { if !Task.isCancelled { self?.gitRootTask = nil } }
             while view.isReadingFileList && !Task.isCancelled { await view.waitForFileList() }
             guard !Task.isCancelled else { return }
-            let result: Result<PathDestination, Error>
-            do { result = .success(try await reader.listingDestination(path: path, isFolder: isFolder, source: source)) }
-            catch { result = .failure(error) }
+            let result = await reader.withWorktree(source) { try $0.listingDestination(path: path, isFolder: isFolder) }
             while view.isReadingFileList && !Task.isCancelled { await view.waitForFileList() }
             guard let self, !Task.isCancelled, !isClosed, isActivePane, gitView === view, fileEditor == nil else { return }
-            guard view.listingSource == source, view.diffReader?.sameWorktree(as: reader) == true,
+            guard view.worktreeSource == source, view.diffReader?.sameWorktree(as: reader) == true,
                   view.state.selectedPath?.utf8.elementsEqual(path.utf8) == true,
                   (view.state.activeFolder != nil) == isFolder else {
                 setStatus("選択中の項目が変わったため開けません")
@@ -1335,11 +1387,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .success(let destination):
                 workspace?.openListingTab?()?.open(destination, edit: false)
             case .failure(GitViewError.noWorktree):
-                switch source {
-                case .row: setStatus("このworktreeを確認できません")
-                case .current(let ref), .other(let ref, _, _), .unavailable(let ref):
-                    setStatus("\(ref.dropFirst("refs/heads/".count)) のworktreeを確認できません")
-                }
+                showUnavailableWorktree(source)
             case .failure(let error as POSIXError) where error.code == .ELOOP:
                 setStatus("Gitビューではシンボリックリンクをたどれません")
             case .failure:
@@ -1352,33 +1400,38 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileRead?.cancel()
         // 開く作業ツリーは入力した時点で決める。自動更新でほかのworktreeの行から別の行へ移ったあと、
         // 同じ相対パスのファイルを別の作業ツリーで開かない。
-        guard let original = view.diffReader else {
+        guard let original = view.diffReader, let source = view.worktreeSource else {
             setStatus("このworktreeを開けません")
             return
         }
         // 同じパスへ別のworktreeが移ってきて読み手が開き直されたときも、別の作業ツリーとして扱う。
-        let sameTree = { view.diffReader?.sameWorktree(as: original) == true }
+        let sameTree = { view.worktreeSource == source && view.diffReader?.sameWorktree(as: original) == true }
         fileRead = Task { [weak self] in
             // 自動更新は同じパスでも revision を進める。更新が重なったら最後の一覧で判定する。
             while !Task.isCancelled {
                 if view.isReadingFileList { await view.waitForFileList(); continue }
                 let revision = view.state.revision
-                guard sameTree(), let reader = view.diffReader,
-                      view.state.file?.worktreePath?.utf8.elementsEqual(path.utf8) == true else {
+                guard sameTree(), view.state.activeFolder == nil,
+                      view.state.selectedPath?.utf8.elementsEqual(path.utf8) == true else {
                     self?.setStatus("選択中のファイルが変わったため開けません")
                     return
                 }
-                let result = await FileIO.run { Result { try reader.readEditorFile(path: path) } }
+                let result = await original.withWorktree(source) { try $0.readEditorFile(path: path) }
                 guard let self, !Task.isCancelled, !isClosed, isActivePane, gitView === view, fileEditor == nil else { return }
-                guard !view.isReadingFileList, revision == view.state.revision, sameTree() else { continue }
+                guard !view.isReadingFileList, revision == view.state.revision, sameTree(),
+                      view.state.activeFolder == nil else { continue }
                 // 他のブランチのファイルを既定のアプリで実行しない。既存のエディターも検査後に探す。
                 switch result {
                 case .success(let file):
                     guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
-                    if focusOpenEditor?(file.url, file) != nil { return }
+                    if let existing = focusOpenEditor?(file.url, file) {
+                        existing.refreshGitEditor(file, path: path)
+                        return
+                    }
                     gitEditorPath = path
-                    gitEditorReader = reader
                     _ = showEditor(file)
+                case .failure(GitViewError.noWorktree):
+                    showUnavailableWorktree(source)
                 case .failure(let error as POSIXError) where error.code == .ENOENT || error.code == .ENOTDIR:
                     setStatus("作業ツリーにありません")
                 case .failure(let error as POSIXError) where error.code == .ELOOP:
@@ -1389,6 +1442,29 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 return
             }
         }
+    }
+
+    /// 同じworktreeでブランチを切り替えた後、開き直したファイルに古いブランチの保存条件を残さない。
+    private func refreshGitEditor(_ file: EditorFile, path: String) {
+        guard let editor = fileEditor, let old = editor.file.gitReader, let new = file.gitReader,
+              !old.sameWorktree(as: new), editor.file.url.path.utf8.elementsEqual(file.url.path.utf8) else { return }
+        guard !editorDirty, !savingEditor else {
+            if let ref = old.expectedBranch {
+                setStatus("編集中のため \(ref.dropFirst("refs/heads/".count)) で開いた本文を残します。保存には元のブランチが必要です")
+            } else {
+                setStatus("編集中のため開いたときの本文を残します")
+            }
+            return
+        }
+        fileRead?.cancel()
+        setStatus("")
+        gitEditorPath = path
+        if file.sameVersion(editor.file) {
+            editor.file = file
+            return
+        }
+        if searchField != nil { finishSearch(committing: nil) }
+        editor.reload(file)
     }
 
     /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
@@ -1455,7 +1531,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         workspace?.cancelEditorJump()
         fileRead?.cancel()
         gitEditorPath = nil
-        gitEditorReader = nil
         fileEditor = nil
         editor.removeFromSuperview()
         if let index = state.entries.firstIndex(where: { $0.path == editor.file.url.path }) { state.placeCursor(at: index) }
@@ -1473,15 +1548,19 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard operations.pulling == nil else { setStatus("pull中は保存できません"); return false }
         let body = editor.model.text, previous = editor.file.applyingFormat(of: editor.model)
         // ほかのworktreeから開いたファイルは、同じパスが別のリポジトリかworktreeに替わっていたら :w! でも書かない。
-        let result = await FileIO.run { [fs = state.fileSystem, gitEditorReader] in
+        let result = await FileIO.run { [fs = state.fileSystem] in
             Result {
-                try gitEditorReader?.checkIdentity()
+                try previous.gitReader?.checkTarget()
                 return try fs.saveEditorFile(previous, text: body, force: force)
             }
         }
         switch result {
         case .failure(GitViewError.noWorktree):
-            setStatus("開いたときのworktreeと替わったため保存しません")
+            if let ref = previous.gitReader?.expectedBranch {
+                setStatus("\(ref.dropFirst("refs/heads/".count)) のworktreeを確認できないため保存しません。ブランチを戻して再試行してください")
+            } else {
+                setStatus("開いたときのworktreeと替わったため保存しません")
+            }
             return false
         case .success(let file):
             editor.file = file

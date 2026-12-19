@@ -125,9 +125,9 @@ final class GitView: NSView {
         return reader(for: selection)
     }
 
-    var listingSource: GitCommitGraph.ListingSource? {
+    var worktreeSource: GitCommitGraph.WorktreeSource? {
         guard let selection = state.selection else { return nil }
-        return graph?.listingSource(for: selection, pin: state.pin)
+        return graph?.worktreeSource(for: selection, pin: state.pin)
     }
 
     // ブランチとタグの一覧の名前の絞り込みの語と、`b` で隠したか。固定は `state.pin`。描くのはページで、値はここが持つ。

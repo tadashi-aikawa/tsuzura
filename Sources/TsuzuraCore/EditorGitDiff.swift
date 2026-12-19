@@ -217,6 +217,7 @@ package struct EditorGitBase: Sendable {
         }
         let path = file.target.pathComponents.dropFirst(reader.worktree.root.pathComponents.count).joined(separator: "/")
         return try await reader.read(bytes: EditorFile.limit + 65536) { read in
+            if reader.expectedBranch != nil { try reader.checkTarget() }
             let literal = ["--literal-pathspecs"]
             // パスを含むHEADの式を組み立てず、通常ファイルのblobだけを読む。
             let entry: Data

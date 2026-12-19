@@ -95,15 +95,15 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
         worktreeRows + commits.map { .commit($0.hash) }
     }
 
-    /// 一覧を開くときだけ使う。差分の読み手はコミットの選択や固定では切り替えない。
-    package enum ListingSource: Equatable, Sendable {
+    /// 一覧への移動、ファイル編集、絶対パスのコピーで使う。差分の読み手は切り替えない。
+    package enum WorktreeSource: Equatable, Sendable {
         case row
-        case current(String)
+        case current(String, identity: GitWorktreeIdentity.Key?)
         case other(String, root: String, identity: GitWorktreeIdentity.Key)
         case unavailable(String)
     }
 
-    package func listingSource(for selection: GitViewSelection, pin: GitGraphPin?) -> ListingSource {
+    package func worktreeSource(for selection: GitViewSelection, pin: GitGraphPin?) -> WorktreeSource {
         let hash: String
         switch selection {
         case .uncommitted, .worktree: return .row
@@ -116,7 +116,9 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
         if case .branch(let ref) = pin, ref.hasPrefix("refs/heads/"),
            let tip = refs.first(where: { $0.ref.utf8.elementsEqual(ref.utf8) })?.hash,
            tip == hash || Self.visibleAncestors(commits, from: [tip]).contains(hash) {
-            if branch?.utf8.elementsEqual(ref.utf8) == true { return .current(ref) }
+            if branch?.utf8.elementsEqual(ref.utf8) == true {
+                return .current(ref, identity: worktrees.first(where: \.current)?.identity)
+            }
             guard !worktreesUnavailable, !unresolvedCheckoutRefs.contains(ref) else { return .unavailable(ref) }
             // 固定ブランチにworktreeが無くても、同じ先端の別ブランチへは移らない。
             candidates = worktrees.filter { $0.branch?.utf8.elementsEqual(ref.utf8) == true }
@@ -289,7 +291,7 @@ extension GitViewReader {
             // このGitビューの作業ツリーは、上のHEADと状態にそろえる。一覧と食い違うと行と差分がずれる。
             let trees = listed.contains(where: \.current) ? listed.map { tree in
                 tree.current ? GitCommitGraph.Worktree(root: tree.root, head: head, branch: branch, primary: tree.primary,
-                                                       current: true, dirtyCount: dirty, syncLocation: location)
+                                                       current: true, dirtyCount: dirty, identity: tree.identity, syncLocation: location)
                     : GitCommitGraph.Worktree(root: tree.root, head: headOf(tree), branch: tree.branch, primary: tree.primary,
                                               current: false, dirtyCount: measuredCounts[tree.root], identity: tree.identity)
             } : []
