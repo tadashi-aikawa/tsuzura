@@ -222,8 +222,9 @@ const LIMIT_MESSAGES = {
 /* 外側の余白はソース差分と同じく `.body` が持つ */
 .mdd-view {
   color: var(--fg);
-  /* 本文の字の大きさと行の高さはMarkdownプレビューと同じ(`markdown-tokens`) */
-  font-size: var(--md-font-size);
+  /* 本文はMarkdownプレビューと同じフォント設定を使う。 */
+  font-family: var(--markdown-family, inherit);
+  font-size: var(--markdown-size, var(--md-font-size));
   line-height: var(--md-line-height);
 }
 

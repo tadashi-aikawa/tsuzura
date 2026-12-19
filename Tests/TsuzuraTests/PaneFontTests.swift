@@ -162,24 +162,55 @@ import WebKit
 }
 
 @Test(.enabled(if: GitWorktree.executable() != nil))
-@MainActor func configuredFontsResizeHeadingsWithoutChangingRenderedDiff() async throws {
+@MainActor func configuredFontsSeparateSidebarMarkdownAndSourceDiff() async throws {
     defer { PaneFont.configure([:]) }
     try await withBrowser { browser, window in
         let root = try repository(browser.activePane)
-        try Data("# 見出し\n\n本文".utf8).write(to: root.appending(path: "doc.md"))
+        try Data("# 見出し\n\n本文[^1]\n\n[^1]: 脚注".utf8).write(to: root.appending(path: "doc.md"))
+        PaneFont.configure([.markdown: .init(size: 16)])
         let graph = try await openGraph(browser, window)
         try await waitFor { graph.state.outline == .hidden }
+        let initialSize = try await graph.diff.runScriptApplied("""
+            return getComputedStyle(document.querySelector(".mdd")).fontSize === "16px";
+            """, arguments: [:])
+        #expect(initialSize)
         try sendEditorKeys("\t", in: window)
         let script = """
             const node = document.querySelector(".outline-list button");
             if (!node || !node.getClientRects().length) return false;
             const font = getComputedStyle(node);
+            const body = document.querySelector(".mdd-body.is-added");
+            const note = document.querySelector(".msg-footnote-content");
+            if (!body || !note) return false;
+            const markdown = getComputedStyle(body);
             return font.fontSize === "23px" && font.fontFamily.includes("Menlo")
-                && getComputedStyle(document.querySelector(".mdd")).fontSize === "13px";
+                && Math.abs(parseFloat(getComputedStyle(note).fontSize) - 21 * 12 / 13) < 0.1
+                && markdown.fontSize === "21px" && markdown.fontFamily.includes("Helvetica");
             """
         PaneFont.configure([.gitSidebar: .init(family: "Menlo", size: 26),
-                            .markdown: .init(size: 21), .gitDiff: .init(size: 18)])
+                            .markdown: .init(family: "Helvetica", size: 21),
+                            .gitDiff: .init(family: "Monaco", size: 18)])
         try await waitFor { try await graph.diff.runScriptApplied(script, arguments: [:]) }
+        try sendEditorKeys("t", in: window)
+        try await waitFor {
+            try await graph.diff.runScriptApplied("""
+                const node = document.querySelector(".diff-line-content, .diff-line-new-content");
+                if (!node) return false;
+                const source = getComputedStyle(node);
+                return source.fontSize === "18px" && source.fontFamily.includes("Monaco");
+                """, arguments: [:])
+        }
+        try sendEditorKeys("t", in: window)
+        try await waitFor { graph.state.outline == .hidden }
+        try sendEditorKeys("\t", in: window)
+        try await waitFor { try await graph.diff.runScriptApplied(script, arguments: [:]) }
+        PaneFont.configure([:])
+        try await waitFor {
+            try await graph.diff.runScriptApplied("""
+                const body = getComputedStyle(document.querySelector(".mdd"));
+                return body.fontSize === "13px" && !body.fontFamily.includes("Helvetica");
+                """, arguments: [:])
+        }
     }
 }
 

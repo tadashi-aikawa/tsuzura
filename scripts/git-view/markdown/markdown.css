@@ -27,7 +27,7 @@
   column-gap: 8px;
   padding: 3px 0;
   border-top: 1px solid var(--line-soft);
-  font-size: 12px;
+  font-size: calc(1em * 12 / 13);
   line-height: 1.65;
 }
 .msg-footnote-number {
@@ -39,7 +39,7 @@
 }
 .msg-footnote-source {
   color: var(--fg-dim);
-  font-size: 11px;
+  font-size: calc(1em * 11 / 12);
 }
 
 /*

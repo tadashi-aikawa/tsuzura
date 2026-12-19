@@ -242,7 +242,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     private var fontTargets: [TsuzuraConfig.FontTarget] {
         switch content {
         case .preview: [.preview, .markdown]
-        case .gitDiff: [.gitDiff, .gitSidebar]
+        case .gitDiff: [.gitDiff, .gitSidebar, .markdown]
         case .gitGraph: [.gitGraph]
         }
     }

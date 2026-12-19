@@ -1427,7 +1427,7 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
   column-gap: 8px;
   padding: 3px 0;
   border-top: 1px solid var(--line-soft);
-  font-size: 12px;
+  font-size: calc(1em * 12 / 13);
   line-height: 1.65;
 }
 .msg-footnote-number {
@@ -1439,7 +1439,7 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
 }
 .msg-footnote-source {
   color: var(--fg-dim);
-  font-size: 11px;
+  font-size: calc(1em * 11 / 12);
 }
 
 /*
@@ -2580,8 +2580,9 @@ td.is-cell-del[data-v-markdowndiffface] {
 /* 外側の余白はソース差分と同じく `.body` が持つ */
 .mdd-view[data-v-markdowndiffview] {
   color: var(--fg);
-  /* 本文の字の大きさと行の高さはMarkdownプレビューと同じ(`markdown-tokens`) */
-  font-size: var(--md-font-size);
+  /* 本文はMarkdownプレビューと同じフォント設定を使う。 */
+  font-family: var(--markdown-family, inherit);
+  font-size: var(--markdown-size, var(--md-font-size));
   line-height: var(--md-line-height);
 }
 .mdd-quiet[data-v-markdowndiffview] {
