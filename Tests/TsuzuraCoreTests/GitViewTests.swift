@@ -270,7 +270,10 @@ struct GitViewTests {
             #expect(graph.worktrees.first { $0.root == oddRoot }?.dirtyCount == 1)
 
             let reader = try #require(await repo.reader.opening(worktree: oddRoot))
-            #expect(try reader.readEditorFile(path: "base").text == "改行の変更")
+            let opened = try reader.readEditorFile(path: "base")
+            #expect(opened.text == "改行の変更")
+            let base = try #require(try await EditorGitBase.load(opened))
+            #expect(base.diff(text: "元", finalNewline: false) == EditorGitDiff())
             let files = try await reader.files(for: .worktree(oddRoot))
             #expect(files.map(\.path) == ["base"])
             let file = try #require(files.first)
@@ -281,6 +284,7 @@ struct GitViewTests {
             try runFixtureGit(repo.reader.executable, in: odd, arguments: ["init", "-q"])
             try Data("別のリポジトリ".utf8).write(to: odd.appending(component: "base"))
             #expect(throws: GitViewError.noWorktree) { try reader.readEditorFile(path: "base") }
+            await #expect(throws: GitViewError.noWorktree) { try await EditorGitBase.load(opened) }
             #expect(throws: GitViewError.noWorktree) { try reader.checkIdentity() }
             await #expect(throws: GitViewError.noWorktree) { try await reader.files(for: .worktree(oddRoot)) }
             await #expect(throws: GitViewError.noWorktree) { try await reader.content(of: file) }

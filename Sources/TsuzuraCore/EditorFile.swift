@@ -18,6 +18,8 @@ public struct EditorFile: Sendable {
     let defaultEnding: EditorLineEnding
     private(set) var mixedEndings: [EditorLineEnding]?
     private let finalEnding: EditorLineEnding?
+    var hasFinalNewline: Bool { finalEnding != nil }
+    fileprivate(set) var gitReader: GitViewReader?
     fileprivate let hasBOM: Bool
     fileprivate var permissions: mode_t
     fileprivate var stamp: Stamp
@@ -207,8 +209,10 @@ extension GitViewReader {
         defer { try? handle.close() }
         let target = worktree.root.appending(path: path, directoryHint: .notDirectory)
         let file = try LocalFileSystem.readText(handle, target: target)
-        return EditorFile(url: root.appending(path: path, directoryHint: .notDirectory), target: target,
-                          raw: file.raw, hasBOM: file.hasBOM, info: file.info)
+        var result = EditorFile(url: root.appending(path: path, directoryHint: .notDirectory), target: target,
+                                raw: file.raw, hasBOM: file.hasBOM, info: file.info)
+        result.gitReader = self
+        return result
     }
 }
 

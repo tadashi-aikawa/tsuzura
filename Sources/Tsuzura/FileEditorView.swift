@@ -12,7 +12,9 @@ extension NSParagraphStyle {
 
 @MainActor
 final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
-    var file: EditorFile
+    var file: EditorFile {
+        didSet { reloadGitBase() }
+    }
     private(set) var model: VimEditor
     let textView = EditorTextView(frame: .zero)
     let scrollView: NSScrollView = EditorScrollView()
@@ -28,6 +30,42 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private var searchOrigin: (point: NSPoint, cursor: Int)?
     private var activeSearchScan: EditorSearchScan?
     private var searchTask: Task<Void, Never>?
+    private var gitBase: EditorGitBase?
+    private var gitLoad: Task<Void, Never>?
+    private var gitComparison: Task<Void, Never>?
+    private(set) var gitDiff = EditorGitDiff() {
+        didSet { lineNumbers.needsDisplay = true }
+    }
+
+    deinit {
+        gitLoad?.cancel()
+        gitComparison?.cancel()
+    }
+
+    @objc private func reloadGitBase() {
+        gitLoad?.cancel()
+        gitComparison?.cancel()
+        gitBase = nil
+        gitLoad = Task { [weak self, file] in
+            let base = try? await EditorGitBase.load(file)
+            guard let self, !Task.isCancelled else { return }
+            gitBase = base
+            if base == nil { gitDiff = EditorGitDiff() }
+            else { compareGitLines(immediately: true) }
+        }
+    }
+
+    private func compareGitLines(immediately: Bool = false) {
+        guard let gitBase else { return }
+        gitComparison?.cancel()
+        gitComparison = Task { [weak self, file] in
+            if !immediately { try? await Task.sleep(for: .milliseconds(120)) }
+            guard !Task.isCancelled, let text = self?.model.text else { return }
+            let result = await gitBase.changes(in: text, file: file)
+            guard !Task.isCancelled else { return }
+            self?.gitDiff = result
+        }
+    }
 
     private func refreshSearchHighlights() {
         let scan = model.searchScan
@@ -147,6 +185,10 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         setupRegister()
         syntaxDrawing.editor = self
         render()
+        // 外部でコミットしただけならファイルの更新日時は変わらない。
+        NotificationCenter.default.addObserver(self, selector: #selector(reloadGitBase),
+            name: NSApplication.didBecomeActiveNotification, object: nil)
+        reloadGitBase()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -195,6 +237,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let offset = model.cursor
         let oldY = lineFragment(model.row).map { $0.minY - scrollView.contentView.bounds.minY }
         let inserting = model.mode == .insert
+        gitDiff = EditorGitDiff()
         self.file = file
         let reloaded = VimEditor(file: file, searchHistory: Self.searchHistory)
         reloaded.copyJumpList(from: model)
@@ -321,6 +364,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
                 textView.string = source
             }
             syntaxDrawing.refresh()
+            compareGitLines()
         } else if resetHorizontalScroll {
             syntaxDrawing.refresh()
         }
@@ -401,6 +445,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let inserted = NSRange(location: original.location, length: original.length + delta)
         model.insert((textStorage.string as NSString).substring(with: inserted), replacing: original)
         syntaxDrawing.refresh()
+        compareGitLines()
         refreshSearchHighlights()
         textView.needsDisplay = true
         updateLineNumbers()
@@ -673,9 +718,28 @@ private final class EditorLineNumbers: NSView {
         for row in first...last {
             guard let fragment = view.lineFragment(at: editor.model.start(of: row)) else { continue }
             let point = convert(fragment.origin, from: view)
+            let diff = editor.gitDiff
+            if diff.added.contains(row) || diff.modified.contains(row) {
+                (diff.added.contains(row) ? PaneStyle.gitAdded : PaneStyle.gitModified).setFill()
+                NSRect(x: 1, y: point.y, width: 3, height: fragment.height).fill()
+            }
+            if diff.deleted.contains(row) { drawDeletion(at: point.y) }
+            if row == editor.model.lineCount - 1, diff.deleted.contains(row + 1) {
+                drawDeletion(at: point.y + fragment.height)
+            }
             let number = "\(row + 1)" as NSString
             number.draw(at: NSPoint(x: bounds.maxX - number.size(withAttributes: attrs).width - 4, y: point.y + 1),
                         withAttributes: attrs)
         }
+    }
+
+    private func drawDeletion(at y: CGFloat) {
+        let triangle = NSBezierPath()
+        triangle.move(to: NSPoint(x: 0, y: y - 4))
+        triangle.line(to: NSPoint(x: 7, y: y))
+        triangle.line(to: NSPoint(x: 0, y: y + 4))
+        triangle.close()
+        PaneStyle.gitConflict.setFill()
+        triangle.fill()
     }
 }
