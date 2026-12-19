@@ -1311,17 +1311,21 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         // 一覧へ移ったあとも、離すまで o・e・Enter の繰り返しを渡さない。
         holdsLastKey = true
         fileRead?.cancel()
-        guard let reader = view.diffReader, let path = view.state.selectedPath else {
+        guard let reader = view.diffReader, let source = view.listingSource, let path = view.state.selectedPath else {
             setStatus("開けるフォルダがありません")
             return
         }
         let isFolder = view.state.activeFolder != nil
         gitRootTask = Task { [weak self] in
             defer { if !Task.isCancelled { self?.gitRootTask = nil } }
-            let result = await FileIO.run { Result { try reader.listingDestination(path: path, isFolder: isFolder) } }
+            while view.isReadingFileList && !Task.isCancelled { await view.waitForFileList() }
+            guard !Task.isCancelled else { return }
+            let result: Result<PathDestination, Error>
+            do { result = .success(try await reader.listingDestination(path: path, isFolder: isFolder, source: source)) }
+            catch { result = .failure(error) }
             while view.isReadingFileList && !Task.isCancelled { await view.waitForFileList() }
             guard let self, !Task.isCancelled, !isClosed, isActivePane, gitView === view, fileEditor == nil else { return }
-            guard view.diffReader?.sameWorktree(as: reader) == true,
+            guard view.listingSource == source, view.diffReader?.sameWorktree(as: reader) == true,
                   view.state.selectedPath?.utf8.elementsEqual(path.utf8) == true,
                   (view.state.activeFolder != nil) == isFolder else {
                 setStatus("選択中の項目が変わったため開けません")
@@ -1330,6 +1334,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             switch result {
             case .success(let destination):
                 workspace?.openListingTab?()?.open(destination, edit: false)
+            case .failure(GitViewError.noWorktree):
+                switch source {
+                case .row: setStatus("このworktreeを確認できません")
+                case .current(let ref), .other(let ref, _, _), .unavailable(let ref):
+                    setStatus("\(ref.dropFirst("refs/heads/".count)) のworktreeを確認できません")
+                }
             case .failure(let error as POSIXError) where error.code == .ELOOP:
                 setStatus("Gitビューではシンボリックリンクをたどれません")
             case .failure:

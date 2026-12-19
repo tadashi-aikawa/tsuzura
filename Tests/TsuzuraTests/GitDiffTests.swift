@@ -684,6 +684,67 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         }
     }
 
+    @Test func listingOpensCleanWorktreeForBranchAndChecksItAgainBeforeOpening() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let side = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            defer { try? FileManager.default.removeItem(at: side) }
+            try git(root, "worktree", "add", "-q", "-b", "side", side.path)
+            let folder = side.appending(component: "src", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let file = folder.appending(component: "side.txt")
+            try Data("初版".utf8).write(to: file)
+            try git(side, "add", "src")
+            try git(side, "commit", "-qm", "追加")
+            try Data("改訂".utf8).write(to: file)
+            try git(side, "commit", "-qam", "更新")
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let tree = try #require(view.graph?.worktrees.first { !$0.current })
+            try #require(tree.dirtyCount == 0)
+            let head = try #require(tree.head)
+            try #require(view.selectCommit(head))
+            await view.diffLoading?.value
+            try #require(view.state.selectedPath == "src/side.txt")
+            try sendEditorKeys("o", in: window)
+            await pane.gitRootTask?.value
+            try #require(browser.activePane !== pane)
+            try await waitFor { !browser.activePane.isLoading }
+            #expect(browser.activePane.previewEntry?.path == file.resolvingSymlinksInPath().path)
+            try sendEditorKeys("q", in: window)
+
+            // ラベルで固定し、先端より前のコミットでフォルダを開く。
+            _ = try await view.web.evaluateJavaScript("document.querySelector(`.history-row [data-focus-ref='refs/heads/side']`).click()")
+            try await waitFor { view.state.pin == .branch("refs/heads/side") }
+            let parent = try #require(view.graph?.commits.first { $0.hash == head }?.parents.first)
+            try #require(view.selectCommit(parent))
+            await view.diffLoading?.value
+            // パスと差分が同じでも、開くのを待つ間に固定を外したら移動しない。
+            try sendEditorKeys("o", in: window)
+            view.cancelRange()
+            await pane.gitRootTask?.value
+            #expect(browser.activePane === pane)
+            #expect(view.state.pin == nil)
+            try #require(view.selectCommit(head, pin: .branch("refs/heads/side")))
+            try #require(view.selectCommit(parent))
+            await view.diffLoading?.value
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('summary.dir').click()")
+            try await waitFor { view.state.activeFolder != nil }
+            try sendEditorKeys("e", in: window)
+            await pane.gitRootTask?.value
+            try #require(browser.activePane !== pane)
+            #expect(browser.activePane.directoryPath == folder.resolvingSymlinksInPath().path)
+            try sendEditorKeys("q", in: window)
+
+            // 所属もフォルダも変わらず、ブランチだけが替わっている。
+            try git(side, "switch", "-qc", "another")
+            try sendEditorKeys("o", in: window)
+            await pane.gitRootTask?.value
+            #expect(browser.activePane === pane)
+            #expect(pane.statusMessage == "side のworktreeを確認できません")
+        }
+    }
+
     @Test func otherWorktreeRowReadsAndOpensItsOwnFiles() async throws {
         let board = NSPasteboard.withUniqueName()
         try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, window in

@@ -600,8 +600,31 @@ extension GitViewReader {
         return allowsBinary || !probesOversize ? nil : min(8_000, limit + 1)
     }
 
+    package func listingDestination(path: String, isFolder: Bool, source: GitCommitGraph.ListingSource) async throws -> PathDestination {
+        let reader: GitViewReader
+        let branch: String?
+        switch source {
+        case .row: reader = self; branch = nil
+        case .current(let ref): reader = self; branch = ref
+        case .other(let ref, let root, let identity):
+            // 未コミット変更の無いworktreeも、開くときだけ読み手を用意する。
+            guard let other = await opening(worktree: root, expected: identity) else { throw GitViewError.noWorktree }
+            reader = other
+            branch = ref
+        case .unavailable: throw GitViewError.noWorktree
+        }
+        return try await reader.read(bytes: limits.detailBytes) { read in
+            // git switch ではworktreeの所属が変わらないので、グラフ取得時のブランチも照らす。
+            if let branch {
+                let current = try? read.detail().line(["symbolic-ref", "--quiet", "HEAD"])
+                guard current?.utf8.elementsEqual(branch.utf8) == true else { throw GitViewError.noWorktree }
+            }
+            return try reader.listingDestination(path: path, isFolder: isFolder)
+        }
+    }
+
     /// 削除済みのファイルでも親フォルダが残っていれば一覧を開ける。ファイル自体は開かない。
-    package func listingDestination(path: String, isFolder: Bool) throws -> PathDestination {
+    private func listingDestination(path: String, isFolder: Bool) throws -> PathDestination {
         try checkIdentity()
         let url = root.appending(path: path, directoryHint: isFolder ? .isDirectory : .notDirectory)
         if isFolder || path.utf8.contains(47) {

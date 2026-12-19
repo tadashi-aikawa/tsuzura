@@ -92,6 +92,24 @@ struct GitViewTests {
         }
     }
 
+    @Test func listingInSubmoduleUsesItsOwnFolderForBranchWithoutWorktree() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            let source = try Repository(root: home, home: root)
+            try source.write("a", "元")
+            try source.commit("base")
+            try repo.run("-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", home.path, "module")
+            try repo.run("-C", "module", "branch", "feature")
+            let reader = try await GitViewReader.open(in: root.appending(component: "module"))
+            var graph = try await reader.graph()
+            let head = try #require(graph.head)
+            let ref = "refs/heads/feature"
+            #expect(graph.listingSource(for: .commit(head), pin: .branch(ref)) == .row)
+            graph.worktreesUnavailable = true
+            #expect(graph.listingSource(for: .commit(head), pin: .branch(ref)) == .unavailable(ref))
+        }
+    }
+
     @Test func invalidUTF8PathDoesNotHideOtherFilesOrOpenItsReplacement() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)
@@ -213,6 +231,47 @@ struct GitViewTests {
             state.reload(after)
             let sideHead = try #require(after.worktrees.first { $0.root == sideRoot }?.head)
             #expect(state.selection == .commit(sideHead))
+        }
+    }
+
+    @Test func listingFollowsOnlyThePinnedHistoryOrAnUnambiguousWorktreeTip() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("base", "元")
+            try repo.commit("root")
+            let side = home.appending(component: "side", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", "-b", "side", side.path)
+            try runFixtureGit(repo.reader.executable, in: side, arguments: ["commit", "--allow-empty", "-qm", "side"])
+            try repo.run("branch", "alias", "side")
+            try repo.write("base", "本流")
+            try repo.commit("main")
+            let graph = try await repo.reader.graph()
+            let tree = try #require(graph.worktrees.first { !$0.current })
+            let tip = try #require(tree.head)
+            let main = try #require(graph.head)
+            let parent = try #require(graph.commits.first { $0.hash == tip }?.parents.first)
+            let range = try #require(GitCommitRange(anchor: tip, edge: parent, commits: graph.commits))
+            let ref = "refs/heads/side"
+            let pin = GitGraphPin.branch(ref)
+            let other = GitCommitGraph.ListingSource.other(ref, root: tree.root, identity: try #require(tree.identity))
+            #expect(graph.listingSource(for: .commit(tip), pin: nil) == other)
+            #expect(graph.listingSource(for: .range(range), pin: nil) == other)
+            #expect(graph.listingSource(for: .commit(tip), pin: .branch("refs/heads/alias")) == .row)
+            #expect(graph.listingSource(for: .commit(parent), pin: pin) == other)
+            #expect(graph.listingSource(for: .commit(parent), pin: nil) == .row)
+            #expect(graph.listingSource(for: .commit(main), pin: pin) == .row)
+            #expect(graph.listingSource(for: .uncommitted, pin: pin) == .row)
+            #expect(graph.listingSource(for: .worktree(tree.root), pin: .branch("refs/heads/main")) == .row)
+
+            let alias = home.appending(component: "alias", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", alias.path, "alias")
+            let shared = try await repo.reader.graph()
+            #expect(shared.listingSource(for: .commit(tip), pin: nil) == .row)
+            #expect(shared.listingSource(for: .commit(tip), pin: pin) == other)
+            try FileManager.default.removeItem(at: side)
+            let missing = try await repo.reader.graph()
+            #expect(missing.listingSource(for: .commit(tip), pin: nil) == .row)
+            #expect(missing.listingSource(for: .commit(tip), pin: pin) == .unavailable(ref))
         }
     }
 
