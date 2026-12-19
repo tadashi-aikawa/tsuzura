@@ -43,7 +43,9 @@ final class PathField: NSTextField {
         ring.isHidden = !editing
     }
 
-    func show(path: String, active: Bool) {
+    private(set) var showsUnsavedMark = false
+
+    func show(path: String, active: Bool, unsaved: Bool = false) {
         let base = NSFont.systemFont(ofSize: 13)
         let value = NSMutableAttributedString(string: path, attributes: [.font: base, .foregroundColor: NSColor.secondaryLabelColor])
         let ns = path as NSString
@@ -55,6 +57,13 @@ final class PathField: NSTextField {
         value.addAttributes([.font: NSFont.systemFont(ofSize: 13, weight: active ? .semibold : .regular),
                              .foregroundColor: active ? NSColor.labelColor : .secondaryLabelColor],
                             range: NSRange(location: start, length: ns.length - start))
+        // 長いパスは先頭から省略するので、末尾のファイル名に続けて表示する。
+        showsUnsavedMark = unsaved
+        if unsaved {
+            value.append(NSAttributedString(string: "  ●", attributes: [
+                .font: base, .foregroundColor: PaneStyle.gitModified,
+            ]))
+        }
         setSingleLineText(value)
         copiedRange = nil
     }

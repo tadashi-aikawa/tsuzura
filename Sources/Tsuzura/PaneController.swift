@@ -1454,6 +1454,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let editor = fileEditor {
             statusLabel.showBranchIcon(false)
             let model = editor.model
+            if pathField.showsUnsavedMark != model.dirty { updatePath() }
             statusLabel.stringValue = [model.mode.rawValue, model.dirty ? "[+]" : "", model.searchStatus,
                                        awaitingPrefixKey ? "Ctrl+W" : model.pending, model.message, statusMessage]
                 .filter { !$0.isEmpty }.joined(separator: "　")
@@ -2852,8 +2853,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         displayedDirectory = directoryPath
         let path = fileEditor?.file.url.path ?? directoryPath
-        pathField.setAccessibilityLabel(fileEditor == nil ? "現在のフォルダ" : "編集中のファイル")
-        pathField.show(path: displayPath(path, home: home.path), active: isActivePane)
+        let fileLabel = editorDirty ? "編集中のファイル、未保存の変更あり" : "編集中のファイル"
+        pathField.setAccessibilityLabel(fileEditor == nil ? "現在のフォルダ" : fileLabel)
+        pathField.show(path: displayPath(path, home: home.path), active: isActivePane, unsaved: editorDirty)
         pathField.copiedRange = copiedText?.pathRange
         pathField.toolTip = path
         if directoryChanged { directoryDidChange?() }

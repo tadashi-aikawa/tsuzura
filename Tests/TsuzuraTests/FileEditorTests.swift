@@ -56,10 +56,14 @@ import WebKit
         try await waitFor { pane.fileEditor != nil }
         let editor = try #require(pane.fileEditor)
         #expect(window.firstResponder === editor.textView)
+        let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+        let original = path.stringValue
+        #expect(original.hasSuffix(file.lastPathComponent))
         try sendEditorKeys("i", in: window)
         editor.textView.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0),
                                       replacementRange: NSRange(location: NSNotFound, length: 0))
         editor.textView.insertText("日本", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(path.stringValue == original + "  ●" && path.toolTip == file.path)
         try sendEditorKeys("\u{1b}:q\r", in: window)
         #expect(pane.fileEditor === editor)
         #expect(editor.model.text == "日本text")
@@ -68,11 +72,14 @@ import WebKit
         try await waitFor { !pane.savingEditor && !pane.isLoading }
         #expect(try String(contentsOf: file, encoding: .utf8) == "日本text")
         #expect(!pane.editorDirty)
+        #expect(path.stringValue == original)
         try sendEditorKeys("u", in: window)
         #expect(editor.model.text == "text")
         #expect(pane.editorDirty)
+        #expect(path.stringValue == original + "  ●")
         _ = pane.handle(key: KeyStroke("r", modifiers: .control))
         #expect(!pane.editorDirty)
+        #expect(path.stringValue == original)
         try sendEditorKeys(":q\r", in: window)
         #expect(pane.fileEditor == nil)
         #expect(window.firstResponder === pane.table)
