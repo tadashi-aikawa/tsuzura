@@ -4,6 +4,27 @@ import Testing
 import WebKit
 @testable import Tsuzura
 
+@Test @MainActor func fontCascadeChoosesTheFirstAvailableFaceForEachCharacter() throws {
+    defer { PaneFont.configure([:]) }
+    let families = ["TSUZURA-Missing", "Menlo", "Hiragino Mincho ProN", "Hiragino Sans"]
+    let errors = PaneFont.configure([
+        .editor: .init(families: families, size: 16),
+        .list: .init(families: families, size: 16),
+        .preview: .init(families: families, size: 16),
+    ])
+    #expect(errors.count == 3 && errors.allSatisfy { $0.contains("TSUZURA-Missing") })
+    for font in [PaneFont.editor, PaneFont.preview, PaneFont.list, PaneFont.listBold] {
+        let string = NSAttributedString(string: "a日", attributes: [.font: font])
+        let runs = CTLineGetGlyphRuns(CTLineCreateWithAttributedString(string)) as! [CTRun]
+        let names = runs.compactMap { (CTRunGetAttributes($0) as NSDictionary)[kCTFontAttributeName] as? NSFont }
+        #expect(names.map(\.familyName) == ["Menlo", "Hiragino Mincho ProN"])
+        #expect(names.allSatisfy { $0.pointSize == 16 })
+    }
+    PaneFont.configure([.editor: .init(families: ["Menlo", "Hiragino Sans"], size: 16)])
+    let japanese = CTFontCreateForString(PaneFont.editor, "日" as CFString, CFRange(location: 0, length: 1))
+    #expect((japanese as NSFont).familyName == "Hiragino Sans")
+}
+
 @Test @MainActor func configuredFontsUpdateAnOpenListAndUnsavedEditor() async throws {
     defer { PaneFont.configure([:]) }
     try await withBrowser(fixtureExtension: "txt") { browser, window in
@@ -112,11 +133,12 @@ import WebKit
     try await withBrowser(fixtureExtension: "txt") { browser, _ in
         _ = try await previewSource(browser.preview)
         let web = try #require(browser.preview.webPreview)
-        PaneFont.configure([.preview: .init(family: "Menlo", size: 17.5), .markdown: .init(family: "Helvetica", size: 21)])
+        PaneFont.configure([.preview: .init(families: ["Menlo", "Hiragino Sans"], size: 17.5),
+                            .markdown: .init(families: ["Helvetica", "Hiragino Mincho ProN"], size: 21)])
         try await waitFor {
             try await web.runScriptApplied("""
                 const font = getComputedStyle(document.querySelector(".source code"));
-                return font.fontSize === "17.5px" && font.fontFamily.includes("Menlo");
+                return font.fontSize === "17.5px" && /Menlo.*Hiragino Sans/.test(font.fontFamily);
                 """, arguments: [:])
         }
         let pane = browser.activePane
@@ -127,7 +149,18 @@ import WebKit
         _ = try await previewSource(browser.preview)
         let applied = try await web.runScriptApplied("""
             const font = getComputedStyle(document.querySelector("p"));
-            return font.fontSize === "21px" && font.fontFamily.includes("Helvetica");
+            if (font.fontSize !== "21px" || !/Helvetica.*Hiragino Mincho ProN/.test(font.fontFamily)) return false;
+            // 日本語の字形は、先頭の書体だけを指定したときと区別できる明朝体で確かめる。
+            const pixels = (family, text) => {
+                const ctx = document.createElement("canvas").getContext("2d");
+                ctx.font = "24px " + family;
+                ctx.fillText(text, 0, 32);
+                return ctx.getImageData(0, 0, 120, 48).data.join(",");
+            };
+            const japanese = pixels(font.fontFamily, "日本語");
+            return pixels(font.fontFamily, "ABC") === pixels("Helvetica", "ABC")
+                && japanese === pixels("Hiragino Mincho ProN", "日本語")
+                && japanese !== pixels("Helvetica", "日本語");
             """, arguments: [:])
         #expect(applied)
     }
@@ -139,23 +172,23 @@ import WebKit
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         let root = try repository(browser.activePane)
         try Data("変更".utf8).write(to: root.appending(component: "0.txt"))
-        PaneFont.configure([.gitGraph: .init(family: "Helvetica", size: 19.5),
-                            .gitSidebar: .init(family: "Menlo", size: 16),
-                            .gitDiff: .init(family: "Monaco", size: 17)])
+        PaneFont.configure([.gitGraph: .init(families: ["Helvetica", "Hiragino Sans"], size: 19.5),
+                            .gitSidebar: .init(families: ["Menlo", "Hiragino Sans"], size: 16),
+                            .gitDiff: .init(families: ["Monaco", "Hiragino Mincho ProN"], size: 17)])
         let graph = try await openGraph(browser, window)
         await graph.diffLoading?.value
         let rows = try await graph.web.runScriptApplied("""
             const row = document.querySelector(".history-row");
             const height = row.getBoundingClientRect().height;
-            return getComputedStyle(row).fontFamily.includes("Helvetica") && Math.abs(height - 42) < 1
+            return /Helvetica.*Hiragino Sans/.test(getComputedStyle(row).fontFamily) && Math.abs(height - 42) < 1
                 && Math.abs(row.querySelector(".lanes").getBoundingClientRect().height - height) < 1;
             """, arguments: [:])
         #expect(rows)
         let diff = try await graph.diff.runScriptApplied("""
             const file = getComputedStyle(document.querySelector(".file.on"));
             const body = getComputedStyle(document.querySelector(".diff-line-content, .diff-line-new-content"));
-            return file.fontSize === "16px" && file.fontFamily.includes("Menlo") &&
-                body.fontSize === "17px" && body.fontFamily.includes("Monaco");
+            return file.fontSize === "16px" && /Menlo.*Hiragino Sans/.test(file.fontFamily) &&
+                body.fontSize === "17px" && /Monaco.*Hiragino Mincho ProN/.test(body.fontFamily);
             """, arguments: [:])
         #expect(diff)
     }
@@ -185,10 +218,10 @@ import WebKit
             const markdown = getComputedStyle(body);
             return font.fontSize === "23px" && font.fontFamily.includes("Menlo")
                 && Math.abs(parseFloat(getComputedStyle(note).fontSize) - 21 * 12 / 13) < 0.1
-                && markdown.fontSize === "21px" && markdown.fontFamily.includes("Helvetica");
+                && markdown.fontSize === "21px" && /Helvetica.*Hiragino Sans/.test(markdown.fontFamily);
             """
         PaneFont.configure([.gitSidebar: .init(family: "Menlo", size: 26),
-                            .markdown: .init(family: "Helvetica", size: 21),
+                            .markdown: .init(families: ["Helvetica", "Hiragino Sans"], size: 21),
                             .gitDiff: .init(family: "Monaco", size: 18)])
         try await waitFor { try await graph.diff.runScriptApplied(script, arguments: [:]) }
         try sendEditorKeys("t", in: window)

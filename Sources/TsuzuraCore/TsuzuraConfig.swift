@@ -13,12 +13,16 @@ package struct TsuzuraConfig: Sendable {
     }
 
     package struct FontSetting: Equatable, Sendable {
-        package var family: String?
+        package var families: [String]
         package var size: Double?
 
-        package init(family: String? = nil, size: Double? = nil) {
-            self.family = family
+        package init(families: [String] = [], size: Double? = nil) {
+            self.families = families
             self.size = size
+        }
+
+        package init(family: String, size: Double? = nil) {
+            self.init(families: [family], size: size)
         }
     }
 
@@ -148,11 +152,19 @@ package struct TsuzuraConfig: Sendable {
                     }
                     var setting = FontSetting()
                     if let family = table["family"] {
-                        if let name = family.tomlValue.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !name.isEmpty, name.rangeOfCharacter(from: .controlCharacters) == nil {
-                            setting.family = name
-                        } else {
-                            config.errors.append(fileError("\(key).family にフォントのファミリー名を指定してください"))
+                        let value = family.tomlValue
+                        let names = value.array?.map { $0.tomlValue.string } ?? [value.string]
+                        if names.isEmpty {
+                            config.errors.append(fileError("\(key).family にフォントを1つ以上指定してください"))
+                        }
+                        for (index, raw) in names.enumerated() {
+                            if let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !name.isEmpty, name.rangeOfCharacter(from: .controlCharacters) == nil {
+                                setting.families.append(name)
+                            } else {
+                                let position = value.array == nil ? "" : " の\(index + 1)件目"
+                                config.errors.append(fileError("\(key).family\(position) にフォントのファミリー名を指定してください"))
+                            }
                         }
                     }
                     if let size = table["size"] {

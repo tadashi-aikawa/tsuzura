@@ -2,6 +2,31 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
+@Test func configLoadsFontFamiliesInOrderAndKeepsValidEntries() async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        let toml = """
+        [fonts]
+        editor = { family = [" Menlo ", "Hiragino Sans"], size = 16 }
+        list = { family = ["", "Helvetica", 42, "Hiragino Sans"] }
+        preview = { family = [], size = 15 }
+        git_diff = { family = ["Monaco"] }
+        """
+        try Data(toml.utf8).write(to: url)
+        let config = try TsuzuraConfig.load(from: url, home: root)
+        #expect(config.fonts == [
+            .editor: .init(families: ["Menlo", "Hiragino Sans"], size: 16),
+            .list: .init(families: ["Helvetica", "Hiragino Sans"]),
+            .preview: .init(size: 15), .gitDiff: .init(family: "Monaco"),
+        ])
+        let errors = config.errors.map(\.localizedDescription)
+        #expect(errors.count == 3)
+        #expect(errors.contains { $0.contains("list.family の1件目") })
+        #expect(errors.contains { $0.contains("list.family の3件目") })
+        #expect(errors.contains { $0.contains("preview.family") })
+    }
+}
+
 @Test func configLoadsIndependentFonts() async throws {
     try await withWorkspace { root, _, _ in
         let url = root.appending(component: "config.toml")

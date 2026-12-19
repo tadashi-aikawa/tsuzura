@@ -253,14 +253,14 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         for target in fontTargets {
             let setting = PaneFont.settings[target]
             var values: [String: Any] = [:]
-            values["family"] = setting?.family
+            values["families"] = setting?.families ?? []
             values["size"] = setting?.size
             fonts[target.rawValue] = values
         }
         try await runScript("""
             const style = document.documentElement.style;
-            for (const [name, {family, size}] of Object.entries(fonts)) {
-                style.setProperty("--" + name + "-family", family ? JSON.stringify(family) : "");
+            for (const [name, {families, size}] of Object.entries(fonts)) {
+                style.setProperty("--" + name + "-family", families.map(f => JSON.stringify(f)).join(", "));
                 style.setProperty("--" + name + "-size", size ? size + "px" : "");
             }
             if (fonts.git_diff) gitDiff.fontSize(fonts.git_diff.size);
