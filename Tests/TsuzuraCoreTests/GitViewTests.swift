@@ -234,13 +234,14 @@ struct GitViewTests {
         }
     }
 
-    @Test func listingFollowsOnlyThePinnedHistoryOrAnUnambiguousWorktreeTip() async throws {
+    @Test func listingFollowsPinnedHistoryThenTipThenUniqueWorktreeHistory() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)
             try repo.write("base", "元")
             try repo.commit("root")
             let side = home.appending(component: "side", directoryHint: .isDirectory)
             try repo.run("worktree", "add", "-q", "-b", "side", side.path)
+            try runFixtureGit(repo.reader.executable, in: side, arguments: ["commit", "--allow-empty", "-qm", "途中"])
             try runFixtureGit(repo.reader.executable, in: side, arguments: ["commit", "--allow-empty", "-qm", "side"])
             try repo.run("branch", "alias", "side")
             try repo.write("base", "本流")
@@ -250,7 +251,8 @@ struct GitViewTests {
             let tip = try #require(tree.head)
             let main = try #require(graph.head)
             let parent = try #require(graph.commits.first { $0.hash == tip }?.parents.first)
-            let range = try #require(GitCommitRange(anchor: tip, edge: parent, commits: graph.commits))
+            let common = try #require(graph.commits.first { $0.hash == parent }?.parents.first)
+            let range = try #require(GitCommitRange(anchor: parent, edge: common, commits: graph.commits))
             let ref = "refs/heads/side"
             let pin = GitGraphPin.branch(ref)
             let other = GitCommitGraph.ListingSource.other(ref, root: tree.root, identity: try #require(tree.identity))
@@ -258,7 +260,10 @@ struct GitViewTests {
             #expect(graph.listingSource(for: .range(range), pin: nil) == other)
             #expect(graph.listingSource(for: .commit(tip), pin: .branch("refs/heads/alias")) == .row)
             #expect(graph.listingSource(for: .commit(parent), pin: pin) == other)
-            #expect(graph.listingSource(for: .commit(parent), pin: nil) == .row)
+            #expect(graph.listingSource(for: .commit(parent), pin: nil) == other)
+            #expect(graph.listingSource(for: .commit(parent), pin: .branch("refs/heads/alias")) == .row)
+            #expect(graph.listingSource(for: .commit(common), pin: nil) == .row)
+            #expect(graph.listingSource(for: .commit(common), pin: pin) == other)
             #expect(graph.listingSource(for: .commit(main), pin: pin) == .row)
             #expect(graph.listingSource(for: .uncommitted, pin: pin) == .row)
             #expect(graph.listingSource(for: .worktree(tree.root), pin: .branch("refs/heads/main")) == .row)
@@ -266,12 +271,48 @@ struct GitViewTests {
             let alias = home.appending(component: "alias", directoryHint: .isDirectory)
             try repo.run("worktree", "add", "-q", alias.path, "alias")
             let shared = try await repo.reader.graph()
+            #expect(shared.listingSource(for: .commit(parent), pin: nil) == .row)
             #expect(shared.listingSource(for: .commit(tip), pin: nil) == .row)
             #expect(shared.listingSource(for: .commit(tip), pin: pin) == other)
             try FileManager.default.removeItem(at: side)
             let missing = try await repo.reader.graph()
+            #expect(missing.listingSource(for: .commit(parent), pin: nil) == .row)
             #expect(missing.listingSource(for: .commit(tip), pin: nil) == .row)
             #expect(missing.listingSource(for: .commit(tip), pin: pin) == .unavailable(ref))
+        }
+    }
+
+    @Test func listingCountsMergedHistoryAndDetachedWorktrees() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("base", "元")
+            try repo.commit("root")
+            try repo.run("switch", "-qc", "topic")
+            try repo.write("topic", "変更")
+            try repo.commit("topic")
+            let topic = try #require(try await repo.reader.graph().head)
+            try repo.run("switch", "-q", "main")
+            try repo.run("commit", "--allow-empty", "-qm", "main")
+            let single = try await repo.reader.graph()
+            let base = try #require(single.commits.first { $0.hash == single.head }?.parents.first)
+            #expect(single.listingSource(for: .commit(base), pin: nil) == .row)
+            let side = home.appending(component: "side", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", "-b", "side", side.path)
+            try repo.run("-C", side.path, "merge", "-q", "--no-ff", "topic", "-m", "merge")
+            let graph = try await repo.reader.graph()
+            let tree = try #require(graph.worktrees.first { !$0.current })
+            let other = GitCommitGraph.ListingSource.other("refs/heads/side", root: tree.root, identity: try #require(tree.identity))
+            #expect(graph.listingSource(for: .commit(topic), pin: nil) == other)
+
+            let detached = home.appending(component: "detached", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", "--detach", detached.path, topic)
+            let shared = try await repo.reader.graph()
+            #expect(shared.listingSource(for: .commit(topic), pin: nil) == .row)
+            try repo.run("worktree", "remove", detached.path)
+            try repo.run("merge", "-q", "--no-ff", "side", "-m", "merged")
+            let merged = try await repo.reader.graph()
+            #expect(merged.listingSource(for: .commit(topic), pin: nil) == .row)
+            #expect(merged.listingSource(for: .commit(try #require(tree.head)), pin: nil) == other)
         }
     }
 

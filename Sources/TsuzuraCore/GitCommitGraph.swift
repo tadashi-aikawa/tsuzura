@@ -111,7 +111,7 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
         case .range(let range): hash = range.to
         }
 
-        // 固定はほかのブランチの行へ移っても残る。固定した履歴から外れたら行の先端で判定する。
+        // 固定はほかのブランチの行へ移っても残る。固定した履歴から外れたら固定なしと同じ判定にする。
         let candidates: [Worktree]
         if case .branch(let ref) = pin, ref.hasPrefix("refs/heads/"),
            let tip = refs.first(where: { $0.ref.utf8.elementsEqual(ref.utf8) })?.hash,
@@ -122,9 +122,22 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
             candidates = worktrees.filter { $0.branch?.utf8.elementsEqual(ref.utf8) == true }
         } else {
             guard hash != head else { return .row }
-            candidates = worktrees.filter { $0.head == hash && $0.branch != nil }
-            if !unresolvedCheckoutRefs.isEmpty,
-               refs.contains(where: { $0.hash == hash && unresolvedCheckoutRefs.contains($0.ref) }) { return .row }
+            let tips = worktrees.filter { $0.head == hash && $0.branch != nil }
+            let unresolved = Set(unresolvedCheckoutRefs)
+            let unresolvedTips = Set(refs.lazy.filter { unresolved.contains($0.ref) }.map(\.hash))
+            guard !unresolvedTips.contains(hash) else { return .row }
+            if !tips.isEmpty {
+                candidates = tips
+            } else {
+                // --date-order の逆順なら親が先。マージの第2親以降も含め、選んだコミットから子孫を拾う。
+                var descendants: Set<String> = [hash]
+                for commit in commits.reversed() where commit.parents.contains(where: descendants.contains) {
+                    descendants.insert(commit.hash)
+                }
+                // detached HEADも同じ履歴なら、ブランチ付きのworktreeだけに絞ると行き先を取り違える。
+                guard head.map(descendants.contains) != true, unresolvedTips.isDisjoint(with: descendants) else { return .row }
+                candidates = worktrees.filter { $0.head.map(descendants.contains) == true }
+            }
         }
         guard candidates.count == 1, let tree = candidates.first, let ref = tree.branch else { return .row }
         guard let identity = tree.identity else { return .unavailable(ref) }

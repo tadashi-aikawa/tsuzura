@@ -684,6 +684,23 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         }
     }
 
+    @Test func listingOpensEarlierCommitInTheOnlyWorktree() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let first = try #require(view.graph?.commits.first { $0.parents.isEmpty }?.hash)
+            try #require(view.selectCommit(first))
+            await view.diffLoading?.value
+            let path = try #require(view.state.selectedPath)
+            try sendEditorKeys("o", in: window)
+            await pane.gitRootTask?.value
+            try #require(browser.activePane !== pane)
+            try await waitFor { !browser.activePane.isLoading }
+            #expect(browser.activePane.previewEntry?.path == root.appending(path: path).path)
+        }
+    }
+
     @Test func listingOpensCleanWorktreeForBranchAndChecksItAgainBeforeOpening() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let root = try repository(browser.activePane)
@@ -703,27 +720,31 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             let tree = try #require(view.graph?.worktrees.first { !$0.current })
             try #require(tree.dirtyCount == 0)
             let head = try #require(tree.head)
-            try #require(view.selectCommit(head))
-            await view.diffLoading?.value
-            try #require(view.state.selectedPath == "src/side.txt")
-            try sendEditorKeys("o", in: window)
-            await pane.gitRootTask?.value
-            try #require(browser.activePane !== pane)
-            try await waitFor { !browser.activePane.isLoading }
-            #expect(browser.activePane.previewEntry?.path == file.resolvingSymlinksInPath().path)
-            try sendEditorKeys("q", in: window)
+            let parent = try #require(view.graph?.commits.first { $0.hash == head }?.parents.first)
+            for hash in [head, parent] {
+                try #require(view.selectCommit(hash))
+                await view.diffLoading?.value
+                try #require(view.state.pin == nil && view.state.selectedPath == "src/side.txt")
+                try sendEditorKeys("o", in: window)
+                await pane.gitRootTask?.value
+                try #require(browser.activePane !== pane)
+                try await waitFor { !browser.activePane.isLoading }
+                #expect(browser.activePane.previewEntry?.path == file.resolvingSymlinksInPath().path)
+                try sendEditorKeys("q", in: window)
+            }
 
-            // ラベルで固定し、先端より前のコミットでフォルダを開く。
+            // 共通の履歴で固定を外すと、開く先がsideからmainに変わる。
             _ = try await view.web.evaluateJavaScript("document.querySelector(`.history-row [data-focus-ref='refs/heads/side']`).click()")
             try await waitFor { view.state.pin == .branch("refs/heads/side") }
-            let parent = try #require(view.graph?.commits.first { $0.hash == head }?.parents.first)
-            try #require(view.selectCommit(parent))
+            let common = try #require(view.graph?.commits.first { $0.parents.isEmpty }?.hash)
+            try #require(view.selectCommit(common))
             await view.diffLoading?.value
-            // パスと差分が同じでも、開くのを待つ間に固定を外したら移動しない。
+            try #require(view.state.selectedPath != nil)
             try sendEditorKeys("o", in: window)
             view.cancelRange()
             await pane.gitRootTask?.value
             #expect(browser.activePane === pane)
+            #expect(pane.statusMessage == "選択中の項目が変わったため開けません")
             #expect(view.state.pin == nil)
             try #require(view.selectCommit(head, pin: .branch("refs/heads/side")))
             try #require(view.selectCommit(parent))
