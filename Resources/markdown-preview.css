@@ -38,6 +38,11 @@
     --mermaid-alert: light-dark(#a5392f, #e88d84);
 }
 html { background: var(--background); color: var(--text); }
+/* 一覧にフォーカスを残しても、選択範囲をコードの灰色の背景と区別できるようにする。 */
+::selection {
+    background-color: light-dark(#8fcaff, #20669e);
+    color: light-dark(#102337, #fff);
+}
 body {
     margin: 0;
     padding: 4px 2px 12px;
