@@ -5,6 +5,7 @@ struct EditorBuffer {
     private(set) var string: NSString
     private(set) var starts: [Int]
     private(set) var mixedEndings: [EditorLineEnding]?
+    var finalEnding: EditorLineEnding?
     private(set) var removedAllLines = false
     private let defaultEnding: EditorLineEnding
     var end: Int { string.length }
@@ -31,6 +32,21 @@ struct EditorBuffer {
     }
 
     func lineEnd(_ row: Int) -> Int { row + 1 < starts.count ? starts[row + 1] - 1 : end }
+
+    // 末尾の追加・削除では、本文内の改行と別に持つ最終改行が入れ替わる。
+    // ハンクの直前の行も含め、既存の改行の種類は行に残す。
+    mutating func restoreTailEndings(from previous: EditorBuffer, terminated: Bool) {
+        let last = starts.count - 1
+        let oldLast = previous.starts.count - 1
+        if last > oldLast, let ending = previous.finalEnding, ending != defaultEnding {
+            if mixedEndings == nil { mixedEndings = Array(repeating: defaultEnding, count: last) }
+            mixedEndings?[oldLast] = ending
+        }
+        if !terminated { finalEnding = nil }
+        else if last < oldLast { finalEnding = previous.mixedEndings?[last] ?? defaultEnding }
+        else if last == oldLast { finalEnding = previous.finalEnding ?? defaultEnding }
+        else { finalEnding = defaultEnding }
+    }
     func previous(_ p: Int) -> Int { p > 0 ? string.rangeOfComposedCharacterSequence(at: p - 1).location : 0 }
     func next(_ p: Int) -> Int { p < end ? NSMaxRange(string.rangeOfComposedCharacterSequence(at: p)) : end }
     func character(_ p: Int) -> String { slice(p..<next(p)) }

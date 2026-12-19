@@ -17,8 +17,7 @@ public struct EditorFile: Sendable {
     fileprivate(set) var starts: [Int]
     let defaultEnding: EditorLineEnding
     private(set) var mixedEndings: [EditorLineEnding]?
-    private let finalEnding: EditorLineEnding?
-    var hasFinalNewline: Bool { finalEnding != nil }
+    private(set) var finalEnding: EditorLineEnding?
     fileprivate(set) var gitReader: GitViewReader?
     fileprivate let hasBOM: Bool
     fileprivate var permissions: mode_t
@@ -84,6 +83,7 @@ public struct EditorFile: Sendable {
     package func applyingFormat(of editor: VimEditor) -> Self {
         var file = self
         file.mixedEndings = editor.buffer.mixedEndings
+        file.finalEnding = editor.buffer.finalEnding
         return file
     }
 

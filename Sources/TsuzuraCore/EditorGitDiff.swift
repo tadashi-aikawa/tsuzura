@@ -17,9 +17,9 @@ package struct EditorGitDiff: Sendable, Equatable {
         hunks.first { $0.deletion == boundary }
     }
 
-    package func hunk(at row: Int, lineCount: Int) -> Hunk? {
+    package func hunk(at row: Int, lineCount: Int, includingAdditions: Bool = false) -> Hunk? {
         // 削除は赤い三角の直下から開く。末尾の削除には直下の行がない。
-        if let change = hunks.first(where: { !$0.old.isEmpty && $0.new.contains(row) }) { return change }
+        if let change = hunks.first(where: { (includingAdditions || !$0.old.isEmpty) && $0.new.contains(row) }) { return change }
         return hunk(atDeletion: row) ?? (row == lineCount - 1 ? hunk(atDeletion: lineCount) : nil)
     }
 
@@ -132,8 +132,16 @@ package struct EditorGitDiff: Sendable, Equatable {
 
 package struct EditorGitBase: Sendable {
     private let bytes: [UInt8]
+    let existsInHead: Bool
+
+    // 新規ファイルもガターでは全行を追加として扱う。戻すときは空のblobと区別する。
+    private init() {
+        bytes = []
+        existsInHead = false
+    }
 
     init(_ data: Data) throws {
+        existsInHead = true
         let body = data.dropFirst(data.starts(with: [0xef, 0xbb, 0xbf]) ? 3 : 0)
         guard !body.contains(0), let raw = String(validating: body, as: UTF8.self) else {
             throw GitViewError.invalidOutput
@@ -171,8 +179,8 @@ package struct EditorGitBase: Sendable {
         return result
     }
 
-    @concurrent package func changes(in text: String, file: EditorFile) async -> EditorGitDiff {
-        diff(text: text, finalNewline: file.hasFinalNewline)
+    @concurrent package func changes(in text: String, finalNewline: Bool) async -> EditorGitDiff {
+        diff(text: text, finalNewline: finalNewline)
     }
 
     package struct Preview: Sendable, Equatable {
@@ -181,20 +189,23 @@ package struct EditorGitBase: Sendable {
     }
 
     // 開いた箇所だけを文字列に戻す。行末の改行の有無も表示側で区別する。
-    @concurrent package func preview(_ hunk: EditorGitDiff.Hunk, text: String, file: EditorFile) async -> Preview {
-        func body(_ bytes: [UInt8], _ range: Range<Int>) -> String {
-            guard !range.isEmpty else { return "" }
-            var start = 0, row = 0
-            for i in bytes.indices where bytes[i] == 10 {
-                row += 1
-                if row == range.lowerBound { start = i + 1 }
-                if row == range.upperBound { return String(decoding: bytes[start...i], as: UTF8.self) }
-            }
-            return String(decoding: bytes[start...], as: UTF8.self)
+    private func body(_ bytes: [UInt8], _ range: Range<Int>) -> String {
+        guard !range.isEmpty else { return "" }
+        var start = 0, row = 0
+        for i in bytes.indices where bytes[i] == 10 {
+            row += 1
+            if row == range.lowerBound { start = i + 1 }
+            if row == range.upperBound { return String(decoding: bytes[start...i], as: UTF8.self) }
         }
+        return String(decoding: bytes[start...], as: UTF8.self)
+    }
+
+    func original(_ hunk: EditorGitDiff.Hunk) -> String { body(bytes, hunk.old) }
+
+    @concurrent package func preview(_ hunk: EditorGitDiff.Hunk, text: String, finalNewline: Bool) async -> Preview {
         var current = Array(text.utf8)
-        if file.hasFinalNewline { current.append(10) }
-        return Preview(before: body(bytes, hunk.old), after: body(current, hunk.new))
+        if finalNewline { current.append(10) }
+        return Preview(before: original(hunk), after: body(current, hunk.new))
     }
 
     package static func load(_ file: EditorFile) async throws -> Self? {
@@ -218,14 +229,14 @@ package struct EditorGitBase: Sendable {
                 let records = try GitViewRead.records(status)
                 guard records.contains(Data("# branch.oid (initial)".utf8)),
                       records.contains(where: { $0.first != 35 }) else { return nil }
-                return try Self(Data())
+                return Self()
             }
             if entry.isEmpty {
                 let data = try read.git(literal + ["status", "--porcelain=v1", "-z", "--no-renames",
                                                    "--untracked-files=all", "--", path])
                 let records = try GitViewRead.records(data)
                 guard records.count == 1 else { return nil }
-                return try Self(Data())
+                return Self()
             }
             let records = try GitViewRead.records(entry)
             guard records.count == 1, let record = records.first, let tab = record.firstIndex(of: 9) else { return nil }

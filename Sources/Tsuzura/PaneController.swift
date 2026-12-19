@@ -984,6 +984,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             // Space d の長押しを、新たな dd による行削除として解釈しない。
             holdsLastKey = true
             editor.showGitPreview(row: model.row)
+        case .revertGitHunk:
+            // 2打目のリピートで直前の編集まで取り消さない。
+            holdsLastKey = true
+            editor.revertGitHunk()
         case .moveGitDiff(let forward): editor.moveGitDiff(forward: forward)
         case nil:
             if let direction = editor.model.searchInput, searchField == nil { beginSearch(direction: direction) }

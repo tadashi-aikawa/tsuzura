@@ -112,3 +112,73 @@ private func compare(_ head: String, _ text: String, finalNewline: Bool = true) 
     for key in "v d" { #expect(visual.key(key) != .showGitDiff) }
     #expect(visual.text == "ne")
 }
+
+@Test func editorGitRevertKeysOnlyStartInNormalMode() {
+    let editor = VimEditor("one")
+    for key in "uU" {
+        #expect(editor.key(" ") == nil)
+        #expect(editor.key(key) == .revertGitHunk)
+        #expect(editor.pending.isEmpty)
+    }
+    for keys in ["2 u", "v u", "i u"] {
+        for key in keys { #expect(editor.key(key) != .revertGitHunk) }
+        editor.key("\u{1b}")
+    }
+    #expect(editor.text == " uone")
+}
+
+@Test(arguments: [
+    ("一\n二\n三\n", "", 0, "一\n二\n三\n"),
+    ("", "追加\n", 0, ""),
+    ("一\n二\n三", "一\n", 0, "一\n二\n三"),
+    ("一\n", "一\n二\n三", 2, "一\n"),
+    ("一\n", "一", 0, "一\n"),
+    ("一", "一\n", 0, "一"),
+    ("一\n二\n三\n", "一\n三\n", 1, "一\n二\n三\n"),
+    ("旧\n間\n末\n", "新\n間\n追加\n末\n", 2, "新\n間\n末\n"),
+    ("一\n二\n", "一\r\n二\r追加\n", 2, "一\r\n二\r"),
+    ("一\n二\n三\n", "一\r\n二\r", 1, "一\r\n二\r三\r\n"),
+    ("が\n", "か\u{3099}\n", 0, "が\n")
+])
+func editorGitRevertPreservesFileFormatAndHistory(_ head: String, _ current: String, _ row: Int, _ expected: String) throws {
+    let url = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try Data(current.utf8).write(to: url)
+    let fs = LocalFileSystem { _ in throw CocoaError(.featureUnsupported) }
+    let file = try fs.readEditorFile(url)
+    let editor = VimEditor(file: file)
+    let base = try EditorGitBase(Data(head.utf8))
+    editor.placeCursor(editor.start(of: row))
+    let cursor = editor.cursor
+    editor.revertGitHunk(base.diff(text: editor.text, finalNewline: editor.hasFinalNewline), base: base)
+    #expect(editor.dirty)
+    editor.key("u")
+    #expect(!editor.dirty && editor.cursor == cursor)
+    editor.key("\u{12}")
+    let result = try fs.saveEditorFile(file.applyingFormat(of: editor), text: editor.text, force: false)
+    editor.markSaved(result)
+    #expect(!editor.dirty)
+    #expect(try Data(contentsOf: url) == Data(expected.utf8))
+    editor.key("u")
+    #expect(editor.dirty)
+    _ = try fs.saveEditorFile(result.applyingFormat(of: editor), text: editor.text, force: false)
+    #expect(try Data(contentsOf: url) == Data(current.utf8))
+}
+
+@Test func editorGitRevertHandlesAnEmptyLastEditingLine() throws {
+    let editor = VimEditor("a\n")
+    let base = try EditorGitBase(Data("a\nb".utf8))
+    editor.key("G")
+    editor.revertGitHunk(base.diff(text: editor.text, finalNewline: false), base: base)
+    #expect(editor.text == "a\nb" && !editor.hasFinalNewline)
+    editor.key("u")
+    #expect(editor.text == "a\n" && !editor.dirty)
+}
+
+@Test func editorGitRevertRefusesAnOversizedResult() throws {
+    let first = String(repeating: "a", count: EditorFile.limit / 2)
+    let editor = VimEditor("keep\n" + first)
+    let base = try EditorGitBase(Data((first + "\nkeep\n").utf8))
+    editor.revertGitHunk(base.diff(text: editor.text, finalNewline: false), base: base)
+    #expect(!editor.dirty && editor.message.contains("1 MiB"))
+}

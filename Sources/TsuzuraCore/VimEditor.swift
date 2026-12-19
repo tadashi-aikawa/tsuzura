@@ -18,7 +18,7 @@ package final class VimEditor {
     package enum Mode: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", visualLine = "VISUAL LINE" }
     package enum Action: Equatable {
         case save(force: Bool, close: Bool), close(force: Bool), tab(TabCommand)
-        case showGitDiff, moveGitDiff(forward: Bool)
+        case showGitDiff, moveGitDiff(forward: Bool), revertGitHunk
     }
     package enum ScrollRequest: Equatable { case top, center, bottom, halfPage(topRow: Int?) }
     package struct Register: Equatable {
@@ -61,6 +61,7 @@ package final class VimEditor {
     package private(set) var scrollRequest: ScrollRequest?
     private var scrollRows: Int?
     package var text: String { buffer.string as String }
+    package var hasFinalNewline: Bool { buffer.finalEnding != nil }
     package var row: Int { buffer.line(cursor) }
     package var column: Int { buffer.slice(buffer.starts[row]..<cursor).count }
     package var lineCount: Int { buffer.starts.count }
@@ -69,6 +70,7 @@ package final class VimEditor {
     package var selection: NSRange { NSRange(visualRange ?? cursor..<cursor) }
     private var saved: NSString
     private var savedEndings: [EditorLineEnding]?
+    private var savedFinalEnding: EditorLineEnding?
     package private(set) var dirty = false
     private var past: [Snapshot] = []
     private var future: [Snapshot] = []
@@ -226,8 +228,10 @@ package final class VimEditor {
         self.searchHistory = searchHistory
         comment = (PreviewLanguage.file(file.url) ?? PreviewLanguage.shebang(in: file.text)).flatMap(EditorComment.init)
         buffer = EditorBuffer(file.text, starts: file.starts, mixedEndings: file.mixedEndings, defaultEnding: file.defaultEnding)
+        buffer.finalEnding = file.finalEnding
         saved = buffer.string
         savedEndings = file.mixedEndings
+        savedFinalEnding = file.finalEnding
     }
 
     package func copyJumpList(from previous: VimEditor) {
@@ -242,9 +246,13 @@ package final class VimEditor {
     package func markSaved(_ file: EditorFile) {
         saved = file.text as NSString
         savedEndings = file.mixedEndings
+        savedFinalEnding = file.finalEnding
         updateDirty()
     }
-    private func updateDirty() { dirty = !buffer.string.isEqual(to: saved as String) || buffer.mixedEndings != savedEndings }
+    private func updateDirty() {
+        dirty = !buffer.string.isEqual(to: saved as String) || buffer.mixedEndings != savedEndings
+            || buffer.finalEnding != savedFinalEnding
+    }
     private var snapshot: Snapshot { Snapshot(buffer: buffer, cursor: cursor) }
     private var visual: Bool { mode == .visual || mode == .visualLine }
     private var visualRange: Range<Int>? {
@@ -302,7 +310,8 @@ package final class VimEditor {
 
     private func remember(_ previous: Snapshot, change: Change?) {
         defer { lineEdits.removeAll(keepingCapacity: true) }
-        guard !previous.buffer.string.isEqual(to: text) || previous.buffer.mixedEndings != buffer.mixedEndings else { return }
+        guard !previous.buffer.string.isEqual(to: text) || previous.buffer.mixedEndings != buffer.mixedEndings
+            || previous.buffer.finalEnding != buffer.finalEnding else { return }
         var entry = previous
         entry.lineEdits = lineEdits
         past.append(entry)
@@ -341,6 +350,44 @@ package final class VimEditor {
         guard let target = diff.jumpTarget(from: row, forward: forward, lineCount: lineCount) else { return }
         jumps.record(jumpPosition)
         placeCursor(buffer.starts[target])
+    }
+
+    package func revertGitHunk(_ diff: EditorGitDiff, base: EditorGitBase) {
+        guard mode == .normal, let hunk = diff.hunk(at: row, lineCount: lineCount, includingAdditions: true) else { return }
+        guard base.existsInHead else {
+            message = "HEADにこのファイルがないため差分を戻せません"
+            return
+        }
+        let previous = snapshot
+        let first = hunk.new.lowerBound
+        let last = hunk.new.upperBound
+        var start = first < lineCount ? buffer.starts[first] : buffer.end
+        let end = last < lineCount ? buffer.starts[last] : buffer.end
+        var replacement = base.original(hunk)
+        // Gitは改行を直前の行に含める。本文末尾に空の編集行だけが残る場合も
+        // 最終改行を別に持つバッファの形式に戻す。
+        let reachesEnd = last == lineCount || (!hasFinalNewline && end == buffer.end)
+        let terminated = replacement.hasSuffix("\n") || (hunk.old.isEmpty && first > 0)
+        if reachesEnd {
+            if replacement.hasSuffix("\n") { replacement.removeLast() }
+            if first == lineCount { replacement = "\n" + replacement }
+            if hunk.old.isEmpty && first > 0 { start -= 1 }
+        }
+        guard text.utf8.count - buffer.slice(start..<end).utf8.count + replacement.utf8.count <= EditorFile.limit else {
+            message = "差分を戻すと本文が1 MiBを超えます"
+            return
+        }
+        let originalRow = row
+        replace(start..<end, with: replacement, linewiseStart: first + min(hunk.old.count, hunk.new.count))
+        if reachesEnd { buffer.restoreTailEndings(from: previous.buffer, terminated: terminated) }
+        if hunk.new.isEmpty {
+            // 最終行の上下に削除があるとき、続けて下側も戻せるよう元の行に残す。
+            let shift = first <= originalRow ? replacement.utf16.count : 0
+            placeCursor(previous.cursor + shift)
+        } else {
+            placeCursor(buffer.starts[min(first, lineCount - 1)])
+        }
+        remember(previous, change: nil)
     }
 
     private func travelJumpList(count: Int, forward: Bool) {
@@ -558,6 +605,7 @@ package final class VimEditor {
             if keys == "gt" { return .tab(.next) }
             if keys == "gT" { return .tab(.previous) }
             if keys == " d" { return .showGitDiff }
+            if keys == " u" || keys == " U" { return .revertGitHunk }
             if keys == " j" || keys == " J" { return .moveGitDiff(forward: true) }
             if keys == " k" || keys == " K" { return .moveGitDiff(forward: false) }
         }

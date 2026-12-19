@@ -94,6 +94,104 @@ import Testing
         }
     }
 
+    @Test func editorGitRevertFromPreviewLeavesOtherHunksAndIndexAlone() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let url = try #require(pane.previewEntry?.url)
+            try Data("先頭\n旧\n間\n末尾\n".utf8).write(to: url)
+            let root = try repository(pane)
+            let staged = "先頭\n新\n追加\n間\n別\n"
+            try Data(staged.utf8).write(to: url)
+            try git(root, "add", "--", url.lastPathComponent)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            let editor = try #require(pane.fileEditor)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try sendEditorKeys(" j", in: window)
+            try await waitFor { editor.model.row == 1 }
+            try sendEditorKeys("j d", in: window)
+            try await waitFor { editor.gitPreview != nil }
+            try sendEditorKeys(" u", in: window)
+            try window.sendEvent(editorKeyEvent("u", [], "u", isARepeat: true, in: window))
+            try await waitFor { Array(editor.gitDiff.modified) == [3] }
+            #expect(editor.gitPreview == nil && editor.model.dirty)
+            #expect(editor.textView.string == "先頭\n旧\n間\n別")
+            #expect(try Data(contentsOf: url) == Data(staged.utf8))
+            try git(root, "diff", "--quiet", "--", url.lastPathComponent)
+            try sendEditorKeys("u", in: window)
+            #expect(!editor.model.dirty && editor.model.row == 2)
+            try window.sendEvent(editorKeyEvent("r", .control, "\u{12}", in: window))
+            #expect(editor.model.dirty && editor.model.row == 1)
+            try sendEditorKeys(":w\r", in: window)
+            try await waitFor { !pane.savingEditor && !editor.model.dirty }
+            #expect(try Data(contentsOf: url) == Data("先頭\n旧\n間\n別\n".utf8))
+        }
+    }
+
+    @Test func editorGitRevertWaitsForComparisonAndCancelsOnInput() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let url = try #require(pane.previewEntry?.url)
+            try Data("abc\nkeep\ndef\n".utf8).write(to: url)
+            _ = try repository(pane)
+            try Data("abc\nkeep\ndef".utf8).write(to: url)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor?.gitDiff.modified.contains(2) == true }
+            let editor = try #require(pane.fileEditor)
+            try sendEditorKeys("x uG", in: window)
+            try await waitFor { editor.gitDiff.modified.contains(0) }
+            #expect(editor.model.text == "bc\nkeep\ndef")
+            try sendEditorKeys(" u", in: window)
+            try await waitFor { Array(editor.gitDiff.modified) == [0] }
+            #expect(editor.model.hasFinalNewline)
+            try sendEditorKeys("u", in: window)
+            try await waitFor { editor.gitDiff.modified.contains(2) }
+            #expect(!editor.model.hasFinalNewline)
+            try sendEditorKeys("ggx u", in: window)
+            try window.sendEvent(editorKeyEvent("u", [], "u", isARepeat: true, in: window))
+            try await waitFor { !editor.gitDiff.modified.contains(0) }
+            #expect(editor.model.text == "abc\nkeep\ndef" && !editor.model.dirty)
+            try sendEditorKeys(" u", in: window)
+            #expect(!editor.model.dirty)
+            try sendEditorKeys("u", in: window)
+            #expect(editor.model.text == "c\nkeep\ndef")
+        }
+    }
+
+    @Test func editorGitRevertSeparatesDeletionsAroundTheLastLine() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let url = try #require(browser.activePane.previewEntry?.url)
+            try Data("a\nb\nc\n".utf8).write(to: url)
+            _ = try repository(browser.activePane)
+            try Data("b\n".utf8).write(to: url)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { browser.activePane.fileEditor != nil }
+            let editor = try #require(browser.activePane.fileEditor)
+            try sendEditorKeys(" u", in: window)
+            try await waitFor { editor.model.text == "a\nb" }
+            #expect(editor.model.row == 1)
+            try sendEditorKeys(" u", in: window)
+            try await waitFor { editor.gitDiff == EditorGitDiff() }
+            #expect(editor.model.text == "a\nb\nc")
+            try sendEditorKeys("uu", in: window)
+            #expect(editor.model.text == "b" && !editor.model.dirty)
+        }
+    }
+
+    @Test func editorGitRevertProtectsNewFiles() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let url = try #require(browser.activePane.previewEntry?.url)
+            try git(url.deletingLastPathComponent(), "init", "-q")
+            try Data("new\n".utf8).write(to: url)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { browser.activePane.fileEditor?.gitDiff.added.contains(0) == true }
+            let editor = try #require(browser.activePane.fileEditor)
+            try sendEditorKeys(" u", in: window)
+            #expect(editor.model.message.contains("HEAD"))
+            #expect(!editor.model.dirty && editor.model.text == "new")
+        }
+    }
+
     @Test func editorGitJumpWaitsForEditAndUndoAndCancelsOnNewInput() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let url = try #require(browser.activePane.previewEntry?.url)

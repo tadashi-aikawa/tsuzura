@@ -33,7 +33,12 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private var gitBase: EditorGitBase?
     private var gitLoad: Task<Void, Never>?
     private var gitComparison: Task<Void, Never>?
-    private var pendingGitJump: Bool?
+    private enum GitAction {
+        case jump(forward: Bool)
+        case revert(row: Int)
+    }
+    private var pendingGitAction: GitAction?
+    private var comparedFinalNewline = false
     private var gitPreviewTask: Task<Void, Never>?
     private(set) var gitPreview: EditorGitPreview?
     private(set) var gitDiff = EditorGitDiff() {
@@ -57,7 +62,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             guard let self, !Task.isCancelled else { return }
             gitLoad = nil
             gitBase = base
-            if base == nil { pendingGitJump = nil; gitDiff = EditorGitDiff() }
+            if base == nil { pendingGitAction = nil; gitDiff = EditorGitDiff() }
             else { compareGitLines(immediately: true) }
         }
     }
@@ -66,32 +71,44 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         if !immediately { dismissGitPreview() }
         guard let gitBase else { return }
         gitComparison?.cancel()
-        gitComparison = Task { [weak self, file] in
+        comparedFinalNewline = model.hasFinalNewline
+        gitComparison = Task { [weak self, comparedFinalNewline] in
             if !immediately { try? await Task.sleep(for: .milliseconds(120)) }
             guard !Task.isCancelled, let text = self?.model.text else { return }
-            let result = await gitBase.changes(in: text, file: file)
+            let result = await gitBase.changes(in: text, finalNewline: comparedFinalNewline)
             guard let self, !Task.isCancelled else { return }
             gitComparison = nil
             gitDiff = result
-            if let forward = pendingGitJump {
-                pendingGitJump = nil
-                moveGitDiff(forward: forward)
+            if let action = pendingGitAction {
+                pendingGitAction = nil
+                performGitAction(action)
             }
         }
     }
 
-    func moveGitDiff(forward: Bool) {
+    func moveGitDiff(forward: Bool) { performGitAction(.jump(forward: forward)) }
+
+    func revertGitHunk() { performGitAction(.revert(row: model.row)) }
+
+    private func performGitAction(_ action: GitAction) {
         if gitLoad != nil || gitComparison != nil {
-            pendingGitJump = forward
+            pendingGitAction = action
             return
         }
         let previousRow = model.row
-        model.moveGitDiff(gitDiff, forward: forward)
-        if model.row != previousRow { render(previousRow: previousRow) }
+        switch action {
+        case .jump(let forward):
+            model.moveGitDiff(gitDiff, forward: forward)
+            if model.row == previousRow { return }
+        case .revert(let row):
+            guard active, row == previousRow, let gitBase else { return }
+            model.revertGitHunk(gitDiff, base: gitBase)
+        }
+        render(previousRow: previousRow)
     }
 
     @discardableResult func dismissGitPreview() -> Bool {
-        pendingGitJump = nil
+        pendingGitAction = nil
         let open = gitPreview != nil || gitPreviewTask != nil
         gitPreviewTask?.cancel()
         gitPreviewTask = nil
@@ -120,11 +137,12 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
                        else { gitDiff.hunk(at: row, lineCount: model.lineCount) }
             guard let hunk else { return }
             let source = model.text
-            var previews = [await gitBase.preview(hunk, text: source, file: file)]
+            let finalNewline = model.hasFinalNewline
+            var previews = [await gitBase.preview(hunk, text: source, finalNewline: finalNewline)]
             // 最終行を挟む2つの削除は、キー操作では同じ行からしか開けない。
             if deletion == nil, row == model.lineCount - 1, hunk.deletion == row,
                let tail = gitDiff.hunk(atDeletion: row + 1) {
-                previews.append(await gitBase.preview(tail, text: source, file: file))
+                previews.append(await gitBase.preview(tail, text: source, finalNewline: finalNewline))
             }
             window?.contentView?.layoutSubtreeIfNeeded()
             guard !Task.isCancelled, active, window != nil, let fragment = lineFragment(row) else { return }
@@ -442,6 +460,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             compareGitLines()
         } else if resetHorizontalScroll {
             syntaxDrawing.refresh()
+        } else if comparedFinalNewline != model.hasFinalNewline {
+            compareGitLines()
         }
         textView.isEditable = model.mode == .insert
         textView.isSelectable = true
