@@ -43,7 +43,7 @@ body {
     padding: 4px 2px 12px;
     font: var(--md-font-size)/var(--md-line-height) -apple-system, sans-serif;
     overflow-wrap: anywhere;
-    -webkit-user-select: none;
+    -webkit-user-select: text;
 }
 body > :first-child { margin-top: 0; }
 h1, h2, h3, h4, h5, h6 { line-height: var(--md-heading-line-height); margin: var(--md-heading-margin); }

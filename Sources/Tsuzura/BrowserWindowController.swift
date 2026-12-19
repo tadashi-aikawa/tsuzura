@@ -661,6 +661,8 @@ class BrowserWindow: NSWindow {
                 return super.performKeyEquivalent(with: event)
             }
             if pane.awaitingPrefixKey { return pane.handle(key: key) }
+            if key == KeyStroke("c", modifiers: .command), firstResponder === pane.table,
+               pane.copySelection(from: browser.preview) { return true }
             switch PaneKeys.interpret(key, after: [], mode: .navigation) {
             case .command(.enterPath), .command(.redo):
                 if pane.handle(key: key) { return true }

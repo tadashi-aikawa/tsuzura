@@ -4,6 +4,78 @@ import WebKit
 import TsuzuraCore
 @testable import Tsuzura
 
+@Test(arguments: ["txt", "swift", "md"])
+@MainActor func previewDragCopiesOnlySelectedTextAndKeepsListKeys(_ ext: String) async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(fixtureExtension: ext, pasteboard: board, keyWindowCheck: { _ in true }) { browser, window in
+        let pane = browser.activePane
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        window.contentView?.layoutSubtreeIfNeeded()
+        // 「text」の中央の2文字を、実際の描画位置からドラッグする。
+        let rect = try await web.callAsyncJavaScript("""
+            await coloring;
+            const node = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT).nextNode();
+            const range = new Range();
+            range.setStart(node, 1);
+            range.setEnd(node, 3);
+            const r = range.getBoundingClientRect();
+            return [r.left, r.right, r.top + r.height / 2];
+            """, in: nil, contentWorld: .defaultClient)
+        let points = try #require(rect as? [Double])
+        // 非表示ウィンドウではAppKitがマウスイベントを配送しないのでWebKitに直接渡す。
+        for (index, type) in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp].enumerated() {
+            let y = web.isFlipped ? points[2] : web.bounds.height - points[2]
+            let point = web.convert(NSPoint(x: points[index == 0 ? 0 : 1], y: y), to: nil)
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: index + 1, clickCount: 1, pressure: 1))
+            switch type {
+            case .leftMouseDown: web.mouseDown(with: event)
+            case .leftMouseDragged: web.mouseDragged(with: event)
+            default: web.mouseUp(with: event)
+            }
+        }
+        try await waitFor { try await web.evaluateJavaScript("getSelection().toString()") as? String == "ex" }
+        #expect(window.firstResponder === pane.table)
+        let copy = try editorKeyEvent("c", .command, "c", in: window)
+        #expect(window.performKeyEquivalent(with: copy))
+        try await waitFor { board.string(forType: .string) == "ex" }
+        let row = pane.table.selectedRow
+        try sendEditorKeys("j", in: window)
+        #expect(pane.table.selectedRow == row + 1)
+    }
+}
+
+@Test(arguments: ["txt", "swift"])
+@MainActor func previewCopyPreservesBlankLinesAndHonorsLaterCopies(_ ext: String) async throws {
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(fixtureExtension: ext, pasteboard: board, keyWindowCheck: { _ in true }) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath)
+        try FileManager.default.createDirectory(at: root.appending(component: ".git"), withIntermediateDirectories: false)
+        let file = root.appending(component: "例.\(ext)")
+        let source = "func f() {\n\n\n\tprint(\"日本語\")\n\n}\n"
+        try Data(source.utf8).write(to: file)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        #expect(try await previewSource(browser.preview) == source)
+        let web = try #require(browser.preview.webPreview)
+        try await web.runScript("await coloring; getSelection().selectAllChildren(document.querySelector('pre.source'))", arguments: [:])
+        let copy = try editorKeyEvent("c", .command, "c", in: window)
+        try sendEditorKeys("yr", in: window)
+        let first = try #require(pane.operations.pathCopyTask)
+        #expect(window.performKeyEquivalent(with: copy))
+        #expect(first.isCancelled)
+        try await waitFor { board.string(forType: .string) == source }
+        #expect(window.performKeyEquivalent(with: copy))
+        try sendEditorKeys("yr", in: window)
+        await pane.operations.pathCopyTask?.value
+        try await web.runScript("return true", arguments: [:])
+        #expect(board.string(forType: .string) == file.lastPathComponent)
+    }
+}
+
 @Test @MainActor func syntaxPreviewColorsMarkdownAndGrepAndTracksAppearance() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         window.appearance = NSAppearance(named: .aqua)
@@ -91,7 +163,8 @@ import TsuzuraCore
 }
 
 @Test @MainActor func selectionShowsLatestTextWhileWebKitWarmsUp() async throws {
-    try await withBrowser(fixtureExtension: "txt") { browser, _ in
+    let board = NSPasteboard.withUniqueName()
+    try await withBrowser(fixtureExtension: "txt", pasteboard: board, keyWindowCheck: { _ in true }) { browser, window in
         let preview = browser.preview, pane = browser.activePane
         _ = try await previewSource(preview)
         let web = try #require(preview.webPreview)
@@ -108,7 +181,13 @@ import TsuzuraCore
             preview.update(FileEntry(url: file, isDirectory: false, values: nil), immediately: true, folderSource: pane.previewFolderSource)
             await preview.textRead?.value
             let fallback = preview.view.subviews.compactMap { $0 as? NSScrollView }.first { !$0.isHidden }
-            #expect((fallback?.documentView as? NSTextView)?.string == name)
+            let text = try #require(fallback?.documentView as? NSTextView)
+            #expect(text.string == name && text.isSelectable && !text.isEditable)
+            #expect(text.selectedRange().length == 0)
+            text.setSelectedRange(NSRange(location: 0, length: 3))
+            let copy = try editorKeyEvent("c", .command, "c", in: window)
+            #expect(window.performKeyEquivalent(with: copy))
+            #expect(board.string(forType: .string) == String(name.prefix(3)))
         }
         _ = try await web.callAsyncJavaScript("release()", in: nil, contentWorld: .defaultClient)
         try await warm.value

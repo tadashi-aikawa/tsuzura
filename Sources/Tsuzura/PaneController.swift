@@ -767,6 +767,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return (success ? "\(count)件をコピーしました" : "クリップボードに書き込めませんでした", success)
     }
 
+    func copySelection(from preview: PreviewController) -> Bool {
+        operations.cancelPathCopy()
+        let generation = operations.copyGeneration
+        let count = clipboard.board.changeCount
+        return preview.readSelection { [weak self] text in
+            // WebKitの応答を待つ間に行った別のコピーを上書きしない。
+            guard let self, !isClosed, generation == operations.copyGeneration, clipboard.board.changeCount == count else { return }
+            if !clipboard.writeText(text) { setStatus("クリップボードに書き込めませんでした") }
+            operations.refreshCutRows()
+        }
+    }
+
     private func copyPath(_ format: PathCopyFormat, files: [FileReference]) {
         guard !files.isEmpty else { setStatus("コピーする項目がありません"); return }
         switch format {

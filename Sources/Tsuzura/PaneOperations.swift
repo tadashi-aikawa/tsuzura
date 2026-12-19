@@ -55,11 +55,14 @@ final class PaneOperations {
     }
     // クリップボードを共有する別のペインでのコピーも、先に始めたGitルートの探索より優先する。
     var pathCopyTask: Task<Void, Never>?
+    private(set) var copyGeneration: UInt64 = 0
     private(set) var isReplayingHistory = false
     var isOperating: Bool { panes.allObjects.contains(where: \.isOperating) }
     var hasOpenEditor: Bool { panes.allObjects.contains { $0.fileEditor != nil } }
 
     func cancelPathCopy() {
+        // WebKitへの選択範囲の問い合わせはキャンセルできないため、古い応答を識別する。
+        copyGeneration &+= 1
         pathCopyTask?.cancel()
         pathCopyTask = nil
     }

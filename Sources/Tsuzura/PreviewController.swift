@@ -556,13 +556,35 @@ final class PreviewController: NSViewController {
         if deferredWebRender == nil { displayedLink = render.link }
     }
 
+    // キー入力は一覧が受けるので、表示中の本文から選択範囲だけを取り出す。
+    func readSelection(_ receive: @escaping @MainActor (String) -> Void) -> Bool {
+        guard isViewLoaded, view.window != nil else { return false }
+        if let web = webPreview, !web.isHiddenOrHasHiddenAncestor {
+            // ソースの行はブロック要素なので、Selectionの表示文字列では連続する空行が消える。
+            // Markdownでは逆に、段落やリストの境目を表示どおりにコピーする。
+            web.callAsyncJavaScript("""
+                const selection = window.getSelection();
+                if (!selection || selection.isCollapsed) return "";
+                return document.querySelector("body > pre.source")
+                    ? selection.getRangeAt(0).toString() : selection.toString();
+                """, in: nil, in: .defaultClient) { result in
+                if case .success(let value) = result, let text = value as? String, !text.isEmpty { receive(text) }
+            }
+            return true
+        }
+        guard let text = textScroll?.documentView as? NSTextView, !text.isHiddenOrHasHiddenAncestor,
+              text.selectedRange().length > 0 else { return false }
+        receive((text.string as NSString).substring(with: text.selectedRange()))
+        return true
+    }
+
     private func showPlainTextFallback(_ preview: FileTextPreview) {
         let scroll = textScroll ?? NSScrollView()
         let font = PaneFont.preview
         if textScroll == nil {
             let text = PreviewTextView()
             text.isEditable = false
-            text.isSelectable = false
+            text.isSelectable = true
             text.textColor = .labelColor
             text.drawsBackground = false
             text.textContainer?.lineFragmentPadding = 0
@@ -577,6 +599,7 @@ final class PreviewController: NSViewController {
             textScroll = scroll
         }
         let text = scroll.documentView as? NSTextView
+        text?.setSelectedRange(NSRange(location: 0, length: 0))
         text?.textStorage?.setAttributedString(NSAttributedString(string: preview.text, attributes: [
             .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: NSParagraphStyle.editorTabs(for: font),
         ]))
@@ -707,9 +730,6 @@ private extension FileEntry {
 private final class PreviewTextView: NSTextView {
     override var acceptsFirstResponder: Bool { false }
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
-    override func mouseDown(with event: NSEvent) {
-        (window?.windowController as? BrowserWindowController)?.focusActivePane()
-    }
 }
 
 private final class PreviewBackground: NSView {
