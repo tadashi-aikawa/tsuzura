@@ -52,6 +52,10 @@
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
 }
+/* gs の候補とファイル情報は一覧側にある。狭いプレビューは差分の本文だけに使う。 */
+.change-preview .main { grid-template-columns: minmax(0, 1fr); }
+.change-preview :is(.side, .grip, .bar) { display: none; }
+.change-preview .body { padding: 0; }
 .side {
   display: flex;
   flex-direction: column;

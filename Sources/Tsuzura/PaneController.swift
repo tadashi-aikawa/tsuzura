@@ -95,12 +95,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
               results.indices.contains(row) else { return nil }
         return results[row]
     }
-    var selectedLocationPreview: (entry: FileEntry, grepOffset: Int?, resolvesCandidate: Bool)? {
+    var selectedLocationPreview: (entry: FileEntry, grepOffset: Int?, resolvesCandidate: Bool, changes: GitChangePreview?)? {
         guard let kind = locationEntry?.kind else { return nil }
         if kind == .grep {
             guard let match = selectedGrepMatch else { return nil }
             let entry = FileEntry(url: URL(filePath: match.candidate.path), isDirectory: false, values: nil)
-            return (entry, match.offset, false)
+            return (entry, match.offset, false, nil)
         }
         guard let candidate = pathCompletionList.selectedCandidate else { return nil }
         let folderPicker = kind == .path || kind == .visited
@@ -108,7 +108,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let url = URL(filePath: candidate.path, directoryHint: isDirectory ? .isDirectory : .notDirectory)
         let entry = FileEntry(url: url, isDirectory: isDirectory, values: nil, fallbackModificationDate: candidate.modificationDate)
         // フォルダだけを選ぶ入力では種類が分かる。応答の遅いフォルダも本文の読み込み枠を塞がない。
-        return (entry, nil, !folderPicker)
+        return (entry, nil, !folderPicker, locationEntry?.changes)
     }
     private enum PathCompletionCommand { case tab, next, previous }
     private enum PathListing {
@@ -125,6 +125,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var recentFiles: [RecentFile]?
         var descendantEnumeration: DescendantSearch.Enumeration?
         var descendants: DescendantSearch.Snapshot?
+        var changes: GitChangePreview?
         var filteredDescendantCount: Int?
         var descendantSubmitMessage: String?
         var grepExecutable: URL?
@@ -1673,7 +1674,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         state.beginLocationEntry()
         historyReadTask?.cancel()
         historyReadTask = nil
-        locationEntry = LocationEntry(kind: kind, directory: state.directory, descendants: changes, grepExecutable: executable)
+        locationEntry = LocationEntry(kind: kind, directory: state.directory, descendants: changes,
+                                      changes: changes.map(GitChangePreview.init),
+                                      grepExecutable: executable)
         let appendsToCurrentPath = pathStart == .appendToCurrentPath
         if gitView != nil {
             gitViewTop?.constant = 40

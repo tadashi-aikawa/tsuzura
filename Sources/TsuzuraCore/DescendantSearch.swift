@@ -30,7 +30,7 @@ package struct DescendantSearch: Sendable {
         package let generation: Int
         package let status: Status
         package var count: Int { entries.count }
-        fileprivate let directory: URL
+        package let directory: URL
         fileprivate let entries: [Entry]
         fileprivate var isRanked = true
 

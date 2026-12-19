@@ -90,7 +90,26 @@ extension GitViewReader {
         try await listing(for: selection, repeating: repeating).files
     }
 
-    package func listing(for selection: GitViewSelection, repeating: Bool = false) async throws -> GitDiffListing {
+    // status の改名はインデックスとの比較。ステージ後の書き換えも含めて改名元を調べる。
+    package func renamePartner(of path: Data, from head: String) async throws -> String? {
+        guard GitViewRead.isHash(head) else { throw GitViewError.invalidOutput }
+        return try await read(bytes: limits.diffBytes) { read in
+            let data = try read.git(["diff", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv",
+                                     "--diff-filter=R", "-M", "--name-status", "-z", head, "--"])
+            var records = try GitViewRead.records(data).makeIterator()
+            while let status = records.next() {
+                guard status.first == 82, let old = records.next(), let new = records.next() else {
+                    throw GitViewError.invalidOutput
+                }
+                if new == path { return String(bytes: old, encoding: .utf8) }
+                if old == path { return String(bytes: new, encoding: .utf8) }
+            }
+            return nil
+        }
+    }
+
+    package func listing(for selection: GitViewSelection, repeating: Bool = false,
+                         worktreePaths: [String] = []) async throws -> GitDiffListing {
         if repeating { try await Task.sleep(for: Self.repeatDelay) }
         return try await read(bytes: limits.diffBytes) { read in
             let common = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "--numstat", "-M", "-z"]
@@ -111,8 +130,11 @@ extension GitViewReader {
                 // ほかのworktreeは、呼び手がそのworktreeの読み手(`opening(worktree:)`)で読む。
                 // 一覧の Git 表示と同じ dirty を使う。none ではサンドボックスが Git の子プロセスを
                 // 拒否し、cannot fork() で status ごと失敗して未追跡ファイルも取得できない。
-                let status = try read.git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z",
-                                           "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"])
+                // gs では選んだファイルだけを調べ直す。名前に * や : が入ってもパターンとして解釈させない。
+                let options = worktreePaths.isEmpty ? [] : ["--literal-pathspecs"]
+                let scope = worktreePaths.isEmpty ? [] : ["--"] + worktreePaths
+                let status = try read.git(options + ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z",
+                                                     "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"] + scope)
                 let records = try GitViewRead.records(status)
                 let prefix = "# branch.oid ".utf8
                 guard let header = records.first(where: { $0.starts(with: prefix) }) else { throw GitViewError.invalidOutput }
@@ -122,7 +144,7 @@ extension GitViewReader {
                 guard GitViewRead.isHash(head) else { throw GitViewError.invalidOutput }
                 // diff も一覧と上の status にそろえる。none で件数を取る parliament と違い、
                 // サブモジュール内だけの編集は除き、gitlink の変更は残す。
-                let data = try read.git(["diff", "--ignore-submodules=dirty"] + common + [head, "--"])
+                let data = try read.git(options + ["diff", "--ignore-submodules=dirty"] + common + [head, "--"] + worktreePaths)
                 var tracked = try GitViewRead.parseDiff(data, workingCopy: true)
                 var byPath = [Data: Int]()
                 for (i, file) in tracked.enumerated() { byPath[file.rawPath] = i }

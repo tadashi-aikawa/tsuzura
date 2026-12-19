@@ -46,6 +46,9 @@ final class PreviewController: NSViewController {
     private(set) var pending: Task<Void, Never>?
     private var requested: FileEntry?
     private var isCandidate = false
+    private var changes: GitChangePreview?
+    private var changeRead: Task<Void, Never>?
+    private(set) var changePage: WebPreview?
     private var grepOffset: Int?
     private var requestedFolderSource: FolderSource?
     private var queuedFolderRead: FolderRequest?
@@ -58,7 +61,7 @@ final class PreviewController: NSViewController {
     private var deferredWebRender: WebRender?
     private var imageRead: Task<Void, Never>?
     private var queuedImageRead: (url: URL, fileSystem: any FileSystem)?
-    var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil || imageRead != nil }
+    var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil || imageRead != nil || changeRead != nil }
     private var textScroll: NSScrollView?
     private(set) var webPreview: WebPreview?
     private var displayedMarkdown: FileEntry?
@@ -116,6 +119,7 @@ final class PreviewController: NSViewController {
 
     isolated deinit {
         webRetry?.cancel()
+        changeRead?.cancel()
         pending?.cancel()
         folderRead?.cancel()
         textRead?.cancel()
@@ -167,7 +171,8 @@ final class PreviewController: NSViewController {
     }
 
     func update(_ entry: FileEntry?, immediately: Bool = false, folderSource: FolderSource? = nil,
-                grepOffset: Int? = nil, resolvesCandidate: Bool = false, editor: FileEditorView? = nil) {
+                grepOffset: Int? = nil, resolvesCandidate: Bool = false, changes: GitChangePreview? = nil,
+                editor: FileEditorView? = nil) {
         // 一覧とエディターの切り替えでは、同じファイルのページをそのまま使う。
         if let editor, entry != nil, FileTextPreview.isMarkdown(editor.file.target) {
             if markdownScroll?.editor !== editor {
@@ -180,9 +185,9 @@ final class PreviewController: NSViewController {
            entry.path.utf8.elementsEqual(requested.path.utf8), folderSource?.pane == requestedFolderSource?.pane { return }
         let sameSource = folderSource?.pane == requestedFolderSource?.pane
             && folderSource?.revision == requestedFolderSource?.revision
-        if resolvesCandidate, isCandidate, sameSource, let entry, let requested,
+        if resolvesCandidate, isCandidate, sameSource, self.changes === changes, let entry, let requested,
            entry.path.utf8.elementsEqual(requested.path.utf8), !immediately || pending == nil { return }
-        let sameMode = self.grepOffset == grepOffset && isCandidate == resolvesCandidate
+        let sameMode = self.grepOffset == grepOffset && isCandidate == resolvesCandidate && self.changes === changes
         self.grepOffset = grepOffset
         let source = entry?.isDirectory == true ? folderSource : nil
         let isLink = entry?.isDirectory == false && entry?.contentType == .symbolicLink
@@ -217,6 +222,14 @@ final class PreviewController: NSViewController {
         queuedTextRead = nil
         deferredWebRender = nil
         textRead?.cancel()
+        changeRead?.cancel()
+        changeRead = nil
+        changePage?.isHidden = true
+        if self.changes !== changes {
+            changePage?.removeFromSuperview()
+            changePage = nil
+            self.changes = changes
+        }
         if !retainsLink {
             markdownSource = nil
             webPreview?.isHidden = true
@@ -246,7 +259,7 @@ final class PreviewController: NSViewController {
             textScroll?.isHidden = true
             // 属性を待つ間も、ファイル名からテキスト判定が必要と分かる場合は前の本文を消す。
             let type = UTType(filenameExtension: entry.url.pathExtension) ?? .data
-            if entry.isDirectory || Self.needsTextCheck(type, at: entry.url) { clearQuickLook() }
+            if changes != nil || entry.isDirectory || Self.needsTextCheck(type, at: entry.url) { clearQuickLook() }
             showMetadata(entry, kind: "")
             media = (false, false)
         } else {
@@ -369,6 +382,16 @@ final class PreviewController: NSViewController {
                     folderList?.scroll.isHidden = true
                 }
                 requested = entry
+                if let changes {
+                    showMetadata(entry, kind: entry.contentType?.localizedDescription ?? "ファイル")
+                    // Esc 後の通常プレビューが差分の描画を待たずに済むよう、本文の読み込み枠を返す。
+                    changeRead = Task { [weak self] in
+                        guard !Task.isCancelled else { return }
+                        await self?.showChanges(changes, for: entry)
+                        if !Task.isCancelled { self?.changeRead = nil }
+                    }
+                    return
+                }
                 let media = prepareMedia(entry, folderSource: request.source)
                 display(entry, checkText: media.checksText, readsImageDimensions: media.readsImageDimensions,
                         folderSource: request.source)
@@ -413,6 +436,28 @@ final class PreviewController: NSViewController {
                 }
                 self.displayedLink = isLink ? DisplayedLink(target: target?.entry) : nil
             }
+        }
+    }
+
+    private func showChanges(_ changes: GitChangePreview, for entry: FileEntry) async {
+        let web = changePage ?? WebPreview(content: .gitDiff)
+        if changePage == nil {
+            installMedia(web)
+            changePage = web
+            web.processTerminated = { [weak self, weak web] in
+                guard let self, let web, changePage === web else { return }
+                web.removeFromSuperview()
+                changePage = nil
+                kindValue.stringValue = "差分を表示できません"
+            }
+        }
+        do {
+            try await changes.render(entry, in: web)
+            guard !Task.isCancelled, changePage === web else { return }
+            web.isHidden = false
+        } catch {
+            guard !Task.isCancelled, changePage === web else { return }
+            kindValue.stringValue = (error as? GitViewError)?.status ?? "差分を表示できません"
         }
     }
 
