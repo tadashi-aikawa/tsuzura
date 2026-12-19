@@ -353,12 +353,15 @@ private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).
 }
 
 @Test @MainActor func closingRowStaysInFrontOfTheNewCursorRowAndEndsByItself() async throws {
-    try await withTrashBrowser { browser, _, _ in
+    try await withTrashBrowser { browser, window, _ in
         let pane = browser.activePane
         pane.feedbackTimeScale = 20
         press("dd", in: pane)
         try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
         guard !RowFeedbackStyle.reducesMotion else { return }
+        // 非表示のウィンドウでも、追加したビューのレイヤーが接続されてから重なり順を調べる。
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
         let ghost = try #require(ghosts(in: pane).first)
         let cursorRow = try #require(pane.table.rowView(atRow: pane.table.selectedRow, makeIfNecessary: false))
         let layers = try #require(ghost.layer?.superlayer?.sublayers)
