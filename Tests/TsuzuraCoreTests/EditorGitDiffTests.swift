@@ -96,16 +96,19 @@ private func compare(_ head: String, _ text: String, finalNewline: Bool = true) 
     #expect(editor.text == "a b\n jc")
 }
 
-@Test func editorGitPreviewOnlyUsesBareGDInNormalMode() {
+@Test func editorGitPreviewOnlyUsesSpaceDInNormalMode() {
     let editor = VimEditor("one\ntwo")
-    #expect(editor.key("g") == nil)
+    #expect(editor.key(" ") == nil)
     #expect(editor.key("d") == .showGitDiff)
     #expect(editor.pending.isEmpty && editor.cursor == 0 && !editor.dirty)
-    for keys in ["2gd", "dgd", "vgd"] {
+    for keys in ["gd", "2 d", "d d", " \u{1b}d"] {
         for key in keys { #expect(editor.key(key) != .showGitDiff) }
         editor.key("\u{1b}")
         #expect(editor.text == "one\ntwo")
     }
-    for key in "igd" { editor.key(key) }
-    #expect(editor.text == "gdone\ntwo")
+    for key in "i d" { editor.key(key) }
+    #expect(editor.text == " done\ntwo")
+    let visual = VimEditor("one")
+    for key in "v d" { #expect(visual.key(key) != .showGitDiff) }
+    #expect(visual.text == "ne")
 }

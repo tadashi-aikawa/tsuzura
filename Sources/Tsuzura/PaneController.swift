@@ -980,7 +980,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
         case .close(let force): leaveEditor(force: force)
         case .tab(let command): workspace?.tabCommand?(command)
-        case .showGitDiff: editor.showGitPreview(row: model.row)
+        case .showGitDiff:
+            // Space d の長押しを、新たな dd による行削除として解釈しない。
+            holdsLastKey = true
+            editor.showGitPreview(row: model.row)
         case .moveGitDiff(let forward): editor.moveGitDiff(forward: forward)
         case nil:
             if let direction = editor.model.searchInput, searchField == nil { beginSearch(direction: direction) }

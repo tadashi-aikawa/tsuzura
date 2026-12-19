@@ -557,7 +557,7 @@ package final class VimEditor {
         if mode == .normal {
             if keys == "gt" { return .tab(.next) }
             if keys == "gT" { return .tab(.previous) }
-            if keys == "gd" { return .showGitDiff }
+            if keys == " d" { return .showGitDiff }
             if keys == " j" || keys == " J" { return .moveGitDiff(forward: true) }
             if keys == " k" || keys == " K" { return .moveGitDiff(forward: false) }
         }

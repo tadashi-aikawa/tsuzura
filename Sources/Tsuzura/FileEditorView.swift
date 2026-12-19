@@ -108,7 +108,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
 
     func showGitPreview(row: Int, deletion: Int? = nil) {
         dismissGitPreview()
-        // 編集直後のgdでも、前の本文の行番号で現在の本文を切り出さない。
+        // 編集直後でも、前の本文の行番号で現在の本文を切り出さない。
         gitPreviewTask = Task { [weak self, gitLoad] in
             await gitLoad?.value
             guard !Task.isCancelled else { return }
@@ -121,7 +121,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             guard let hunk else { return }
             let source = model.text
             var previews = [await gitBase.preview(hunk, text: source, file: file)]
-            // 最終行を挟む2つの削除は、gdでは同じ行からしか開けない。
+            // 最終行を挟む2つの削除は、キー操作では同じ行からしか開けない。
             if deletion == nil, row == model.lineCount - 1, hunk.deletion == row,
                let tail = gitDiff.hunk(atDeletion: row + 1) {
                 previews.append(await gitBase.preview(tail, text: source, file: file))

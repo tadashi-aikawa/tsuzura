@@ -34,7 +34,7 @@ import Testing
             try await waitFor { pane.fileEditor != nil }
             let editor = try #require(pane.fileEditor)
             window.contentView?.layoutSubtreeIfNeeded()
-            try sendEditorKeys("jjgd", in: window)
+            try sendEditorKeys("jj d", in: window)
             try await waitFor { editor.gitPreview != nil }
             let preview = try #require(editor.gitPreview)
             #expect(preview.content.string == "- 旧1\n+ 新1\n+ 新2")
@@ -54,13 +54,13 @@ import Testing
             #expect(editor.model.cursor == cursor && !editor.model.dirty)
             try click(0, in: editor)
             #expect(editor.gitPreview == nil)
-            try sendEditorKeys("jjgd", in: window)
+            try sendEditorKeys("jj d", in: window)
             try await waitFor { editor.gitPreview?.content.string == "- 削除\n\n- 消す" }
             try sendEditorKeys("k", in: window)
             #expect(editor.gitPreview == nil && editor.model.row == 3)
-            try sendEditorKeys("ggxgd", in: window)
+            try sendEditorKeys("ggx d", in: window)
             try await waitFor { editor.gitPreview?.content.string == "- 先頭\n- 旧1\n+ 頭\n+ 新1\n+ 新2" }
-            try sendEditorKeys("ugdj", in: window)
+            try sendEditorKeys("u dj", in: window)
             try await waitFor { !editor.model.dirty && !editor.gitDiff.modified.contains(0) }
             #expect(editor.gitPreview == nil)
         }
@@ -135,7 +135,7 @@ import Testing
             #expect(editor.model.row == 126)
             let line = try #require(editor.textView.lineFragment(at: editor.model.cursor))
             #expect(editor.textView.visibleRect.intersects(line))
-            try sendEditorKeys(" jgd", in: window)
+            try sendEditorKeys(" j d", in: window)
             try await waitFor { editor.gitPreview?.content.string == "- deleted" }
             try sendEditorKeys(" k", in: window)
             #expect(editor.gitPreview == nil && editor.model.row == 4)
@@ -155,15 +155,20 @@ import Testing
             try await waitFor { browser.activePane.fileEditor != nil }
             let editor = try #require(browser.activePane.fileEditor)
             window.contentView?.layoutSubtreeIfNeeded()
-            try sendEditorKeys("gd", in: window)
+            try sendEditorKeys(" d", in: window)
+            try window.sendEvent(editorKeyEvent("d", [], "d", isARepeat: true, in: window))
             try await waitFor { editor.gitPreview != nil }
             let panel = try #require(editor.gitPreview)
+            try window.sendEvent(editorKeyEvent("d", [], "d", isARepeat: true, in: window))
+            #expect(editor.gitPreview === panel && !editor.model.dirty && editor.model.pending.isEmpty)
             panel.layoutSubtreeIfNeeded()
             #expect(panel.content.string.split(separator: "\n").count == 200)
             #expect(panel.content.frame.height > panel.scroll.contentSize.height)
             #expect(editor.bounds.contains(panel.frame))
             browser.activePane.cancelPendingKeys()
             #expect(editor.gitPreview == nil)
+            try sendEditorKeys("dd", in: window)
+            #expect(editor.model.text.isEmpty && editor.model.dirty)
         }
     }
 
