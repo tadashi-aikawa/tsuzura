@@ -614,6 +614,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 self?.closeGitFilter()
             }
             gitView.rowClicked = { [weak self] in
+                // WebKitの行はフォーカスを受け取らないため、履歴入力を明示的に閉じる。
+                if self?.isChoosingVisitedFolder == true { self?.closeLocationEntry() }
                 // 検索前の位置への復元が保留されても、クリックした行の選択を上書きしない。
                 if self?.treeSearchDirection != nil { self?.closeGitFilter() }
                 self?.gitView?.discardPendingSearch()
@@ -2807,7 +2809,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             // 一覧のカーソルや初回読み込みを動かさず、同じタブでエディターだけを切り替える。
             gitView.isHidden = fileEditor != nil
             pathField.isHidden = fileEditor == nil && locationEntry == nil
-            if fileEditor != nil { updatePath() }
+            // 編集を破棄した直後の履歴入力に、ファイルの読み上げ名やパスを残さない。
+            updatePath()
             updateStatus()
             return
         }

@@ -50,6 +50,27 @@ private func position(_ pane: PaneController) throws -> String {
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitGraphTests {
+    @Test func visitedInputAfterDiscardingAnEditClosesOnGraphClick() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("変更".utf8).write(to: root.appending(component: "0.txt"))
+            let graph = try await openGraph(browser, window)
+            let pane = browser.activePane
+            try await waitFor { graph.state.file != nil }
+            try sendEditorKeys("e", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            try sendEditorKeys("x", in: window)
+            let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+            #expect(field.showsUnsavedMark)
+            try sendEditorKeys(":q!\rz", in: window)
+            #expect(pane.isChoosingVisitedFolder && !field.showsUnsavedMark)
+            #expect(field.accessibilityLabel() == "現在のフォルダ" && field.toolTip == pane.directoryPath)
+            graph.rowClicked?()
+            #expect(!pane.isChoosingVisitedFolder && field.isHidden && window.firstResponder === graph)
+            #expect(browser.preview.view.window == nil)
+        }
+    }
+
     @Test func visitedFolderOpensInNewTabOnlyAfterConfirmation() async throws {
         let visits = VisitedFolderStore()
         try await withBrowser(visitedFolders: visits) { browser, window in

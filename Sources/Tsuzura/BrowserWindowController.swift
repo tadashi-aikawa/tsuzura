@@ -832,7 +832,8 @@ class BrowserWindow: NSWindow {
     private func hitsWebPreview(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {
         if let field = browser.activePane.gitView?.refsField, !field.isHiddenOrHasHiddenAncestor,
            field.bounds.contains(field.convert(event.locationInWindow, from: nil)) { return false }
-        let views = browser.activePane.gitView.map { [$0.web, $0.diff] } ?? [browser.preview.webPreview].compactMap { $0 }
+        let git = browser.activePane.gitView
+        let views = [git?.web, git?.diff, browser.preview.webPreview].compactMap { $0 }
         return views.contains { web in
             web.window === self && !web.isHiddenOrHasHiddenAncestor
                 && web.bounds.contains(web.convert(event.locationInWindow, from: nil))
