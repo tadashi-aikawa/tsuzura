@@ -467,6 +467,33 @@ describe("リンク", () => {
     });
   });
 
+  test("TSUZURA: リンク先の丸括弧を対応する閉じ括弧まで読み、後続の字を残す", () => {
+    expect(inlineTokens("[hoge](huga(ふが))[次](a(b(c))d(e).md#節)末尾")).toEqual([
+      { kind: "plainLink", text: "hoge", path: "huga(ふが)" },
+      { kind: "plainLink", text: "次", path: "a(b(c))d(e).md#節" },
+      { kind: "text", text: "末尾" },
+    ]);
+    expect(inlineTokens("[外](https://example.org/a(b)/c))")).toEqual([
+      { kind: "link", text: "外", href: "https://example.org/a(b)/c" },
+      { kind: "text", text: ")" },
+    ]);
+    expect(inlineTokens("![図](a(b).png)")).toMatchObject([
+      { kind: "imageEmbed", path: "a(b).png" },
+    ]);
+    for (const line of ["[未完](a(b).md", "[未完](a(b.md)", "[空白](a(b c).md)"]) {
+      expect(inlineTokens(line)).toEqual([{ kind: "text", text: line }]);
+    }
+  });
+
+  test("TSUZURA: 装飾の中でもリンク先の丸括弧を表示に残さない", () => {
+    expect(shape(inlineTokens("**[hoge](huga(ふが))**"))).toEqual(["strong:hoge"]);
+    expect(shape(inlineTokens("*[hoge](huga(ふが))*"))).toEqual(["em:hoge"]);
+    expect(shape(inlineTokens("~~[a](b(c).md)~~"))).toEqual(["del:a"]);
+    expect(shape(inlineTokens("**[a](<b) c.md>)**"))).toEqual(["strong:a"]);
+    expect(shape(inlineTokens("**[a](b\\(c.md)**"))).toEqual(["strong:a"]);
+    expect(shape(inlineTokens("**[a](b\\)c.md)**"))).toEqual(["strong:a"]);
+  });
+
   test("ファイルを指すつもりが無い行き先は原文のまま残す(偽リンクを作らない)", () => {
     /* 地の文にたまたま現れる記法(Goのジェネリクス)。空白を含むものは拾わない */
     expect(inlineTokens("[T any](path string, records []T)")[0]).toMatchObject({ kind: "text" });

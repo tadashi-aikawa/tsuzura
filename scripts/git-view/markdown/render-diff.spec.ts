@@ -299,7 +299,7 @@ describe("行内の走査", () => {
     expect(twice).toBeLessThan(2.1 * once);
   });
 
-  test("括弧の中身を `[` で区切る判断のほかは、行き先は写した元と同じく `)` か空白まで読む", () => {
+  test("リンクの行き先にクエリの角括弧を含める", () => {
     expect(inlineTokens("[a](https://example.com/?q[]=1) b")).toEqual([
       { kind: "link", text: "a", href: "https://example.com/?q[]=1" },
       { kind: "text", text: " b" },
@@ -311,14 +311,28 @@ describe("行内の走査", () => {
 });
 
 describe("装飾の中身を平文へ均す括弧の走査", () => {
-  /* 写した元の3つの正規表現。括弧の中身を `[` で区切る判断(内側の括弧から読む)だけをそろえた */
-  const reference = (text: string) =>
-    text
+  /* TSUZURA: 短い入力ではリンクの候補ごとに左から深さを数え直した結果と照らす。 */
+  const reference = (text: string) => {
+    const linked = text
       .replace(/\[\[([^[\]|]+)\|([^[\]]+)\]\]/g, "$2")
-      .replace(/\[\[([^[\]]+)\]\]/g, "$1")
-      .replace(/\[([^[\]]+)\]\([^)]*\)/g, "$1");
+      .replace(/\[\[([^[\]]+)\]\]/g, "$1");
+    let result = "";
+    const label = /\[([^[\]]+)\]\(/g;
+    let last = 0;
+    for (let match = label.exec(linked); match; match = label.exec(linked)) {
+      let depth = 1;
+      for (let at = label.lastIndex; at < linked.length; at++) {
+        if (linked[at] === "(") depth++;
+        if (linked[at] !== ")" || --depth !== 0) continue;
+        result += linked.slice(last, match.index) + match[1];
+        last = label.lastIndex = at + 1;
+        break;
+      }
+    }
+    return result + linked.slice(last);
+  };
 
-  test("正規表現を順に当てたのと同じ結果を返す", () => {
+  test("短い入力の参照実装と同じ結果を返す", () => {
     const chars = ["[", "[", "]", "]", "(", ")", "|", "a", "\n"];
     for (let seed = 1; seed <= 5000; seed += 1) {
       let state = seed;

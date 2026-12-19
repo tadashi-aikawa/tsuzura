@@ -29,6 +29,21 @@ private let kVKT: UInt16 = 17
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitMarkdownDiffTests {
+    @Test func renderedDiffKeepsParenthesesInLinkDestinations() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(path: "links.md")
+            try Data("[hoge](huga(ふが)) と [外](https://example.org/a(b))。\n".utf8).write(to: file)
+            let view = try await openGraph(browser, window)
+            try await choose("links.md", in: view)
+            let links = try await readMarkdown(view, """
+                [...document.querySelectorAll('.mdd .tok-link')].map(link => link.textContent).join(',')
+                """)
+            #expect(links == "hoge,外")
+            #expect(try await readMarkdown(view, "document.querySelector('.mdd').textContent").contains("hoge と 外。"))
+        }
+    }
+
     @Test func renderedDiffTogglesWithTAndCoversFileKinds() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)

@@ -86,6 +86,21 @@ const nextStops = (text: string, stops: string): Int32Array => {
   return next;
 };
 
+/** TSUZURA: 行き先の各位置から、内側の丸括弧を飛ばして最初に対応する閉じ括弧を引く。 */
+export const linkClosingParens = (text: string, allowSpaces: boolean): Int32Array => {
+  const length = text.length;
+  const ends = new Int32Array(length + 2).fill(length);
+  for (let at = length - 1; at >= 0; at -= 1) {
+    const char = text[at];
+    const next = ends[at + 1] ?? length;
+    if (char === ")") ends[at] = at;
+    else if (char === "(") ends[at] = ends[next + 1] ?? length;
+    else if (char === "\\" && /[()\\]/.test(text[at + 1] ?? "")) ends[at] = ends[at + 2] ?? length;
+    else if (allowSpaces || !/\s/.test(char ?? "")) ends[at] = next;
+  }
+  return ends;
+};
+
 /** 括弧の記法の1つ。`at` から始まる一致の終わりと残す字。一致しなければ `null` */
 type BracketRule = (
   text: string,
@@ -115,12 +130,11 @@ const replaceBrackets = (text: string, rule: BracketRule): { text: string; steps
 };
 
 /**
- * 括弧の記法(`[[note|alias]]`・`[[note]]`・`[text](url)`)を外す。写した元の3つの正規表現を順に当てたのと
- * 同じ結果を、それぞれ線形の走査で作る。
+ * 括弧の記法を `[[note|alias]]`・`[[note]]`・`[text](url)` の順にそれぞれ線形の走査で外す。
  *
  * TSUZURA: 写した元は閉じない `[` が続く装飾(`**[[[…](x**`)で、開きの位置ごとに末尾まで
  * 読み直して64,000字で数秒かかった。括弧の中身は次の `[` か `]` までしか読まず、内側の括弧から読む
- * (行内の走査 `message-tokens.ts` の `THROUGH_LINK` と同じ向き)。行き先は写した元と同じく次の `)` まで読む。
+ * (行内の走査 `message-tokens.ts` の `THROUGH_LINK` と同じ向き)。行き先は同じ深さの `)` まで読む。
  * 「次の記号の位置」を末尾から1回ずつ数えておくので、開きの位置ごとの判定は定数回で済む。
  * 読み進めた字の数を `steps` で返す。
  */
@@ -153,12 +167,16 @@ export const stripBrackets = (source: string): { text: string; steps: number } =
     if (close === at + 2 || text[close] !== "]" || text[close + 1] !== "]") return null;
     return { end: close + 2, keep: text.slice(at + 2, close) };
   });
-  /* `[text](url)` は text を残す。行き先は次の `)` まで(`?q[]=1` の `]` も含む) */
-  const plain = run(linked, ["[]", ")"], ([label, paren]) => (text, at) => {
+  /* TSUZURA: 装飾内も行内の走査と同じ深さの閉じ括弧を使う。平文化では従来どおり空白を許す。 */
+  if (!linked.includes("](")) return { text: linked, steps };
+  const paren = linkClosingParens(linked, true);
+  steps += linked.length;
+  const plain = run(linked, ["[]", "<>\n"], ([label, angle]) => (text, at) => {
     const close = after(label, at + 1, text.length);
     if (close === at + 1 || text[close] !== "]" || text[close + 1] !== "(") return null;
-    const end = after(paren, close + 2, text.length);
-    if (end >= text.length) return null;
+    const start = close + 2;
+    const end = text[start] === "<" ? after(angle, start + 1, text.length) + 1 : after(paren, start, text.length);
+    if (text[end] !== ")" || (text[start] === "<" && text[end - 1] !== ">")) return null;
     return { end: end + 1, keep: text.slice(at + 1, close) };
   });
   return { text: plain, steps };

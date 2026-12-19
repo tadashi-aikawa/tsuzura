@@ -20,7 +20,7 @@
  */
 import { spendDiffCells, spendDiffWork } from "./diff-budget";
 import { type ListPiece, type ListRole, type ListTagName, listRoles } from "./html-list";
-import { isImageFile, parseSourceRef, splitAnchor, stripInlineMarkdown } from "./shared";
+import { isImageFile, linkClosingParens, parseSourceRef, splitAnchor, stripInlineMarkdown } from "./shared";
 
 /** 本文に書かれた画像のパス。Vault相対・絶対パス・Markdownのフォルダからの相対 */
 export type ImagePathScope = "vault" | "absolute" | "cwd";
@@ -612,13 +612,14 @@ const imageMarkdownTarget = (value: string, embed = false): ImageTarget | null =
  *
  * - 空白を含むもの … `[T any](path string, records []T)` のような、記法に見えるだけの地の文
  * - `:` を含むもの … `mailto:` / `spotify:` などスキーム付きの行き先(解決しない、とは別の話)
- * - **英字の拡張子で終わらないもの** … `(agent)` `(v0.1.0)` `(2023.1)` を落とす
+ * - **英字の拡張子も丸括弧もないもの** … `(agent)` `(v0.1.0)` `(2023.1)` を落とす
  *   (数字で終わる形はバージョン番号で、ファイル名ではない)
  *
  * **見るのは `#見出し` を落とした後のパス**。`連絡先.md#contact-type` は
  * 拡張子で終わらないのでこの門を落ちていて、**記法が原文のまま本文に出ていた**。
  */
-const UNRESOLVED_LINK = /^[^\s:]*\.[A-Za-z]{1,8}$/;
+// TSUZURA: huga(ふが) のように丸括弧を含む相対リンクは拡張子がなくても表示する。
+const UNRESOLVED_LINK = /^(?:[^\s:]*\.[A-Za-z]{1,8}|[^\s:()]*\([^\s:]*\)[^\s:()]*)$/;
 
 /**
  * wikilink埋め込みの `|` の後ろ。**Obsidianではここは寸法**(`24` / `24x24`)で、
@@ -735,7 +736,7 @@ const wikilinkToken = (line: string, at: number, target: string, text: string): 
  *   リンクにならず、内側の `[…](…)` がリンクになる(CommonMarkと同じ向き)
  * - コードスパンは正規表現から外し、写した元の正規表現と同じ結果を `codeSpanFinder` が線形に探す
  * - Markdownの画像とリンクも正規表現から外し、`markdownLinkFinder` が線形に探す。
- *   行き先は写した元と同じく `)` か空白の手前まで読む(`?q[]=1` の `]` も行き先に入る)
+ *   山括弧で囲まない行き先では、空白をまたがずに同じ深さの `)` を探す
  *
  * 外した規則の番号の枠は、照合の結果を同じ番号で返すために空けておく(`(?!)` は決して一致しない)。
  * 同じ位置で複数の規則が一致したときは、写した元の並びのとおり番号の小さい規則を採る(`inlineMatcher`)。
@@ -898,20 +899,19 @@ const firstGroup = (match: RegExpExecArray): number => {
 
 /**
  * Markdownの画像 `![…](…)`(3・4番目の枠)とリンク `[…](…)`(9・10番目の枠)を、左から線形に探す。
- * 写した元の正規表現の行き先 `(<[^<>\n]*>|(?!<)[^)\s]*)\)` と同じ形を読む。
+ * TSUZURA: 山括弧で囲まない行き先では、内側の丸括弧を飛ばして対応する閉じ括弧を探す。
  *
  * 正規表現のままだと、閉じない `[x](` が続く1行で、開きの位置ごとに行き先を行末まで読み直す。
- * 「次の `)` か空白」「次の `[`・`]`・改行」「次の `<`・`>`・改行」の位置を末尾から1回ずつ数えておけば、
+ * 「同じ深さの `)`」「次の `[`・`]`・改行」「次の `<`・`>`・改行」の位置を末尾から1回ずつ数えておけば、
  * 開きの位置ごとの判定は定数回で済む。返す関数は `from` を増やしながら呼ぶ前提。
  */
 const markdownLinkFinder = (text: string): ((from: number) => RegExpExecArray | null) => {
   const length = text.length;
-  const nextParen = new Int32Array(length + 1).fill(length);
+  const nextParen = linkClosingParens(text, false);
   const nextBracket = new Int32Array(length + 1).fill(length);
   const nextAngle = new Int32Array(length + 1).fill(length);
   for (let at = length - 1; at >= 0; at -= 1) {
     const char = text[at] ?? "";
-    nextParen[at] = char === ")" || /\s/.test(char) ? at : (nextParen[at + 1] ?? length);
     nextBracket[at] =
       char === "[" || char === "]" || char === "\n" ? at : (nextBracket[at + 1] ?? length);
     nextAngle[at] = char === "<" || char === ">" || char === "\n" ? at : (nextAngle[at + 1] ?? length);
