@@ -872,7 +872,7 @@ func panePathRowsKeepTheirInsetsWhenSplitInFullScreenOrWithoutPreview(axis: Spli
     try await withBrowser(preview: preview, window: window, startupVisibleFrame: roomyVisibleFrame) { browser, _ in
         let pane = browser.activePane
         let file = try #require(pane.previewEntry?.url)
-        try Data(String(repeating: "long line ", count: 200).utf8).write(to: file)
+        try Data(String(repeating: "long line ", count: 600).utf8).write(to: file)
         let width = preview.view.frame.width
         try command("v", code: 9, in: window)
         let list = browser.activePane
@@ -890,7 +890,8 @@ func panePathRowsKeepTheirInsetsWhenSplitInFullScreenOrWithoutPreview(axis: Spli
         _ = pane.handle(key: KeyStroke("$"))
         let origin = editor.scrollView.contentView.bounds.origin
         let cursor = editor.model.cursor
-        try #require(origin.x > 0 && cursor > 0)
+        try #require(origin.x == 0 && origin.y > 0 && cursor > 0)
+        try expectVisibleCursor(editor)
 
         try command("l", code: 37, in: window)
         #expect(browser.activePane === list && window.firstResponder === list.table)
@@ -901,6 +902,7 @@ func panePathRowsKeepTheirInsetsWhenSplitInFullScreenOrWithoutPreview(axis: Spli
         #expect(preview.view.superview == nil)
         content.layoutSubtreeIfNeeded()
         #expect(editor.scrollView.contentView.bounds.origin == origin && editor.model.cursor == cursor)
+        try expectVisibleCursor(editor)
 
         @MainActor func click(in view: NSView, xFraction: CGFloat, expectedPane: PaneController) throws {
             let point = view.convert(NSPoint(x: view.bounds.width * xFraction, y: view.bounds.midY), to: nil)

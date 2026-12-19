@@ -52,20 +52,39 @@ func editorJumpShowsLabelsAndConsumesKeyRepeats(_ appearance: NSAppearance.Name)
     }
 }
 
-@Test @MainActor func editorJumpCancelsWithoutEditingAndIgnoresHiddenText() async throws {
+private enum JumpBody: CaseIterable { case shortLines, wrappedLine, afterWrappedLine }
+
+@Test(arguments: JumpBody.allCases) @MainActor
+private func editorJumpCancelsWithoutEditingAndIgnoresHiddenText(_ variant: JumpBody) async throws {
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }
-    try await withBrowser(pasteboard: board) { browser, window in
+    try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, window in
         let pane = browser.activePane
         let url = try #require(pane.previewEntry?.url)
-        let original = "abc def " + String(repeating: "x", count: 400) + "z\n"
-            + String(repeating: "word\n", count: 100) + "z"
+        let words = variant == .shortLines ? String(repeating: "word\n", count: 100) : String(repeating: "word ", count: 3000)
+        let original = "abc def " + String(repeating: "x", count: 400) + "q\n" + words + (variant == .afterWrappedLine ? "\nz" : "z")
         try Data(original.utf8).write(to: url)
         try sendEditorKeys("\r", in: window)
         try await waitFor { pane.fileEditor != nil }
         let editor = try #require(pane.fileEditor)
         window.contentView?.layoutSubtreeIfNeeded()
-        try sendEditorKeys("dsz\r", in: window)
+        try #require(editor.textView.string == original)
+        window.setContentSize(NSSize(width: 900, height: 380))
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        try sendEditorKeys("sq", in: window)
+        #expect(editor.textView.jumpMatches?.first?.target.offset == 408)
+        try sendEditorKeys("\u{1b}", in: window)
+        let firstX = try #require(editor.textView.lineFragment(at: 8))
+        let boundary = try #require(editor.textView.characterIndex(atY: firstX.maxY + 1))
+        try #require((10..<408).contains(boundary))
+        try sendEditorKeys("sxx", in: window)
+        #expect(editor.textView.jumpMatches?.contains { $0.target.offset == boundary - 1 } == true)
+        try sendEditorKeys("\u{1b}", in: window)
+        // 改行の有無にかかわらず、表示範囲より下の z は削除先にならない。
+        try sendEditorKeys("dsz", in: window)
+        try #require(editor.textView.jumpMatches?.isEmpty == true)
+        try sendEditorKeys("\r", in: window)
         #expect(try status(pane).contains("dsz　一致なし"))
         try sendEditorKeys("\u{7f}def\u{1b}", in: window)
         #expect(pane.workspace?.isJumping == false && editor.model.cursor == 0 && !editor.model.dirty)
@@ -78,7 +97,8 @@ func editorJumpShowsLabelsAndConsumesKeyRepeats(_ appearance: NSAppearance.Name)
         #expect(editor.model.mode == .visual && editor.model.selection == NSRange(location: 0, length: 5))
         try sendEditorKeys("\u{1b}sw", in: window)
         let first = try #require(editor.textView.jumpMatches?.first?.target.offset)
-        editor.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 80))
+        let start = try #require(editor.textView.lineFragment(at: first))
+        editor.scrollView.contentView.scroll(to: NSPoint(x: 0, y: start.maxY + 1))
         let scrolled = try #require(editor.textView.jumpMatches?.first?.target.offset)
         #expect(scrolled > first && pane.workspace?.isJumping == true)
         try sendEditorKeys("ord", in: window)

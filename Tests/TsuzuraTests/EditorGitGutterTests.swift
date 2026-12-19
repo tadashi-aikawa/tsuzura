@@ -66,6 +66,31 @@ import Testing
         }
     }
 
+    @Test func editorGitPreviewFollowsAWrappedChangeBeyondTheFirstScreen() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let url = try #require(pane.previewEntry?.url)
+            try Data("old\n".utf8).write(to: url)
+            _ = try repository(pane)
+            let body = String(repeating: "変更", count: 2500)
+            try Data((body + "\n").utf8).write(to: url)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor?.gitDiff.modified.contains(0) == true }
+            let editor = try #require(pane.fileEditor)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try sendEditorKeys("$ d", in: window)
+            try await waitFor { editor.gitPreview != nil }
+            #expect(editor.gitPreview?.content.string == "- old\n+ " + body)
+            try sendEditorKeys("\u{1b}", in: window)
+            let first = try #require(editor.textView.lineFragment(at: 0))
+            let last = try #require(editor.textView.lineFragment(at: editor.model.cursor))
+            #expect(first.maxY < editor.textView.visibleRect.minY)
+            try click(0, offset: last.midY - first.minY, in: editor)
+            try await waitFor { editor.gitPreview != nil }
+            #expect(editor.model.cursor == body.utf16.count - 1)
+        }
+    }
+
     @Test(arguments: [true, false])
     func editorGitPreviewOpensOnEmptyLastLineInInactivePane(_ deletion: Bool) async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in

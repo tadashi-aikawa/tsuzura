@@ -31,7 +31,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
     private(set) var model: VimEditor
     let textView = EditorTextView(frame: .zero)
-    let scrollView: NSScrollView = EditorScrollView()
+    let scrollView = NSScrollView()
     var statusChanged: (() -> Void)?
     var jumpInvalidated: (() -> Void)?
     var jumpScrolled: (() -> Void)?
@@ -43,7 +43,14 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private var rendering = false
     let syntaxDrawing = EditorSyntaxDrawing()
     private var yankTimer: Task<Void, Never>?
-    private var searchOrigin: (point: NSPoint, cursor: Int)?
+    private struct SearchOrigin {
+        let y: CGFloat
+        let cursor: Int
+        let size: NSSize
+        let cursorY: CGFloat?
+    }
+    private var searchOrigin: SearchOrigin?
+    fileprivate var pageColumn: (x: CGFloat, crossedWrap: Bool)?
     private var activeSearchScan: EditorSearchScan?
     private var searchTask: Task<Void, Never>?
     private var gitBase: EditorGitBase?
@@ -139,7 +146,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         dismissGitPreview()
     }
 
-    func showGitPreview(row: Int, deletion: Int? = nil) {
+    func showGitPreview(row: Int, deletion: Int? = nil, at offset: Int? = nil) {
         dismissGitPreview()
         // 編集直後でも、前の本文の行番号で現在の本文を切り出さない。
         gitPreviewTask = Task { [weak self, gitLoad] in
@@ -161,7 +168,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
                 previews.append(await gitBase.preview(tail, text: source, finalNewline: finalNewline))
             }
             window?.contentView?.layoutSubtreeIfNeeded()
-            guard !Task.isCancelled, active, window != nil, let fragment = lineFragment(row) else { return }
+            let anchor = offset ?? (row == model.row ? model.cursor : model.start(of: row))
+            guard !Task.isCancelled, active, window != nil, let fragment = textView.lineFragment(at: anchor) else { return }
             let line = convert(fragment, from: textView)
             guard line.maxY > bounds.minY, line.minY < bounds.maxY else { return }
             let panel = EditorGitPreview(previews, beside: line, in: self)
@@ -170,11 +178,25 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         }
     }
 
+    private var revealAfterResize = false
+
     override func setFrameSize(_ newSize: NSSize) {
+        if newSize.width != frame.width { pageColumn = nil }
+        if newSize.width != frame.width, window != nil, !textView.visibleRect.isEmpty,
+           let cursor = textView.lineFragment(at: model.cursor), cursor.intersects(textView.visibleRect) {
+            revealAfterResize = true
+        }
         if newSize != frame.size { jumpInvalidated?() }
         // 別のペインのクリック直後にプレビューの有無で幅が変わる。表示待ちは残す。
         if newSize != frame.size, gitPreview != nil { dismissGitPreview() }
         super.setFrameSize(newSize)
+    }
+
+    override func layout() {
+        super.layout()
+        guard revealAfterResize else { return }
+        revealAfterResize = false
+        textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
     }
 
     private func refreshSearchHighlights() {
@@ -216,10 +238,18 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         showSearchResult(from: origin, revealMatch: query != nil)
     }
 
-    private func showSearchResult(from origin: (point: NSPoint, cursor: Int), revealMatch: Bool = true) {
+    private func showSearchResult(from origin: SearchOrigin, revealMatch: Bool = true) {
         let follow = origin.cursor != model.cursor || (revealMatch && model.hasSearchHighlights)
-        scrollVertically(to: origin.point.y, x: origin.point.x, allowBlankAfterEOF: true)
-        render(followCursor: follow, verticalOrigin: origin.point.y, previousRow: model.line(at: origin.cursor))
+        var y = origin.y
+        let size = scrollView.contentView.bounds.size
+        if origin.size != size, let cursorY = origin.cursorY,
+           let fragment = textView.lineFragment(at: origin.cursor) {
+            let wasVisible = cursorY >= 0 && cursorY < origin.size.height
+            let offset = wasVisible ? min(cursorY, max(0, size.height - fragment.height)) : cursorY
+            y = fragment.minY - offset
+        }
+        scrollVertically(to: y, allowBlankAfterEOF: true)
+        render(followCursor: follow, verticalOrigin: y, previousRow: model.line(at: origin.cursor))
     }
     var active = true {
         didSet {
@@ -236,10 +266,10 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         super.init(frame: .zero)
         // 行番号と本文の描画を、共用のステータス行の手前で切り取る。
         clipsToBounds = true
-        let size = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         scrollView.clipsToBounds = true
         scrollView.automaticallyAdjustsContentInsets = false
-        scrollView.hasHorizontalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.horizontalScrollElasticity = .none
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
@@ -261,16 +291,16 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         textView.backgroundColor = PaneStyle.list
         updateSelectionColor()
         textView.textContainerInset = NSSize(width: 2, height: 4)
-        textView.isHorizontallyResizable = true
+        textView.isHorizontallyResizable = false
         textView.isVerticallyResizable = true
-        textView.maxSize = size
-        textView.textContainer?.widthTracksTextView = false
-        textView.textContainer?.containerSize = size
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.autoresizingMask = .width
+        textView.textContainer?.widthTracksTextView = true
         textView.layoutManager?.allowsNonContiguousLayout = true
         textView.owner = self
         scrollView.documentView = textView
         textView.textStorage?.delegate = self
-        // 行番号の幅をスクロールビューの外で確保し、横原点が0でも本文と重ならないようにする。
+        // 行番号の幅を除いた本文の幅で折り返す。
         lineNumbers.editor = self
         lineNumbers.clipsToBounds = true
         lineNumbers.translatesAutoresizingMaskIntoConstraints = false
@@ -308,6 +338,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
 
     @objc private func refreshFonts() {
         guard textView.font != PaneFont.editor else { return }
+        pageColumn = nil
         textView.applyTextFont(PaneFont.editor)
         updateLineNumbers()
         if !textView.hasMarkedText() { textView.scrollRangeToVisible(textView.selectedRange()) }
@@ -350,10 +381,11 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
 
     func reload(_ file: EditorFile) {
+        pageColumn = nil
         jumpInvalidated?()
         clearYankHighlight()
         let offset = model.cursor
-        let oldY = lineFragment(model.row).map { $0.minY - scrollView.contentView.bounds.minY }
+        let oldY = textView.lineFragment(at: offset).map { $0.minY - scrollView.contentView.bounds.minY }
         let inserting = model.mode == .insert
         gitDiff = EditorGitDiff()
         self.file = file
@@ -364,7 +396,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         model.placeCursor(offset)
         if inserting { model.key("i") }
         setupRegister()
-        render(resetHorizontalScroll: true, cursorY: oldY)
+        render(reloading: true, cursorY: oldY)
     }
 
     func key(_ character: Character) -> VimEditor.Action? {
@@ -378,40 +410,39 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         var oldLine: NSRect?
         var oldTop: Int?
         if character == "\u{04}" || character == "\u{15}" {
-            oldLine = lineFragment(model.row)
+            oldLine = textView.lineFragment(at: startingCursor)
             if let oldLine, oldLine.minY >= clip.bounds.minY - 0.5, oldLine.maxY <= clip.bounds.maxY + 0.5,
                let index = textView.characterIndex(atY: origin.y + 0.5) {
-                oldTop = model.line(at: index)
+                let top = model.line(at: index)
+                // 折り返しを含むと、表示行数をそのまま本文の行番号に足せない。
+                if abs(oldLine.minY - origin.y - CGFloat(previousRow - top) * textView.lineHeight) < textView.lineHeight {
+                    oldTop = top
+                }
             }
         }
-        let action = model.key(character, viewportTop: oldTop)
+        let action = model.key(character, viewportTop: oldTop, wrappedPageTarget: wrappedPageTarget)
+        // 回数の途中の 0 と、行頭へ移る単独の 0 はキー解釈後に区別する。
+        if oldLine == nil && (model.pending.isEmpty || !character.isNumber) { pageColumn = nil }
         // カーソルが表示範囲外でも、ジャンプを始めた時点の本文を対象にする。
         if case .jump = action { return action }
         if !searching, model.searchInput != nil {
-            searchOrigin = (origin, startingCursor)
+            searchOrigin = SearchOrigin(y: origin.y, cursor: startingCursor, size: clip.bounds.size,
+                                        cursorY: textView.lineFragment(at: startingCursor).map { $0.minY - origin.y })
             render(followCursor: false)
             return action
         }
         let request = model.scrollRequest
         render(followCursor: request == nil, verticalOrigin: origin.y, previousRow: previousRow)
-        if case .halfPage(let topRow)? = request, let fragment = lineFragment(model.row) {
-            let scrollY: CGFloat
+        if case .halfPage(let topRow)? = request, let fragment = textView.lineFragment(at: model.cursor) {
+            let available = max(0, clip.bounds.height - fragment.height)
+            var offset = min(available, max(0, (oldLine?.minY ?? origin.y) - origin.y))
             if let topRow, let oldTop {
                 let phase = origin.y - topOrigin(for: oldTop)
-                scrollY = topOrigin(for: topRow) + phase
-            } else {
-                let available = max(0, clip.bounds.height - fragment.height)
-                let offset = min(available, max(0, (oldLine?.minY ?? origin.y) - origin.y))
-                scrollY = contextOrigin(for: model.row, from: fragment.minY - offset, moved: true)
+                offset = CGFloat(model.row - topRow) * textView.lineHeight - phase
             }
-            scrollVertically(to: scrollY, x: origin.x)
-            if window != nil {
-                let alignedY = clip.bounds.minY
-                textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
-                scrollVertically(to: alignedY, x: clip.bounds.minX)
-            }
+            followCursorVertically(at: model.cursor, from: fragment.minY - offset, previousRow: previousRow)
         } else if let request, let aligned = alignedOrigin(for: request) {
-            scrollVertically(to: aligned, x: origin.x, allowBlankAfterEOF: request != .bottom)
+            scrollVertically(to: aligned, allowBlankAfterEOF: request != .bottom)
         }
         return action
     }
@@ -420,53 +451,79 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         max(1, Int(scrollView.contentView.bounds.height / max(1, textView.lineHeight)))
     }
 
-    private func lineFragment(_ row: Int) -> NSRect? {
-        textView.lineFragment(at: model.start(of: row))
+    private func wrappedPageTarget(_ step: Int) -> Int? {
+        guard let layout = textView.layoutManager, let container = textView.textContainer,
+              let line = textView.lineFragment(at: model.cursor) else { return nil }
+        let origin = textView.textContainerOrigin
+        let x: CGFloat
+        if let pageColumn {
+            x = pageColumn.x
+        } else if model.cursor < (textView.string as NSString).length {
+            let glyph = layout.glyphIndexForCharacter(at: model.cursor)
+            x = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).minX
+        } else {
+            x = container.lineFragmentPadding
+        }
+        let y = line.midY - origin.y + CGFloat(step) * textView.lineHeight
+        let point = NSPoint(x: max(container.lineFragmentPadding, x), y: max(0, y))
+        let offset = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+        guard offset != NSNotFound, let target = textView.lineFragment(at: offset) else { return nil }
+        let destination = model.line(at: offset)
+        let rows = destination - model.row
+        // 折り返した行の末尾から次の行の先頭へ移るときは、行数だけでは判別できない。
+        func wraps(_ row: Int) -> Bool {
+            guard let bounds = textView.lineBounds(for: row, in: model) else { return false }
+            return bounds.height > textView.lineHeight * 1.5
+        }
+        // 折り返しに出会う前に短い行を経由しても、最初の表示列を使う。
+        let crossedWrap = pageColumn?.crossedWrap == true
+            || abs(target.minY - line.minY) > (CGFloat(abs(rows)) + 0.5) * textView.lineHeight
+            || wraps(model.row) || wraps(destination)
+        pageColumn = (x, crossedWrap)
+        return crossedWrap ? offset : nil
     }
 
     private func topOrigin(for row: Int) -> CGFloat {
-        row > 0 ? lineFragment(row)?.minY ?? 0 : 0
+        row > 0 ? textView.lineFragment(at: model.start(of: row))?.minY ?? 0 : 0
     }
 
-    private func bottomOrigin(for row: Int) -> CGFloat {
-        let last = min(row, model.lineCount - 1)
-        guard let fragment = lineFragment(last) else { return 0 }
-        return max(topOrigin(for: last - visibleRows + 1), fragment.maxY - scrollView.contentView.bounds.height)
+    // 上下の余裕は本文の行番号ではなく、カーソルのある表示行から測る。
+    private func origin(for fragment: NSRect, rowsAbove: Int) -> CGFloat {
+        let y = fragment.minY - CGFloat(rowsAbove) * textView.lineHeight
+        return y <= textView.textContainerOrigin.y + 0.5 ? 0 : y
     }
 
     private func alignedOrigin(for request: VimEditor.ScrollRequest) -> CGFloat? {
-        let row = model.row
+        guard let fragment = textView.lineFragment(at: model.cursor) else { return nil }
         let middle = (visibleRows - 1) / 2
         switch request {
         case .top:
-            let above = min(row, VimEditor.scrollContext)
-            let below = min(above, max(0, model.lineCount - row - 2))
-            // 末尾付近では、余裕を片側だけに取れる場合もある。
-            let top = above + below + 1 <= visibleRows
-                ? row - above : min(row - middle, model.lineCount - visibleRows)
-            return topOrigin(for: top)
+            let remaining = max(0, Int((textView.bounds.height - fragment.maxY) / textView.lineHeight))
+            let above = min(VimEditor.scrollContext, max(middle, visibleRows - remaining - 1))
+            return origin(for: fragment, rowsAbove: above)
         case .center:
-            return topOrigin(for: row - middle)
+            return origin(for: fragment, rowsAbove: middle)
         case .bottom:
-            return bottomOrigin(for: row + min(VimEditor.scrollContext, middle))
+            let y = origin(for: fragment, rowsAbove: visibleRows - 1 - min(VimEditor.scrollContext, middle))
+            return min(y, max(0, textView.bounds.height - scrollView.contentView.bounds.height))
         case .halfPage:
             return nil
         }
     }
 
-    private func scrollVertically(to origin: CGFloat, x: CGFloat, allowBlankAfterEOF: Bool = false) {
+    private func scrollVertically(to origin: CGFloat, allowBlankAfterEOF: Bool = false) {
         guard let clip = scrollView.contentView as? EditorClipView else { return }
         // zt と zz で本文末尾の下に出た空きを、上へ戻るにつれて詰める。
         clip.trailingScrollLimit = max(0, allowBlankAfterEOF ? origin : min(origin, clip.trailingScrollLimit))
         var bounds = clip.bounds
-        bounds.origin = NSPoint(x: x, y: origin)
+        bounds.origin = NSPoint(x: 0, y: origin)
         let constrained = clip.constrainBoundsRect(bounds).origin
         guard clip.bounds.origin != constrained else { return }
         clip.scroll(to: constrained)
         scrollView.reflectScrolledClipView(clip)
     }
 
-    func render(resetHorizontalScroll: Bool = false, followCursor: Bool = true,
+    func render(reloading: Bool = false, followCursor: Bool = true,
                 verticalOrigin: CGFloat? = nil, previousRow: Int? = nil, cursorY: CGFloat? = nil) {
         rendering = true
         defer { rendering = false }
@@ -485,7 +542,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             }
             syntaxDrawing.refresh()
             compareGitLines()
-        } else if resetHorizontalScroll {
+        } else if reloading {
             syntaxDrawing.refresh()
         } else if comparedFinalNewline != model.hasFinalNewline {
             compareGitLines()
@@ -496,65 +553,66 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         textView.setSelectedRange(model.selection)
         updateLineNumbers()
         refreshSearchHighlights()
-        if resetHorizontalScroll {
-            layoutSubtreeIfNeeded()
-            let clip = scrollView.contentView
-            clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY))
-            scrollView.reflectScrolledClipView(clip)
-        }
+        if reloading { layoutSubtreeIfNeeded() }
         if followCursor && window != nil {
             textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
             // 再読み込みで表示範囲より前の行が変わると、同じ行でも本文中の座標が変わる。
             var origin = originY
-            if let cursorY, let line = lineFragment(model.row) { origin = line.minY - cursorY }
+            if let cursorY, let line = textView.lineFragment(at: model.cursor) { origin = line.minY - cursorY }
             followCursorVertically(at: model.cursor, from: origin, previousRow: previousRow)
         }
         textView.needsDisplay = true
         statusChanged?()
     }
 
-    private func contextOrigin(for row: Int, from origin: CGFloat, moved: Bool) -> CGFloat {
+    private func contextOrigin(for cursorLine: NSRect, from origin: CGFloat, moved: Bool) -> CGFloat {
         let rows = visibleRows
         let middle = (rows - 1) / 2
         let context = min(VimEditor.scrollContext, middle)
-        let top = topOrigin(for: row - context)
-        let bottom = bottomOrigin(for: row + context)
+        let top = self.origin(for: cursorLine, rowsAbove: context)
+        let bottom = self.origin(for: cursorLine, rowsAbove: rows - context - 1)
+        let centered = self.origin(for: cursorLine, rowsAbove: middle)
         let height = max(1, textView.lineHeight)
         if rows < 2 * VimEditor.scrollContext && moved {
             if origin <= 0.5, rows >= 3 {
                 // 先頭行が見えている間は、中央を越えるまで表示を送らない。
-                if row <= rows / 2 { return 0 }
-                if row == rows / 2 + 1 { return bottom }
+                if cursorLine.minY <= textView.textContainerOrigin.y + CGFloat(rows / 2) * height + 0.5 { return 0 }
+                if bottom <= textView.textContainerOrigin.y + height + 0.5 { return bottom }
             }
-            return topOrigin(for: row - middle)
+            return centered
         }
         if top < origin - 0.5 {
             let shift = (origin - top) / height
-            return shift >= CGFloat(max(2, rows / 2 - 1)) - 0.5 ? topOrigin(for: row - middle) : top
+            return shift >= CGFloat(max(2, rows / 2 - 1)) - 0.5 ? centered : top
         }
         if bottom > origin + 0.5 {
-            guard let cursorLine = lineFragment(row) else { return bottom }
             let outside = (cursorLine.maxY - scrollView.contentView.bounds.height - origin) / height
             // Neovim は近くなら必要な行数だけスクロールし、遠くなら中央に置く。
             if outside + CGFloat(VimEditor.scrollContext) > CGFloat(rows + 1) {
-                return topOrigin(for: row - middle)
+                return centered
             }
-            if outside > CGFloat((rows + 1) / 2) { return topOrigin(for: row - rows / 2) }
+            if outside > CGFloat((rows + 1) / 2) { return self.origin(for: cursorLine, rowsAbove: rows / 2) }
             return bottom
         }
         return origin
     }
 
     func followCursorVertically(at offset: Int, from origin: CGFloat, previousRow: Int?) {
+        guard let fragment = textView.lineFragment(at: offset) else { return }
         let row = model.line(at: offset)
-        scrollVertically(to: contextOrigin(for: row, from: origin, moved: row != previousRow),
-                         x: scrollView.contentView.bounds.minX)
+        let moved = row != previousRow || (visibleRows < 2 * VimEditor.scrollContext
+            && fragment.minY != textView.lineFragment(at: model.start(of: row))?.minY)
+        scrollVertically(to: contextOrigin(for: fragment, from: origin, moved: moved))
     }
 
     private func updateLineNumbers() {
         let digit = ceil(("0" as NSString).size(withAttributes: [.font: PaneFont.lineNumber]).width)
         let width = CGFloat(max(2, String(model.lineCount).count)) * max(8, digit) + 10
-        if lineNumberWidth.constant != width { lineNumberWidth.constant = width }
+        if lineNumberWidth.constant != width {
+            pageColumn = nil
+            if lineNumberWidth.constant > 0 { revealAfterResize = true }
+            lineNumberWidth.constant = width
+        }
         lineNumbers.needsDisplay = true
     }
 
@@ -595,19 +653,6 @@ private final class EditorClipView: NSClipView {
     }
 }
 
-private final class EditorScrollView: NSScrollView {
-    override func tile() {
-        super.tile()
-        guard let textView = documentView as? EditorTextView else { return }
-        let minimum = contentSize
-        textView.minSize = minimum
-        if textView.frame.width < minimum.width || textView.frame.height < minimum.height {
-            textView.setFrameSize(NSSize(width: max(textView.frame.width, minimum.width),
-                                         height: max(textView.frame.height, minimum.height)))
-        }
-    }
-}
-
 final class EditorTextView: NSTextView {
     weak var owner: FileEditorView?
     var jumpMatches: [EditorJump.Match]? {
@@ -620,11 +665,16 @@ final class EditorTextView: NSTextView {
     private var inputRange: NSRange?
     private var trackingNativeCursor = false
 
-    func lineFragment(at lineStart: Int) -> NSRect? {
+    func lineFragment(at offset: Int) -> NSRect? {
         guard let layout = layoutManager else { return nil }
-        let fragment = lineStart < (string as NSString).length
-            ? layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: lineStart), effectiveRange: nil)
-            : layout.extraLineFragmentRect
+        let text = string as NSString
+        let fragment: NSRect
+        if offset >= text.length && (text.length == 0 || text.character(at: text.length - 1) == 10) {
+            fragment = layout.extraLineFragmentRect
+        } else {
+            let index = min(offset, text.length - 1)
+            fragment = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: index), effectiveRange: nil)
+        }
         return fragment.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
     }
 
@@ -632,6 +682,13 @@ final class EditorTextView: NSTextView {
         guard let layoutManager, let textContainer else { return nil }
         let point = NSPoint(x: textContainer.lineFragmentPadding, y: y - textContainerOrigin.y)
         return layoutManager.characterIndex(for: point, in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
+    }
+
+    // ガターの差分と行単位のヤンクは、折り返した先も同じ行として扱う。
+    func lineBounds(for row: Int, in model: VimEditor) -> NSRect? {
+        let end = row + 1 < model.lineCount ? model.start(of: row + 1) - 1 : (string as NSString).length
+        guard let first = lineFragment(at: model.start(of: row)), let last = lineFragment(at: end) else { return nil }
+        return first.union(last)
     }
 
     private func trackNativeCursor(_ edit: () -> Void) {
@@ -726,6 +783,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        owner?.pageColumn = nil
         owner?.clearYankHighlight()
         let origin = owner?.scrollView.contentView.bounds.minY
         let previousRow = owner?.model.row
@@ -741,7 +799,7 @@ final class EditorTextView: NSTextView {
         let visible = rect.intersection(visibleRect).offsetBy(dx: -origin.x, dy: -origin.y)
         guard !visible.isEmpty else { return }
         let visibleGlyphs = layoutManager.glyphRange(forBoundingRect: visible, in: textContainer)
-        // 複数行の連続範囲には、長い行の右端の見えないグリフも含まれる。行ごとに横幅を絞る。
+        // 描画を求められた範囲に表示行ごとに絞る。
         layoutManager.enumerateLineFragments(forGlyphRange: visibleGlyphs) { _, used, _, line, _ in
             let strip = used.intersection(visible)
             guard !strip.isEmpty else { return }
@@ -752,24 +810,34 @@ final class EditorTextView: NSTextView {
     }
 
     func visibleJumpLines(in pane: UUID) -> [EditorJump.Line] {
-        guard let layoutManager, let textContainer else { return [] }
+        guard let layoutManager, let textContainer, let model = owner?.model else { return [] }
         let text = string as NSString
-        var lines = [EditorJump.Line]()
-        enumerateVisibleLines(in: visibleRect) { range, strip in
-            guard range.length > 0 else { return }
-            // glyphRange(forBoundingRect:) は横スクロールで隠れた行末まで含むことがある。
-            func index(at x: CGFloat) -> Int {
-                let point = NSPoint(x: x, y: strip.midY)
-                let index = layoutManager.characterIndex(for: point, in: textContainer,
-                                                          fractionOfDistanceBetweenInsertionPoints: nil)
-                return min(max(index, range.location), NSMaxRange(range) - 1)
+        let visible = visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+        guard !visible.isEmpty else { return [] }
+        // 幅変更直後の非連続レイアウトでは、離れた行の推定位置が表示範囲に入る。
+        // 上下の一部だけ見える行も含めて、表示可能な行数より先を削除先にしない。
+        guard let first = characterIndex(atY: visibleRect.minY + 0.5), first < text.length else { return [] }
+        let limit = model.line(at: first) + Int(ceil(visible.height / lineHeight)) + 1
+        let end = limit < model.lineCount ? model.start(of: limit) : text.length
+        let glyphs = layoutManager.glyphRange(forBoundingRect: visible, in: textContainer)
+        var ranges = [NSRange]()
+        // 横方向は常に全体が見える。表示行を本文の改行までつないで折り返しをまたぐ一致も拾う。
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, line, stop in
+            guard rect.intersects(visible), line.length > 0 else { return }
+            let chars = layoutManager.characterRange(forGlyphRange: line, actualGlyphRange: nil)
+            guard chars.length > 0 else { return }
+            if NSMaxRange(chars) > end {
+                stop.pointee = true
+                return
             }
-            let left = index(at: strip.minX), right = index(at: strip.maxX.nextDown)
-            let first = text.rangeOfComposedCharacterSequence(at: min(left, right)).location
-            let end = NSMaxRange(text.rangeOfComposedCharacterSequence(at: max(left, right)))
-            lines.append(.init(pane: pane, offset: first, text: text.substring(with: NSRange(first..<end))))
+            if let last = ranges.last, NSMaxRange(last) == chars.location,
+               text.character(at: chars.location - 1) != 10 {
+                ranges[ranges.count - 1].length += chars.length
+            } else {
+                ranges.append(chars)
+            }
         }
-        return lines
+        return ranges.map { .init(pane: pane, offset: $0.location, text: text.substring(with: $0)) }
     }
 
     // 本文やシンタックスの属性は変えず、ラベルを一致の直後に重ねる。
@@ -784,19 +852,24 @@ final class EditorTextView: NSTextView {
         var labels = [(NSString, NSRect, Bool)]()
         for match in matches {
             let glyphs = layoutManager.glyphRange(forCharacterRange: match.range, actualCharacterRange: nil)
-            let box = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
-                .offsetBy(dx: origin.x, dy: origin.y)
             let current = match.isEnterTarget
-            if box.intersects(dirtyRect) {
+            var lastBox = NSRect.zero
+            layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { _, _, _, line, _ in
+                let part = NSIntersectionRange(line, glyphs)
+                let box = layoutManager.boundingRect(forGlyphRange: part, in: textContainer)
+                    .offsetBy(dx: origin.x, dy: origin.y)
+                lastBox = box
+                guard box.intersects(dirtyRect) else { return }
+                let chars = layoutManager.characterRange(forGlyphRange: part, actualGlyphRange: nil)
                 (current ? PaneStyle.editorCurrentMatch : PaneStyle.editorMatch).setFill()
                 box.fill()
-                (text.substring(with: match.range) as NSString).draw(at: box.origin, withAttributes: [
+                (text.substring(with: NSIntersectionRange(chars, match.range)) as NSString).draw(at: box.origin, withAttributes: [
                     .font: font, .foregroundColor: current ? NSColor.labelColor : PaneStyle.jumpMatch,
                 ])
             }
-            if let label = match.label {
-                let x = min(box.maxX, visibleRect.maxX - width)
-                let frame = NSRect(x: x, y: box.minY, width: width, height: box.height)
+            if let label = match.label, !lastBox.isEmpty {
+                let x = min(lastBox.maxX, visibleRect.maxX - width)
+                let frame = NSRect(x: x, y: lastBox.minY, width: width, height: lastBox.height)
                 if frame.intersects(dirtyRect) { labels.append((String(label) as NSString, frame, current)) }
             }
         }
@@ -853,13 +926,9 @@ final class EditorTextView: NSTextView {
             let first = max(lines.lowerBound, model.line(at: chars.location))
             let last = min(lines.upperBound, model.line(at: NSMaxRange(chars)))
             guard first <= last else { return }
-            let length = (string as NSString).length
             for row in first...last {
-                let start = model.start(of: row)
-                let fragment = start < length
-                    ? layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: start), effectiveRange: nil)
-                    : layoutManager.extraLineFragmentRect
-                let band = NSRect(x: rect.minX, y: fragment.minY + origin.y, width: rect.width, height: fragment.height)
+                guard let line = lineBounds(for: row, in: model) else { continue }
+                let band = NSRect(x: rect.minX, y: line.minY, width: rect.width, height: line.height)
                 band.intersection(rect).fill()
             }
         }
@@ -918,15 +987,16 @@ final class EditorLineNumbers: NSView {
         let last = editor.model.lineCount - 1
         if editor.model.start(of: last) == (view.string as NSString).length,
            let extra = view.lineFragment(at: editor.model.start(of: last)), y >= extra.minY { row = last }
-        guard let line = view.lineFragment(at: editor.model.start(of: row)) else { return }
+        let anchor = max(offset, editor.model.start(of: row))
+        guard let line = view.lineBounds(for: row, in: editor.model) else { return }
         // 三角の上半分はひとつ前の行にかかる。最終行の下端も同じ判定にする。
         if abs(y - line.minY) <= 5, editor.gitDiff.deleted.contains(row) {
-            editor.showGitPreview(row: row, deletion: row)
+            editor.showGitPreview(row: row, deletion: row, at: anchor)
         } else if abs(y - line.maxY) <= 5, editor.gitDiff.deleted.contains(row + 1) {
-            editor.showGitPreview(row: row, deletion: row + 1)
+            editor.showGitPreview(row: row, deletion: row + 1, at: anchor)
         } else if y >= line.minY, y < line.maxY,
                   editor.gitDiff.modified.contains(row) || editor.gitDiff.added.contains(row) {
-            editor.showGitPreview(row: row)
+            editor.showGitPreview(row: row, at: anchor)
         }
     }
 
@@ -951,7 +1021,7 @@ final class EditorLineNumbers: NSView {
         let attrs: [NSAttributedString.Key: Any] = [.font: PaneFont.lineNumber,
                                                      .foregroundColor: NSColor.secondaryLabelColor]
         for row in first...last {
-            guard let fragment = view.lineFragment(at: editor.model.start(of: row)) else { continue }
+            guard let fragment = view.lineBounds(for: row, in: editor.model) else { continue }
             let point = convert(fragment.origin, from: view)
             let diff = editor.gitDiff
             if diff.added.contains(row) || diff.modified.contains(row) {

@@ -566,7 +566,8 @@ package final class VimEditor {
         if length > 0, cursor >= length { automaticIndent = (cursor - length)..<cursor }
     }
 
-    @discardableResult package func key(_ key: Character, viewportTop: Int? = nil) -> Action? {
+    @discardableResult package func key(_ key: Character, viewportTop: Int? = nil,
+                                        wrappedPageTarget: (Int) -> Int? = { _ in nil }) -> Action? {
         searchWrapped = false
         message = ""
         scrollRequest = nil
@@ -789,6 +790,12 @@ package final class VimEditor {
                 if let firstCount { scrollRows = min(firstCount, max(1, viewportRows)) }
                 let step = scrollRows ?? max(1, viewportRows / 2)
                 let down = motion == "\u{04}"
+                // 折り返しで本文の行数と移動量が異なるときだけ、表示側が移動先を決める。
+                if let offset = wrappedPageTarget(down ? step : -step) {
+                    placeCursor(offset)
+                    scrollRequest = .halfPage(topRow: nil)
+                    return nil
+                }
                 var target = down ? row + min(lineCount - 1 - row, step) : max(0, row - step)
                 guard target != row else { return nil }
                 let top = viewportTop.map { oldTop in
