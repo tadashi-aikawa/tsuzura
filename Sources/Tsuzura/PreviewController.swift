@@ -62,6 +62,8 @@ final class PreviewController: NSViewController {
     private var textScroll: NSScrollView?
     private(set) var webPreview: WebPreview?
     private var displayedMarkdown: FileEntry?
+    private(set) var markdownSource: String?
+    private(set) var markdownScroll: MarkdownScroll?
     private var consecutiveWebFailures = 0
     private(set) var webRetry: Task<Void, Never>?
     private let waitForWebRetry: @MainActor () async -> Void
@@ -165,7 +167,15 @@ final class PreviewController: NSViewController {
     }
 
     func update(_ entry: FileEntry?, immediately: Bool = false, folderSource: FolderSource? = nil,
-                grepOffset: Int? = nil, resolvesCandidate: Bool = false) {
+                grepOffset: Int? = nil, resolvesCandidate: Bool = false, editor: FileEditorView? = nil) {
+        // 一覧とエディターの切り替えでは、同じファイルのページをそのまま使う。
+        if let editor, entry != nil, FileTextPreview.isMarkdown(editor.file.target) {
+            if markdownScroll?.editor !== editor {
+                markdownScroll = MarkdownScroll(editor: editor, preview: self)
+            }
+        } else {
+            markdownScroll = nil
+        }
         if let grepOffset, self.grepOffset == grepOffset, let entry, let requested,
            entry.path.utf8.elementsEqual(requested.path.utf8), folderSource?.pane == requestedFolderSource?.pane { return }
         let sameSource = folderSource?.pane == requestedFolderSource?.pane
@@ -173,9 +183,6 @@ final class PreviewController: NSViewController {
         if resolvesCandidate, isCandidate, sameSource, let entry, let requested,
            entry.path.utf8.elementsEqual(requested.path.utf8), !immediately || pending == nil { return }
         let sameMode = self.grepOffset == grepOffset && isCandidate == resolvesCandidate
-        if !sameMode || entry?.url != requested?.url || folderSource?.pane != requestedFolderSource?.pane {
-            displayedMarkdown = nil
-        }
         self.grepOffset = grepOffset
         let source = entry?.isDirectory == true ? folderSource : nil
         let isLink = entry?.isDirectory == false && entry?.contentType == .symbolicLink
@@ -197,6 +204,10 @@ final class PreviewController: NSViewController {
            !immediately || pending == nil { return }
         // 一覧の読み直しだけではリンク先の変更は分からない。照合が終わるまで表示を保つ。
         let retainsLink = sameMode && sameEntry && isLink && folderSource != nil && displayedLink != nil
+        // ペインを移っても同じページを再利用する間は、行の同期先を残す。
+        if !retainsLink && (!sameMode || entry?.url != requested?.url || folderSource?.pane != requestedFolderSource?.pane) {
+            displayedMarkdown = nil
+        }
         pending?.cancel()
         pending = nil
         queuedFolderRead = nil
@@ -207,6 +218,7 @@ final class PreviewController: NSViewController {
         deferredWebRender = nil
         textRead?.cancel()
         if !retainsLink {
+            markdownSource = nil
             webPreview?.isHidden = true
             displayedLink = nil
         }
@@ -477,7 +489,7 @@ final class PreviewController: NSViewController {
             if wasVisible, let entry = requested {
                 requested = nil
                 update(entry, immediately: true, folderSource: requestedFolderSource, grepOffset: grepOffset,
-                       resolvesCandidate: isCandidate)
+                       resolvesCandidate: isCandidate, editor: markdownScroll?.editor)
             }
         }
         return web
@@ -528,6 +540,8 @@ final class PreviewController: NSViewController {
             textScroll?.isHidden = true
             web.isHidden = false
             displayedMarkdown = render.markdown ? render.file : nil
+            markdownSource = render.markdown ? render.preview.text : nil
+            if render.markdown { markdownScroll?.didRender(keepingScroll: render.keepsScroll) }
         } catch is CancellationError { return }
         catch {
             if (error as? WKError)?.code == .javaScriptExceptionOccurred {
@@ -554,6 +568,11 @@ final class PreviewController: NSViewController {
         }
         // 一覧の再読み込みでリンク先を再利用できるのは、後回しにした描画まで済んだときだけ。
         if deferredWebRender == nil { displayedLink = render.link }
+    }
+
+    var markdownPage: WebPreview? {
+        guard displayedMarkdown != nil, let webPreview, !webPreview.isHidden else { return nil }
+        return webPreview
     }
 
     // キー入力は一覧が受けるので、表示中の本文から選択範囲だけを取り出す。

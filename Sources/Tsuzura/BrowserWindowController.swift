@@ -297,7 +297,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         let selection = activePane.selectedLocationPreview
         preview.update(selection?.entry ?? activePane.previewEntry, immediately: immediately || !isVisible,
                        folderSource: activePane.previewFolderSource, grepOffset: selection?.grepOffset,
-                       resolvesCandidate: selection?.resolvesCandidate == true)
+                       resolvesCandidate: selection?.resolvesCandidate == true,
+                       editor: selection == nil ? activePane.fileEditor : nil)
     }
 
     private func startWebWarmUpIfNeeded() {

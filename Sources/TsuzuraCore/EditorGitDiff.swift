@@ -33,6 +33,19 @@ package struct EditorGitDiff: Sendable, Equatable {
 
     package init() {}
 
+    // プレビューには保存済みの本文しか渡さない。未保存の追加行は挿入位置に寄せる。
+    package func originalRow(for row: Int) -> Int {
+        guard let hunk = hunks.last(where: { $0.new.lowerBound <= row }) else { return row }
+        if row >= hunk.new.upperBound { return row + hunk.old.upperBound - hunk.new.upperBound }
+        return hunk.old.lowerBound + min(row - hunk.new.lowerBound, hunk.old.count)
+    }
+
+    @concurrent package static func changes(from saved: String, to text: String) async -> EditorGitDiff {
+        if saved == text || (saved.hasSuffix("\n") && saved.dropLast() == text) { return EditorGitDiff() }
+        guard let base = try? EditorGitBase(Data(saved.utf8)) else { return EditorGitDiff() }
+        return base.compareText(text, finalNewline: saved.hasSuffix("\n"))
+    }
+
     private mutating func mark(at row: Int, oldRow: Int, removed: Int, inserted: Int) {
         if removed > 0 || inserted > 0 {
             hunks.append(Hunk(old: oldRow..<(oldRow + removed), new: row..<(row + inserted)))
@@ -150,8 +163,12 @@ package struct EditorGitBase: Sendable {
     }
 
     func diff(text: String, finalNewline: Bool) -> EditorGitDiff {
+        guard text.utf8.count <= EditorFile.limit else { return EditorGitDiff() }
+        return compareText(text, finalNewline: finalNewline)
+    }
+
+    fileprivate func compareText(_ text: String, finalNewline: Bool) -> EditorGitDiff {
         var result = EditorGitDiff()
-        guard text.utf8.count <= EditorFile.limit else { return result }
         var current = Array(text.utf8)
         if finalNewline { current.append(10) }
         guard current != bytes else { return result }
