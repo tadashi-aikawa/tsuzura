@@ -200,6 +200,26 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     }
 }
 
+@Test func gitChangeKeysRespectTextEntrySelectionAndLoading() throws {
+    let space = KeyStroke(" ")
+    #expect(PaneKeys.interpret(space, after: [], mode: .textEntry) == .unhandled)
+    try withFolder { root in
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        for (key, direction): (String, SearchDirection) in [("j", .forward), ("k", .backward)] {
+            let second = KeyStroke(key)
+            #expect(PaneKeys.interpret(second, after: [space], mode: .navigation, isSelecting: true)
+                    == .command(.moveToGitChange(direction)))
+            let read = try pane.requireReload()
+            #expect(pane.interpret(space) == .pending([space]))
+            pane.apply(read.load())
+            #expect(pane.interpret(second) == .consumeUntilKeyUp)
+            #expect(pane.interpret(space) == .pending([space]))
+            pane.reload()
+            #expect(pane.interpret(second) == .consumeUntilKeyUp)
+        }
+    }
+}
+
 @Test func pathCopyKeysRespectTextEntrySelectionAndLoading() throws {
     let y = KeyStroke("y")
     #expect(PaneKeys.interpret(KeyStroke("y", modifiers: .shift), after: [], mode: .navigation) == .unhandled)

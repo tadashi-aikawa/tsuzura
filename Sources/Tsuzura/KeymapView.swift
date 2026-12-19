@@ -41,6 +41,7 @@ final class KeymapView: NSView {
     private static let explorerSections: [Section] = [
         ("移動と表示", [
             ("j  k", "下・上へ"),
+            ("Space  j  k", "Git差分のある次・前の項目へ"),
             ("gg  G", "先頭・末尾へ"),
             ("h or -", "親フォルダへ"),
             ("l or Enter", "開く"),

@@ -15,6 +15,7 @@ public enum PaneEffect {
     case open(URL)
     case read(DirectoryRead)
     case findGitRoot, gitChanges, gitView, keymap
+    case moveToGitChange(SearchDirection)
     case readHistory(DirectoryHistoryRead), noPreviousDirectory, noNextDirectory
     case copy([FileReference])
     case copyPath(PathCopyFormat, [FileReference])
@@ -166,11 +167,17 @@ public struct PaneState {
         // 一覧が2打の間に届いても、読み込み中の g を行の操作には引き継がない。
         let pending = !pendingWhileLoading.isEmpty && PaneKeys.canKeepPrefixWhileLoading(pendingWhileLoading, followedBy: key)
             ? pendingWhileLoading : pendingKeys
-        // 読み込みを挟んだ yf・yp・yr の2打目で検索・貼り付け・改名を始めない。
-        if pendingWhileLoading == [KeyStroke("y")],
-           case .command(.copyPath) = PaneKeys.interpret(key, after: pendingWhileLoading, mode: inputMode) {
-            cancelPendingKeys()
-            return .unhandled
+        // 読み込みを挟んだパスのコピーや差分移動の2打目を単独の操作にしない。
+        if !pendingWhileLoading.isEmpty {
+            switch PaneKeys.interpret(key, after: pendingWhileLoading, mode: inputMode) {
+            case .command(.moveToGitChange):
+                cancelPendingKeys()
+                return .consumeUntilKeyUp
+            case .command(.copyPath):
+                cancelPendingKeys()
+                return .unhandled
+            default: break
+            }
         }
         let result = PaneKeys.interpret(key, after: pending, mode: inputMode, isSelecting: usesSelectionKeys)
         cancelPendingKeys()
@@ -303,6 +310,7 @@ public struct PaneState {
             return .read(navigate(to: directory.deletingLastPathComponent(), preferredPath: child))
         case .gitRoot: return .findGitRoot
         case .gitChanges: return isSelecting ? .none : .gitChanges
+        case .moveToGitChange(let direction): return .moveToGitChange(direction)
         case .gitView: return isSelecting ? .none : .gitView
         case .open:
             guard let index = cursorIndex else { break }
@@ -476,8 +484,8 @@ public struct PaneState {
     private mutating func startRead(preferredPath: String?, fallbackIndex: Int,
                                     removed: [URL] = [], focusesResult: Bool = false,
                                     focusesPathFile: Bool = false) -> DirectoryRead {
-        let y = [KeyStroke("y")]
-        pendingWhileLoading = pendingKeys == y || pendingWhileLoading == y ? y : []
+        let prefix = pendingKeys.isEmpty ? pendingWhileLoading : pendingKeys
+        pendingWhileLoading = prefix == [KeyStroke("y")] || prefix == [KeyStroke(" ")] ? prefix : []
         pendingKeys = []
         let request = DirectoryRead(directory: directory, startupFallback: startupFallback,
                                     showsHiddenFiles: showsHiddenFiles, preferredPath: preferredPath,

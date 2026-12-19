@@ -4,6 +4,7 @@ public enum PathCopyFormat: Equatable, Sendable {
 
 public enum PaneCommand: Equatable, Sendable {
     case down, up, first, last, parent, gitRoot, gitChanges, gitView, open, back, forward
+    case moveToGitChange(SearchDirection)
     case copy, cut, paste, trash, rename, create, undo, redo
     case copyPath(PathCopyFormat)
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
@@ -52,6 +53,7 @@ public struct KeyStroke: Hashable, Sendable {
 public enum KeyResult: Equatable {
     case pending([KeyStroke])
     case command(PaneCommand)
+    case consumeUntilKeyUp
     case unhandled
 }
 
@@ -62,6 +64,8 @@ public enum PaneKeys {
 
     private static let bindings: [[KeyStroke]: PaneCommand] = [
         [KeyStroke("j")]: .down, [KeyStroke("k")]: .up,
+        [KeyStroke(" "), KeyStroke("j")]: .moveToGitChange(.forward),
+        [KeyStroke(" "), KeyStroke("k")]: .moveToGitChange(.backward),
         [KeyStroke("g"), KeyStroke("g")]: .first, [KeyStroke("g", modifiers: .shift)]: .last,
         [KeyStroke("h")]: .parent, [KeyStroke("-")]: .parent,
         [KeyStroke("g"), KeyStroke("r")]: .gitRoot,

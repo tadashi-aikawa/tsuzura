@@ -32,6 +32,70 @@ func mark(in table: FileTableView, row: Int) -> GitStatusField? {
     table.view(atColumn: table.indexOfColumn(GitStatusField.columnID), row: row, makeIfNecessary: true) as? GitStatusField
 }
 
+@Test(.enabled(if: GitWorktree.executable() != nil)) @MainActor
+func spaceMovesBetweenGitChangesInTheCurrentListing() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let folder = URL(filePath: pane.directoryPath).appending(component: "list", directoryHint: .isDirectory)
+        let child = folder.appending(component: "child", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        for name in ["a", "c", "e"] { try Data().write(to: folder.appending(component: name)) }
+        try Data().write(to: child.appending(component: "tracked"))
+        let root = try repository(pane)
+        try Data("list/b\n".utf8).write(to: root.appending(component: ".gitignore"))
+        try Data().write(to: child.appending(component: "new"))
+        try Data().write(to: folder.appending(component: "b"))
+        try Data("changed".utf8).write(to: folder.appending(component: "c"))
+        try Data().write(to: folder.appending(component: "d"))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)],
+                                              ofItemAtPath: folder.appending(component: "d").path)
+        pane.open(path: folder.path)
+        try await waitFor { pane.directoryPath == folder.path && !pane.isLoading }
+        await pane.gitStatusTask?.value
+        try #require(pane.previewEntry?.name == "child")
+
+        try sendEditorKeys(" j", in: window)
+        #expect(pane.previewEntry?.name == "c")
+        window.sendEvent(try editorKeyEvent("j", [], "j", isARepeat: true, in: window))
+        #expect(pane.previewEntry?.name == "c")
+        try sendEditorKeys(" j j", in: window)
+        #expect(pane.previewEntry?.name == "d")
+        try sendEditorKeys(" k", in: window)
+        #expect(pane.previewEntry?.name == "c")
+        try sendEditorKeys(" k k", in: window)
+        #expect(pane.previewEntry?.name == "child")
+        #expect(pane.directoryPath == folder.path)
+        try sendEditorKeys("j", in: window)
+        #expect(pane.previewEntry?.name == "a")
+        try sendEditorKeys("v j", in: window)
+        #expect(pane.previewEntry?.name == "c")
+        #expect(try status(pane) == "選択モード　3件")
+        try sendEditorKeys("v", in: window)
+        try sendEditorKeys(",mgg", in: window)
+        #expect(pane.previewEntry?.name == "d")
+        try sendEditorKeys(" j", in: window)
+        #expect(["child", "c"].contains(pane.previewEntry?.name ?? ""))
+        try sendEditorKeys(" k", in: window)
+        #expect(pane.previewEntry?.name == "d")
+    }
+}
+
+@Test @MainActor func spaceMovementDoesNotRepeatAsOrdinaryMovementAfterReload() async throws {
+    try await withBrowser(gitStatusLoader: GitStatusLoader(read: { _ in nil })) { browser, window in
+        let pane = browser.activePane
+        pane.reload()
+        try #require(pane.isLoading)
+        try sendEditorKeys(" j", in: window)
+        try await waitFor { !pane.isLoading }
+        window.sendEvent(try editorKeyEvent("j", [], "j", isARepeat: true, in: window))
+        #expect(pane.cursorIndex == 0)
+        try sendEditorKeys(" j", in: window)
+        #expect(pane.cursorIndex == 0)
+        try sendEditorKeys("j", in: window)
+        #expect(pane.cursorIndex == 1)
+    }
+}
+
 @Test @MainActor func gitStatusAddsMarksAfterListingAndKeepsThemUntilARefreshArrives() async throws {
     let fixture = GitStatusFixture()
     defer { fixture.completeRemaining() }

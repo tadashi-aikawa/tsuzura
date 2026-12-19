@@ -1123,8 +1123,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         switch result {
         case .unhandled: return false
+        case .consumeUntilKeyUp: holdsLastKey = true
         case .pending: break
         case .command(let command):
+            // ファイル操作中に移動を断っても、リピートを通常の j・k にしない。
+            if case .moveToGitChange = command { holdsLastKey = true }
             // ファイル操作中も検索の色だけは消せる。選択の変更は引き続き止める。
             if command == .cancelSelection { highlightedNameQuery = "" }
             guard closesOrHides || command.isTabCommand || command == .jump || command == .keymap ||
@@ -1159,6 +1162,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .readHistory(let request): loadHistory(request)
             case .findGitRoot: findGitRoot()
             case .gitChanges: findGitChanges()
+            case .moveToGitChange(let direction): moveToGitChange(direction)
             case .gitView: findGitView()
             case .enterPath(let start): beginLocationEntry(.path, pathStart: start)
             case .visitFolder: beginLocationEntry(.visited)
@@ -1266,6 +1270,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
         }
         return true
+    }
+
+    private func moveToGitChange(_ direction: SearchDirection) {
+        guard gitStatus != nil, let current = state.cursorIndex else { return }
+        let step = direction == .forward ? 1 : -1
+        var index = current + step
+        while state.entries.indices.contains(index) {
+            if let status = gitStatus(for: state.entries[index]), status != .ignored {
+                state.placeCursor(at: index)
+                showCursor()
+                return
+            }
+            index += step
+        }
     }
 
     private func showHistoryBoundary(_ effect: PaneEffect) {
