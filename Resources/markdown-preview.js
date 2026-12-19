@@ -1,6 +1,7 @@
 const markdown = markdownit({ html: true });
 
 const quoteMarker = /^\[!([a-z][\w-]*)\]([+-]?)(?:[ \t]+(.*))?$/i;
+const mkdocsMarker = /^!!!\s+([a-z][\w-]*)(?:\s*(?:"([^"]*)"|'([^']*)'))?$/i;
 const directiveMarker = /^:::(?:(note|tip|caution|danger)|\{(note|tip|caution|danger)\})(?:\[(.*)\])?$/i;
 
 // 段落やリストの中断を許す前に、実際のブロック階層で対になった行を特定する。
@@ -61,6 +62,34 @@ markdown.block.ruler.before("fence", "quote_callout", (state, start, end, silent
     return true;
 });
 
+markdown.block.ruler.before("fence", "mkdocs_callout", (state, start, end, silent) => {
+    const pos = state.bMarks[start] + state.tShift[start];
+    if (!state.src.startsWith("!!!", pos) || state.sCount[start] - state.blkIndent >= 4) return false;
+    const marker = mkdocsMarker.exec(state.src.slice(pos, state.eMarks[start]).trimEnd());
+    if (!marker || state.level + (state.directiveDepth || 0) + 1 >= state.md.options.maxNesting) return false;
+    if (silent) return true;
+
+    // 描画差分と同じく、本文の途中にある空行だけを含める。タブはmarkdown-itが桁数に直す。
+    const indent = state.blkIndent;
+    let stop = start + 1;
+    for (let line = stop; line < end; line++) {
+        if (state.isEmpty(line)) continue;
+        if (state.sCount[line] < indent + 4) break;
+        stop = line + 1;
+    }
+    // 末尾の段落が字下げの浅い行を取り込まないよう、本文の範囲に限って解析する。
+    const previousEnd = state.lineMax;
+    state.push("callout_marker", "aside", 1).meta = { kind: marker[1], title: marker[2] ?? marker[3] };
+    state.blkIndent = indent + 4;
+    state.lineMax = stop;
+    state.md.block.tokenize(state, start + 1, stop);
+    state.lineMax = previousEnd;
+    state.blkIndent = indent;
+    state.push("callout_marker", "aside", -1).meta = { close: true };
+    state.line = stop;
+    return true;
+}, { alt: ["paragraph", "reference", "blockquote", "list"] });
+
 markdown.block.ruler.before("fence", "directive_callout", (state, start, end, silent) => {
     const pos = state.bMarks[start] + state.tShift[start];
     if (!state.src.startsWith(":::", pos)) return false;
@@ -95,7 +124,7 @@ markdown.block.ruler.before("fence", "directive_callout", (state, start, end, si
     if (state.level + depth >= state.md.options.maxNesting) return false;
     if (silent) return true;
     // 閉じ行までを本文として解析する。単独の ::: が段落を終了することはない。
-    state.push("callout_marker", "", 0).meta = { kind: directive[1] || directive[2], title: directive[3] };
+    state.push("callout_marker", "", 0).meta = { directive: true, kind: directive[1] || directive[2], title: directive[3] };
     const previousEnd = state.lineMax;
     state.lineMax = pair.close;
     state.directiveDepth = depth + 1;
@@ -156,7 +185,7 @@ markdown.core.ruler.before("inline", "callouts", state => {
         const kind = marker.kind.toLowerCase();
         const opening = marker.quote ? quotes.at(-1) : new state.Token("callout_open", "aside", 1);
         opening.tag = marker.fold ? "details" : "aside";
-        opening.attrSet("data-callout", !marker.quote && kind === "caution" ? "warning" : calloutColor(kind));
+        opening.attrSet("data-callout", marker.directive && kind === "caution" ? "warning" : calloutColor(kind));
         if (marker.fold === "+") opening.attrSet("open", "");
         if (!marker.quote) result.push(opening);
         const heading = marker.fold ? "summary" : "p";

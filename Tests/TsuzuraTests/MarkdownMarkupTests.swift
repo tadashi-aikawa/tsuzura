@@ -24,6 +24,50 @@ import WebKit
     }
 }
 
+@Test @MainActor func markdownMkDocsCalloutsFollowBodyIndentation() async throws {
+    try await withBrowser { browser, _ in
+        let pane = browser.activePane
+        let file = URL(filePath: pane.directoryPath).appending(component: "mkdocs.md")
+        let source = """
+        前
+        !!! note
+            本文 **強調**
+
+            !!! caution "内側"
+                - 項目
+            続き
+        後
+
+        !!! tip 'ヒント'
+        \tタブ
+
+        !!! note 題
+
+        ```
+        !!! warning
+            コード
+        ```
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        pane.open(path: file.path)
+        try await waitFor { pane.previewEntry?.url == file }
+        _ = try await previewSource(browser.preview)
+        let web = try #require(browser.preview.webPreview)
+        let result = try await web.evaluateJavaScript("""
+            [...document.body.children].map(block => block.tagName)
+            """)
+        let content = try await web.evaluateJavaScript("""
+            ["aside.note > p:first-child", "aside.note > p > strong", "aside.danger > p:first-child",
+             "aside.danger li", "aside.note > p:last-child", "aside.note + p",
+             "aside.tip > p:first-child", "aside.tip > p:last-child", "aside.tip + p", "pre code"]
+                .map(selector => document.querySelector(selector)?.textContent.trim() ?? "")
+            """)
+        #expect(result as? [String] == ["P", "ASIDE", "P", "ASIDE", "P", "PRE"])
+        #expect(content as? [String] == ["Note", "強調", "内側", "項目", "続き", "後",
+                                        "ヒント", "タブ", "!!! note 題", "!!! warning\n    コード"])
+    }
+}
+
 @Test @MainActor func unmatchedCalloutMarkersPreserveMarkdownBlocks() async throws {
     try await withBrowser { browser, _ in
         let pane = browser.activePane
