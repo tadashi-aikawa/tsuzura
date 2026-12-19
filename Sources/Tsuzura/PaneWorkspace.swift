@@ -75,7 +75,8 @@ final class PaneWorkspace: NSView {
     var panes: [PaneController] { arrangement.panes.compactMap { controllers[$0] } }
     var activePane: PaneController { controllers[arrangement.active]! }
     private var jump: RowJump?
-    var isJumping: Bool { jump != nil }
+    private var editorJump: EditorJump?
+    var isJumping: Bool { jump != nil || editorJump != nil }
     override var isFlipped: Bool { true }
 
     init(pane: PaneController) {
@@ -217,7 +218,79 @@ final class PaneWorkspace: NSView {
         displayJump()
     }
 
+    func beginEditorJump(op: String?, count: Int) {
+        guard let current = activePane.fileEditor else { return }
+        layoutSubtreeIfNeeded()
+        let others = jumpEditors.compactMap { _, editor in editor === current ? nil : editor.model.text as NSString }
+        editorJump = EditorJump(lines: visibleEditorLines(), active: arrangement.active, cursor: current.model.cursor,
+                                op: op, count: count, source: current.model.text as NSString, otherSources: others)
+        displayEditorJump()
+    }
+
+    private var jumpEditors: [(UUID, FileEditorView)] {
+        let active = arrangement.active
+        let ids = [active] + arrangement.panes.filter { $0 != active }
+        return ids.compactMap { id in
+            guard let pane = controllers[id], let editor = pane.fileEditor, !pane.savingEditor,
+                  id == active || editor.model.mode == .normal else { return nil }
+            return (id, editor)
+        }
+    }
+
+    private func visibleEditorLines() -> [EditorJump.Line] {
+        jumpEditors.flatMap { id, editor in editor.textView.visibleJumpLines(in: id) }
+    }
+
+    func refreshEditorJump() {
+        // 慣性スクロールで入力を取り消すと、検索語の続きが編集コマンドになる。
+        guard editorJump != nil else { return }
+        let lines = visibleEditorLines()
+        editorJump?.refresh(lines: lines)
+        displayEditorJump()
+    }
+
+    private func displayEditorJump() {
+        let matches = Dictionary(grouping: editorJump?.matches ?? [], by: { $0.target.pane })
+        for (id, pane) in controllers {
+            guard let editor = pane.fileEditor else { continue }
+            let query = editorJump?.query ?? ""
+            editor.textView.jumpMatches = query.isEmpty ? nil : matches[id] ?? []
+            if pane === activePane {
+                let suffix = !query.isEmpty && matches.isEmpty ? "　一致なし" : ""
+                let command = editorJump.map { ($0.op ?? "") + "s" + query + suffix }
+                pane.displayEditorJump(command)
+            }
+        }
+    }
+
+    private func handleEditorJump(_ key: KeyStroke?) {
+        switch editorJump?.input(key) {
+        case .update: displayEditorJump()
+        case .cancel: cancelJump()
+        case .move(let target):
+            let op = editorJump?.op
+            cancelJump()
+            guard let destination = controllers[target.pane], let editor = destination.fileEditor,
+                  !destination.savingEditor else { return }
+            if destination !== activePane {
+                guard editor.model.mode == .normal else { return }
+                if let source = activePane.fileEditor, source.model.mode != .normal {
+                    // ペインをまたぐ選択は移動先のカーソルから始める。
+                    let mode = source.model.mode
+                    _ = source.key("\u{1b}")
+                    editor.model.key(mode == .visualLine ? "V" : "v")
+                }
+                focusPane(target.pane)
+            }
+            let previous = editor.model.row
+            editor.model.jump(to: target.offset, op: op)
+            editor.render(previousRow: previous)
+        case nil: break
+        }
+    }
+
     func handleJump(_ key: KeyStroke?) {
+        if editorJump != nil { handleEditorJump(key); return }
         switch jump?.input(key) {
         case .update: displayJump()
         case .cancel: cancelJump()
@@ -233,7 +306,19 @@ final class PaneWorkspace: NSView {
     }
 
     func cancelJump() {
-        guard isJumping else { return }
+        cancelEditorJump()
+        cancelRowJump()
+    }
+
+    func cancelEditorJump() {
+        if editorJump != nil {
+            editorJump = nil
+            displayEditorJump()
+        }
+    }
+
+    func cancelRowJump() {
+        guard jump != nil else { return }
         jump = nil
         displayJump()
     }

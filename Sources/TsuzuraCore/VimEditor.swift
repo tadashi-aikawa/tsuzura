@@ -19,6 +19,7 @@ package final class VimEditor {
     package enum Action: Equatable {
         case save(force: Bool, close: Bool), close(force: Bool), tab(TabCommand)
         case showGitDiff, moveGitDiff(forward: Bool), revertGitHunk
+        case jump(op: String?, count: Int)
     }
     package enum ScrollRequest: Equatable { case top, center, bottom, halfPage(topRow: Int?) }
     package struct Register: Equatable {
@@ -346,6 +347,36 @@ package final class VimEditor {
 
     private var jumpPosition: EditorJumpList.Position { .init(row: row, column: cursor - buffer.starts[row]) }
 
+    package func jump(to offset: Int, op: String?) {
+        guard !isEnteringText, offset >= 0, offset < buffer.end else { return }
+        jumps.record(jumpPosition)
+        // flash.nvim のオペレーターは、一致の先頭を含む文字単位の選択と同じ範囲に効く。
+        // ドットでもラベルを打ち直さず、確定した選択の長さを使う。
+        if let op {
+            anchor = buffer.normal(offset)
+            mode = .visual
+            applyKeys(op[...])
+        } else {
+            placeCursor(offset)
+        }
+    }
+
+    private func applyKeys(_ keys: Substring) {
+        // 「_」はオペレーターとしてだけ使い、ビジュアルモードのキー割り当ては増やさない。
+        var command = keys
+        _ = Self.count(&command)
+        if command == "_", let range = visualRange {
+            let previous = snapshot
+            let change = Change(keys: "_", visualLength: buffer.slice(range).count, linewise: false)
+            operate("_", change, range: range)
+            mode = .normal
+            cursor = buffer.normal(cursor)
+            remember(previous, change: change)
+            return
+        }
+        for key in keys { self.key(key) }
+    }
+
     package func moveGitDiff(_ diff: EditorGitDiff, forward: Bool) {
         guard let target = diff.jumpTarget(from: row, forward: forward, lineCount: lineCount) else { return }
         jumps.record(jumpPosition)
@@ -595,6 +626,7 @@ package final class VimEditor {
         }
         let keys = pending
         pending = ""
+        if motion == "s" { return .jump(op: op, count: count) }
         // r や f の引数に制御文字を使わない。範囲選択中の g は連番に使う。
         let numberKey = key == "\u{01}" || key == "\u{18}"
         let progressive = visual && first == "g" && numberKey
@@ -883,7 +915,7 @@ package final class VimEditor {
                                 : advanced(cursor, by: max(0, length - 1), limit: buffer.end)
                         }
                     }
-                    for k in keys { self.key(k) }
+                    applyKeys(keys)
                     if mode == .insert { replayInsert(lastChange.edits); finishInsert() }
                 }
                 modified = false

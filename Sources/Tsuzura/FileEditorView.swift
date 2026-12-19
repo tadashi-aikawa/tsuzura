@@ -19,6 +19,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     let textView = EditorTextView(frame: .zero)
     let scrollView: NSScrollView = EditorScrollView()
     var statusChanged: (() -> Void)?
+    var jumpInvalidated: (() -> Void)?
+    var jumpScrolled: (() -> Void)?
     private let board: NSPasteboard
     private let lineNumbers = EditorLineNumbers(frame: .zero)
     private lazy var lineNumberWidth = lineNumbers.widthAnchor.constraint(equalToConstant: 0)
@@ -155,6 +157,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { jumpInvalidated?() }
         // 別のペインのクリック直後にプレビューの有無で幅が変わる。表示待ちは残す。
         if newSize != frame.size, gitPreview != nil { dismissGitPreview() }
         super.setFrameSize(newSize)
@@ -326,6 +329,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
 
     func reload(_ file: EditorFile) {
+        jumpInvalidated?()
         clearYankHighlight()
         let offset = model.cursor
         let oldY = lineFragment(model.row).map { $0.minY - scrollView.contentView.bounds.minY }
@@ -360,6 +364,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             }
         }
         let action = model.key(character, viewportTop: oldTop)
+        // カーソルが表示範囲外でも、ジャンプを始めた時点の本文を対象にする。
+        if case .jump = action { return action }
         if !searching, model.searchInput != nil {
             searchOrigin = (origin, startingCursor)
             render(followCursor: false)
@@ -533,8 +539,11 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private var lastScrollOrigin = NSPoint.zero
     @objc private func scrollBoundsChanged(_: Notification) {
         let origin = scrollView.contentView.bounds.origin
-        if origin != lastScrollOrigin { dismissGitPreview() }
-        lastScrollOrigin = origin
+        if origin != lastScrollOrigin {
+            lastScrollOrigin = origin
+            dismissGitPreview()
+            jumpScrolled?()
+        }
         lineNumbers.needsDisplay = true
     }
 
@@ -579,6 +588,9 @@ private final class EditorScrollView: NSScrollView {
 
 final class EditorTextView: NSTextView {
     weak var owner: FileEditorView?
+    var jumpMatches: [EditorJump.Match]? {
+        didSet { if oldValue != nil || jumpMatches != nil { needsDisplay = true } }
+    }
     fileprivate(set) var yankHighlight: VimEditor.YankedRange? {
         didSet { needsDisplay = true }
     }
@@ -701,8 +713,8 @@ final class EditorTextView: NSTextView {
         if owner.model.mode != .insert { owner.render(verticalOrigin: origin, previousRow: previousRow) }
     }
 
-    func enumerateSearchHighlights(in rect: NSRect, draw: @escaping (NSRect, Bool) -> Void) {
-        guard let model = owner?.model, model.hasSearchHighlights, let layoutManager, let textContainer else { return }
+    func enumerateVisibleLines(in rect: NSRect, visit: @escaping (NSRange, NSRect) -> Void) {
+        guard let layoutManager, let textContainer else { return }
         let origin = textContainerOrigin
         let visible = rect.intersection(visibleRect).offsetBy(dx: -origin.x, dy: -origin.y)
         guard !visible.isEmpty else { return }
@@ -713,6 +725,73 @@ final class EditorTextView: NSTextView {
             guard !strip.isEmpty else { return }
             let visibleLine = NSIntersectionRange(line, layoutManager.glyphRange(forBoundingRect: strip, in: textContainer))
             let chars = layoutManager.characterRange(forGlyphRange: visibleLine, actualGlyphRange: nil)
+            visit(chars, strip)
+        }
+    }
+
+    func visibleJumpLines(in pane: UUID) -> [EditorJump.Line] {
+        guard let layoutManager, let textContainer else { return [] }
+        let text = string as NSString
+        var lines = [EditorJump.Line]()
+        enumerateVisibleLines(in: visibleRect) { range, strip in
+            guard range.length > 0 else { return }
+            // glyphRange(forBoundingRect:) は横スクロールで隠れた行末まで含むことがある。
+            func index(at x: CGFloat) -> Int {
+                let point = NSPoint(x: x, y: strip.midY)
+                let index = layoutManager.characterIndex(for: point, in: textContainer,
+                                                          fractionOfDistanceBetweenInsertionPoints: nil)
+                return min(max(index, range.location), NSMaxRange(range) - 1)
+            }
+            let left = index(at: strip.minX), right = index(at: strip.maxX.nextDown)
+            let first = text.rangeOfComposedCharacterSequence(at: min(left, right)).location
+            let end = NSMaxRange(text.rangeOfComposedCharacterSequence(at: max(left, right)))
+            lines.append(.init(pane: pane, offset: first, text: text.substring(with: NSRange(first..<end))))
+        }
+        return lines
+    }
+
+    // 本文やシンタックスの属性は変えず、ラベルを一致の直後に重ねる。
+    private func drawJump(_ matches: [EditorJump.Match], in dirtyRect: NSRect) {
+        guard let layoutManager, let textContainer, let font else { return }
+        PaneStyle.list.withAlphaComponent(0.65).setFill()
+        dirtyRect.fill()
+        let text = string as NSString
+        let origin = textContainerOrigin
+        let labelFont = PaneFont.jumpLabel
+        let width = ("a" as NSString).size(withAttributes: [.font: labelFont]).width
+        var labels = [(NSString, NSRect, Bool)]()
+        for match in matches {
+            let glyphs = layoutManager.glyphRange(forCharacterRange: match.range, actualCharacterRange: nil)
+            let box = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+                .offsetBy(dx: origin.x, dy: origin.y)
+            let current = match.isEnterTarget
+            if box.intersects(dirtyRect) {
+                (current ? PaneStyle.editorCurrentMatch : PaneStyle.editorMatch).setFill()
+                box.fill()
+                (text.substring(with: match.range) as NSString).draw(at: box.origin, withAttributes: [
+                    .font: font, .foregroundColor: current ? NSColor.labelColor : PaneStyle.jumpMatch,
+                ])
+            }
+            if let label = match.label {
+                let x = min(box.maxX, visibleRect.maxX - width)
+                let frame = NSRect(x: x, y: box.minY, width: width, height: box.height)
+                if frame.intersects(dirtyRect) { labels.append((String(label) as NSString, frame, current)) }
+            }
+        }
+        // 連続する一致の背景で直前のラベルを消さない。
+        for (label, frame, current) in labels {
+            (current ? PaneStyle.jumpEnterBackground : PaneStyle.jumpLabel).setFill()
+            frame.fill()
+            label.draw(at: frame.origin, withAttributes: [
+                .font: labelFont, .foregroundColor: current ? PaneStyle.jumpEnterForeground : NSColor.black,
+            ])
+        }
+    }
+
+    func enumerateSearchHighlights(in rect: NSRect, draw: @escaping (NSRect, Bool) -> Void) {
+        guard let model = owner?.model, model.hasSearchHighlights, let layoutManager, let textContainer else { return }
+        let origin = textContainerOrigin
+        enumerateVisibleLines(in: rect) { chars, strip in
             for match in model.searchHighlights(in: chars) {
                 let current = NSLocationInRange(model.cursor, match)
                 let glyphs = layoutManager.glyphRange(forCharacterRange: NSIntersectionRange(match, chars),
@@ -728,6 +807,7 @@ final class EditorTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        if jumpMatches != nil { return }
         enumerateSearchHighlights(in: rect) { box, current in
             (current ? PaneStyle.editorCurrentMatch : PaneStyle.editorMatch).setFill()
             box.fill()
@@ -765,7 +845,8 @@ final class EditorTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard let owner, owner.model.mode == .normal, let layoutManager, let textContainer else { return }
+        if let jumpMatches { drawJump(jumpMatches, in: dirtyRect) }
+        guard let owner, owner.model.mode == .normal || jumpMatches != nil, let layoutManager, let textContainer else { return }
         let index = owner.model.cursor
         let storage = string as NSString
         var rect: NSRect
@@ -780,6 +861,12 @@ final class EditorTextView: NSTextView {
         rect.origin.y += textContainerOrigin.y
         if glyph.isEmpty || glyph == "\n" { rect.size = NSSize(width: 8, height: lineHeight) }
         guard rect.intersects(dirtyRect) else { return }
+        if jumpMatches != nil {
+            // 一致の直後にカーソルがある場合もラベルと起点の両方を残す。
+            PaneStyle.mode.setFill()
+            NSRect(x: rect.minX, y: rect.maxY - 2, width: rect.width, height: 2).fill()
+            return
+        }
         (owner.active ? PaneStyle.cursor : PaneStyle.inactiveCursor).setFill()
         rect.fill()
         if !glyph.isEmpty && glyph != "\n", let font {

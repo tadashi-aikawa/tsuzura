@@ -46,6 +46,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var layoutCommand: ((LayoutCommand) -> Void)?
     weak var workspace: PaneWorkspace?
     private var jumpQuery: String?
+    private var editorJumpCommand: String?
     private var jumpHasNoMatches = false
     private var jumpMatches: [Int: RowJump.Match] = [:]
     private var prefixKeys = PanePrefixKeys()
@@ -971,6 +972,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard let character = shortcut ?? key.editorCharacter else { return true }
         setStatus("")
         switch editor.key(character) {
+        case .jump(let op, let count):
+            if !lastKeyWasRepeat { workspace?.beginEditorJump(op: op, count: count) }
         case .save(let force, let close):
             savingEditor = true
             Task {
@@ -1000,6 +1003,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         // 渡されたパスを確かめている間にキーを打ったら、利用者の操作を優先して渡されたパスへは移らない。
         cancelExternalOpen()
         cancelGitNavigation()
+        if fileEditor != nil, key == KeyStroke("w", modifiers: .control) { workspace?.cancelJump() }
+        if workspace?.isJumping == true {
+            workspace?.handleJump(key)
+            return true
+        }
         if let editor = fileEditor { return handle(key, in: editor) }
         // 未割り当てのキーも一覧には渡さない。メニューの操作は一覧と同じ条件で通す。
         if let gitView {
@@ -1084,10 +1092,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .close: workspace?.closeGitView?()
             case .consumed: break
             }
-            return true
-        }
-        if workspace?.isJumping == true {
-            workspace?.handleJump(key)
             return true
         }
         fileRead?.cancel()
@@ -1412,6 +1416,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let editor = FileEditorView(file: file, board: clipboard.board)
         fileEditor = editor
         editor.statusChanged = { [weak self] in self?.updateStatus() }
+        editor.jumpInvalidated = { [weak self] in self?.workspace?.cancelEditorJump() }
+        editor.jumpScrolled = { [weak self] in self?.workspace?.refreshEditorJump() }
         editor.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(editor, positioned: .above, relativeTo: scroll)
         NSLayoutConstraint.activate([
@@ -1436,6 +1442,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func removeFileEditor(_ editor: FileEditorView) {
+        workspace?.cancelEditorJump()
         fileRead?.cancel()
         gitEditorPath = nil
         gitEditorReader = nil
@@ -1486,7 +1493,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             statusLabel.showBranchIcon(false)
             let model = editor.model
             if pathField.showsUnsavedMark != model.dirty { updatePath() }
-            let pending = model.pending == " " ? "Space" : model.pending
+            let pending = editorJumpCommand ?? (model.pending == " " ? "Space" : model.pending)
             statusLabel.stringValue = [model.mode.rawValue, model.dirty ? "[+]" : "", model.searchStatus,
                                        awaitingPrefixKey ? "Ctrl+W" : pending, model.message, statusMessage]
                 .filter { !$0.isEmpty }.joined(separator: "　")
@@ -2834,7 +2841,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func render(keepingJump: Bool = false) {
-        if !keepingJump { workspace?.cancelJump() }
+        // 保存後に裏の一覧が更新されても、本文ジャンプの続きを編集キーにしない。
+        if !keepingJump { workspace?.cancelRowJump() }
         if let gitView {
             // 一覧のカーソルや初回読み込みを動かさず、同じタブでエディターだけを切り替える。
             gitView.isHidden = fileEditor != nil
@@ -2927,13 +2935,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     @objc private func jumpViewportChanged() {
-        workspace?.cancelJump()
+        workspace?.cancelRowJump()
     }
 
     func visibleJumpRows(in pane: UUID) -> [RowJump.Row] {
         guard fileEditor == nil, !scroll.isHidden else { return [] }
         let range = NSIntersectionRange(table.rows(in: table.visibleRect), NSRange(location: 0, length: state.entries.count))
         return (range.location..<NSMaxRange(range)).map { RowJump.Row(pane: pane, row: $0, name: state.entries[$0].name) }
+    }
+
+    func displayEditorJump(_ command: String?) {
+        editorJumpCommand = command
+        updateStatus()
     }
 
     func displayJump(query: String?, hasNoMatches: Bool, matches: [Int: RowJump.Match]) {

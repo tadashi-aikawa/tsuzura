@@ -47,7 +47,7 @@ package struct RowJump {
         case update, cancel, move(Target)
     }
 
-    private static let alphabet = "asdfghjklqwertyuiopzxcvbnm"
+    static let alphabet = "asdfghjklqwertyuiopzxcvbnm"
     private let rows: [Row]
     package private(set) var query = ""
     package private(set) var matches: [Target: Match] = [:]
