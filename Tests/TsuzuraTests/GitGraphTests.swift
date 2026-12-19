@@ -1362,7 +1362,7 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
                 if files, step > 0, step.isMultiple(of: 99) {
                     // 端で止まる打鍵を計測に入れず、次の打鍵までに先頭へ戻す。
                     try await view.fileDrawing?.value
-                    view.moveFile(by: -99, repeating: true)
+                    view.moveSidebar(.first, repeating: true)
                     try await view.fileDrawing?.value
                 }
                 try await Task.sleep(until: origin + .milliseconds(30 * step), clock: .continuous)

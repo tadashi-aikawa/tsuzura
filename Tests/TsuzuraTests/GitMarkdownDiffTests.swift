@@ -166,11 +166,10 @@ private let kVKT: UInt16 = 17
             let half = try await readMarkdown(view, offset)
             #expect(half != "0")
             try sendEditorKeys("G", in: window)
-            let bottom = try await readMarkdown(view, offset)
-            #expect(bottom != half && bottom != "0")
-            try sendEditorKeys("u", in: window)
-            #expect(try await readMarkdown(view, offset) != bottom)
+            #expect(try await readMarkdown(view, offset) == half)
             try sendEditorKeys("gg", in: window)
+            #expect(try await readMarkdown(view, offset) == half)
+            try sendEditorKeys("u", in: window)
             #expect(try await readMarkdown(view, offset) == "0")
 
             // 古い要求への応答は描かない。描画差分のまま残る。
@@ -184,7 +183,7 @@ private let kVKT: UInt16 = 17
             #expect(try await readMarkdown(view, "String(!!document.querySelector('.mdd') && !!document.querySelector('.file.on'))") == "true")
 
             // スクロールした後の t は本文を取り直さない。続けて押しても最後の向きにそろう。
-            try sendEditorKeys("G", in: window)
+            try sendEditorKeys("d", in: window)
             #expect(try await readMarkdown(view, offset) != "0")
             try sendEditorKeys("t", in: window)
             try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.src'))") == "true" }
@@ -363,7 +362,7 @@ private let kVKT: UInt16 = 17
 
             // 待ちの表示の間に t が続いても、最初の t の前のスクロール位置へ戻す。
             // キーの間隔は揃わないので、待ちの表示が出たのを確かめてから2回目を呼ぶ。
-            try sendEditorKeys("G", in: window)
+            try sendEditorKeys("d", in: window)
             let top = try await readMarkdown(view, "String(document.querySelector('.body').scrollTop)")
             #expect(top != "0")
             let toggled = try await view.diff.callAsyncJavaScript("""
@@ -594,7 +593,7 @@ private let kVKT: UInt16 = 17
             try await waitFor { view.state.outline == .hidden }
             try sendEditorKeys("\t", in: window)
             try await waitFor { try await readMarkdown(view, "document.querySelector('.side-tabs [aria-selected=true]').textContent") == "見出し" }
-            try await view.diff.runScript("for (let i = 0; i < 12; i++) gitDiff.heading(1, doc)", arguments: ["doc": view.state.document])
+            try await view.diff.runScript("for (let i = 0; i < 12; i++) gitDiff.heading('next', doc)", arguments: ["doc": view.state.document])
             try await waitFor { view.state.expandedFolds.count == 2 }
             try await waitFor { try await readMarkdown(view, "document.querySelector('.outline [aria-current]')?.textContent.trim() ?? ''") == "節 11" }
 
@@ -641,32 +640,28 @@ private let kVKT: UInt16 = 17
         }
     }
 
-    // 重い本文の待ちの間の G は、描き終えたあとに末尾へ送り、現在地を末尾の外に保つ。続く [ は最後の変更へ着く。
-    @Test func bottomDuringWaitScrollsToTheEndAfterDrawing() async throws {
+    @Test(arguments: [false, true])
+    func sidebarEndsOpenFoldedHeadingsUnlessOverTheDrawingLimit(overLimit: Bool) async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
-            try Data("# 0\n".utf8).write(to: root.appending(path: "doc.md"))
+            let file = root.appending(path: "edges.md")
+            let lines = (1...(overLimit ? 5000 : 10)).map { "line \($0)\n\n" }.joined()
+            func write(_ word: String) throws {
+                try Data("## A\n\n\(lines)## B\n\n\(word)\n\n## C\n\n\(word)\n\n## D\n\n\(lines)".utf8).write(to: file)
+            }
+            try write("old")
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "edges")
+            try write("new")
             let view = try await openGraph(browser, window)
-            await view.diffLoading?.value
-            let json = String(decoding: try JSONEncoder().encode(view.state.files), as: UTF8.self)
-            let result = try await view.diff.callAsyncJavaScript("""
-                const lines = changed => Array.from({ length: 120 }, (_, i) =>
-                  changed.includes(i) ? `段落${i}を直した` : `段落${i}`).join('\\n\\n') + '\\n';
-                const data = { oldText: lines([]), newText: lines([10, 60, 110]), markdown: true,
-                               oldMissing: false, newMissing: false, slow: true };
-                const first = gitDiff.select(json, revision, 0, revision, data, true);
-                await new Promise(resolve => setTimeout(resolve, 0));
-                const waited = document.querySelector('.body > .state')?.textContent ?? '';
-                gitDiff.scroll('bottom');
-                await first;
-                const panel = document.querySelector('.body');
-                const atEnd = panel.scrollTop > 0 && panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 2;
-                const label = document.querySelector('.hunk-count').textContent;
-                gitDiff.hunk(-1);
-                await new Promise(resolve => setTimeout(resolve, 0));
-                return [waited, atEnd, label, document.querySelector('.hunk-count').textContent].join(' ');
-                """, arguments: ["json": json, "revision": view.state.revision], in: nil, contentWorld: .defaultClient)
-            #expect(result as? String == "表示しています… true 変更 –/3 変更 3/3")
+            try await waitFor { view.state.outline == .hidden }
+            let here = "document.querySelector('.outline [aria-current]')?.textContent.trim() ?? ''"
+            try sendEditorKeys("\tG", in: window)
+            try await waitFor { try await readMarkdown(view, here) == (overLimit ? "C" : "D") }
+            #expect(view.state.expandedFolds.count == (overLimit ? 0 : 1))
+            try sendEditorKeys("gg", in: window)
+            try await waitFor { try await readMarkdown(view, here) == (overLimit ? "B" : "A") }
+            #expect(view.state.expandedFolds.count == (overLimit ? 0 : 2))
         }
     }
 
@@ -1195,9 +1190,8 @@ private let kVKT: UInt16 = 17
             let view = try await openGraph(browser, window)
             try await choose("doc.md", in: view)
             #expect(try await readMarkdown(view, "String(!!document.querySelector('.mdd'))") == "true")
-            // 図は表示範囲の下にある。開いてすぐ `G` で末尾へ移ると、図の下の末尾の段落まで見える。
-            // 図が後から描かれて伸び、末尾を押し出さない(レビューの指摘1)。
-            try sendEditorKeys("G", in: window)
+            // 図が後から伸びて、末尾までスクロールした本文の最後の段落を押し出さない。
+            try await view.diff.runScript("const panel = document.querySelector('.body'); panel.scrollTop = panel.scrollHeight;", arguments: [:])
             try await Task.sleep(for: .milliseconds(300))
             let bottom = try await view.diff.callAsyncJavaScript("""
                 const panel = document.querySelector('.body');
@@ -1464,13 +1458,11 @@ private let kVKT: UInt16 = 17
             try await waitFor { try await readMarkdown(view, count) == "変更 2/3" }
             try control("j")
             try await waitFor { try await readMarkdown(view, count) == "変更 3/3" }
-            // gg・G は現在地を「無し」にし、次の移動は端のかたまりへ着く。反対向きは何もしない。
-            try await expectCount("–/3", "gg")
-            #expect(try await readMarkdown(view, "String(document.querySelector('.body').scrollTop)") == "0")
-            try await expectCount("–/3", "[")
-            try await expectCount("1/3", "]")
-            try await expectCount("–/3", "G")
-            try await expectCount("3/3", "[")
+            // 同じファイルを選び直しても、変更の現在地はそのまま。
+            try await expectCount("3/3", "gg")
+            try await expectCount("2/3", "[")
+            try await expectCount("2/3", "G")
+            try await expectCount("3/3", "]")
 
             // ソース差分も @@ のかたまりで移り、栞は表の行に付ける。t で現在地を捨てる。
             try await expectCount("–/3", "t")
@@ -1533,11 +1525,14 @@ private let kVKT: UInt16 = 17
             #expect(try await readMarkdown(view, here) == "静か")
             #expect(try await readMarkdown(view, "document.querySelector('.hunk-count').textContent") == "変更 –/1")
 
-            // 変更へ移ると目次は栞の居る節を光らせる。gg で現在地が無くなる。
+            // 変更へ移ると目次は栞の居る節を光らせる。見出しへ移っても栞は残る。
             try sendEditorKeys("]", in: window)
             try await waitFor { try await readMarkdown(view, here) == "変わる" }
             try sendEditorKeys("gg", in: window)
-            try await waitFor { try await readMarkdown(view, here) == "" }
+            try await waitFor { try await readMarkdown(view, here) == "始め" }
+            try sendEditorKeys("G", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "終わり" }
+            #expect(try await readMarkdown(view, "document.querySelector('.hunk-count').textContent") == "変更 1/1")
 
             // ソース差分には出さない。
             try sendEditorKeys("t", in: window)
@@ -1584,14 +1579,16 @@ private let kVKT: UInt16 = 17
             try sendEditorKeys("sj", in: window)
             try await waitFor { try await readMarkdown(view, here) == "節3" }
             try sendEditorKeys("ggk", in: window)
-            #expect(try await readMarkdown(view, here) == "")
+            #expect(try await readMarkdown(view, here) == "節1")
             try sendEditorKeys("Gj", in: window)
-            #expect(try await readMarkdown(view, here) == "")
+            #expect(try await readMarkdown(view, here) == "節40")
+            #expect(try await readMarkdown(view, "String(document.querySelector('.body').scrollTop > 0)") == "true")
             try sendEditorKeys("sj", in: window)
-            #expect(try await readMarkdown(view, here) == "")
+            #expect(try await readMarkdown(view, here) == "節40")
             try sendEditorKeys("k", in: window)
-            try await waitFor { try await readMarkdown(view, here) == "節40" }
+            try await waitFor { try await readMarkdown(view, here) == "節39" }
             try sendEditorKeys("gg", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "節1" }
             _ = try await view.diff.evaluateJavaScript("document.querySelector('.outline li:last-child button').click()")
             try await waitFor { try await readMarkdown(view, here) == "節40" }
             try sendEditorKeys("j", in: window)
@@ -1761,7 +1758,7 @@ private let kVKT: UInt16 = 17
                 })()
                 """
             await view.diffLoading?.value
-            try sendEditorKeys("\tGk", in: window)
+            try sendEditorKeys("\tG", in: window)
             try await waitFor { try await readMarkdown(view, here) == "Work" }
             let before = try #require(Double(try await readMarkdown(view, position)))
             #expect(view.state.expandedFolds.isEmpty)

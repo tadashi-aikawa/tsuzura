@@ -25,6 +25,10 @@ package enum GitGraphPin: Equatable, Sendable {
     case commit(String)
 }
 
+package enum GitSidebarMove: String, Sendable {
+    case first, previous, next, last
+}
+
 package struct GitViewState {
     package private(set) var rows: [GitViewSelection] = []
     package private(set) var selection: GitViewSelection?
@@ -494,11 +498,26 @@ package struct GitViewState {
     }
 
     // ツリーの開閉で隠れたファイルを飛ばす。添字は Core の一覧に対するもの。
-    package mutating func moveFile(by offset: Int, visible: [Int]? = nil) {
+    package mutating func moveFile(_ move: GitSidebarMove) {
         guard let index = fileIndex else { return }
+        let offset: Int
+        switch move {
+        case .first, .last:
+            // 通知前は全件が対象。全フォルダを閉じたあとの空配列では移動しない。
+            let target: Int?
+            if let visibleFiles {
+                target = move == .first ? visibleFiles.first : visibleFiles.last
+            } else {
+                target = move == .first ? files.indices.first : files.indices.last
+            }
+            if let target { selectFile(at: target) }
+            return
+        case .next: offset = 1
+        case .previous: offset = -1
+        }
         if let folder = selectedFolder {
             let first = folder.firstFile
-            if let indices = visible ?? visibleFiles {
+            if let indices = visibleFiles {
                 let next = offset > 0 ? indices.first { $0 >= first } : indices.last { $0 < first }
                 if let next { selectFile(at: next) }
             } else {
@@ -506,7 +525,7 @@ package struct GitViewState {
             }
             return
         }
-        guard let visible = visible ?? visibleFiles else { return selectFile(at: index + offset) }
+        guard let visible = visibleFiles else { return selectFile(at: index + offset) }
         if let i = visible.firstIndex(of: index) {
             if visible.indices.contains(i + offset) { selectFile(at: visible[i + offset]) }
         } else if let next = offset > 0 ? visible.first(where: { $0 > index }) : visible.last(where: { $0 < index }) {
@@ -518,7 +537,7 @@ package struct GitViewState {
 package struct GitViewKeys {
     package enum Command: Equatable {
         case openFolder, copyPath(PathCopyFormat)
-        case moveRow(Int), moveSidebar(Int), moveHunk(Int), halfPage(Int), top, bottom, reload, open, close
+        case moveRow(Int), moveSidebar(GitSidebarMove), moveHunk(Int), halfPage(Int), reload, open, close
         case toggleSidebar
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
         case cycleImageMode, flipImage, toggleRefs, keymap
@@ -561,7 +580,7 @@ package struct GitViewKeys {
         }
         if previous == .g {
             switch key {
-            case KeyStroke("g"): return .top
+            case KeyStroke("g"): return .moveSidebar(.first)
             case KeyStroke("?"): return .keymap
             case KeyStroke("t"): return .tab(.next)
             case KeyStroke("t", modifiers: .shift): return .tab(.previous)
@@ -573,7 +592,7 @@ package struct GitViewKeys {
         case KeyStroke("g"): pending = .g; return .consumed
         case KeyStroke("y"): pending = .y; return .consumed
         case KeyStroke("o"): return .openFolder
-        case KeyStroke("g", modifiers: .shift): return .bottom
+        case KeyStroke("g", modifiers: .shift): return .moveSidebar(.last)
         case KeyStroke("r"): return .reload
         // 長押しでは切り替えない。キーリピートは上の movement だけを通す。
         case KeyStroke("t"): return .toggleRendered
@@ -603,8 +622,8 @@ package struct GitViewKeys {
         case KeyStroke("k", modifiers: .shift): .moveRow(-1)
         case KeyStroke("n"): .repeatSearch(reverse: false)
         case KeyStroke("n", modifiers: .shift): .repeatSearch(reverse: true)
-        case KeyStroke("j"): .moveSidebar(1)
-        case KeyStroke("k"): .moveSidebar(-1)
+        case KeyStroke("j"): .moveSidebar(.next)
+        case KeyStroke("k"): .moveSidebar(.previous)
         // 変更のかたまりの移動はparliamentと同じ。どこに居るかは差分のページが持つ。
         case KeyStroke("]"), KeyStroke("j", modifiers: .control): .moveHunk(1)
         case KeyStroke("["), KeyStroke("k", modifiers: .control): .moveHunk(-1)

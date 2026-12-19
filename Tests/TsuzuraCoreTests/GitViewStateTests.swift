@@ -61,7 +61,7 @@ import Testing
     var keys = GitViewKeys()
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
         (KeyStroke("j", modifiers: .shift), .moveRow(1)), (KeyStroke("k", modifiers: .shift), .moveRow(-1)),
-        (KeyStroke("j"), .moveSidebar(1)), (KeyStroke("k"), .moveSidebar(-1)),
+        (KeyStroke("j"), .moveSidebar(.next)), (KeyStroke("k"), .moveSidebar(.previous)),
         (KeyStroke("d"), .halfPage(1)), (KeyStroke("u"), .halfPage(-1)),
         (KeyStroke("]"), .moveHunk(1)), (KeyStroke("["), .moveHunk(-1)),
         (KeyStroke("j", modifiers: .control), .moveHunk(1)), (KeyStroke("k", modifiers: .control), .moveHunk(-1)),
@@ -73,7 +73,7 @@ import Testing
         (KeyStroke("\r"), .open), (KeyStroke("e"), .open), (KeyStroke("r"), .reload),
         (KeyStroke("o"), .openFolder),
         (KeyStroke("\t"), .toggleSidebar),
-        (KeyStroke("q"), .close), (KeyStroke("g", modifiers: .shift), .bottom),
+        (KeyStroke("q"), .close), (KeyStroke("g", modifiers: .shift), .moveSidebar(.last)),
     ] {
         #expect(keys.interpret(key) == command)
         #expect(keys.interpret(key, isRepeat: true) == .consumed)
@@ -131,7 +131,7 @@ import Testing
 @Test func gitViewPrefixesKeepTabAndLayoutCommandsSeparate() {
     var keys = GitViewKeys()
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
-        (KeyStroke("g"), .top), (KeyStroke("t"), .tab(.next)), (KeyStroke("t", modifiers: .shift), .tab(.previous)),
+        (KeyStroke("g"), .moveSidebar(.first)), (KeyStroke("t"), .tab(.next)), (KeyStroke("t", modifiers: .shift), .tab(.previous)),
         (KeyStroke("q"), .consumed), (KeyStroke("?"), .keymap),
     ] {
         #expect(keys.interpret(KeyStroke("g")) == .consumed)
@@ -468,27 +468,41 @@ import Testing
     #expect(state.revision > implicit && state.content == nil)
     #expect(state.matchingFile("dir/", direction: .forward, from: 0, inFolder: true) == 0)
     #expect(state.matchingFile("dir/", direction: .backward, from: 0, inFolder: true) == 1)
+    state.moveFile(.last)
+    #expect(state.fileIndex == 2)
+    state.moveFile(.first)
+    #expect(state.fileIndex == 0)
+    state.selectFolder(firstFile: 0, depth: 1)
+    state.setVisibleFiles([])
+    state.moveFile(.last)
+    state.moveFile(.first)
+    #expect(state.selectedFolder != nil && state.fileIndex == 0)
+    state.setVisibleFiles([0, 1])
+    state.moveFile(.last)
+    #expect(state.selectedFolder == nil && state.fileIndex == 1)
     state.setVisibleFiles([2])
     #expect(state.matchingFile("dir/", direction: .forward, from: 0, inFolder: true) == nil)
     #expect(state.matchingFile("c", direction: .backward, from: 2, inFolder: false) == 2)
-    state.moveFile(by: 1)
+    state.moveFile(.next)
     #expect(state.fileIndex == 2)
-    state.moveFile(by: -1)
+    state.moveFile(.previous)
     #expect(state.fileIndex == 2)
     state.setVisibleFiles([0, 1, 2])
     state.selectFile(at: 0)
     let previous = state.revision
-    state.moveFile(by: -1)
+    state.moveFile(.previous)
     #expect(state.revision == previous)
-    state.moveFile(by: 1, visible: [0, 2])
+    state.setVisibleFiles([0, 2])
+    state.moveFile(.next)
+    state.setVisibleFiles([0, 1, 2])
     #expect(state.file == files[2] && state.revision != previous)
     state.setContent(.binary, for: previous)
     #expect(state.content == nil)
     state.setContent(.text(old: nil, new: "c"), for: state.revision)
     #expect(state.content == .text(old: nil, new: "c"))
-    state.moveFile(by: 1)
+    state.moveFile(.next)
     #expect(state.file == files[2])
-    state.moveFile(by: -1)
+    state.moveFile(.previous)
     #expect(state.file == files[1] && state.content == nil)
     let beforeReload = state.revision
     state.reload(graph(1))

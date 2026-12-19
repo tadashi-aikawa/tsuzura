@@ -992,13 +992,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 } else {
                     gitView.showOutline(gitView.state.outline != .shown)
                 }
-            case .moveSidebar(let step):
+            case .moveSidebar(let move):
                 fileRead?.cancel()
-                if gitView.state.outline == .shown { gitView.moveHeading(by: step) }
-                else { gitView.moveFile(by: step, repeating: lastKeyWasRepeat) }
+                gitView.moveSidebar(move, repeating: lastKeyWasRepeat)
             case .halfPage(let step): gitView.scrollDiff(step)
-            case .top: gitView.scrollDiff("top")
-            case .bottom: gitView.scrollDiff("bottom")
             case .copyPath(let format):
                 operations.cancelPathCopy()
                 guard let path = gitView.state.selectedPath, let reader = gitView.diffReader else {

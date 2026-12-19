@@ -1025,21 +1025,20 @@ final class GitView: NSView {
                                  in: nil, in: .defaultClient, completionHandler: nil)
     }
 
-    func moveHeading(by step: Int) {
-        // 初回の select が戻ってビューを表示するより先に、見出しの通知が届くことがある。
-        // Tab と同じく今の文書の通知を基準にし、直後の j・k もページへ渡す。
-        guard treeRevision != nil, state.outline == .shown else { return }
-        diff.callAsyncJavaScript("gitDiff.heading(step, doc)", arguments: ["step": step, "doc": state.document],
-                                 in: nil, in: .defaultClient, completionHandler: nil)
-    }
-
-    func moveFile(by offset: Int, repeating: Bool) {
+    func moveSidebar(_ move: GitSidebarMove, repeating: Bool) {
         guard treeRevision != nil else { return }
+        // 初回の select が戻ってビューを表示するより先に、見出しの通知が届くことがある。
+        // Tab と同じく今の文書の通知を基準にし、直後の移動もページへ渡す。
+        if state.outline == .shown {
+            diff.callAsyncJavaScript("gitDiff.heading(move, doc)", arguments: ["move": move.rawValue, "doc": state.document],
+                                     in: nil, in: .defaultClient, completionHandler: nil)
+            return
+        }
         let previous = state.revision
         let fromFolder = state.selectedFolder != nil
-        state.moveFile(by: offset)
+        state.moveFile(move)
         if previous != state.revision { updateFile(repeating: repeating) }
-        else if fromFolder { drawFolderSelection() }
+        else if fromFolder || move == .first || move == .last { drawFolderSelection() }
     }
 
     private var folderSelection: Any {
@@ -1255,7 +1254,7 @@ final class GitView: NSView {
         }
     }
 
-    func scrollDiff(_ pages: Any) {
+    func scrollDiff(_ pages: Int) {
         guard treeRevision != nil, !diff.isHidden else { return }
         diff.callAsyncJavaScript("gitDiff.scroll(pages)", arguments: ["pages": pages], in: nil,
                                  in: .defaultClient, completionHandler: nil)

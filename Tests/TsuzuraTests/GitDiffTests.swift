@@ -294,8 +294,14 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(view.state.fileIndex == 0)
             _ = try await view.diff.evaluateJavaScript("document.querySelector('summary').click()")
             try await waitFor { view.state.visibleFiles == [2, 3] }
-            try sendEditorKeys("j", in: window)
+            try sendEditorKeys("G", in: window)
+            #expect(try await readDiff(view, selected) == "last.txt")
+            #expect(view.state.content == .text(old: nil, new: "last.txt"))
+            try sendEditorKeys("gg", in: window)
             #expect(try await readDiff(view, selected) == "B/c.txt")
+            #expect(view.state.content == .text(old: nil, new: "B/c.txt"))
+            try sendEditorKeys("j", in: window)
+            #expect(try await readDiff(view, selected) == "last.txt")
             try sendEditorKeys("kjjj", in: window)
             #expect(try await readDiff(view, selected) == "last.txt")
             _ = try await view.diff.evaluateJavaScript("document.querySelector('[data-index=\"2\"]').click()")
@@ -411,7 +417,8 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             await view.diffLoading?.value
             _ = try await view.diff.evaluateJavaScript("document.querySelector('summary').click()")
             try await waitFor { view.state.visibleFiles == [1] }
-            try sendEditorKeys("G", in: window)
+            try sendEditorKeys("Gd", in: window)
+            #expect(view.state.selectedFolder == nil)
             let offset = "String(document.querySelector('.body').scrollTop)"
             let bottom = try await readDiff(view, offset)
             try #require(bottom != "0")
@@ -439,16 +446,18 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(middle != "0")
             try sendEditorKeys("u", in: window)
             #expect(try await readDiff(view, offset) == "0")
+            try sendEditorKeys("dd", in: window)
+            let scrolled = try await readDiff(view, offset)
+            #expect(scrolled != middle && scrolled != "0")
             try sendEditorKeys("G", in: window)
-            let bottom = try await readDiff(view, offset)
-            #expect(bottom != middle && bottom != "0")
+            #expect(try await readDiff(view, offset) == scrolled)
             _ = try await view.diff.evaluateJavaScript("document.querySelector('.src').id = 'kept'")
             view.reload(automatically: true)
             await view.loading?.value
-            #expect(try await readDiff(view, offset) == bottom)
+            #expect(try await readDiff(view, offset) == scrolled)
             #expect(try await readDiff(view, "document.querySelector('.src').id") == "kept")
             try sendEditorKeys("gg", in: window)
-            #expect(try await readDiff(view, offset) == "0")
+            #expect(try await readDiff(view, offset) == scrolled)
             try Data(lines.replacingOccurrences(of: "first", with: "second").utf8).write(to: file)
             view.reload(automatically: true)
             await view.loading?.value
