@@ -40,7 +40,7 @@ package final class VimEditor {
         var keys: String
         let visualLength: Int?
         let linewise: Bool
-        var numberSelectionEnd: (rows: Int, column: Int)?
+        var visualEnd: (rows: Int, column: Int)?
         var edits: [InsertEdit] = []
     }
 
@@ -562,7 +562,7 @@ package final class VimEditor {
             if keys == " k" || keys == " K" { return .moveGitDiff(forward: false) }
         }
         // 選択中に使える編集は選択範囲に適用する。通常モード専用の変更で起点を無効にしない。
-        if visual && "IArJu.\u{12}DCZ".contains(motion) { return nil }
+        if visual && "IArJ.\u{12}DCZ".contains(motion) { return nil }
         if visual && (motion == "o" || motion == "O") {
             let old = anchor
             anchor = cursor
@@ -571,16 +571,37 @@ package final class VimEditor {
         }
         var previous = snapshot
         let visualComment = visual && motion == "g" && argument == "c"
+        let visualCase = visual ? CaseChange(rawValue: "g" + String(motion == "g" ? key : motion)) : nil
         let linewise = mode == .visualLine || visualComment || (visual && (motion == ">" || motion == "<"))
         let length = visualRange.map { linewise ? abs(buffer.line(anchor) - row) + 1 : buffer.slice($0).count }
         var change = Change(keys: keys, visualLength: length, linewise: linewise)
+        if visualCase != nil, replayingChange, let lastChange {
+            // 短い行や最終行で選択が切り詰められても、次のドットでは元の範囲を使う。
+            change = lastChange
+        } else if mode == .visual && (numberKey || visualCase != nil) {
+            // . は1行なら選択幅、複数行なら行数と最終行の桁を再現する。
+            let start = min(anchor, cursor), end = max(anchor, cursor)
+            let rows = buffer.line(end) - buffer.line(start)
+            let offset = rows == 0 ? buffer.displayColumn(at: start) : 0
+            let column = desiredColumn == Int.max ? Int.max : buffer.displayColumn(at: end) - offset
+            change.visualEnd = (rows, column)
+        }
         var modified = true
-        if visualComment {
+        if let visualCase, let range = visualRange {
+            previous.cursor = buffer.normal(range.lowerBound)
+            let target = linewise && row < buffer.line(anchor) ? cursor : range.lowerBound
+            changeCase(visualCase, change, in: range, target: target)
+        } else if visualComment {
             let other = buffer.line(anchor)
             toggleComment(change, in: min(row, other)...max(row, other))
-        } else if let op, op.last == motion {
+        } else if let op, op.last == motion || (motion == "g" && argument == op.last && CaseChange(rawValue: op) != nil) {
             let last = row + min(lineCount - 1 - row, count - 1)
-            operate(op, change, range: lineRange(row, last), lastLine: last)
+            if let conversion = CaseChange(rawValue: op) {
+                let target = last == row ? min(cursor, buffer.firstNonblank(row)) : cursor
+                changeCase(conversion, change, in: lineRange(row, last), target: target)
+            } else {
+                operate(op, change, range: lineRange(row, last), lastLine: last)
+            }
         } else if (op != nil || visual), "ia".contains(motion), let argument {
             if argument == "p" {
                 selectParagraph(around: motion == "a", count: count, op: op, change: change, before: &previous)
@@ -629,7 +650,7 @@ package final class VimEditor {
                     operate(op, change, range: start..<start)
                 } else {
                     if op == "d" { previous.cursor = start }
-                    operate(op, change, range: lineRange(first, last), lastLine: last)
+                    operate(op, change, range: lineRange(first, last), lastLine: last, caseCursor: start)
                     if op == "y" { cursor = start }
                 }
             } else {
@@ -637,10 +658,14 @@ package final class VimEditor {
                 let range = movement.lines ? lineRange(buffer.line(lo), buffer.line(hi))
                     : lo..<(movement.inclusive ? buffer.next(hi) : hi)
                 if op == "d" && movement.lines { previous.cursor = lo }
-                operate(op, change, range: range, lastLine: movement.lines ? buffer.line(hi) : nil)
+                operate(op, change, range: range, lastLine: movement.lines ? buffer.line(hi) : nil, caseCursor: lo)
             }
         } else if op == nil {
             switch commandKey {
+            case "~":
+                let end = advanced(cursor, by: count, limit: buffer.lineEnd(row))
+                guard end > cursor else { return nil }
+                changeCase(.toggle, change, in: cursor..<end, target: end)
             case "\u{01}", "\u{18}":
                 let delta = commandKey == "\u{01}" ? count : -count
                 let selection = visualRange
@@ -663,15 +688,6 @@ package final class VimEditor {
                     }
                 }
                 if let selection {
-                    if mode == .visual {
-                        // . は1行なら選択幅、複数行なら行数と最終行の桁を再現する。
-                        let end = max(anchor, cursor)
-                        let rows = buffer.line(end) - buffer.line(selection.lowerBound)
-                        let column = buffer.displayColumn(at: end)
-                        let offset = rows == 0 ? buffer.displayColumn(at: selection.lowerBound) : 0
-                        let toEnd = desiredColumn == Int.max
-                        change.numberSelectionEnd = (rows, toEnd ? Int.max : column - offset)
-                    }
                     previous.cursor = buffer.normal(selection.lowerBound)
                     cursor = previous.cursor
                     mode = .normal
@@ -810,7 +826,7 @@ package final class VimEditor {
                     if let length = lastChange.visualLength {
                         anchor = cursor
                         mode = lastChange.linewise ? .visualLine : .visual
-                        if let end = lastChange.numberSelectionEnd {
+                        if let end = lastChange.visualEnd {
                             let offset = end.rows == 0 && end.column != Int.max ? buffer.displayColumn(at: cursor) : 0
                             cursor = buffer.position(in: min(lineCount - 1, row + end.rows), column: offset + end.column)
                             desiredColumn = end.column == Int.max ? Int.max : nil
@@ -831,7 +847,7 @@ package final class VimEditor {
                 modified = false
             }
         }
-        if op != nil || visualComment || !"jk$gG\u{0f}\t".contains(commandKey) { desiredColumn = nil }
+        if op != nil || visualComment || visualCase != nil || !"jk$gG\u{0f}\t".contains(commandKey) { desiredColumn = nil }
         if mode == .insert {
             beforeInsert = previous; currentChange = change
             insertCount = op == nil && "iaIAoO".contains(motion) ? count : 1
@@ -845,9 +861,11 @@ package final class VimEditor {
     }
 
     private static func takeOperator(_ input: inout Substring) -> String? {
-        if input.hasPrefix("gc") {
+        if input.first == "g" {
+            let op = String(input.prefix(2))
+            guard op == "gc" || CaseChange(rawValue: op) != nil else { return nil }
             input.removeFirst(2)
-            return "gc"
+            return op
         }
         guard let key = input.first, "dcy_><".contains(key) else { return nil }
         return String(input.removeFirst())
@@ -931,7 +949,56 @@ package final class VimEditor {
         }
     }
 
-    private func operate(_ op: String, _ change: Change, range: Range<Int>, lastLine: Int? = nil, yankEmpty: Bool = false) {
+    private enum CaseChange: String {
+        case lower = "gu", upper = "gU", toggle = "g~"
+
+        func convert(_ original: String) -> String {
+            var result = ""
+            result.reserveCapacity(original.utf8.count)
+            for scalar in original.unicodeScalars {
+                result.unicodeScalars.append(convert(scalar))
+            }
+            return result
+        }
+
+        private func convert(_ scalar: Unicode.Scalar) -> Unicode.Scalar {
+            // Vimは複数文字に展開しない。ギリシャ文字のᾳなどはタイトルケースに1文字の対応先がある。
+            func single(_ mapping: String) -> Unicode.Scalar? {
+                mapping.unicodeScalars.count == 1 ? mapping.unicodeScalars.first : nil
+            }
+            if self != .lower {
+                if scalar == "ß" { return "ẞ" }
+                let upper = single(scalar.properties.uppercaseMapping) ?? single(scalar.properties.titlecaseMapping)
+                if let upper, upper != scalar { return upper }
+                if self == .upper { return scalar }
+            }
+            if scalar == "İ" { return "i" }
+            return single(scalar.properties.lowercaseMapping) ?? scalar
+        }
+    }
+
+    private func changeCase(_ conversion: CaseChange, _ change: Change, in range: Range<Int>, target: Int) {
+        if replayingChange && visual { cursor = anchor }
+        mode = .normal
+        let original = buffer.slice(range)
+        let converted = conversion.convert(original)
+        let growth = converted.utf8.count - original.utf8.count
+        if growth > 0 && text.utf8.count + growth > EditorFile.limit {
+            message = "大文字・小文字を変換すると本文が1 MiBを超えます"
+            return
+        }
+        if !original.utf8.elementsEqual(converted.utf8) { replace(range, with: converted) }
+        cursor = target == range.upperBound ? range.lowerBound + converted.utf16.count : target
+        // 数字など変換前後で同じ文字も、次の位置でドットを打てば変換する。
+        lastChange = change
+    }
+
+    private func operate(_ op: String, _ change: Change, range: Range<Int>, lastLine: Int? = nil,
+                         yankEmpty: Bool = false, caseCursor: Int? = nil) {
+        if let conversion = CaseChange(rawValue: op) {
+            changeCase(conversion, change, in: range, target: caseCursor ?? range.lowerBound)
+            return
+        }
         if op == ">" || op == "<" || op == "gc" {
             let first = buffer.line(range.lowerBound)
             let last = lastLine ?? buffer.line(max(range.lowerBound, range.upperBound - 1))
@@ -1068,7 +1135,7 @@ package final class VimEditor {
         if buffer.isInIndent(first), endsAtLineStart || deletesWholeLines {
             let original = cursor
             if op == "d" { before.cursor = first }
-            operate(op, change, range: lineRange(firstRow, adjustedEnd), lastLine: adjustedEnd)
+            operate(op, change, range: lineRange(firstRow, adjustedEnd), lastLine: adjustedEnd, caseCursor: first)
             if op == "y" { cursor = original == first ? original : buffer.starts[firstRow] }
             if op == "d" && endsAtLineStart { cursor = buffer.firstNonblank(row) }
         } else {
@@ -1195,7 +1262,8 @@ package final class VimEditor {
             desiredColumn = verticalColumn
             p = buffer.position(in: target, column: verticalColumn); lines = true
         case "w", "b", "e", "W", "B", "E":
-            if (op == ">" || op == "<" || op == "gc"), (key == "b" || key == "B"), cursor == 0 { return nil }
+            if cursor == 0, key == "b" || key == "B", let op,
+               op == ">" || op == "<" || op == "gc" || CaseChange(rawValue: op) != nil { return nil }
             let forward = key == "w" || key == "W"
             let bigWord = key.isUppercase
             let changeWord = forward && op == "c" && buffer.wordKind(cursor, bigWord: bigWord) != .space

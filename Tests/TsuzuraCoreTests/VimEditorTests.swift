@@ -24,6 +24,138 @@ private extension VimEditor {
     }
 }
 
+@Test func editorTogglesCaseByCharacterAndStopsAtLineEnd() {
+    let editor = VimEditor("a🐈Bかe\u{301}！z\n\nNext")
+    editor.type("~")
+    #expect(editor.text == "A🐈Bかe\u{301}！z\n\nNext" && editor.cursor == 1)
+    editor.type("4~")
+    #expect(editor.text == "A🐈bかE\u{301}！z\n\nNext" && editor.column == 5)
+    editor.type("999999999999999999999~")
+    #expect(editor.text == "A🐈bかE\u{301}！Z\n\nNext" && editor.column == 6)
+    editor.type("j~")
+    #expect(editor.row == 1 && editor.column == 0)
+    editor.type("3u")
+    #expect(!editor.dirty && editor.cursor == 0)
+    editor.type("2.")
+    #expect(editor.text == "A🐈Bかe\u{301}！z\n\nNext" && editor.column == 2)
+}
+
+@Test func editorRepeatsCaseOperatorsAndCancelsPendingInput() {
+    let editor = VimEditor("a b c d e f\nGH iJ")
+    editor.type("gU")
+    #expect(editor.pending == "gU" && !editor.dirty)
+    editor.type("\u{1b}guq")
+    #expect(editor.pending.isEmpty && !editor.dirty)
+    editor.type("2gU2w")
+    #expect(editor.text == "A B C D e f\nGH iJ")
+    editor.type("4w2.")
+    #expect(editor.text == "A B C D E F\nGH iJ")
+    editor.type("j0guiww.")
+    #expect(editor.text == "A B C D E F\ngh ij")
+}
+
+@Test func editorRepeatsVisualCaseBySelectionShape() {
+    let editor = VimEditor("ab\ncdef\nxyz\nfoo")
+    editor.type("vjlU")
+    #expect(editor.text == "AB\nCDef\nxyz\nfoo")
+    editor.type("jj.")
+    #expect(editor.text == "AB\nCDef\nXYZ\nFOo")
+    editor.type("ggVjujj.")
+    #expect(!editor.dirty)
+}
+
+@Test func editorCaseChangesUseSingleUnicodeScalars() {
+    let editor = VimEditor("ßİﬃée\u{301}🐈あıǅΣ")
+    editor.type("2~")
+    #expect(editor.text == "ẞiﬃée\u{301}🐈あıǅΣ" && editor.cursor == 2)
+    editor.type("g~$")
+    #expect(editor.text == "ẞiﬃÉE\u{301}🐈あIǄσ")
+    editor.type("guu")
+    #expect(editor.text == "ßiﬃée\u{301}🐈あiǆσ")
+    let greek = VimEditor("ᾳᾼ")
+    greek.type("g~~")
+    #expect(greek.text == "ᾼᾳ")
+}
+
+@Test func editorCasePreservesOriginalVisualSizeAcrossShortRepeats() {
+    let editor = VimEditor("abcde\nfg\nhijkl")
+    editor.type("v4lUu")
+    #expect(editor.cursor == 0 && !editor.dirty)
+    editor.type(".j0.j0.")
+    #expect(editor.text == "ABCDE\nFG\nHIJKL")
+    let lines = VimEditor("a\nb\nc\nd\ne")
+    lines.type("VjUG.3G.")
+    #expect(lines.text == "A\nB\nC\nD\nE")
+}
+
+@Test func editorCaseFailedBackwardMotionPreservesDotAndParagraphKeepsIndent() {
+    let editor = VimEditor("abc\ndef\n    Hi\n\nend")
+    editor.type("~0gubj0.")
+    #expect(editor.text.hasPrefix("Abc\nDef"))
+    editor.type("j^gu}")
+    #expect(editor.text == "Abc\nDef\n    hi\n\nend")
+    #expect(editor.row == 2 && editor.column == 4)
+}
+
+@Test func editorCaseRepeatsUnchangedRangesButNotFailedMotions() {
+    let editor = VimEditor("1ab\nABC\nxyz")
+    editor.type("~.")
+    #expect(editor.text == "1Ab\nABC\nxyz" && editor.cursor == 2)
+    editor.type("jgUUguf!j.")
+    #expect(editor.text == "1Ab\nABC\nXYZ")
+    editor.type("uu")
+    #expect(!editor.dirty)
+}
+
+@Test func editorCaseHonorsSearchAndLineMotionCursors() {
+    let editor = VimEditor("  ab\n  cd\nef")
+    editor.type("lgUU")
+    #expect(editor.cursor == 1 && editor.text == "  AB\n  cd\nef")
+    editor.type("j0gub")
+    #expect(editor.cursor == 2 && !editor.dirty)
+    editor.type("jlgUk")
+    #expect(editor.cursor == 3 && editor.text == "  AB\n  CD\nef")
+    editor.type("gu/ef\r")
+    #expect(editor.cursor == 3 && editor.text == "  Ab\n  cd\nef")
+    editor.type("0v$gUj")
+    #expect(editor.row == 1 && editor.column == 0)
+}
+
+@Test func editorRejectsCaseGrowthAtomicallyAndKeepsPreviousChange() {
+    let text = "aȺb" + String(repeating: " ", count: EditorFile.limit - 4)
+    let editor = VimEditor(text)
+    editor.type("~vlu")
+    #expect(editor.message.contains("1 MiB") && editor.mode == .normal)
+    #expect(editor.text.hasPrefix("AȺb"))
+    editor.type("0.")
+    #expect(!editor.dirty && editor.cursor == 1)
+    let oversized = VimEditor(text + "!")
+    oversized.type("~")
+    #expect(oversized.text.hasPrefix("AȺb") && oversized.message.isEmpty)
+}
+
+@Test(arguments: [
+    ("gUiw", "  ABC DEf\n  xyZ", 2), ("gu$", "  abc def\n  xyZ", 3),
+    ("g~w", "  abC DEf\n  xyZ", 3), ("gUj", "  ABC DEF\n  XYZ", 3),
+    ("gUU", "  ABC DEF\n  xyZ", 2), ("guu", "  abc def\n  xyZ", 2),
+    ("g~~", "  AbC deF\n  xyZ", 2), ("g~g~", "  AbC deF\n  xyZ", 2),
+    ("gUgU", "  ABC DEF\n  xyZ", 2), ("gugu", "  abc def\n  xyZ", 2),
+    ("vhu", "  abc DEf\n  xyZ", 2), ("vlU", "  aBC DEf\n  xyZ", 3),
+    ("vl~", "  abC DEf\n  xyZ", 3), ("vlg~", "  abC DEf\n  xyZ", 3),
+    ("Vgu", "  abc def\n  xyZ", 0), ("VjgU", "  ABC DEF\n  XYZ", 0),
+])
+func editorChangesCaseWithoutWritingRegister(_ keys: String, _ expected: String, _ cursor: Int) {
+    let editor = VimEditor("  aBc DEf\n  xyZ")
+    editor.type("yy3l" + keys)
+    #expect(editor.mode == .normal && editor.pending.isEmpty)
+    #expect(editor.text == expected && editor.cursor == cursor)
+    #expect(editor.register == .init("  aBc DEf\n", linewise: true))
+    editor.type("u")
+    #expect(!editor.dirty)
+    editor.type("\u{12}")
+    #expect(editor.text == expected)
+}
+
 private func commentEditor(_ text: String, extension ext: String = "swift") throws -> VimEditor {
     let url = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString + "." + ext)
     defer { try? FileManager.default.removeItem(at: url) }

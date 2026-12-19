@@ -27,6 +27,31 @@ import WebKit
         charactersIgnoringModifiers: key, isARepeat: isARepeat, keyCode: code))
 }
 
+@Test @MainActor func fileEditorChangesCaseAndSavesMixedLineEndings() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withBrowser(preview: PreviewController { nil }, pasteboard: board) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("aBc DeF\r\nGH 猫\niJ\r".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let changeCount = board.changeCount
+        try sendEditorKeys("~", in: window)
+        #expect(editor.textView.string == "ABc DeF\nGH 猫\niJ" && editor.model.cursor == 1)
+        try sendEditorKeys("gUiwwguw", in: window)
+        #expect(editor.textView.string == "ABC def\nGH 猫\niJ")
+        try sendEditorKeys("j0Vj~", in: window)
+        #expect(editor.textView.string == "ABC def\ngh 猫\nIj")
+        #expect(editor.textView.selectedRange() == editor.model.selection)
+        #expect(board.changeCount == changeCount)
+        try sendEditorKeys(":wq\r", in: window)
+        try await waitFor { pane.fileEditor == nil }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "ABC def\r\ngh 猫\nIj\r")
+    }
+}
+
 @Test @MainActor func fileEditorVisualPutUsesThePasteboardRegister() async throws {
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }
