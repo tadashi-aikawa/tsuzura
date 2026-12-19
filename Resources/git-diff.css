@@ -3112,7 +3112,6 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
   cursor: pointer;
 }
 .side-tabs button[aria-selected=true] { color: var(--fg); font-weight: bold; border-color: currentColor; }
-.side-tabs button:disabled { color: var(--fg-dim); cursor: default; }
 .pane {
   display: flex;
   flex-direction: column;
@@ -3181,7 +3180,7 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 }
 .body .src .diff-tailwindcss-wrapper .diff-line-hunk-action { color: var(--fg-mid); }
 
-.side-scroll mark {
+.side mark {
   background: light-dark(#bfe5ef, #234756);
   color: var(--tsz-text);
   border-radius: 2px;

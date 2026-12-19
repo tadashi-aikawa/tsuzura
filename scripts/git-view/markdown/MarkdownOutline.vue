@@ -2,10 +2,12 @@
 // parliamentの MarkdownOutline.vue を元に、TSUZURAでは左サイドバーの「見出し」タブに表示する。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { currentOutlineAt, type OutlineItem, outlineTitle } from "./markdown-outline";
+import { MatchedName } from "../matched-name";
 
 const props = defineProps<{
   /** 目次の項目(`outlineItems`)。**空ならコンテナごと出さない**のは呼ぶ側の仕事 */
   items: OutlineItem[];
+  matches: Record<number, number[]>;
   /**
    * いま居る行(`data-row`)。**移動でしか動かない**(栞と同じ約束)──
    * 本文をスクロールしても追従しない。`null` なら1つも光らない。
@@ -52,7 +54,7 @@ onBeforeUnmount(() => resize?.disconnect());
   <div ref="listEl" class="outline">
     <ul class="outline-list">
       <li
-        v-for="item in items"
+        v-for="(item, index) in items"
         :key="item.at"
         :class="[
           `is-d${item.depth}`,
@@ -74,7 +76,7 @@ onBeforeUnmount(() => resize?.disconnect());
           :aria-current="item.at === here ? 'location' : undefined"
           @click="emit('goto', item.at)"
         >
-          {{ item.text }}
+          <MatchedName :name="item.text" :offsets="matches[index]" />
         </button>
       </li>
     </ul>

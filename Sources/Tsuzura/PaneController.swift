@@ -605,6 +605,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 if !matched { setGitFilterMessage("一致するファイルがありません") }
                 updateStatus()
             }
+            gitView.headingSearchInvalidated = { [weak self] in
+                self?.clearGitFilterMessage()
+                self?.closeGitFilter()
+            }
             gitView.rowClicked = { [weak self] in
                 // 検索前の位置への復元が保留されても、クリックした行の選択を上書きしない。
                 if self?.treeSearchDirection != nil { self?.closeGitFilter() }
@@ -635,6 +639,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         gitView.graphReloaded = nil
         gitView.rowClicked = nil
         gitView.treeSearchResumed = nil
+        gitView.headingSearchInvalidated = nil
         gitView.refsTabChanged = nil
         gitView.removeFromSuperview()
         self.gitView = nil
@@ -1038,7 +1043,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .repeatSearch(let reverse):
                 fileRead?.cancel()
                 if !gitView.repeatTreeSearch(reverse: reverse, repeating: lastKeyWasRepeat) {
-                    setStatus("一致するファイルがありません")
+                    setStatus(gitView.noSearchMatch)
                 }
             case .filter: beginGitFilter()
             case .toggleRefs:
@@ -1991,8 +1996,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let field = NSTextField()
         if let direction {
             gitView.beginTreeSearch()
-            field.placeholderString = direction == .forward ? "/ ファイルツリーを下へ検索" : "? ファイルツリーを上へ検索"
-            field.setAccessibilityLabel("ファイルツリーを検索")
+            let target = gitView.state.outline == .shown ? "見出し" : "ファイルツリー"
+            field.placeholderString = direction == .forward ? "/ \(target)を下へ検索" : "? \(target)を上へ検索"
+            field.setAccessibilityLabel("\(target)を検索")
         } else {
             field.placeholderString = "件名・作者・hashで絞り込む"
             field.setAccessibilityLabel("コミットグラフを絞り込む")
@@ -2036,7 +2042,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             clearGitFilterMessage()
             if selector == #selector(NSResponder.insertNewline(_:)),
                !gitView.searchTree(textView.string, direction: direction, commit: true) {
-                setGitFilterMessage("一致するファイルがありません")
+                setGitFilterMessage(gitView.noSearchMatch)
             }
             closeGitFilter()
             updateStatus()
@@ -2161,7 +2167,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 gitView.setRefsFilter(query)
             } else if let direction = treeSearchDirection {
                 if !gitView.searchTree(query, direction: direction, commit: false) {
-                    setGitFilterMessage("一致するファイルがありません")
+                    setGitFilterMessage(gitView.noSearchMatch)
                 }
             } else {
                 gitView.setFilter(query)

@@ -100,16 +100,22 @@ package struct GitViewState {
     // 畳んだ区間を開く要求、Webへの画像と開いた区間の知らせは、どれもこの番号で今の文書かを照らす。
     // 自動更新で一覧が同じでも、本文が替われば進むので、`revision` だけでは足りない。
     package private(set) var document = 0 {
-        didSet { outline = .unavailable }
+        didSet {
+            headings = []
+            outline = .unavailable
+        }
     }
     // 見出しの有無は描画後にしか分からない。Tab直後の j・k を別のファイルへ送らないよう、
     // 切り替えとキーの振り分けはWebからの描画完了を待たず、同じ状態で決める。
     package enum Outline { case unavailable, hidden, shown }
     package private(set) var outline: Outline = .unavailable
 
-    package mutating func setOutlineAvailable(_ available: Bool, document: Int) {
+    private var headings: [String] = []
+
+    package mutating func setHeadings(_ headings: [String], document: Int) {
         guard document == self.document, fileIsMarkdown, prefersRendered, content != nil else { return }
-        if !available { outline = .unavailable }
+        self.headings = headings
+        if headings.isEmpty { outline = .unavailable }
         else if outline == .unavailable { outline = .hidden }
     }
 
@@ -451,11 +457,19 @@ package struct GitViewState {
 
     /// Webの文字列と同じUTF-16で、相対パス内の一致の開始・終了位置を交互に渡す。
     package func treeMatches(_ query: String) -> [String: [Int]] {
+        matches(query, indices: visibleFiles ?? Array(files.indices)) { files[$0].path }
+    }
+
+    package func headingMatches(_ query: String) -> [String: [Int]] {
+        matches(query, indices: headings.indices) { headings[$0] }
+    }
+
+    private func matches(_ query: String, indices: some Sequence<Int>, name: (Int) -> String) -> [String: [Int]] {
         guard !query.isEmpty else { return [:] }
         var matches: [String: [Int]] = [:]
-        for index in visibleFiles ?? Array(files.indices) {
+        for index in indices {
             var offsets: [Int] = []
-            files[index].path.forEachNameMatch(query) { range in
+            name(index).forEachNameMatch(query) { range in
                 offsets.append(range.location)
                 offsets.append(NSMaxRange(range))
             }

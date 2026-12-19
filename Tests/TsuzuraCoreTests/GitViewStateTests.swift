@@ -333,7 +333,8 @@ import Testing
     state.selectFolder(firstFile: 0, depth: 1)
     #expect(state.selectedPath == "dir")
     let document = state.document
-    state.setOutlineAvailable(true, document: document)
+    state.setHeadings(["🍎Apple APPLE"], document: document)
+    #expect(state.headingMatches("apple") == ["0": [2, 7, 8, 13]])
     let shown = state.showOutline(true)
     #expect(shown)
     #expect(state.activeFolder == nil && state.selectedPath == path)
@@ -342,7 +343,8 @@ import Testing
     _ = state.showOutline(true)
     #expect(state.outline == .shown)
     state.setContent(.text(old: "", new: "本文"), for: state.revision)
-    state.setOutlineAvailable(true, document: document)
+    state.setHeadings(["Apple"], document: document)
+    #expect(state.headingMatches("apple").isEmpty)
     #expect(state.outline == .unavailable && state.selectedPath == "dir")
 }
 

@@ -3,7 +3,7 @@ import DiffFileTree from "./DiffFileTree.vue";
 import DiffImagePair from "./DiffImagePair.vue";
 import DiffSourceView from "./DiffSourceView.vue";
 import MarkdownOutline from "./markdown/MarkdownOutline.vue";
-import { scrollToHeading, scrollToRow, scrollToSourceRow } from "./diff-scroll";
+import { offsetWithin, rowElement, scrollToHeading, scrollToRow, scrollToSourceRow } from "./diff-scroll";
 import { tree, treeMatches } from "./diff-tree";
 import { gapCovering, rowBlockAt } from "./markdown/diff-view";
 import { currentOutlineAt, outlineItems } from "./markdown/markdown-outline";
@@ -274,16 +274,20 @@ function revealSelectedFile() {
 // 見出しのある文書どうしの移動でも、Swiftは新しい文書について通知を待つ。
 // 区間を開いて同じ文書を描き直しただけなら、選択中のタブは変えない。
 const showingOutline = shallowRef(false);
+const headingMatches = shallowRef({});
+let searchOrigin = null;
 watch(() => outline.value.length ? shownDocument : null, doc => {
   showingOutline.value = false;
-  post({ outlineAvailable: doc !== null, document: shownDocument });
+  searchOrigin = null;
+  headingMatches.value = {};
+  post({ headings: outline.value.map(item => item.text), document: shownDocument });
 });
 
-function sidebarTab(id, label, active, disabled = false) {
+function sidebarTab(id, label, active) {
   return h("button", {
-    type: "button", role: "tab", id: "tab-" + id, disabled,
+    type: "button", role: "tab", id: "tab-" + id,
     "aria-selected": String(active), "aria-controls": "panel-" + id,
-    title: disabled ? "見出しのあるMarkdownの描画差分で使えます" : "Tab でファイルと見出しを切り替えます",
+    title: outline.value.length ? "Tab でファイルと見出しを切り替えます" : undefined,
     onClick: active ? undefined : () => post({ showOutline: id === "outline", document: shownDocument }),
   }, label);
 }
@@ -296,14 +300,75 @@ const outlineCurrent = computed(() => {
   return hunk ? rowBlockAt(hunk.at) : null;
 });
 
-// 目次の見出しへ飛ぶ。栞(変更 m/n)は動かさない。畳んだ節の中なら、区間を開いてから寄せる。
-// parliamentと違い、着いた行へフォーカスは渡さない。キーはAppKitがCoreへ渡し、ページのフォーカスを使わない。
-function gotoHeading(at, step = 0) {
+function headingIndex() {
+  const at = pendingHeading?.at ?? currentOutlineAt(outline.value, outlineCurrent.value);
+  if (at !== null) return outline.value.findIndex(item => item.at === at);
+  return cursor.value === Infinity ? outline.value.length : -1;
+}
+
+// 検索で上の区間が開くと本文の高さが変わる。見えていた行と、その行の表示位置を覚える。
+function readingPosition() {
+  const panel = body();
+  const origin = { top: panel.scrollTop };
+  if (!origin.top) return origin;
+  const bounds = panel.getBoundingClientRect();
+  const visible = row => {
+    const rect = row.getBoundingClientRect();
+    return rect.bottom > bounds.top && rect.top < bounds.bottom;
+  };
+  const at = currentOutlineAt(outline.value, outlineCurrent.value);
+  let row = at !== null && rowElement(panel, at);
+  if (!row || !visible(row)) row = Array.from(panel.querySelectorAll("[data-row]:not(.mdd-gap)")).find(visible);
+  if (row) origin.anchor = { row: row.dataset.row, offset: offsetWithin(row, panel) - origin.top };
+  return origin;
+}
+
+function restorePosition(origin) {
+  const panel = body();
+  const row = origin.anchor && rowElement(panel, origin.anchor.row);
+  panel.scrollTop = row ? offsetWithin(row, panel) - origin.anchor.offset : origin.top;
+}
+
+function restoreHeading(origin) {
+  pendingHeading = null;
+  if (origin.pending !== undefined) {
+    gotoHeading(origin.pending, origin.step);
+    return;
+  }
+  outlineAt.value = origin.at;
+  restorePosition(origin);
+}
+
+function endSearchOnClick() {
+  // 検索の取り消しがあとから届いても、クリック先を上書きしない。
+  if (!searchOrigin) return;
+  headingMatches.value = {};
+  pendingHeading = null;
+  searchOrigin = null;
+}
+
+function clickHeading(at) {
+  endSearchOnClick();
+  post({ headingClick: shownDocument });
+  gotoHeading(at);
+}
+
+// 栞は動かさない。検索は一致する見出しだけを1周し、j・k は端で止まる。
+function gotoHeading(at, step = 0, search = null) {
   if (document.body.inert) return;
   pendingHeading = null;
   const view = markdownView.value;
   if (!view) return;
-  while (at !== undefined) {
+  const items = outline.value;
+  const first = items.findIndex(item => item.at === at);
+  if (first < 0) return;
+  let blocked = null;
+  for (let n = 0; n < items.length; n++) {
+    if (!search && !items[first + step * n]) break;
+    const i = (first + step * n + items.length) % items.length;
+    if (search && !search.offsets[i]) continue;
+    at = items[i].at;
+    if (blocked && at >= blocked.start && at < blocked.end) continue;
     const gap = gapCovering(view.rows, view.viewRows, at);
     if (gap === null) {
       outlineAt.value = at;
@@ -312,18 +377,17 @@ function gotoHeading(at, step = 0) {
     }
     const key = String(gap);
     // expand は要求を同期で送る。Coreで開けたときだけ現在地を移す。
-    if (view.expand(key)) {
-      pendingHeading = { at, key, request: expandSerial, step, count: expanded.value.length };
+    if (view.expand(key, true)) {
+      pendingHeading = { at, key, request: expandSerial, step, search, count: expanded.value.length };
       return;
     }
     // クリックならその見出しで止める。キーでは描画上限を超える区間を丸ごと飛ばす。
     // 同じ区間の見出しごとに、展開後の要素数を数え直さない。
-    if (!step) return;
+    if (!step) break;
     const next = view.viewRows.findIndex(row => row.at === gap) + 1;
-    const end = view.viewRows[next]?.at ?? Infinity;
-    at = step > 0 ? outline.value.find(item => item.at >= end)?.at
-      : outline.value.findLast(item => item.at < gap)?.at;
+    blocked = { start: gap, end: view.viewRows[next]?.at ?? Infinity };
   }
+  if (search) restoreHeading(search.origin);
 }
 
 function render() {
@@ -353,8 +417,14 @@ function render() {
       onLimit: value => { limited.value = value; },
       // 開くかはCoreが決め、開いた区間は expand で戻ってくる。文書の番号で替わる前の本文へのクリックを、
       // 開いた区間の数で、上限を数えたあとに別の区間が開いた要求を断らせる。
-      onExpand: (key, count) => post({ expand: key, document: shownDocument, expanded: count, request: ++expandSerial }),
-      onRefuse: () => post({ refuse: shownDocument }) });
+      onExpand: (key, count, heading) => {
+        if (!heading) endSearchOnClick();
+        post({ expand: key, document: shownDocument, expanded: count, request: ++expandSerial, heading });
+      },
+      onRefuse: heading => {
+        if (!heading) endSearchOnClick();
+        post({ refuse: shownDocument, heading });
+      } });
   } else if (text && data.unchanged) {
     // 中身が同じMarkdownのソース差分はフェーズ1と同じ一言だけを出す。
     view = h("div", { class: "state" }, data.unchanged);
@@ -373,7 +443,7 @@ function render() {
     h("nav", { class: "side" }, [
       h("div", { class: "side-tabs", role: "tablist", "aria-label": "差分のサイドバー" }, [
         sidebarTab("files", "ファイル", !showingOutline.value),
-        sidebarTab("outline", "見出し", showingOutline.value, !items.length),
+        items.length > 0 && sidebarTab("outline", "見出し", showingOutline.value),
       ]),
       // タブを戻したときにフォルダの開閉とスクロール位置を保つため、ツリーを作り直さない。
       h("div", { class: ["side-scroll", { copied: !!highlight.value }], role: "tabpanel",
@@ -383,7 +453,7 @@ function render() {
           onFolder: (first, depth) => post({ first, depth }),
         }),
       ]),
-      items.length > 0 && h(MarkdownOutline, { items, current: outlineCurrent.value, onGoto: gotoHeading,
+      items.length > 0 && h(MarkdownOutline, { items, matches: headingMatches.value, current: outlineCurrent.value, onGoto: clickHeading,
         role: "tabpanel", id: "panel-outline", "aria-labelledby": "tab-outline", hidden: !showingOutline.value }),
     ]),
     h("div", { class: "grip", ...gripHandlers }),
@@ -505,13 +575,34 @@ globalThis.gitDiff = {
   },
   heading(step, doc) {
     if (document.body.inert || doc !== shownDocument || !showingOutline.value) return;
-    const items = outline.value;
     // 連打で区間の展開を追い越したら、最後に要求した見出しから進む。
-    const at = pendingHeading?.at ?? currentOutlineAt(items, outlineCurrent.value);
-    // gg と G はどちらも現在地なし。本文の反対の端へ回らないよう栞と同じ側から数える。
-    const start = at === null ? (cursor.value === Infinity ? items.length : -1) : items.findIndex(item => item.at === at);
-    const item = items[start + step];
+    const item = outline.value[headingIndex() + step];
     if (item) gotoHeading(item.at, step);
+  },
+  beginHeadingSearch(doc) {
+    if (doc !== shownDocument || !showingOutline.value) return;
+    searchOrigin = { ...readingPosition(), index: headingIndex(), at: outlineAt.value,
+      pending: pendingHeading?.at, step: pendingHeading?.step };
+  },
+  searchHeadings(doc, offsets, step, finished) {
+    if (doc !== shownDocument || !showingOutline.value || !searchOrigin) return;
+    const origin = searchOrigin;
+    if (finished) searchOrigin = null;
+    headingMatches.value = offsets;
+    // 入力中は常に検索開始位置から探す。未選択なら下向きは先頭、上向きは末尾から。
+    const items = outline.value;
+    const start = items[origin.index] ? origin.index : step > 0 ? -1 : items.length;
+    for (let n = 1; n <= items.length; n++) {
+      const i = (start + step * n + items.length) % items.length;
+      if (!offsets[i]) continue;
+      gotoHeading(items[i].at, step, { offsets, origin });
+      return;
+    }
+    // Esc、空欄、不一致では、途中の展開の応答で再び移動しないようにする。
+    restoreHeading(origin);
+  },
+  clearHeadingMatches(doc) {
+    if (doc === shownDocument) headingMatches.value = {};
   },
   highlightTree(generation, offsets) {
     if (generation === version) matches.value = treeMatches(nodes.value, offsets);
@@ -604,17 +695,25 @@ globalThis.gitDiff = {
   // 畳んだ区間を開いたあと。本文は描き直さず、畳みだけを計算し直す(スクロール位置はそのまま)。
   // Coreが要求を断ったときも、今の開いた区間で呼ばれ、それで描き直すだけにする。別の文書へは効かせない。
   // 目次から畳んだ節へ飛んだ途中なら、開いて描き直したあとにその見出しへ寄せる。
-  async expand(keys, doc, request) {
+  async expand(keys, doc, request, heading = true) {
     if (document.body.inert || doc !== shownDocument) return;
-    expanded.value = keys;
-    // ほかの要求への応答なら、保留を残してその要求への応答を待つ。
     const pending = pendingHeading;
-    if (pending === null || request !== pending.request) return;
+    // Escや別の検索に追い越された展開で、現在読んでいる行を押し下げない。
+    const preserve = heading && request !== pending?.request && keys.length > expanded.value.length;
+    const position = preserve ? readingPosition() : null;
+    expanded.value = keys;
+    if (request !== pending?.request) {
+      if (position) {
+        await nextTick();
+        if (doc === shownDocument && pendingHeading === pending) restorePosition(position);
+      }
+      return;
+    }
     // 連打で別の区間が先に開いた場合は、更新後の行で最後のキーの移動先を再判定する。
     // 開いた数が増えたときだけ再試行し、ほかの操作で取り消した移動は再開しない。
     if (pending.step && !keys.includes(pending.key) && keys.length > pending.count) {
       await nextTick();
-      if (pendingHeading === pending && doc === shownDocument) gotoHeading(pending.at, pending.step);
+      if (pendingHeading === pending && doc === shownDocument) gotoHeading(pending.at, pending.step, pending.search);
       return;
     }
     pendingHeading = null;

@@ -1544,7 +1544,7 @@ private let kVKT: UInt16 = 17
             try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.src'))") == "true" }
             #expect(try await readMarkdown(view, "String(!!document.querySelector('.outline'))") == "false")
             #expect(view.state.outline == .unavailable)
-            #expect(try await readMarkdown(view, "String(document.querySelector('#tab-outline').disabled)") == "true")
+            #expect(try await readMarkdown(view, "document.querySelector('.side-tabs').textContent") == "ファイル")
             try sendEditorKeys("t", in: window)
             try await waitFor { view.state.outline == .hidden }
             try sendEditorKeys("\tjj", in: window)
@@ -1562,16 +1562,16 @@ private let kVKT: UInt16 = 17
             let view = try await openGraph(browser, window)
             try await choose("a.txt", in: view)
             let height = "String(document.querySelector('.side-scroll').clientHeight)"
-            let disabled = "String(document.querySelector('#tab-outline').disabled)"
+            let tabs = "document.querySelector('.side-tabs').textContent"
             let active = "document.querySelector('.side-tabs [aria-selected=true]').textContent"
             let here = "document.querySelector('.outline [aria-current]')?.textContent.trim() ?? ''"
             let initial = try await readMarkdown(view, height)
-            #expect(try await readMarkdown(view, disabled) == "true")
+            #expect(try await readMarkdown(view, tabs) == "ファイル")
             try sendEditorKeys("\tj", in: window)
             try await waitFor { view.state.file?.path == "b.md" && view.state.outline == .hidden }
             #expect(try await readMarkdown(view, height) == initial)
             #expect(try await readMarkdown(view, active) == "ファイル")
-            #expect(try await readMarkdown(view, disabled) == "false")
+            #expect(try await readMarkdown(view, tabs) == "ファイル見出し")
 
             // Tabの描画を待たずに入力しても、次のファイルには移らない。
             try sendEditorKeys("\tjjk", in: window)
@@ -1608,7 +1608,7 @@ private let kVKT: UInt16 = 17
             try await waitFor { try await readMarkdown(view, here) == "節39" }
             try sendEditorKeys("\tj", in: window)
             try await waitFor { view.state.file?.path == "c.md" }
-            #expect(try await readMarkdown(view, disabled) == "true")
+            #expect(try await readMarkdown(view, tabs) == "ファイル")
             #expect(try await readMarkdown(view, height) == initial)
             #expect(view.state.outline == .unavailable)
         }
@@ -1620,7 +1620,7 @@ private let kVKT: UInt16 = 17
             let file = root.appending(path: "large.md")
             let rows = (1...5000).map { "line \($0)\n\n" }.joined()
             func write(_ word: String) throws {
-                try Data("## A\n\n\(word)\n\n## B\n\n\(rows)## C\n\nquiet\n\n## D\n\n\(word)\n".utf8).write(to: file)
+                try Data("## A\n\n\(word)\n\n## B target\n\n\(rows)## C\n\nquiet\n\n## D\n\n\(word)\n\n## E target\n\n\(word)\n".utf8).write(to: file)
             }
             try write("old")
             try git(root, "add", ".")
@@ -1637,31 +1637,158 @@ private let kVKT: UInt16 = 17
             try sendEditorKeys("k", in: window)
             try await waitFor { try await readMarkdown(view, here) == "A" }
             #expect(view.state.expandedFolds.isEmpty)
+            // D から上へ探すと、開けない B を越えて先頭で折り返し、末尾の E に着く。
+            try sendEditorKeys("j?target\r", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "E target" }
+            #expect(view.state.expandedFolds.isEmpty)
         }
     }
 
-    @Test func outlineYieldsToFileSearchAndCommitMovement() async throws {
+    @Test func headingSearchStaysInTheActiveTabAndKeepsSeparateHistory() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
-            for name in ["a.md", "b.md"] {
-                try Data("# \(name)\n".utf8).write(to: root.appending(path: name))
-            }
+            try Data("# Start\n\n## Blue\n\n## Other\n\n## Black\n".utf8).write(to: root.appending(path: "a.md"))
+            try Data("# End\n".utf8).write(to: root.appending(path: "blue.md"))
             let view = try await openGraph(browser, window)
             try await waitFor { view.state.outline == .hidden }
+            try sendEditorKeys("/md\rn", in: window)
+            try await waitFor { view.state.selectedPath == "a.md" && view.state.outline == .hidden }
             let firstDocument = view.state.document
-            try sendEditorKeys("\tj/b\r", in: window)
-            try await waitFor { view.state.selectedPath == "b.md" && view.state.outline == .hidden }
-            #expect(view.state.document != firstDocument)
             let active = "document.querySelector('.side-tabs [aria-selected=true]').textContent"
+            let here = "document.querySelector('.outline [aria-current]')?.textContent.trim() ?? ''"
+            let marks = "[...document.querySelectorAll('.outline mark')].map(m => m.textContent).join('|')"
+            try sendEditorKeys("\tnj/bL", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Blue" }
+            #expect(try await readMarkdown(view, marks) == "Bl|Bl")
+            try sendEditorKeys("a", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Black" }
+            try send("\u{1b}", code: 53, to: window)
+            try await waitFor { try await readMarkdown(view, here) == "Start" }
+            #expect(try await readMarkdown(view, marks) == "")
+            try sendEditorKeys("?bl\r", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Black" }
+            try sendEditorKeys("n", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Blue" }
+            try sendEditorKeys("N", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Black" }
+            try sendEditorKeys("/bl", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Blue" }
+            _ = try await view.diff.evaluateJavaScript("document.querySelectorAll('.outline button')[2].click()")
+            try await waitFor { window.firstResponder === view }
+            #expect(try await readMarkdown(view, here) == "Other")
+            try sendEditorKeys("j", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Black" }
+            try send("\u{1b}", code: 53, to: window)
+            #expect(try await readMarkdown(view, marks) == "")
+            try sendEditorKeys("\t\tn", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Blue" }
+            #expect(try await readMarkdown(view, marks) == "Bl|Bl")
+            try sendEditorKeys("/md\r", in: window)
+            #expect(try status(browser.activePane) == "一致する見出しがありません")
+            #expect(try await readMarkdown(view, here) == "Blue")
+            #expect(try await readMarkdown(view, active) == "見出し")
+            #expect(view.state.document == firstDocument && view.state.selectedPath == "a.md")
+            try sendEditorKeys("/start\r\tn", in: window)
+            try await waitFor { view.state.selectedPath == "blue.md" && view.state.outline == .hidden }
             #expect(try await readMarkdown(view, active) == "ファイル")
             try sendEditorKeys("\tj", in: window)
-            let here = "document.querySelector('.outline [aria-current]')?.textContent.trim() ?? ''"
-            try await waitFor { try await readMarkdown(view, here) == "b.md" }
+            try await waitFor { try await readMarkdown(view, here) == "End" }
             try sendEditorKeys("J", in: window)
             #expect(view.index == 1 && view.state.outline == .unavailable)
             try sendEditorKeys("K", in: window)
             try await waitFor { view.index == 0 && view.state.outline == .hidden }
             #expect(try await readMarkdown(view, active) == "ファイル")
+        }
+    }
+
+    @Test func incrementalHeadingSearchExpandsFoldsWithoutClosingTheField() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(path: "fold.md")
+            let start = String(repeating: "line\n\n", count: 30)
+            func write(_ word: String) throws {
+                try Data("# First\n\n\(word)\n\n\(start)## Quiet\n\nsame\n\n## Last\n\n\(word)\n".utf8).write(to: file)
+            }
+            try write("old")
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "base")
+            try write("new")
+            let view = try await openGraph(browser, window)
+            try await waitFor { view.state.outline == .hidden }
+            let here = "document.querySelector('.outline [aria-current]')?.textContent.trim() ?? ''"
+            let top = "String(document.querySelector('.body').scrollTop)"
+            try sendEditorKeys("\t/q", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Quiet" }
+            #expect(!view.state.expandedFolds.isEmpty)
+            #expect(try await readMarkdown(view, top) != "0")
+            try sendEditorKeys("ui", in: window)
+            try await waitFor { try await readMarkdown(view, "document.querySelector('.outline mark')?.textContent ?? ''") == "Qui" }
+            try send("\u{1b}", code: 53, to: window)
+            try await waitFor { try await readMarkdown(view, here) == "" }
+            #expect(try await readMarkdown(view, top) == "0")
+            #expect(view.state.outline == .shown)
+            try sendEditorKeys("/la", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Last" }
+            try write("updated")
+            view.reload(automatically: true)
+            await view.loading?.value
+            await view.diffLoading?.value
+            #expect(view.state.outline == .hidden)
+            #expect(window.firstResponder === view)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func headingSearchRestoresTheVisibleRowAfterExpandingAboveIt(cancelBeforeExpansion: Bool) async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(path: "scroll.md")
+            let lines = (1...35).map { "line \($0)\n\n" }.joined()
+            func write(_ word: String) throws {
+                try Data("# First\n\n\(word)\n\n\(lines)## Quiet\n\n\(lines)## Work\n\n\(word)\n\n\(lines)".utf8).write(to: file)
+            }
+            try write("old")
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "base")
+            try write("new")
+            let view = try await openGraph(browser, window)
+            try await waitFor { view.state.outline == .hidden }
+            let here = "document.querySelector('.outline [aria-current]')?.textContent.trim() ?? ''"
+            let position = """
+                (() => {
+                  const row = document.querySelector('.outline li:last-child button').dataset.outline;
+                  return String(document.querySelector('[data-row="' + row + '"]').getBoundingClientRect().top);
+                })()
+                """
+            await view.diffLoading?.value
+            try sendEditorKeys("\tGk", in: window)
+            try await waitFor { try await readMarkdown(view, here) == "Work" }
+            let before = try #require(Double(try await readMarkdown(view, position)))
+            #expect(view.state.expandedFolds.isEmpty)
+            if cancelBeforeExpansion {
+                // 同じスクリプト内で取り消しまで進め、展開の応答が必ず後から届くようにする。
+                try await view.diff.runScript("""
+                    gitDiff.beginHeadingSearch(doc);
+                    gitDiff.searchHeadings(doc, {1: [0, 1]}, -1, false);
+                    gitDiff.searchHeadings(doc, {}, -1, true);
+                    """, arguments: ["doc": view.state.document])
+                let quietDrawn = """
+                    (() => {
+                      const row = document.querySelectorAll('.outline button')[1].dataset.outline;
+                      return String(!!document.querySelector('[data-row="' + row + '"]:not(.mdd-gap)'));
+                    })()
+                    """
+                try await waitFor { try await readMarkdown(view, quietDrawn) == "true" }
+            } else {
+                try sendEditorKeys("?q", in: window)
+                try await waitFor { try await readMarkdown(view, here) == "Quiet" }
+                try send("\u{1b}", code: 53, to: window)
+            }
+            #expect(!view.state.expandedFolds.isEmpty)
+            try await waitFor { try await readMarkdown(view, here) == "Work" }
+            let after = try #require(Double(try await readMarkdown(view, position)))
+            // 行の高さは小数を含むが、WebKit がスクロール位置をピクセルに丸める。
+            #expect(abs(after - before) <= 1)
         }
     }
 

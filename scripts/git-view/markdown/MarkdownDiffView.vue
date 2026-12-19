@@ -59,9 +59,9 @@ const emit = defineEmits<{
    * 畳んだ区間を開く。開いても描く要素の数が上限に収まるときだけ。判定に使った開いた区間の数を添える
    * (1つの文書の中では開いた区間は増えるだけなので、数がその文書の中の版になる)
    */
-  expand: [key: string, expanded: number];
+  expand: [key: string, expanded: number, heading: boolean];
   /** 開くと上限を超えるので開かなかった */
-  refuse: [];
+  refuse: [heading: boolean];
   /**
    * 変更のかたまりの並び(`changedHunks`)。本文を描かないときは空。
    * 数えるのは畳む前の行なので、区間を開いても数は変わらない。移動と栞は親が持つ
@@ -71,7 +71,7 @@ const emit = defineEmits<{
    * 描いている本文の行。目次(`markdown-outline.ts`)は畳む前の `rows` から組み、
    * 畳んだ節へ飛ぶときは `viewRows` で覆っている区間を探して `expand` で開く。本文を描かないときは `null`
    */
-  view: [view: { rows: MarkdownDiffRow[]; viewRows: MarkdownDiffRow[]; expand: (key: string) => boolean } | null];
+  view: [view: { rows: MarkdownDiffRow[]; viewRows: MarkdownDiffRow[]; expand: (key: string, heading: boolean) => boolean } | null];
 }>();
 
 /* 解析と整列。本文が替わったときだけ計算し直す(区間を開いても計算し直さない) */
@@ -116,16 +116,16 @@ const result = computed(() => {
  * 開くかを決める。開いたあとの行を数え、上限に収まるときだけCoreへ知らせる。
  * Coreへ知らせたら true(目次から飛ぶときは、開いた区間が戻ってから寄せる)
  */
-const expand = (key: string): boolean => {
+const expand = (key: string, heading = false): boolean => {
   const value = aligned.value;
   if (value.limit !== undefined || expandedSet.value.has(key)) return false;
   const next = new Set(expandedSet.value);
   next.add(key);
   if (viewMarkdownDiff(value, { expanded: next })) {
-    emit("expand", key, props.expanded.length);
+    emit("expand", key, props.expanded.length, heading);
     return true;
   }
-  emit("refuse");
+  emit("refuse", heading);
   return false;
 };
 

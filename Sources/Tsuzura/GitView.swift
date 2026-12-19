@@ -27,7 +27,13 @@ final class GitView: NSView {
     private(set) var state = GitViewState() {
         // 文書(本文・行とファイル・描画かソースか)が替わったら、画像の読み込みを取り消して数え直す。
         // 画像の無い文書やソース差分へ移ったときも、待っている読み込みを残さない。
-        didSet { if state.document != images.document { beginImageDocument() } }
+        didSet {
+            if state.document != images.document { beginImageDocument() }
+            if let doc = treeSearch?.headingDocument, doc != state.document {
+                treeSearch = nil
+                headingSearchInvalidated?()
+            }
+        }
     }
     private(set) var graph: GitCommitGraph?
     private(set) var loading: Task<Void, Never>?
@@ -76,6 +82,7 @@ final class GitView: NSView {
     /// 取得したグラフをCoreへ反映した。当たりが替わりうるので、絞り込みの断りを消させる。
     var graphReloaded: (() -> Void)?
     var treeSearchResumed: ((Bool) -> Void)?
+    var headingSearchInvalidated: (() -> Void)?
     var rowClicked: (() -> Void)?
     var syncRequested: ((GitSync.Action, GitCommitGraph) -> Void)?
 
@@ -735,7 +742,12 @@ final class GitView: NSView {
 
     /// Esc。範囲の起点があれば外し、動かした端の1件の選択にする。無ければ固定を外す。
     func cancelRange() {
-        highlightTree("")
+        if state.outline == .shown {
+            diff.callAsyncJavaScript("gitDiff.clearHeadingMatches(doc)", arguments: ["doc": state.document],
+                                     in: nil, in: .defaultClient, completionHandler: nil)
+        } else {
+            highlightTree("")
+        }
         let previous = state.revision
         if state.cancelRange() {
             if previous != state.revision { drawSelection() }
@@ -908,12 +920,17 @@ final class GitView: NSView {
 
     private struct TreeSearch {
         var origin: GitViewState.SearchOrigin?
+        var headingDocument: Int?
         var query = ""
         var direction: SearchDirection = .forward
         var finished = false
     }
     private var treeSearch: TreeSearch?
-    private var lastSearch: (query: String, direction: SearchDirection)?
+    private typealias Search = (query: String, direction: SearchDirection)
+    private var lastFileSearch: Search?
+    private var lastHeadingSearch: Search?
+    private var lastSearch: Search? { state.outline == .shown ? lastHeadingSearch : lastFileSearch }
+    var noSearchMatch: String { state.outline == .shown ? "一致する見出しがありません" : "一致するファイルがありません" }
     private var highlightedQuery = ""
 
     private func highlightTree(_ query: String, refreshing: Bool = false) {
@@ -926,13 +943,23 @@ final class GitView: NSView {
     }
 
     func beginTreeSearch() {
-        showOutline(false)
-        treeSearch = TreeSearch(origin: treeRevision == nil ? nil : state.searchOrigin())
+        if state.outline == .shown {
+            treeSearch = TreeSearch(headingDocument: state.document)
+            diff.callAsyncJavaScript("gitDiff.beginHeadingSearch(doc)", arguments: ["doc": state.document],
+                                     in: nil, in: .defaultClient, completionHandler: nil)
+        } else {
+            treeSearch = TreeSearch(origin: treeRevision == nil ? nil : state.searchOrigin())
+        }
     }
 
     func searchTree(_ query: String, direction: SearchDirection, commit: Bool) -> Bool {
-        let term = commit && query.isEmpty ? lastSearch?.query ?? "" : query
-        if commit, !term.isEmpty { lastSearch = (term, direction) }
+        guard let search = treeSearch else { return true }
+        let previous = search.headingDocument == nil ? lastFileSearch : lastHeadingSearch
+        let term = commit && query.isEmpty ? previous?.query ?? "" : query
+        if commit, !term.isEmpty {
+            if treeSearch?.headingDocument != nil { lastHeadingSearch = (term, direction) }
+            else { lastFileSearch = (term, direction) }
+        }
         treeSearch?.query = term
         treeSearch?.direction = direction
         treeSearch?.finished = commit
@@ -964,6 +991,16 @@ final class GitView: NSView {
     // 読み込み中は一致の有無を決めず、新しいツリーを描いた時点で最後の入力を適用する。
     private func applyTreeSearch(repeating: Bool = false) -> Bool {
         guard let search = treeSearch else { return true }
+        if let document = search.headingDocument {
+            defer { discardPendingSearch() }
+            guard document == state.document, state.outline == .shown else { return true }
+            let matches = state.headingMatches(search.query)
+            diff.callAsyncJavaScript("gitDiff.searchHeadings(doc, matches, step, finished)", arguments: [
+                "doc": document, "matches": matches, "step": search.direction == .forward ? 1 : -1,
+                "finished": search.finished,
+            ], in: nil, in: .defaultClient, completionHandler: nil)
+            return !matches.isEmpty || search.query.isEmpty
+        }
         highlightTree(search.query)
         guard treeRevision != nil else { return true }
         defer { discardPendingSearch() }
@@ -1239,10 +1276,14 @@ final class GitView: NSView {
             if !highlightedQuery.isEmpty { highlightTree(highlightedQuery, refreshing: true) }
             return
         }
-        rowClicked?()
-        keys = GitViewKeys()
-        clearError()
-        statusChanged?()
+        // 検索で畳んだ区間を開く要求は、クリックとして扱うと入力欄を閉じてしまう。
+        if let document = action["headingClick"] as? Int, document != state.document { return }
+        if action["heading"] as? Bool != true {
+            rowClicked?()
+            keys = GitViewKeys()
+            clearError()
+            statusChanged?()
+        }
         if let show = action["showOutline"] as? Bool, action["document"] as? Int == state.document {
             showOutline(show)
         } else if let first = action["first"] as? Int, let depth = action["depth"] as? Int {
@@ -1271,8 +1312,9 @@ final class GitView: NSView {
             _ = state.expandFold(key, document: document, expanded: action["expanded"] as? Int ?? -1)
             guard document == state.document else { return }
             // 要求の番号はWebが目次から飛んだ見出しの保留を、その要求への応答と照らすために返す。
-            diff.callAsyncJavaScript("gitDiff.expand(keys, document, request)",
+            diff.callAsyncJavaScript("gitDiff.expand(keys, document, request, heading)",
                                      arguments: ["keys": state.expandedFolds, "document": state.document,
+                                                 "heading": action["heading"] as? Bool ?? false,
                                                  "request": action["request"] as? Int ?? -1],
                                      in: nil, in: .defaultClient, completionHandler: nil)
         } else if action["refuse"] as? Int == state.document {
@@ -1304,8 +1346,8 @@ final class GitView: NSView {
             // 裏のタブでも差分は描き終わる。見出しの有無の通知はクリックと違い、
             // 入力途中のキーや検索に触れず、今の文書のものだけを受け取る。
             if message.name == "diffAction", let action = message.body as? [String: Any],
-               let available = action["outlineAvailable"] as? Bool, let document = action["document"] as? Int {
-                view.state.setOutlineAvailable(available, document: document)
+               let headings = action["headings"] as? [String], let document = action["document"] as? Int {
+                view.state.setHeadings(headings, document: document)
                 return
             }
             guard view.window != nil, !view.isHidden else { return }
