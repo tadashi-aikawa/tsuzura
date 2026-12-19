@@ -66,6 +66,36 @@ private func compare(_ head: String, _ text: String, finalNewline: Bool = true) 
     #expect(diff.modified.count == 1000)
 }
 
+@Test func editorGitJumpsSkipCurrentHunkAndStopAtEdges() throws {
+    let diff = try compare("gone\nkeep\nold\nsame\nend\ngone\n", "keep\nnew\nextra\nsame\nadded\nend")
+    func next(_ row: Int) -> Int? { diff.jumpTarget(from: row, forward: true, lineCount: 6) }
+    func previous(_ row: Int) -> Int? { diff.jumpTarget(from: row, forward: false, lineCount: 6) }
+    #expect(previous(0) == nil)
+    #expect(next(0) == 1)
+    #expect(previous(2) == 0)
+    #expect(next(2) == 4)
+    #expect(previous(3) == 1)
+    #expect(diff.hunk(at: 4, lineCount: 6) == nil)
+    #expect(next(4) == 5)
+    #expect(previous(5) == 4)
+    #expect(next(5) == nil)
+}
+
+@Test func editorGitJumpKeysOnlyStartInNormalMode() {
+    let editor = VimEditor("a b\nc")
+    for key in "jJkK" {
+        #expect(editor.key(" ") == nil)
+        #expect(editor.key(key) == .moveGitDiff(forward: key == "j" || key == "J"))
+        #expect(editor.pending.isEmpty)
+    }
+    for key in " \u{1b}f " { editor.key(key) }
+    #expect(editor.column == 1)
+    for key in "v j" { #expect(editor.key(key) == nil) }
+    #expect(editor.row == 1)
+    for key in "\u{1b}0i j" { editor.key(key) }
+    #expect(editor.text == "a b\n jc")
+}
+
 @Test func editorGitPreviewOnlyUsesBareGDInNormalMode() {
     let editor = VimEditor("one\ntwo")
     #expect(editor.key("g") == nil)

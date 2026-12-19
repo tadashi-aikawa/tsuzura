@@ -16,7 +16,10 @@ package final class VimEditor {
     package static let indentWidth = 4
     package static let scrollContext = 5
     package enum Mode: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", visualLine = "VISUAL LINE" }
-    package enum Action: Equatable { case save(force: Bool, close: Bool), close(force: Bool), tab(TabCommand), showGitDiff }
+    package enum Action: Equatable {
+        case save(force: Bool, close: Bool), close(force: Bool), tab(TabCommand)
+        case showGitDiff, moveGitDiff(forward: Bool)
+    }
     package enum ScrollRequest: Equatable { case top, center, bottom, halfPage(topRow: Int?) }
     package struct Register: Equatable {
         package let text: String
@@ -334,6 +337,12 @@ package final class VimEditor {
 
     private var jumpPosition: EditorJumpList.Position { .init(row: row, column: cursor - buffer.starts[row]) }
 
+    package func moveGitDiff(_ diff: EditorGitDiff, forward: Bool) {
+        guard let target = diff.jumpTarget(from: row, forward: forward, lineCount: lineCount) else { return }
+        jumps.record(jumpPosition)
+        placeCursor(buffer.starts[target])
+    }
+
     private func travelJumpList(count: Int, forward: Bool) {
         guard let position = jumps.travel(from: jumpPosition, by: count, forward: forward),
               position.row < lineCount else { return }
@@ -522,6 +531,7 @@ package final class VimEditor {
         }
         pending.append(key == "\u{7f}" || key == "\u{08}" ? "h" : Self.arrowMotions[key] ?? key)
         var input = pending[...]
+        if mode == .normal && pending == " " { return nil }
         let firstCount = Self.count(&input)
         guard let first = input.first else { return nil }
         let op = visual ? nil : Self.takeOperator(&input)
@@ -548,6 +558,8 @@ package final class VimEditor {
             if keys == "gt" { return .tab(.next) }
             if keys == "gT" { return .tab(.previous) }
             if keys == "gd" { return .showGitDiff }
+            if keys == " j" || keys == " J" { return .moveGitDiff(forward: true) }
+            if keys == " k" || keys == " K" { return .moveGitDiff(forward: false) }
         }
         // 選択中に使える編集は選択範囲に適用する。通常モード専用の変更で起点を無効にしない。
         if visual && "IArJu.\u{12}DCZ".contains(motion) { return nil }

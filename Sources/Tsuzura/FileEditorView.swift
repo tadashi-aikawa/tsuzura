@@ -33,6 +33,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private var gitBase: EditorGitBase?
     private var gitLoad: Task<Void, Never>?
     private var gitComparison: Task<Void, Never>?
+    private var pendingGitJump: Bool?
     private var gitPreviewTask: Task<Void, Never>?
     private(set) var gitPreview: EditorGitPreview?
     private(set) var gitDiff = EditorGitDiff() {
@@ -49,12 +50,14 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         dismissGitPreview()
         gitLoad?.cancel()
         gitComparison?.cancel()
+        gitComparison = nil
         gitBase = nil
         gitLoad = Task { [weak self, file] in
             let base = try? await EditorGitBase.load(file)
             guard let self, !Task.isCancelled else { return }
+            gitLoad = nil
             gitBase = base
-            if base == nil { gitDiff = EditorGitDiff() }
+            if base == nil { pendingGitJump = nil; gitDiff = EditorGitDiff() }
             else { compareGitLines(immediately: true) }
         }
     }
@@ -67,12 +70,28 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             if !immediately { try? await Task.sleep(for: .milliseconds(120)) }
             guard !Task.isCancelled, let text = self?.model.text else { return }
             let result = await gitBase.changes(in: text, file: file)
-            guard !Task.isCancelled else { return }
-            self?.gitDiff = result
+            guard let self, !Task.isCancelled else { return }
+            gitComparison = nil
+            gitDiff = result
+            if let forward = pendingGitJump {
+                pendingGitJump = nil
+                moveGitDiff(forward: forward)
+            }
         }
     }
 
+    func moveGitDiff(forward: Bool) {
+        if gitLoad != nil || gitComparison != nil {
+            pendingGitJump = forward
+            return
+        }
+        let previousRow = model.row
+        model.moveGitDiff(gitDiff, forward: forward)
+        if model.row != previousRow { render(previousRow: previousRow) }
+    }
+
     @discardableResult func dismissGitPreview() -> Bool {
+        pendingGitJump = nil
         let open = gitPreview != nil || gitPreviewTask != nil
         gitPreviewTask?.cancel()
         gitPreviewTask = nil

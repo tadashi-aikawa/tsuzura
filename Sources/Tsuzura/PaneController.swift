@@ -981,6 +981,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .close(let force): leaveEditor(force: force)
         case .tab(let command): workspace?.tabCommand?(command)
         case .showGitDiff: editor.showGitPreview(row: model.row)
+        case .moveGitDiff(let forward): editor.moveGitDiff(forward: forward)
         case nil:
             if let direction = editor.model.searchInput, searchField == nil { beginSearch(direction: direction) }
         }
@@ -1460,8 +1461,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             statusLabel.showBranchIcon(false)
             let model = editor.model
             if pathField.showsUnsavedMark != model.dirty { updatePath() }
+            let pending = model.pending == " " ? "Space" : model.pending
             statusLabel.stringValue = [model.mode.rawValue, model.dirty ? "[+]" : "", model.searchStatus,
-                                       awaitingPrefixKey ? "Ctrl+W" : model.pending, model.message, statusMessage]
+                                       awaitingPrefixKey ? "Ctrl+W" : pending, model.message, statusMessage]
                 .filter { !$0.isEmpty }.joined(separator: "　")
             statusLabel.toolTip = statusLabel.stringValue
             positionLabel.stringValue = "\(model.row + 1), \(model.column + 1)"

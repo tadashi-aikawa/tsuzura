@@ -94,6 +94,57 @@ import Testing
         }
     }
 
+    @Test func editorGitJumpWaitsForEditAndUndoAndCancelsOnNewInput() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let url = try #require(browser.activePane.previewEntry?.url)
+            try Data("top\none\ntwo\nthree\nfour\nold\n".utf8).write(to: url)
+            _ = try repository(browser.activePane)
+            try Data("top\none\ntwo\nthree\nfour\nnew\n".utf8).write(to: url)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { browser.activePane.fileEditor?.gitDiff.modified.contains(5) == true }
+            let editor = try #require(browser.activePane.fileEditor)
+            try sendEditorKeys("jjxgg j", in: window)
+            try await waitFor { editor.model.row == 2 }
+            try sendEditorKeys("ugg j", in: window)
+            try await waitFor { editor.model.row == 5 }
+            try sendEditorKeys("ggjjxgg jl", in: window)
+            try await waitFor { editor.gitDiff.modified.contains(2) }
+            #expect(editor.model.row == 0 && editor.model.column == 1)
+        }
+    }
+
+    @Test func editorGitJumpsBetweenHunksAndKeepsJumpHistory() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let url = try #require(browser.activePane.previewEntry?.url)
+            let middle = String(repeating: "keep\n", count: 120)
+            try Data("first\nA\nB\nmiddle\n\(middle)deleted\nlast\n".utf8).write(to: url)
+            _ = try repository(browser.activePane)
+            try Data("first\na\nb\nmiddle\nadded1\nadded2\n\(middle)last\n".utf8).write(to: url)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { browser.activePane.fileEditor != nil }
+            let editor = try #require(browser.activePane.fileEditor)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try sendEditorKeys("ll j", in: window)
+            try await waitFor { editor.model.row == 1 }
+            #expect(editor.model.column == 0)
+            try sendEditorKeys("j j", in: window)
+            #expect(editor.model.row == 4)
+            try sendEditorKeys("j k", in: window)
+            #expect(editor.model.row == 1)
+            try sendEditorKeys(" j j", in: window)
+            #expect(editor.model.row == 126)
+            let line = try #require(editor.textView.lineFragment(at: editor.model.cursor))
+            #expect(editor.textView.visibleRect.intersects(line))
+            try sendEditorKeys(" jgd", in: window)
+            try await waitFor { editor.gitPreview?.content.string == "- deleted" }
+            try sendEditorKeys(" k", in: window)
+            #expect(editor.gitPreview == nil && editor.model.row == 4)
+            _ = browser.activePane.handle(key: KeyStroke("o", modifiers: .control))
+            #expect(editor.model.row == 126)
+            #expect(!editor.model.dirty)
+        }
+    }
+
     @Test func editorGitPreviewShowsDeletionAtEndAndScrollsLargeHunks() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let url = try #require(browser.activePane.previewEntry?.url)

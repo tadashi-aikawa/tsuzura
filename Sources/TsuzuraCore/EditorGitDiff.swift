@@ -19,14 +19,22 @@ package struct EditorGitDiff: Sendable, Equatable {
 
     package func hunk(at row: Int, lineCount: Int) -> Hunk? {
         // 削除は赤い三角の直下から開く。末尾の削除には直下の行がない。
-        if let change = hunks.first(where: { $0.new.contains(row) }) { return change }
+        if let change = hunks.first(where: { !$0.old.isEmpty && $0.new.contains(row) }) { return change }
         return hunk(atDeletion: row) ?? (row == lineCount - 1 ? hunk(atDeletion: lineCount) : nil)
+    }
+
+    package func jumpTarget(from row: Int, forward: Bool, lineCount: Int) -> Int? {
+        // 削除だけの差分は三角の直下へ、末尾の削除は最終行へ移る。
+        func start(_ hunk: Hunk) -> Int { min(hunk.new.lowerBound, lineCount - 1) }
+        if forward { return hunks.first { start($0) > row }.map(start) }
+        // 差分の途中から戻るときも、今いる差分は飛ばす。
+        return hunks.last { start($0) < row && !$0.new.contains(row) }.map(start)
     }
 
     package init() {}
 
     private mutating func mark(at row: Int, oldRow: Int, removed: Int, inserted: Int) {
-        if removed > 0 {
+        if removed > 0 || inserted > 0 {
             hunks.append(Hunk(old: oldRow..<(oldRow + removed), new: row..<(row + inserted)))
         }
         let changed = min(removed, inserted)
