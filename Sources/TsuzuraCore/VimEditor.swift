@@ -97,7 +97,7 @@ package final class VimEditor {
     private var countedInsert: CountedInsert?
     private static let repeatSizeMessage = "繰り返すと本文が1 MiBを超えます"
     private let comment: EditorComment?
-    private static let jumpMotions = "gGnN*#{}%"
+    private static let jumpMotions = "GnN*#{}%"
     private static let arrowMotions: [Character: Character] = [
         "\u{f700}": "k", "\u{f701}": "j", "\u{f702}": "h", "\u{f703}": "l"
     ]
@@ -361,7 +361,9 @@ package final class VimEditor {
         }
     }
 
-    private func applyKeys(_ keys: Substring) {
+    package typealias DisplayLineTarget = (_ step: Int, _ operating: Bool) -> Int?
+
+    private func applyKeys(_ keys: Substring, displayLineTarget: DisplayLineTarget = { _, _ in nil }) {
         // 「_」はオペレーターとしてだけ使い、ビジュアルモードのキー割り当ては増やさない。
         var command = keys
         _ = Self.count(&command)
@@ -374,7 +376,7 @@ package final class VimEditor {
             remember(previous, change: change)
             return
         }
-        for key in keys { self.key(key) }
+        for key in keys { self.key(key, displayLineTarget: displayLineTarget) }
     }
 
     package func moveGitDiff(_ diff: EditorGitDiff, forward: Bool) {
@@ -567,6 +569,7 @@ package final class VimEditor {
     }
 
     @discardableResult package func key(_ key: Character, viewportTop: Int? = nil,
+                                        displayLineTarget: DisplayLineTarget = { _, _ in nil },
                                         wrappedPageTarget: (Int) -> Int? = { _ in nil }) -> Action? {
         searchWrapped = false
         message = ""
@@ -628,6 +631,7 @@ package final class VimEditor {
         let keys = pending
         pending = ""
         if motion == "s" { return .jump(op: op, count: count) }
+        let recordsJump = Self.jumpMotions.contains(motion) || (motion == "g" && argument == "g")
         // r や f の引数に制御文字を使わない。範囲選択中の g は連番に使う。
         let numberKey = key == "\u{01}" || key == "\u{18}"
         let progressive = visual && first == "g" && numberKey
@@ -715,11 +719,13 @@ package final class VimEditor {
                     mode = .visual
                 }
             }
-        } else if let op, let movement = movement(motion, argument, count, counted: firstCount != nil || secondCount != nil, op: op) {
-            if Self.jumpMotions.contains(motion) { jumps.record(jumpPosition) }
-            if motion == "{" || motion == "}" {
+        } else if let op, let movement = movement(motion, argument, count,
+                                                 counted: firstCount != nil || secondCount != nil,
+                                                 op: op, displayLineTarget: displayLineTarget) {
+            if recordsJump { jumps.record(jumpPosition) }
+            if motion == "{" || motion == "}" || (motion == "g" && (argument == "j" || argument == "k")) {
                 if op == "d", movement.end == cursor, !movement.inclusive { lastChange = change }
-                operateParagraphMotion(op, change, end: movement.end, inclusive: movement.inclusive, before: &previous)
+                operateWithLineStartAdjustment(op, change, end: movement.end, inclusive: movement.inclusive, before: &previous)
             } else if "bB".contains(motion), cursor == buffer.starts[row], buffer.line(movement.end) < row {
                 // 行頭で終わる排他的な範囲は、前の行の末尾までを使う。
                 let start = movement.end
@@ -922,13 +928,14 @@ package final class VimEditor {
                                 : advanced(cursor, by: max(0, length - 1), limit: buffer.end)
                         }
                     }
-                    applyKeys(keys)
+                    applyKeys(keys, displayLineTarget: displayLineTarget)
                     if mode == .insert { replayInsert(lastChange.edits); finishInsert() }
                 }
                 modified = false
             default:
-                if let move = movement(motion, argument, count, counted: firstCount != nil, op: nil) {
-                    if Self.jumpMotions.contains(motion) { jumps.record(jumpPosition) }
+                if let move = movement(motion, argument, count, counted: firstCount != nil,
+                                       op: nil, displayLineTarget: displayLineTarget) {
+                    if recordsJump { jumps.record(jumpPosition) }
                     cursor = mode == .visual && motion == "$" ? move.end : buffer.normal(move.end)
                 }
                 modified = false
@@ -1209,12 +1216,12 @@ package final class VimEditor {
         }
     }
 
-    private func operateParagraphMotion(_ op: String, _ change: Change, end: Int, inclusive: Bool, before: inout Snapshot) {
+    private func operateWithLineStartAdjustment(_ op: String, _ change: Change, end: Int, inclusive: Bool, before: inout Snapshot) {
         let first = min(cursor, end), last = max(cursor, end)
         let firstRow = buffer.line(first), lastRow = buffer.line(last)
         let selectionEnd = inclusive ? buffer.next(last) : last
         let endsAtLineStart = !inclusive && last == buffer.starts[lastRow] && firstRow < lastRow
-        // 段落の境界に着いたときはその行を含めない。インデント内からなら行単位にする。
+        // 排他的な移動の終端が行頭ならその行を含めない。インデント内からなら行単位にする。
         let adjustedEnd = endsAtLineStart ? lastRow - 1 : lastRow
         let upper = endsAtLineStart ? buffer.lineEnd(adjustedEnd) : selectionEnd
         // 複数行の削除で空白しか残らない場合も、Neovimは行ごと削除する。
@@ -1322,7 +1329,7 @@ package final class VimEditor {
     private var verticalColumn: Int { desiredColumn ?? buffer.displayColumn(at: cursor) }
 
     private func movement(_ key: Character, _ arg: Character?, _ count: Int, counted: Bool,
-                          op: String?) -> (end: Int, inclusive: Bool, lines: Bool)? {
+                          op: String?, displayLineTarget: DisplayLineTarget) -> (end: Int, inclusive: Bool, lines: Bool)? {
         var p = cursor
         var inclusive = false, lines = false
         switch key {
@@ -1338,6 +1345,11 @@ package final class VimEditor {
             p = mode == .visual ? end : buffer.normal(end)
             inclusive = p < end
             desiredColumn = Int.max
+        case "g" where arg == "j" || arg == "k":
+            guard let offset = displayLineTarget(arg == "j" ? count : -count, op != nil) else { return nil }
+            p = buffer.normal(offset)
+            guard p != cursor else { return nil }
+            desiredColumn = nil
         case "g", "G":
             guard key == "G" || arg == "g" else { return nil }
             let target = counted ? min(lineCount, count) - 1 : key == "g" ? 0 : lineCount - 1

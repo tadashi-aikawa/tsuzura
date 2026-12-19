@@ -50,7 +50,13 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let cursorY: CGFloat?
     }
     private var searchOrigin: SearchOrigin?
-    fileprivate var pageColumn: (x: CGFloat, crossedWrap: Bool)?
+    private var pageColumn: (x: CGFloat, crossedWrap: Bool)?
+    private var displayLineX: CGFloat?
+
+    fileprivate func resetVerticalColumns() {
+        pageColumn = nil
+        displayLineX = nil
+    }
     private var activeSearchScan: EditorSearchScan?
     private var searchTask: Task<Void, Never>?
     private var gitBase: EditorGitBase?
@@ -181,7 +187,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private var revealAfterResize = false
 
     override func setFrameSize(_ newSize: NSSize) {
-        if newSize.width != frame.width { pageColumn = nil }
+        if newSize.width != frame.width { resetVerticalColumns() }
         if newSize.width != frame.width, window != nil, !textView.visibleRect.isEmpty,
            let cursor = textView.lineFragment(at: model.cursor), cursor.intersects(textView.visibleRect) {
             revealAfterResize = true
@@ -338,7 +344,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
 
     @objc private func refreshFonts() {
         guard textView.font != PaneFont.editor else { return }
-        pageColumn = nil
+        resetVerticalColumns()
         textView.applyTextFont(PaneFont.editor)
         updateLineNumbers()
         if !textView.hasMarkedText() { textView.scrollRangeToVisible(textView.selectedRange()) }
@@ -381,7 +387,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
 
     func reload(_ file: EditorFile) {
-        pageColumn = nil
+        resetVerticalColumns()
         jumpInvalidated?()
         clearYankHighlight()
         let offset = model.cursor
@@ -420,7 +426,18 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
                 }
             }
         }
-        let action = model.key(character, viewportTop: oldTop, wrappedPageTarget: wrappedPageTarget)
+        var nextDisplayX: CGFloat?
+        let action = model.key(character, viewportTop: oldTop, displayLineTarget: { step, operating in
+            // オペレーターやドットは、その時点のカーソル位置から範囲を測る。
+            let x = (operating ? nil : displayLineX) ?? textView.columnX(at: startingCursor)
+            if !operating { nextDisplayX = x }
+            return textView.displayLineTarget(from: startingCursor, step: step, x: x)
+        }, wrappedPageTarget: wrappedPageTarget)
+        // 次の gj・gk の回数や g を入力している間も、短い表示行に入る前の列を保つ。
+        if !model.pending.isEmpty && (character.isNumber || character == "g") {
+            nextDisplayX = displayLineX
+        }
+        displayLineX = nil
         // 回数の途中の 0 と、行頭へ移る単独の 0 はキー解釈後に区別する。
         if oldLine == nil && (model.pending.isEmpty || !character.isNumber) { pageColumn = nil }
         // カーソルが表示範囲外でも、ジャンプを始めた時点の本文を対象にする。
@@ -433,6 +450,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         }
         let request = model.scrollRequest
         render(followCursor: request == nil, verticalOrigin: origin.y, previousRow: previousRow)
+        displayLineX = nextDisplayX
         if case .halfPage(let topRow)? = request, let fragment = textView.lineFragment(at: model.cursor) {
             let available = max(0, clip.bounds.height - fragment.height)
             var offset = min(available, max(0, (oldLine?.minY ?? origin.y) - origin.y))
@@ -455,15 +473,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         guard let layout = textView.layoutManager, let container = textView.textContainer,
               let line = textView.lineFragment(at: model.cursor) else { return nil }
         let origin = textView.textContainerOrigin
-        let x: CGFloat
-        if let pageColumn {
-            x = pageColumn.x
-        } else if model.cursor < (textView.string as NSString).length {
-            let glyph = layout.glyphIndexForCharacter(at: model.cursor)
-            x = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).minX
-        } else {
-            x = container.lineFragmentPadding
-        }
+        let x = pageColumn?.x ?? textView.columnX(at: model.cursor)
         let y = line.midY - origin.y + CGFloat(step) * textView.lineHeight
         let point = NSPoint(x: max(container.lineFragmentPadding, x), y: max(0, y))
         let offset = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: nil)
@@ -525,6 +535,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
 
     func render(reloading: Bool = false, followCursor: Bool = true,
                 verticalOrigin: CGFloat? = nil, previousRow: Int? = nil, cursorY: CGFloat? = nil) {
+        // 別ペインからのジャンプなど、キー入力を経ない移動には横位置を引き継がない。
+        displayLineX = nil
         rendering = true
         defer { rendering = false }
         let originY = verticalOrigin ?? scrollView.contentView.bounds.minY
@@ -609,7 +621,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let digit = ceil(("0" as NSString).size(withAttributes: [.font: PaneFont.lineNumber]).width)
         let width = CGFloat(max(2, String(model.lineCount).count)) * max(8, digit) + 10
         if lineNumberWidth.constant != width {
-            pageColumn = nil
+            resetVerticalColumns()
             if lineNumberWidth.constant > 0 { revealAfterResize = true }
             lineNumberWidth.constant = width
         }
@@ -682,6 +694,44 @@ final class EditorTextView: NSTextView {
         guard let layoutManager, let textContainer else { return nil }
         let point = NSPoint(x: textContainer.lineFragmentPadding, y: y - textContainerOrigin.y)
         return layoutManager.characterIndex(for: point, in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
+    }
+
+    fileprivate func columnX(at offset: Int) -> CGFloat {
+        guard let layout = layoutManager, let container = textContainer else { return 0 }
+        guard offset < (string as NSString).length else { return container.lineFragmentPadding }
+        let glyph = layout.glyphIndexForCharacter(at: offset)
+        return layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).minX
+    }
+
+    fileprivate func displayLineTarget(from offset: Int, step: Int, x: CGFloat) -> Int? {
+        guard let layout = layoutManager, let container = textContainer else { return nil }
+        let text = string as NSString
+        guard text.length > 0 else { return nil }
+        let hasEmptyLastLine = text.character(at: text.length - 1) == 10
+        let end = layout.numberOfGlyphs
+        var glyph = offset < text.length ? layout.glyphIndexForCharacter(at: offset) : end
+        var line = NSRange()
+        var rect = NSRect.zero
+        if glyph < end { rect = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line) }
+        else { line = NSRange(location: end, length: 0) }
+
+        // フォントや絵文字によって高さが違うので、隣の表示行のグリフを順にたどる。
+        for i in 0..<abs(step) {
+            glyph = step > 0 ? NSMaxRange(line) : line.location - 1
+            if glyph == end && hasEmptyLastLine && line.length > 0 { return text.length }
+            guard glyph >= 0, glyph < end else {
+                if i == 0 { return nil }
+                break
+            }
+            rect = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line)
+        }
+        let chars = layout.characterRange(forGlyphRange: line, actualGlyphRange: nil)
+        guard chars.length > 0 else { return nil }
+        let point = NSPoint(x: max(container.lineFragmentPadding, x), y: rect.midY)
+        let index = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+        // 短い表示行の右側では次の表示行の先頭が返ることがある。
+        let target = min(max(chars.location, index), NSMaxRange(chars) - 1)
+        return text.rangeOfComposedCharacterSequence(at: target).location
     }
 
     // ガターの差分と行単位のヤンクは、折り返した先も同じ行として扱う。
@@ -783,7 +833,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        owner?.pageColumn = nil
+        owner?.resetVerticalColumns()
         owner?.clearYankHighlight()
         let origin = owner?.scrollView.contentView.bounds.minY
         let previousRow = owner?.model.row

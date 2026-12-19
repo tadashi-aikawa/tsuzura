@@ -73,6 +73,121 @@ private let scrollBody = String(repeating: scrollBlock, count: 850) + "end"
     }
 }
 
+@Test(arguments: ["abcdef", "日本語🐦e\u{301}"]) @MainActor
+func fileEditorMovesByDisplayLinesAndKeepsLogicalJK(_ sample: String) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let body = String(repeating: sample, count: 1200) + "\nnext"
+        try Data(body.utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        let view = editor.textView
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("gk", in: window)
+        #expect(editor.model.cursor == 0)
+        try sendEditorKeys("3l", in: window)
+        let start = editor.model.cursor
+        let first = try #require(view.lineFragment(at: start))
+        try sendEditorKeys("gj", in: window)
+        let second = try #require(view.lineFragment(at: editor.model.cursor))
+        #expect(abs(second.minY - first.maxY) <= 1 && editor.model.row == 0)
+        try sendEditorKeys("gk", in: window)
+        #expect(editor.model.cursor == start)
+        try sendEditorKeys("50gj", in: window)
+        #expect(editor.model.row == 0 && view.visibleRect.minY > 0)
+        try expectVisibleCursor(editor)
+        try sendEditorKeys("50gk", in: window)
+        #expect(editor.model.cursor == start)
+        try sendEditorKeys("j", in: window)
+        #expect(editor.model.row == 1)
+        try sendEditorKeys("k", in: window)
+        #expect(editor.model.cursor == start)
+        try sendEditorKeys("vgj", in: window)
+        #expect(editor.model.mode == .visual && editor.model.selection.location == start)
+        #expect(editor.model.selection.length > 1)
+        try sendEditorKeys("\u{1b}Vgj", in: window)
+        #expect(editor.model.mode == .visualLine && editor.model.row == 0)
+        #expect(!editor.model.dirty && view.string == body)
+    }
+}
+
+@Test @MainActor func fileEditorDisplayLinesRestoreXAcrossShortAndEmptyLines() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let body = "abcdefghij\nx\n\nabcdefghij\n\n"
+        try Data(body.utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("6lgj", in: window)
+        #expect(editor.model.row == 1 && editor.model.column == 0)
+        try sendEditorKeys("gj", in: window)
+        #expect(editor.model.row == 2)
+        try sendEditorKeys("gj", in: window)
+        #expect(editor.model.row == 3 && editor.model.column == 6)
+        try sendEditorKeys("gjgj", in: window)
+        #expect(editor.model.row == 4 && editor.model.column == 0)
+        try sendEditorKeys("gk", in: window)
+        #expect(editor.model.row == 3 && editor.model.column == 6)
+        try sendEditorKeys("3gk", in: window)
+        #expect(editor.model.row == 0 && editor.model.column == 6)
+        try sendEditorKeys("0gj2gj", in: window)
+        #expect(editor.model.row == 3 && editor.model.column == 0)
+    }
+}
+
+@Test @MainActor func fileEditorRepeatsDisplayLineDeletionFromTheNewCursor() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let body = "abcdefghij\nx\nabcdefghij"
+        try Data(body.utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("2j6ldgk", in: window)
+        #expect(editor.model.text == "abcdefghij\nghij")
+        try sendEditorKeys(".", in: window)
+        #expect(editor.model.text == "ghij")
+        try sendEditorKeys("2u", in: window)
+        #expect(editor.model.text == body)
+    }
+}
+
+@Test @MainActor func fileEditorDisplayLineUsesTheColumnOfACrossPaneJump() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let first = browser.activePane
+        let url = try #require(first.previewEntry?.url)
+        try Data("abcdefghij\nx\nabtarget\nabcdefghij".utf8).write(to: url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        let editor = try #require(first.fileEditor)
+        try command("v", code: 9, in: window)
+        let second = browser.activePane
+        try await waitFor { !second.isLoading }
+        let other = url.deletingLastPathComponent().appending(component: "other.txt")
+        try Data("other".utf8).write(to: other)
+        second.open(path: other.path, edit: true)
+        try await waitFor { second.fileEditor != nil }
+        try command("h", code: 4, in: window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        // 分割で幅が変わると横位置の記録が消えるので、両方のエディターを開いてから移動する。
+        try sendEditorKeys("6lgj", in: window)
+        try #require(editor.model.row == 1 && editor.model.column == 0)
+        try command("l", code: 37, in: window)
+        try #require(browser.activePane === second)
+        try sendEditorKeys("starg\r", in: window)
+        try #require(browser.activePane === first && editor.model.column == 2)
+        try sendEditorKeys("gj", in: window)
+        #expect(editor.model.row == 3 && editor.model.column == 2)
+    }
+}
+
 @Test @MainActor func fileEditorAlignsWrappedFragmentsWithinOneLogicalLine() async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane

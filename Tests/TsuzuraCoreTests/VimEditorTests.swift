@@ -24,6 +24,67 @@ private extension VimEditor {
     }
 }
 
+@Test func editorDisplayLineMotionsUseCountsAndKeepLogicalMotionsSeparate() {
+    let editor = VimEditor("abcdefghijkl\nnext")
+    var steps = [Int]()
+    func type(_ keys: String) {
+        for key in keys {
+            editor.key(key, displayLineTarget: { step, operating in
+                #expect(!operating)
+                steps.append(step)
+                let offset = editor.cursor + step * 4
+                return (0..<12).contains(offset) ? offset : nil
+            })
+        }
+    }
+    type("2gj")
+    #expect(editor.cursor == 8 && editor.row == 0)
+    type("gk")
+    #expect(editor.cursor == 4)
+    type("g\u{1b}j")
+    #expect(editor.row == 1)
+    type("k")
+    #expect(editor.cursor == 4)
+    type("vgj")
+    #expect(editor.selection == NSRange(location: 4, length: 5))
+    type("\u{1b}gg")
+    #expect(editor.row == 0 && !editor.dirty)
+    #expect(steps == [2, -1, 1])
+}
+
+@Test func editorDisplayLineOperatorsAreExclusiveAndRepeatAtTheNewPosition() {
+    let editor = VimEditor("abcdefghijkl")
+    func type(_ keys: String) {
+        for key in keys {
+            editor.key(key, displayLineTarget: { step, operating in
+                #expect(operating)
+                let offset = editor.cursor + step * 3
+                return (0..<editor.text.utf16.count).contains(offset) ? offset : nil
+            })
+        }
+    }
+    type("dgk")
+    #expect(!editor.dirty)
+    type("y2gj")
+    #expect(editor.register.text == "abcdef" && !editor.register.linewise)
+    type("dgj")
+    #expect(editor.text == "defghijkl")
+    type(".")
+    #expect(editor.text == "ghijkl")
+    type("2u")
+    #expect(editor.text == "abcdefghijkl")
+}
+
+@Test func editorDisplayLineOperatorsAdjustExclusiveLineStarts() {
+    let editor = VimEditor("abcde\nfghij")
+    editor.type("yg")
+    editor.key("j", displayLineTarget: { _, _ in 6 })
+    #expect(editor.register.linewise && editor.register.text == "abcde\n")
+    editor.type("2ldg")
+    editor.key("j", displayLineTarget: { _, _ in 6 })
+    #expect(editor.text == "ab\nfghij")
+}
+
 @Test func editorTogglesCaseByCharacterAndStopsAtLineEnd() {
     let editor = VimEditor("a🐈Bかe\u{301}！z\n\nNext")
     editor.type("~")
