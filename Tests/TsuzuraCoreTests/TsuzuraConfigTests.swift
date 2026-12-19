@@ -7,8 +7,39 @@ import Testing
         let url = TsuzuraConfig.fileURL(in: home)
         #expect(url.path == home.path + "/.config/tsuzura/config.toml")
         let config = try TsuzuraConfig.load(from: url, home: home)
+        #expect(config.appearance == .system)
         #expect(config.globalHotKey == nil)
         #expect(!FileManager.default.fileExists(atPath: home.appending(component: ".config").path))
+    }
+}
+
+@Test(arguments: [
+    ("[appearance]\nmode = \"dark\"", TsuzuraConfig.Appearance.dark),
+    ("[appearance]\nmode = \"light\"", .light),
+    ("[appearance]\nmode = \"system\"", .system),
+    ("[appearance]\nunknown = true", .system),
+    ("[hotkey]\nglobal = \"ctrl+f\"", .system),
+])
+func configLoadsAppearance(_ toml: String, expected: TsuzuraConfig.Appearance) async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        try Data(toml.utf8).write(to: url)
+        let config = try TsuzuraConfig.load(from: url, home: root)
+        #expect(config.appearance == expected)
+        #expect(config.errors.isEmpty)
+    }
+}
+
+@Test(arguments: ["appearance = true", "[appearance]\nmode = 42", "[appearance]\nmode = \"night\""])
+func invalidAppearanceKeepsOtherSettings(_ toml: String) async throws {
+    try await withWorkspace { root, _, _ in
+        let url = root.appending(component: "config.toml")
+        try Data("\(toml)\n[hotkey]\nglobal = \"ctrl+f\"".utf8).write(to: url)
+        let config = try TsuzuraConfig.load(from: url, home: root)
+        #expect(config.appearance == .system)
+        #expect(config.globalHotKey == GlobalHotKey("ctrl+f"))
+        #expect(config.errors.count == 1)
+        #expect(config.errors.first?.localizedDescription.contains("[appearance]") == true)
     }
 }
 

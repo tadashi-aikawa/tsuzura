@@ -106,6 +106,20 @@ func resizeWindowAsUser(_ browser: BrowserWindowController, window: NSWindow, to
     browser.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: window))
 }
 
+@Test @MainActor func configuredAppearanceUpdatesTheExistingBrowserWindow() async throws {
+    try await withBrowser { browser, window in
+        let original = NSApp.appearance
+        defer { NSApp.appearance = original }
+        for (mode, name) in [(TsuzuraConfig.Appearance.light, NSAppearance.Name.aqua), (.dark, .darkAqua)] {
+            TsuzuraApp.applyAppearance(mode)
+            #expect(window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == name)
+            #expect(browser.preview.view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == name)
+        }
+        TsuzuraApp.applyAppearance(.system)
+        #expect(NSApp.appearance == nil)
+    }
+}
+
 @Test @MainActor func browserStartsAtTheDefaultWindowSizeWithTheUsualPreviewSplit() async throws {
     try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { browser, window in
         #expect(window.frame.size == NSSize(width: 1120, height: 700))

@@ -2,6 +2,11 @@ import Foundation
 import TOMLKit
 
 package struct TsuzuraConfig: Sendable {
+    package enum Appearance: String, Sendable {
+        case system, light, dark
+    }
+
+    package var appearance: Appearance = .system
     package var globalHotKey: GlobalHotKey?
     package var grepCommand: String?
     /// Gitビューのコミットグラフの作者の画像(`[[git.authors]]`)。読めない行は飛ばし、残りを使う。
@@ -55,6 +60,15 @@ package struct TsuzuraConfig: Sendable {
         } catch {
             throw fileError(error.localizedDescription)
         }
+        func appearance() throws(LoadError) -> Appearance {
+            guard let section = root["appearance"] else { return .system }
+            guard let table = section.tomlValue.table else { throw fileError("[appearance] がテーブルではありません") }
+            guard let value = table["mode"] else { return .system }
+            guard let mode = value.tomlValue.string.flatMap(Appearance.init(rawValue:)) else {
+                throw fileError("[appearance] の mode には system、light、dark のいずれかを指定してください")
+            }
+            return mode
+        }
         func globalHotKey() throws(LoadError) -> GlobalHotKey? {
             guard let hotkey = root["hotkey"] else { return nil }
             guard let table = hotkey.tomlValue.table else { throw fileError("[hotkey] がテーブルではありません") }
@@ -106,6 +120,7 @@ package struct TsuzuraConfig: Sendable {
         }
 
         var config = Self()
+        do { config.appearance = try appearance() } catch { config.errors.append(error) }
         do { config.globalHotKey = try globalHotKey() } catch { config.errors.append(error) }
         do { config.grepCommand = try grepCommand() } catch { config.errors.append(error) }
         do {

@@ -13,6 +13,14 @@ enum TsuzuraApp {
         withExtendedLifetime(delegate) { app.run() }
     }
 
+    static func applyAppearance(_ mode: TsuzuraConfig.Appearance) {
+        NSApp.appearance = switch mode {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+
     static func makeMainMenu(windowMenu: NSMenu = NSMenu(title: "ウィンドウ")) -> NSMenu {
         let mainMenu = NSMenu()
         let appMenu = NSMenu(title: "TSUZURA")
@@ -97,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             switch config {
             case .success(let settings):
+                TsuzuraApp.applyAppearance(settings.appearance)
                 for pane in browser.panes { pane.grepCommand = settings.grepCommand }
                 GitAuthorImages.shared.configure(GitAuthorFaces(settings.gitAuthors))
                 if !settings.errors.isEmpty {

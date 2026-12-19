@@ -73,6 +73,6 @@ TSUZURAを終了するには ⌘Q を使います。
 - [Gitビュー](docs/git-view.md) — コミットグラフ、未コミット変更、ソース差分
 - [プレビュー](docs/preview.md) — Markdown、画像、ソースコード
 - [エディター](docs/editor.md) — Vimのキー操作、本文の検索、保存
-- [設定と外部アプリとの連携](docs/settings.md) — グローバルホットキー、ripgrep、URLスキーム
+- [設定と外部アプリとの連携](docs/settings.md) — 外観、グローバルホットキー、ripgrep、URLスキーム
 
 [ソースからビルドする](docs/build.md) · [ライセンス](LICENSE)
