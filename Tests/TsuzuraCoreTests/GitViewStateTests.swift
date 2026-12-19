@@ -61,7 +61,7 @@ import Testing
     var keys = GitViewKeys()
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
         (KeyStroke("j", modifiers: .shift), .moveRow(1)), (KeyStroke("k", modifiers: .shift), .moveRow(-1)),
-        (KeyStroke("j"), .moveFile(1)), (KeyStroke("k"), .moveFile(-1)),
+        (KeyStroke("j"), .moveSidebar(1)), (KeyStroke("k"), .moveSidebar(-1)),
         (KeyStroke("d"), .halfPage(1)), (KeyStroke("u"), .halfPage(-1)),
         (KeyStroke("]"), .moveHunk(1)), (KeyStroke("["), .moveHunk(-1)),
         (KeyStroke("j", modifiers: .control), .moveHunk(1)), (KeyStroke("k", modifiers: .control), .moveHunk(-1)),
@@ -72,6 +72,7 @@ import Testing
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
         (KeyStroke("\r"), .open), (KeyStroke("e"), .open), (KeyStroke("r"), .reload),
         (KeyStroke("o"), .openFolder),
+        (KeyStroke("\t"), .toggleSidebar),
         (KeyStroke("q"), .close), (KeyStroke("g", modifiers: .shift), .bottom),
     ] {
         #expect(keys.interpret(key) == command)
@@ -316,6 +317,33 @@ import Testing
     state.selectFile(at: 2)
     #expect(state.imagePair == nil)
     #expect(GitImageMode.pair.next == .highlight && GitImageMode.highlight.next == .flip && GitImageMode.flip.next == .pair)
+}
+
+@Test func gitViewOutlineKeepsTheTreeSelectionAndIgnoresStaleDocuments() {
+    let graph = GitCommitGraph(head: nil, branch: nil, defaultBranch: nil, commits: [], hasMore: false,
+                               refs: [], remoteRefsTruncated: false, unpushed: [], tags: [], tagsTruncated: false,
+                               tagsUnavailable: false, dirtyCount: 1)
+    let path = "dir/note.md"
+    let file = GitDiffFile(path: path, oldPath: nil, rawPath: Data(path.utf8), status: .modified, additions: 1,
+                           deletions: 1, binary: false, oldBlob: nil, newBlob: nil, workingCopy: true)
+    var state = GitViewState()
+    state.reload(graph)
+    state.setFiles([file], for: state.revision)
+    state.setContent(.text(old: "", new: "# A"), for: state.revision)
+    state.selectFolder(firstFile: 0, depth: 1)
+    #expect(state.selectedPath == "dir")
+    let document = state.document
+    state.setOutlineAvailable(true, document: document)
+    let shown = state.showOutline(true)
+    #expect(shown)
+    #expect(state.activeFolder == nil && state.selectedPath == path)
+    _ = state.showOutline(false)
+    #expect(state.selectedPath == "dir")
+    _ = state.showOutline(true)
+    #expect(state.outline == .shown)
+    state.setContent(.text(old: "", new: "本文"), for: state.revision)
+    state.setOutlineAvailable(true, document: document)
+    #expect(state.outline == .unavailable && state.selectedPath == "dir")
 }
 
 @Test func gitViewExpandedFoldsBelongToTheShownMarkdownBody() {

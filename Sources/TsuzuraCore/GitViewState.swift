@@ -67,8 +67,10 @@ package struct GitViewState {
         var path: String? { String(bytes: prefix.dropLast(), encoding: .utf8) }
     }
     package private(set) var selectedFolder: Folder?
+    // 見出しの間もツリーの選択は残すが、開く・コピーの対象は本文のファイル。
+    package var activeFolder: Folder? { outline == .shown ? nil : selectedFolder }
     package var selectedPath: String? {
-        if let selectedFolder { return selectedFolder.path }
+        if let activeFolder { return activeFolder.path }
         return file?.worktreePath
     }
     package private(set) var fileIndex: Int?
@@ -97,7 +99,26 @@ package struct GitViewState {
     // 開いた区間が空のままでも、本文が替われば進む。描画差分の画像の数と大きさの勘定、読み込みの取り消し、
     // 畳んだ区間を開く要求、Webへの画像と開いた区間の知らせは、どれもこの番号で今の文書かを照らす。
     // 自動更新で一覧が同じでも、本文が替われば進むので、`revision` だけでは足りない。
-    package private(set) var document = 0
+    package private(set) var document = 0 {
+        didSet { outline = .unavailable }
+    }
+    // 見出しの有無は描画後にしか分からない。Tab直後の j・k を別のファイルへ送らないよう、
+    // 切り替えとキーの振り分けはWebからの描画完了を待たず、同じ状態で決める。
+    package enum Outline { case unavailable, hidden, shown }
+    package private(set) var outline: Outline = .unavailable
+
+    package mutating func setOutlineAvailable(_ available: Bool, document: Int) {
+        guard document == self.document, fileIsMarkdown, prefersRendered, content != nil else { return }
+        if !available { outline = .unavailable }
+        else if outline == .unavailable { outline = .hidden }
+    }
+
+    package mutating func showOutline(_ show: Bool) -> Bool {
+        guard outline != .unavailable, show != (outline == .shown) else { return false }
+        outline = show ? .shown : .hidden
+        return true
+    }
+
     private var preferredPath: Data?
     private var preferredFolder: Folder?
     private var openedPaths = Set<Data>()
@@ -483,7 +504,8 @@ package struct GitViewState {
 package struct GitViewKeys {
     package enum Command: Equatable {
         case openFolder, copyPath(PathCopyFormat)
-        case moveRow(Int), moveFile(Int), moveHunk(Int), halfPage(Int), top, bottom, reload, open, close
+        case moveRow(Int), moveSidebar(Int), moveHunk(Int), halfPage(Int), top, bottom, reload, open, close
+        case toggleSidebar
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
         case cycleImageMode, flipImage, toggleRefs, keymap
         case search(SearchDirection), repeatSearch(reverse: Bool)
@@ -541,6 +563,7 @@ package struct GitViewKeys {
         case KeyStroke("r"): return .reload
         // 長押しでは切り替えない。キーリピートは上の movement だけを通す。
         case KeyStroke("t"): return .toggleRendered
+        case KeyStroke("\t"): return .toggleSidebar
         case KeyStroke("s"): return .toggleDiffLayout
         // 画像の見せ方(並べる・差分・切り替え)を巡る。Spaceは切り替えで新旧を入れ替える。
         case KeyStroke("i"): return .cycleImageMode
@@ -566,8 +589,8 @@ package struct GitViewKeys {
         case KeyStroke("k", modifiers: .shift): .moveRow(-1)
         case KeyStroke("n"): .repeatSearch(reverse: false)
         case KeyStroke("n", modifiers: .shift): .repeatSearch(reverse: true)
-        case KeyStroke("j"): .moveFile(1)
-        case KeyStroke("k"): .moveFile(-1)
+        case KeyStroke("j"): .moveSidebar(1)
+        case KeyStroke("k"): .moveSidebar(-1)
         // 変更のかたまりの移動はparliamentと同じ。どこに居るかは差分のページが持つ。
         case KeyStroke("]"), KeyStroke("j", modifiers: .control): .moveHunk(1)
         case KeyStroke("["), KeyStroke("k", modifiers: .control): .moveHunk(-1)

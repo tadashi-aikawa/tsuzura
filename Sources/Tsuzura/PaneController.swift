@@ -981,9 +981,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .moveRow(let step):
                 fileRead?.cancel()
                 gitView.move(by: step, repeating: lastKeyWasRepeat)
-            case .moveFile(let step):
+            case .toggleSidebar:
+                if gitView.state.outline == .unavailable {
+                    setStatus("現在の差分には表示できる見出しがありません")
+                } else {
+                    gitView.showOutline(gitView.state.outline != .shown)
+                }
+            case .moveSidebar(let step):
                 fileRead?.cancel()
-                gitView.moveFile(by: step, repeating: lastKeyWasRepeat)
+                if gitView.state.outline == .shown { gitView.moveHeading(by: step) }
+                else { gitView.moveFile(by: step, repeating: lastKeyWasRepeat) }
             case .halfPage(let step): gitView.scrollDiff(step)
             case .top: gitView.scrollDiff("top")
             case .bottom: gitView.scrollDiff("bottom")
@@ -1005,7 +1012,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 openGitFolder(in: gitView)
             case .open:
                 guard !isOperating else { return true }
-                if gitView.state.selectedFolder != nil {
+                if gitView.state.activeFolder != nil {
                     openGitFolder(in: gitView)
                     break
                 }
@@ -1250,7 +1257,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             setStatus("開けるフォルダがありません")
             return
         }
-        let isFolder = view.state.selectedFolder != nil
+        let isFolder = view.state.activeFolder != nil
         gitRootTask = Task { [weak self] in
             defer { if !Task.isCancelled { self?.gitRootTask = nil } }
             let result = await FileIO.run { Result { try reader.listingDestination(path: path, isFolder: isFolder) } }
@@ -1258,7 +1265,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard let self, !Task.isCancelled, !isClosed, isActivePane, gitView === view, fileEditor == nil else { return }
             guard view.diffReader?.sameWorktree(as: reader) == true,
                   view.state.selectedPath?.utf8.elementsEqual(path.utf8) == true,
-                  (view.state.selectedFolder != nil) == isFolder else {
+                  (view.state.activeFolder != nil) == isFolder else {
                 setStatus("選択中の項目が変わったため開けません")
                 return
             }

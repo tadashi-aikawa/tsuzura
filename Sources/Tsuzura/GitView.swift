@@ -926,6 +926,7 @@ final class GitView: NSView {
     }
 
     func beginTreeSearch() {
+        showOutline(false)
         treeSearch = TreeSearch(origin: treeRevision == nil ? nil : state.searchOrigin())
     }
 
@@ -979,6 +980,20 @@ final class GitView: NSView {
         if let folder { state.selectFolder(firstFile: folder.firstFile, depth: folder.depth) }
         if state.revision != previous { updateFile(repeating: repeating) }
         else { drawFolderSelection() }
+    }
+
+    func showOutline(_ show: Bool) {
+        guard treeRevision != nil, state.showOutline(show) else { return }
+        diff.callAsyncJavaScript("gitDiff.showOutline(show, doc)", arguments: ["show": show, "doc": state.document],
+                                 in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    func moveHeading(by step: Int) {
+        // 初回の select が戻ってビューを表示するより先に、見出しの通知が届くことがある。
+        // Tab と同じく今の文書の通知を基準にし、直後の j・k もページへ渡す。
+        guard treeRevision != nil, state.outline == .shown else { return }
+        diff.callAsyncJavaScript("gitDiff.heading(step, doc)", arguments: ["step": step, "doc": state.document],
+                                 in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     func moveFile(by offset: Int, repeating: Bool) {
@@ -1228,7 +1243,9 @@ final class GitView: NSView {
         keys = GitViewKeys()
         clearError()
         statusChanged?()
-        if let first = action["first"] as? Int, let depth = action["depth"] as? Int {
+        if let show = action["showOutline"] as? Bool, action["document"] as? Int == state.document {
+            showOutline(show)
+        } else if let first = action["first"] as? Int, let depth = action["depth"] as? Int {
             state.selectFolder(firstFile: first, depth: depth)
             drawFolderSelection()
         } else if let index = action["index"] as? Int, state.files.indices.contains(index) {
@@ -1283,7 +1300,15 @@ final class GitView: NSView {
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let view, view.window != nil, !view.isHidden, message.frameInfo.isMainFrame else { return }
+            guard let view, message.frameInfo.isMainFrame else { return }
+            // 裏のタブでも差分は描き終わる。見出しの有無の通知はクリックと違い、
+            // 入力途中のキーや検索に触れず、今の文書のものだけを受け取る。
+            if message.name == "diffAction", let action = message.body as? [String: Any],
+               let available = action["outlineAvailable"] as? Bool, let document = action["document"] as? Int {
+                view.state.setOutlineAvailable(available, document: document)
+                return
+            }
+            guard view.window != nil, !view.isHidden else { return }
             if message.name == "diffAction" {
                 view.handleDiffAction(message.body)
                 return

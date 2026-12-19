@@ -6,7 +6,7 @@ import MarkdownOutline from "./markdown/MarkdownOutline.vue";
 import { scrollToHeading, scrollToRow, scrollToSourceRow } from "./diff-scroll";
 import { tree, treeMatches } from "./diff-tree";
 import { gapCovering, rowBlockAt } from "./markdown/diff-view";
-import { outlineItems } from "./markdown/markdown-outline";
+import { currentOutlineAt, outlineItems } from "./markdown/markdown-outline";
 import MarkdownDiffView from "./markdown/MarkdownDiffView.vue";
 import { drawingsSettled } from "./markdown/mermaid";
 import { renderMarkdownDiff } from "./markdown/render-diff";
@@ -271,12 +271,22 @@ function revealSelectedFile() {
   document.querySelector(".file.on, .dir.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-// 目次が現れるか開くと、ツリーが列の55%まで縮む。選択行がツリーの表示範囲の外へ出たら戻す。
-watch(() => outline.value.length > 0, async shown => {
-  if (!shown) return;
-  await nextTick();
-  revealSelectedFile();
+// 見出しのある文書どうしの移動でも、Swiftは新しい文書について通知を待つ。
+// 区間を開いて同じ文書を描き直しただけなら、選択中のタブは変えない。
+const showingOutline = shallowRef(false);
+watch(() => outline.value.length ? shownDocument : null, doc => {
+  showingOutline.value = false;
+  post({ outlineAvailable: doc !== null, document: shownDocument });
 });
+
+function sidebarTab(id, label, active, disabled = false) {
+  return h("button", {
+    type: "button", role: "tab", id: "tab-" + id, disabled,
+    "aria-selected": String(active), "aria-controls": "panel-" + id,
+    title: disabled ? "見出しのあるMarkdownの描画差分で使えます" : "Tab でファイルと見出しを切り替えます",
+    onClick: active ? undefined : () => post({ showOutline: id === "outline", document: shownDocument }),
+  }, label);
+}
 
 // 目次で光らせる行。目次から飛んだ見出しが今もあればそれ、無ければ栞の居る行。どちらも無ければ光らせない。
 const outlineCurrent = computed(() => {
@@ -288,21 +298,32 @@ const outlineCurrent = computed(() => {
 
 // 目次の見出しへ飛ぶ。栞(変更 m/n)は動かさない。畳んだ節の中なら、区間を開いてから寄せる。
 // parliamentと違い、着いた行へフォーカスは渡さない。キーはAppKitがCoreへ渡し、ページのフォーカスを使わない。
-function gotoHeading(at) {
+function gotoHeading(at, step = 0) {
   if (document.body.inert) return;
   pendingHeading = null;
   const view = markdownView.value;
-  const gap = view ? gapCovering(view.rows, view.viewRows, at) : null;
-  if (gap === null) {
-    outlineAt.value = at;
-    scrollToHeading(body(), at);
-    return;
+  if (!view) return;
+  while (at !== undefined) {
+    const gap = gapCovering(view.rows, view.viewRows, at);
+    if (gap === null) {
+      outlineAt.value = at;
+      scrollToHeading(body(), at);
+      return;
+    }
+    const key = String(gap);
+    // expand は要求を同期で送る。Coreで開けたときだけ現在地を移す。
+    if (view.expand(key)) {
+      pendingHeading = { at, key, request: expandSerial, step, count: expanded.value.length };
+      return;
+    }
+    // クリックならその見出しで止める。キーでは描画上限を超える区間を丸ごと飛ばす。
+    // 同じ区間の見出しごとに、展開後の要素数を数え直さない。
+    if (!step) return;
+    const next = view.viewRows.findIndex(row => row.at === gap) + 1;
+    const end = view.viewRows[next]?.at ?? Infinity;
+    at = step > 0 ? outline.value.find(item => item.at >= end)?.at
+      : outline.value.findLast(item => item.at < gap)?.at;
   }
-  // 開くかはCoreが決め、開いた区間は expand で戻ってくる。その区間が開いたときだけ現在地を移して寄せる。
-  // 断られたときは、移れなかった見出しを光らせない。
-  const key = String(gap);
-  // expand は要求を同期で送るので、送った直後の番号がこの要求の番号になる。
-  if (view.expand(key)) pendingHeading = { at, key, request: expandSerial };
 }
 
 function render() {
@@ -349,15 +370,21 @@ function render() {
   }
   const items = outline.value;
   return h("div", { class: "main" }, [
-    h("nav", { class: ["side", { "has-outline": items.length > 0 }] }, [
-      h("div", { class: ["side-scroll", { copied: !!highlight.value }] }, [
+    h("nav", { class: "side" }, [
+      h("div", { class: "side-tabs", role: "tablist", "aria-label": "差分のサイドバー" }, [
+        sidebarTab("files", "ファイル", !showingOutline.value),
+        sidebarTab("outline", "見出し", showingOutline.value, !items.length),
+      ]),
+      // タブを戻したときにフォルダの開閉とスクロール位置を保つため、ツリーを作り直さない。
+      h("div", { class: ["side-scroll", { copied: !!highlight.value }], role: "tabpanel",
+        id: "panel-files", "aria-labelledby": "tab-files", hidden: showingOutline.value }, [
         h(DiffFileTree, {
           key: version, nodes: nodes.value, matches: matches.value, selected: selected.value, folder: folder.value, onSelect: select,
           onFolder: (first, depth) => post({ first, depth }),
         }),
       ]),
-      // 畳んだ目次は、目次を出している間は別のファイルへ移っても畳んだままにする(parliamentと同じ)。
-      items.length > 0 && h(MarkdownOutline, { items, current: outlineCurrent.value, onGoto: gotoHeading }),
+      items.length > 0 && h(MarkdownOutline, { items, current: outlineCurrent.value, onGoto: gotoHeading,
+        role: "tabpanel", id: "panel-outline", "aria-labelledby": "tab-outline", hidden: !showingOutline.value }),
     ]),
     h("div", { class: "grip", ...gripHandlers }),
     h("section", { class: "pane" }, [
@@ -412,12 +439,7 @@ app.mount(document.body);
 
 // 開閉は details が管理し、キーで移動できる添字だけを Core へ返す。
 document.addEventListener("toggle", event => {
-  // 見出しのアウトラインの開閉はファイルツリーの並びに関わらない。開くとツリーが縮むので、選択行だけ見せ直す。
-  if (event.target.matches?.(".outline")) {
-    if (event.target.open) revealSelectedFile();
-    return;
-  }
-  if (!event.target.matches("details")) return;
+  if (!event.target.matches(".side-scroll details")) return;
   if (event.target.open && !event.target.dataset.closed) return;
   event.target.dataset.closed = event.target.open ? "" : "1";
   const visible = [...document.querySelectorAll(".file")]
@@ -476,6 +498,21 @@ async function draw(data) {
 }
 
 globalThis.gitDiff = {
+  showOutline(show, doc) {
+    if (document.body.inert || doc !== shownDocument || !outline.value.length) return;
+    showingOutline.value = show;
+    if (!show) nextTick(revealSelectedFile);
+  },
+  heading(step, doc) {
+    if (document.body.inert || doc !== shownDocument || !showingOutline.value) return;
+    const items = outline.value;
+    // 連打で区間の展開を追い越したら、最後に要求した見出しから進む。
+    const at = pendingHeading?.at ?? currentOutlineAt(items, outlineCurrent.value);
+    // gg と G はどちらも現在地なし。本文の反対の端へ回らないよう栞と同じ側から数える。
+    const start = at === null ? (cursor.value === Infinity ? items.length : -1) : items.findIndex(item => item.at === at);
+    const item = items[start + step];
+    if (item) gotoHeading(item.at, step);
+  },
   highlightTree(generation, offsets) {
     if (generation === version) matches.value = treeMatches(nodes.value, offsets);
   },
@@ -571,9 +608,15 @@ globalThis.gitDiff = {
     if (document.body.inert || doc !== shownDocument) return;
     expanded.value = keys;
     // ほかの要求への応答なら、保留を残してその要求への応答を待つ。
-    // その要求への応答が求めた区間を含まなければ、断られたので寄せない。
     const pending = pendingHeading;
     if (pending === null || request !== pending.request) return;
+    // 連打で別の区間が先に開いた場合は、更新後の行で最後のキーの移動先を再判定する。
+    // 開いた数が増えたときだけ再試行し、ほかの操作で取り消した移動は再開しない。
+    if (pending.step && !keys.includes(pending.key) && keys.length > pending.count) {
+      await nextTick();
+      if (pendingHeading === pending && doc === shownDocument) gotoHeading(pending.at, pending.step);
+      return;
+    }
     pendingHeading = null;
     if (!keys.includes(pending.key)) return;
     outlineAt.value = pending.at;
@@ -626,9 +669,15 @@ globalThis.gitDiff = {
   layout(value) {
     if (value !== "split" && value !== "unified") return;
     if (layout.value === value) return;
+    // 見出しの位置は1列と左右で共通。栞の位置を初期化する前に、その節も控える。
+    const heading = currentOutlineAt(outline.value, outlineCurrent.value);
+    // G の直後は見出しが未選択でも末尾側にいる。次の j で先頭へ回らないようにする。
+    const atEnd = outline.value.length > 0 && heading === null && cursor.value === Infinity;
     layout.value = value;
     sourceHunks.value = [];
     resetHunks();
+    if (atEnd) cursor.value = Infinity;
+    outlineAt.value = heading;
   },
   // 画像の見せ方。並べ方と同じく、ページの読み込み直後と切り替えたときにSwiftが渡す。
   // 切り替えに入るときは変更後から見せる。

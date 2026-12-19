@@ -76,19 +76,28 @@
   padding: 10px 8px 0;
   overscroll-behavior: contain;
 }
-/*
- * 見出しのアウトラインがあるときは、ツリーを列の55%で頭打ちにし、残りを目次へ配る(parliamentと同じ)。
- * 縦に短い列では目次の最低限60ptを残すが、ツリーにも60ptを必ず残す。目次を畳んだらツリーが列を全部もらう
- */
-.side.has-outline .side-scroll {
-  flex: 0 1 auto;
-  max-height: max(min(55%, calc(100% - 60px)), 60px);
-  padding-bottom: 8px;
+/* 参照一覧のタブと同じ高さ。ツリーの最小幅120ptでも2つの名前を1行に収める。 */
+.side-tabs {
+  display: flex;
+  flex: none;
+  height: 30px;
+  gap: 4px;
+  padding-inline: 5px;
+  border-bottom: 1px solid var(--line);
 }
-.side.has-outline:has(.outline:not([open])) .side-scroll {
-  flex: 1 1 auto;
-  max-height: none;
+.side-tabs button {
+  padding: 0 4px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--fg-mid);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
 }
+.side-tabs button[aria-selected=true] { color: var(--fg); font-weight: bold; border-color: currentColor; }
+.side-tabs button:disabled { color: var(--fg-dim); cursor: default; }
 .pane {
   display: flex;
   flex-direction: column;

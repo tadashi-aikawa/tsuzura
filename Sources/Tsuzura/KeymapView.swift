@@ -6,8 +6,9 @@ final class KeymapView: NSView {
     private typealias Section = (String, [(String, String)])
     private static let copyPaths = ("yf  yp  yr", "名前・絶対パス・Git相対パス")
     private static let gitSections: [Section] = [
-        ("ファイルツリー", [
-            ("j  k", "次・前のファイル"),
+        ("サイドバー", [
+            ("Tab", "ファイル・見出しを切り替え"),
+            ("j  k", "次・前のファイルまたは見出し"),
             ("/  ?", "パスを下・上へ検索"),
             ("n  N", "同じ方向・逆方向に再検索"),
             ("p  P", "逆方向に再検索"),
