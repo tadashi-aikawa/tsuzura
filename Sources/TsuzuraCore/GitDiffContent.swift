@@ -157,8 +157,14 @@ extension GitViewReader {
             }
             if !explicit, file.additions == nil, let new {
                 // 未追跡には numstat がない。末尾の改行は次の行に数えない。
-                let lines = new.count { $0 == 10 } + (new.isEmpty || new.last == 10 ? 0 : 1)
-                if lines > 5_000 { return .deferred }
+                func lines(_ data: Data) -> Int {
+                    data.count { $0 == 10 } + (data.isEmpty || data.last == 10 ? 0 : 1)
+                }
+                // ステージ済み削除のあとに同名で作り直したファイルは、共通の行を増減に含めない。
+                if let old {
+                    if lines(new) + lines(old) > 5_000,
+                       try read.exceedsChangeLimit(old: old, new: new, limit: 5_000) { return .deferred }
+                } else if lines(new) > 5_000 { return .deferred }
             }
             return .text(old: old.map { String(decoding: $0, as: UTF8.self) },
                          new: new.map { String(decoding: $0, as: UTF8.self) })
@@ -635,6 +641,43 @@ extension GitViewReader {
 }
 
 private extension GitViewRead {
+    // 削除後に同名で作り直した未追跡ファイルには新旧を比較した numstat がない。
+    // Myers 法で増減の合計が上限に収まるかだけを調べ、差分の復元用の履歴は持たない。
+    func exceedsChangeLimit(old: Data, new: Data, limit: Int) throws -> Bool {
+        var ids = [ArraySlice<UInt8>: Int]()
+        func rows(_ bytes: [UInt8]) -> [Int] {
+            var result = [Int]()
+            var start = 0
+            for i in bytes.indices where bytes[i] == 10 || i == bytes.count - 1 {
+                let line = bytes[start...i]
+                if let id = ids[line] { result.append(id) }
+                else {
+                    result.append(ids.count)
+                    ids[line] = ids.count
+                }
+                start = i + 1
+            }
+            return result
+        }
+        let a = rows(Array(old)), b = rows(Array(new))
+        if abs(a.count - b.count) > limit { return true }
+        let offset = limit + 1
+        var furthest = Array(repeating: 0, count: 2 * limit + 3)
+        for edits in 0...limit {
+            try check()
+            for diagonal in stride(from: -edits, through: edits, by: 2) {
+                let k = offset + diagonal
+                let insert = diagonal == -edits || (diagonal != edits && furthest[k - 1] < furthest[k + 1])
+                var x = insert ? furthest[k + 1] : furthest[k - 1] + 1
+                var y = x - diagonal
+                while x < a.count && y < b.count && a[x] == b[y] { x += 1; y += 1 }
+                if x >= a.count && y >= b.count { return false }
+                furthest[k] = x
+            }
+        }
+        return true
+    }
+
     /// blobの大きさ。blobでないものと、リポジトリに無いものは含めない。中身は読まない。
     func blobSizes(_ ids: [String]) throws -> [String: Int] {
         guard !ids.isEmpty else { return [:] }

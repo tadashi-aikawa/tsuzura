@@ -1178,6 +1178,31 @@ struct GitViewTests {
         }
     }
 
+    @Test func recreatedUntrackedFileIncludesDeletedLinesInLimit() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            let original = String(repeating: "before\n", count: 5_000)
+            try repo.write("recreated", original)
+            try repo.commit("before")
+            try repo.run("rm", "-q", "recreated")
+            try repo.write("recreated", "after\n")
+            let files = try await repo.reader.files(for: .uncommitted)
+            let file = try #require(files.first)
+            #expect(try await repo.reader.content(of: file) == .deferred)
+            #expect(try await repo.reader.content(of: file, explicit: true) == .text(old: original, new: "after\n"))
+            let edited = original + "after\n"
+            try repo.write("recreated", edited)
+            #expect(try await repo.reader.content(of: file) == .text(old: original, new: edited))
+            try repo.commit("末尾に1行追加")
+            try repo.run("rm", "-q", "recreated")
+            let moved = "after\n" + original
+            try repo.write("recreated", moved)
+            let changes = try await repo.reader.files(for: .uncommitted)
+            let recreated = try #require(changes.first)
+            #expect(try await repo.reader.content(of: recreated) == .text(old: edited, new: moved))
+        }
+    }
+
     @Test func binaryLinksAndLargeChanges() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)
