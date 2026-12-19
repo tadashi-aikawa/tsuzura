@@ -536,7 +536,7 @@ package struct GitViewState {
 
 package struct GitViewKeys {
     package enum Command: Equatable {
-        case openFolder, copyPath(PathCopyFormat)
+        case openFolder, visitFolder, copyPath(PathCopyFormat)
         case moveRow(Int), moveSidebar(GitSidebarMove), moveHunk(Int), halfPage(Int), reload, open, close
         case toggleSidebar
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
@@ -592,6 +592,7 @@ package struct GitViewKeys {
         case KeyStroke("g"): pending = .g; return .consumed
         case KeyStroke("y"): pending = .y; return .consumed
         case KeyStroke("o"): return .openFolder
+        case KeyStroke("z"): return .visitFolder
         case KeyStroke("g", modifiers: .shift): return .moveSidebar(.last)
         case KeyStroke("r"): return .reload
         // 長押しでは切り替えない。キーリピートは上の movement だけを通す。

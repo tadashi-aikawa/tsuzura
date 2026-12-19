@@ -71,7 +71,7 @@ import Testing
     }
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
         (KeyStroke("\r"), .open), (KeyStroke("e"), .open), (KeyStroke("r"), .reload),
-        (KeyStroke("o"), .openFolder),
+        (KeyStroke("o"), .openFolder), (KeyStroke("z"), .visitFolder),
         (KeyStroke("\t"), .toggleSidebar),
         (KeyStroke("q"), .close), (KeyStroke("g", modifiers: .shift), .moveSidebar(.last)),
     ] {

@@ -45,7 +45,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private var isDispatchingPaneClick = false
     private var isPreviewEnabled: Bool { !defaults.bool(forKey: hiddenKey) }
     private var shouldShowPreview: Bool {
-        guard isPreviewEnabled, activePane.gitView == nil else { return false }
+        guard isPreviewEnabled else { return false }
+        if activePane.gitView != nil { return activePane.isChoosingVisitedFolder }
         guard let editor = activePane.fileEditor else { return true }
         return PreviewController.showsPreviewWhileEditing(editor.file.target)
     }

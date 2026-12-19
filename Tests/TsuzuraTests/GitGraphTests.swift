@@ -50,6 +50,40 @@ private func position(_ pane: PaneController) throws -> String {
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitGraphTests {
+    @Test func visitedFolderOpensInNewTabOnlyAfterConfirmation() async throws {
+        let visits = VisitedFolderStore()
+        try await withBrowser(visitedFolders: visits) { browser, window in
+            let root = try repository(browser.activePane)
+            let folder = root.appending(component: "訪問先", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            visits.record(folder.path)
+            let graph = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let selection = graph.state.selection
+            try sendEditorKeys("z", in: window)
+            let input = try #require(window.firstResponder as? NSTextView)
+            let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+            #expect(field.currentEditor() === input)
+            #expect(!field.isHidden && field.placeholderString == "以前に開いたフォルダを絞り込む")
+            #expect(pane.selectedLocationPreview?.entry.url.path == folder.path)
+            #expect(browser.preview.view.window === window)
+            input.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            #expect(window.firstResponder === graph && field.isHidden)
+            #expect(browser.preview.view.window == nil && browser.panes.count == 2)
+
+            try sendEditorKeys("z", in: window)
+            let query = try #require(window.firstResponder as? NSTextView)
+            query.insertText("訪問", replacementRange: query.selectedRange())
+            query.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await waitFor { browser.activePane.directoryPath == folder.path && !browser.activePane.isLoading }
+            #expect(browser.panes.count == 3 && browser.panes[2] === browser.activePane)
+            #expect(browser.activePane.gitView == nil && window.firstResponder === browser.activePane.table)
+            try sendEditorKeys("gT", in: window)
+            #expect(browser.activePane === pane && window.firstResponder === graph)
+            #expect(graph.state.selection == selection && pane.directoryPath == root.path)
+        }
+    }
+
     @Test func outsideWorktreeAndSelectionDoNotOpenTabs() async throws {
         try await withBrowser { browser, window in
             let original = browser.activePane

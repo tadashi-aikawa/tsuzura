@@ -41,6 +41,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var editorDirty: Bool { fileEditor?.model.dirty == true }
     var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
     private(set) var gitView: GitView?
+    private var gitViewTop: NSLayoutConstraint?
     var preferredResponder: NSView { fileEditor?.textView ?? gitView ?? table as NSView }
     var layoutCommand: ((LayoutCommand) -> Void)?
     weak var workspace: PaneWorkspace?
@@ -132,6 +133,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var hasCurrentGrepResult = false
     }
     private var locationEntry: LocationEntry?
+    var isChoosingVisitedFolder: Bool { locationEntry?.kind == .visited }
     private var pathCompletions: PathCompletions?
     private var pathReadsInFlight: [Data: Task<Void, Never>] = [:]
     private var isClosed = false
@@ -583,11 +585,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let gitView {
             for item in [pathField, pathField.ring, scroll, errorLabel] as [NSView] { item.isHidden = true }
             gitView.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(gitView, positioned: .below, relativeTo: separator)
+            view.addSubview(gitView, positioned: .below, relativeTo: pathField.ring)
+            let top = gitView.topAnchor.constraint(equalTo: view.topAnchor)
+            gitViewTop = top
             NSLayoutConstraint.activate([
                 gitView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                 gitView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                gitView.topAnchor.constraint(equalTo: view.topAnchor),
+                top,
                 gitView.bottomAnchor.constraint(equalTo: footer.topAnchor),
             ])
             gitView.refsField.delegate = self
@@ -642,6 +646,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         gitView.headingSearchInvalidated = nil
         gitView.refsTabChanged = nil
         gitView.removeFromSuperview()
+        gitViewTop = nil
         self.gitView = nil
         pathField.isHidden = false
         pathField.setEditing(false)
@@ -973,6 +978,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let editor = fileEditor { return handle(key, in: editor) }
         // 未割り当てのキーも一覧には渡さない。メニューの操作は一覧と同じ条件で通す。
         if let gitView {
+            guard locationEntry == nil else { return false }
             if !awaitingPrefixKey, key == KeyStroke("w", modifiers: .command) || key == KeyStroke("q", modifiers: .command) {
                 return false
             }
@@ -1012,6 +1018,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 if written.success { gitView.highlightCopy(scale: feedbackTimeScale) }
             case .openFolder:
                 openGitFolder(in: gitView)
+            case .visitFolder:
+                fileRead?.cancel()
+                beginLocationEntry(.visited)
             case .open:
                 guard !isOperating else { return true }
                 if gitView.state.activeFolder != nil {
@@ -1517,6 +1526,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         historyReadTask = nil
         locationEntry = LocationEntry(kind: kind, directory: state.directory, descendants: changes, grepExecutable: executable)
         let appendsToCurrentPath = pathStart == .appendToCurrentPath
+        if gitView != nil {
+            gitViewTop?.constant = 40
+            pathField.isHidden = false
+        }
         pathField.setEditing(true)
         updateRowColors()
         switch kind {
@@ -1915,15 +1928,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("フォルダが見つかりません")
                 return
             }
-            readTask?.cancel()
-            readTask = nil
             closeLocationEntry()
-            state.navigate(using: request, listing: listing)
-            recordVisit()
-            fileIcons.invalidate()
-            render()
-            refreshGitStatus(after: started)
-            if pendingOperationReload != nil { reload() }
+            // Gitビューでは存在を確認してからタブを作り、確定時に読み取った一覧をそのまま渡す。
+            guard let target = gitView == nil ? self : workspace?.openListingTab?() else { return }
+            target.readTask?.cancel()
+            target.readTask = nil
+            target.state.navigate(using: request, listing: listing)
+            target.recordVisit()
+            target.fileIcons.invalidate()
+            target.render()
+            target.refreshGitStatus(after: started)
+            if target.pendingOperationReload != nil { target.reload() }
         }
     }
 
@@ -1981,11 +1996,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         pathField.abortEditing()
         pathField.setEditing(false)
         pathField.placeholderString = nil
+        if gitView != nil {
+            pathField.isHidden = true
+            gitViewTop?.constant = 0
+        }
         updatePath()
         updateRowColors()
         showPathCompletions(nil)
         setStatus("")
-        if restoringFocus { view.window?.makeFirstResponder(table) }
+        if restoringFocus { view.window?.makeFirstResponder(preferredResponder) }
     }
 
     private func beginGitFilter(search direction: SearchDirection? = nil) {
@@ -2774,7 +2793,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let gitView {
             // 一覧のカーソルや初回読み込みを動かさず、同じタブでエディターだけを切り替える。
             gitView.isHidden = fileEditor != nil
-            pathField.isHidden = fileEditor == nil
+            pathField.isHidden = fileEditor == nil && locationEntry == nil
             if fileEditor != nil { updatePath() }
             updateStatus()
             return
