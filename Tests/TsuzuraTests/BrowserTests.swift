@@ -2145,7 +2145,7 @@ func descendantEnterWithNoMatchExpiresBeforeLaterCandidatesArrive(whileMatching:
 
         let editor = try beginRecentFileInput(in: window)
         let field = try #require(editor.delegate as? NSTextField)
-        #expect(field.placeholderString == "最近のファイルを絞り込む")
+        #expect(field.placeholderString == "最近更新されたファイルを絞り込む")
         #expect(editor.string.isEmpty)
         let status = try statusField(of: pane)
         #expect(status.stringValue == "検索中…")
@@ -2281,7 +2281,7 @@ func leavingRecentFileInputStopsSearchAndReopeningStartsFresh(switchToPath: Bool
         try await waitFor { search.requests.count == 2 }
         search.deliver([])
         let status = try statusField(of: pane)
-        try await waitFor { status.stringValue == "最近のファイルが見つかりません" }
+        try await waitFor { status.stringValue == "最近更新されたファイルが見つかりません" }
     }
 }
 

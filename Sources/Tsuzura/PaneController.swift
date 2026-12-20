@@ -1730,10 +1730,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             pathField.placeholderString = "以前に開いたフォルダを絞り込む"
         case .recent:
             pathField.stringValue = ""
-            pathField.placeholderString = "最近のファイルを絞り込む"
+            pathField.placeholderString = "最近更新されたファイルを絞り込む"
         case .editorHistory:
             pathField.stringValue = ""
-            pathField.placeholderString = "エディターで開いたファイルを絞り込む"
+            pathField.placeholderString = "最近開いたファイルを絞り込む"
         case .grep:
             pathField.stringValue = ""
             pathField.placeholderString = "このフォルダの配下を全文検索"
@@ -1978,7 +1978,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .editorHistory:
             let candidates = operations.editorHistory.candidates(matching: query, home: home.path)
             pathCompletionList.show(candidates, areDirectories: false, fileNameFirst: true)
-            setStatus(operations.editorHistory.paths.isEmpty ? "編集履歴がありません" : "")
+            setStatus(operations.editorHistory.paths.isEmpty ? "最近開いたファイルがありません" : "")
         case .recent:
             guard let files = entry.recentFiles else {
                 setStatus("検索中…")
@@ -1988,7 +1988,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             let candidates = RecentFile.candidates(matching: query, in: files, home: home.path)
             pathCompletionList.show(candidates, areDirectories: false, fileNameFirst: true)
-            setStatus(files.isEmpty ? "最近のファイルが見つかりません" : "")
+            setStatus(files.isEmpty ? "最近更新されたファイルが見つかりません" : "")
         }
         if pathCompletionList.numberOfCandidates > 0 { pathCompletionList.select(0) }
         cursorDidChange?()
@@ -2566,9 +2566,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     reload()
                     return true
                 }
-                operate("改名中…") {
+                operate("名前を変更中…") {
                     let result = await self.actions.rename(entry.reference, to: name)
-                    return OperationResult(message: result.message(verb: "改名しました"), focus: result.destinations.first,
+                    return OperationResult(message: result.message(verb: "名前を変更しました"), focus: result.destinations.first,
                                            undoItems: result.undoItems,
                                            revealed: Self.arrivals(of: result.undoItems, at: result.destinations))
                 }

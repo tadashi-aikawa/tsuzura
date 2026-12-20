@@ -5,7 +5,7 @@ import { fileIconName } from "./file-icon";
 import type { DiffTreeNode } from "./diff-tree";
 import DiffTreeIcon from "./DiffTreeIcon.vue";
 
-const STATUS_LABEL = { added: "追加", modified: "変更", deleted: "削除", renamed: "改名" };
+const STATUS_LABEL = { added: "追加", modified: "変更", deleted: "削除", renamed: "名前の変更" };
 const STATUS_MARK = { added: "A", modified: "M", deleted: "D", renamed: "R" };
 
 const props = defineProps<{

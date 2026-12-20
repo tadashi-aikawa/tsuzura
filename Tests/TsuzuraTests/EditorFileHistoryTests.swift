@@ -26,7 +26,7 @@ import TsuzuraCore
         let file = folder.appending(component: ".config.toml")
         try Data("enabled = true".utf8).write(to: file)
         try sendEditorKeys("r", in: window)
-        #expect(try status(pane).contains("編集履歴がありません"))
+        #expect(try status(pane).contains("最近開いたファイルがありません"))
         try sendEditorKeys("\u{1b}", in: window)
         pane.open(path: file.path, edit: true)
         try await waitFor { pane.fileEditor != nil }
