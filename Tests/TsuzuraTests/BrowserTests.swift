@@ -47,6 +47,98 @@ private final class RecentFileSearchFixture: RecentFileSearching {
     }
 }
 
+@Test(.enabled(if: GitWorktree.executable() != nil), arguments: [false, true], ["e", "z", "f", "r"])
+@MainActor func quickSwitchFromEditorOrGit(git: Bool, key: String) async throws {
+    let visits = VisitedFolderStore()
+    let search = RecentFileSearchFixture()
+    try await withBrowser(fixtureExtension: "txt", visitedFolders: visits, recentFileSearch: search) { browser, window in
+        let root = try repository(browser.activePane)
+        let folder = root.appending(component: "訪問先", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let target = folder.appending(component: "target.txt")
+        try Data("target".utf8).write(to: target)
+        visits.record(folder.path)
+        browser.activePane.operations.editorHistory.record(target.path)
+        if git {
+            _ = try await openGraph(browser, window)
+        } else {
+            try sendEditorKeys("l", in: window)
+            try await waitFor { browser.activePane.fileEditor != nil }
+            try sendEditorKeys("x", in: window)
+        }
+        let source = browser.activePane
+        let count = browser.panes.count
+        let selected = source.gitView?.state.selection
+        for confirm in [false, true] {
+            if !git {
+                window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
+                #expect(try status(source).contains("Ctrl+J"))
+            }
+            try sendEditorKeys(key, in: window)
+            let input = try #require(window.firstResponder as? NSTextView)
+            try #require(input.isFieldEditor && source.isChoosingLocation)
+            window.sendEvent(try editorKeyEvent(key, [], key, isARepeat: true, in: window))
+            #expect(input.string.isEmpty)
+            if key == "e" {
+                try await waitFor { search.requests.count == (confirm ? 2 : 1) }
+                search.deliver([RecentFile(path: target.path, modificationDate: Date(), kind: .file)])
+            }
+            input.insertText(key == "z" ? "訪問" : "target", replacementRange: input.selectedRange())
+            try await waitFor { source.selectedLocationPreview?.entry.path == (key == "z" ? folder.path : target.path) }
+            #expect(browser.preview.view.window === window && browser.panes.count == count)
+            if !confirm {
+                try sendEditorKeys("\u{1b}", in: window)
+                #expect(!source.isChoosingLocation && window.firstResponder === source.preferredResponder)
+                #expect(browser.panes.count == count && browser.preview.view.window == nil)
+            }
+        }
+        if !git {
+            // 入力中に別ペインでファイルが増えた場合、元のタブの一覧にも反映する。
+            try Data().write(to: root.appending(component: "created.txt"))
+            source.reloadAfterOperation(focus: nil, removed: [])
+        }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { browser.activePane.directoryPath == folder.path && !browser.activePane.isLoading }
+        if key == "r" { try await waitFor { browser.activePane.fileEditor != nil } }
+        #expect(browser.panes.count == count + 1 && browser.activePane.gitView == nil)
+        #expect((browser.activePane.fileEditor != nil) == (key == "r"))
+        if key != "z" { #expect(browser.activePane.previewEntry?.path == target.path) }
+        try sendEditorKeys("gT", in: window)
+        #expect(browser.activePane === source && window.firstResponder === source.preferredResponder)
+        if git { #expect(source.gitView?.state.selection == selected) }
+        else {
+            #expect(source.editorDirty && source.fileEditor?.model.text == "ext")
+            try await waitFor { !source.isLoading }
+            let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            #expect(source.table.numberOfRows == entries.count)
+        }
+    }
+}
+
+@Test @MainActor func quickSwitchCancelsUnknownKeysAndReusesTheCurrentEditor() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        try sendEditorKeys("l", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        for key in ["x", "\u{1b}"] {
+            window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
+            try sendEditorKeys(key, in: window)
+            #expect(!pane.awaitingPrefixKey && !pane.isChoosingLocation && !pane.editorDirty)
+        }
+        try sendEditorKeys("x", in: window)
+        window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
+        try sendEditorKeys("r\r", in: window)
+        try await waitFor { !pane.isChoosingLocation }
+        #expect(window.firstResponder === editor.textView && browser.panes.count == 1)
+        #expect(editor.model.text == "ext" && pane.editorDirty)
+        window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
+        pane.cancelPendingKeys()
+        try sendEditorKeys("u", in: window)
+        #expect(editor.model.text == "text")
+    }
+}
+
 @MainActor
 func recordUnexpectedHide() {
     Issue.record("テスト中にアプリを隠す操作が呼ばれました")

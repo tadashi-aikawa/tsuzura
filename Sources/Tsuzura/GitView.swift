@@ -149,7 +149,7 @@ final class GitView: NSView {
 
     /// 初回の読み込み中に出す雀。グラフを一度描くか、読み込みに失敗したら消す。
     let loadingArt = GitLoadingView()
-    /// グラフを一度でも描き終えたか。`graph` は描く前に入るので、描くのに失敗したあとの `r` で雀を出せるよう分ける。
+    /// グラフを一度でも描き終えたか。`graph` は描く前に入るので、描くのに失敗したあとの `R` で雀を出せるよう分ける。
     private var drewGraph = false
 
     override var acceptsFirstResponder: Bool { true }

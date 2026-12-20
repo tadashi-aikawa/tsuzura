@@ -50,6 +50,37 @@ private func position(_ pane: PaneController) throws -> String {
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitGraphTests {
+    @Test func quickSwitchInGitEditorUsesTheEditedFolderAndRestoresFocus() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let folder = root.appending(component: "src", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let file = folder.appending(component: "example.txt")
+            try Data("example".utf8).write(to: file)
+            let graph = try await openGraph(browser, window)
+            let pane = browser.activePane
+            try await waitFor { graph.state.selectedPath == "src/example.txt" }
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            let editor = try #require(pane.fileEditor)
+            try sendEditorKeys("x", in: window)
+            window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
+            try sendEditorKeys("f", in: window)
+            let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+            try await waitFor { list.selectedPath == file.path }
+            #expect(list.selectedCandidate?.displayPath == "example.txt")
+            let table = try #require(list.documentView as? FileTableView)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await waitFor { mark(in: table, row: 0)?.stringValue == "?" }
+            try sendEditorKeys("\u{1b}", in: window)
+            let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+            #expect(!field.isHidden && field.showsUnsavedMark && field.toolTip == file.path)
+            #expect(window.firstResponder === editor.textView && editor.model.text == "xample")
+            try sendEditorKeys("ZQ", in: window)
+            #expect(window.firstResponder === graph && field.isHidden)
+        }
+    }
+
     @Test func visitedInputAfterDiscardingAnEditClosesOnGraphClick() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let root = try repository(browser.activePane)
@@ -57,16 +88,16 @@ private func position(_ pane: PaneController) throws -> String {
             let graph = try await openGraph(browser, window)
             let pane = browser.activePane
             try await waitFor { graph.state.file != nil }
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             try await waitFor { pane.fileEditor != nil }
             try sendEditorKeys("x", in: window)
             let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
             #expect(field.showsUnsavedMark)
             try sendEditorKeys(":q!\rz", in: window)
-            #expect(pane.isChoosingVisitedFolder && !field.showsUnsavedMark)
+            #expect(pane.isChoosingLocation && !field.showsUnsavedMark)
             #expect(field.accessibilityLabel() == "現在のフォルダ" && field.toolTip == pane.directoryPath)
             graph.rowClicked?()
-            #expect(!pane.isChoosingVisitedFolder && field.isHidden && window.firstResponder === graph)
+            #expect(!pane.isChoosingLocation && field.isHidden && window.firstResponder === graph)
             #expect(browser.preview.view.window == nil)
         }
     }
@@ -408,7 +439,7 @@ private func position(_ pane: PaneController) throws -> String {
             let before = try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
             try #require(FileDrop.accepts(board))
             #expect(!pane.acceptDrop(board, from: nil, mask: .copy))
-            for key in ["J", "d", "d", "r", "p", "u", "o", "x"] {
+            for key in ["J", "d", "d", "R", "p", "u", "o", "x"] {
                 try sendEditorKeys(key, in: window)
                 #expect(!pane.operations.isOperating, "キー \(key)")
                 await view.loading?.value
@@ -424,7 +455,7 @@ private func position(_ pane: PaneController) throws -> String {
             #expect(try status(pane) == "main")
             try git(root, "add", "new")
             try git(root, "commit", "-qm", "変更")
-            try sendEditorKeys("r", in: window)
+            try sendEditorKeys("R", in: window)
             await view.loading?.value
             #expect(view.graph?.dirtyCount == 0 && view.graph?.commits.count == 3)
             #expect(try position(pane) == "2 / 3")
@@ -512,7 +543,7 @@ private func position(_ pane: PaneController) throws -> String {
             await view.loading?.value
             #expect(try await loads() == 1)
             #expect(view.graph?.tags.count == 2 && view.index == 1)
-            try sendEditorKeys("r", in: window)
+            try sendEditorKeys("R", in: window)
             #expect(try status(pane) == "コミットを取得中…")
             await view.loading?.value
             #expect(try await loads() == 2)
@@ -612,7 +643,7 @@ private func position(_ pane: PaneController) throws -> String {
             _ = try repository(browser.activePane)
             let view = try await openGraph(browser, window)
             let selected = view.state.rows.last
-            try sendEditorKeys("rJ", in: window)
+            try sendEditorKeys("RJ", in: window)
             #expect(try status(browser.activePane) == "コミットを取得中…")
             #expect(try position(browser.activePane) == "2 / 2")
             await view.loading?.value
@@ -628,13 +659,13 @@ private func position(_ pane: PaneController) throws -> String {
             let config = root.appending(path: ".git/config")
             let previous = try Data(contentsOf: config)
             try Data("[invalid\n".utf8).write(to: config)
-            try sendEditorKeys("r", in: window)
+            try sendEditorKeys("R", in: window)
             await view.loading?.value
             let diagnostic = try status(browser.activePane)
             #expect(diagnostic.contains("config") && !diagnostic.contains("\n"))
             #expect(view.state.rows.count == 2 && !view.web.isHidden)
             try previous.write(to: config)
-            try sendEditorKeys("r", in: window)
+            try sendEditorKeys("R", in: window)
             await view.loading?.value
             #expect(try status(browser.activePane) == "main")
         }
@@ -916,7 +947,7 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
-    @Test func fFiltersTheGraphAndEnterSelectsTheFirstHit() async throws {
+    @Test func shiftFFiltersTheGraphAndEnterSelectsTheFirstHit() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
             for subject in ["fix: a", "feat: b", "fix: c"] {
@@ -962,8 +993,8 @@ private func position(_ pane: PaneController) throws -> String {
             try sendEditorKeys("K", in: window)
             #expect(view.index == 2)
 
-            // もう一度 f で語を全選択した欄を開く。Escは語を消し、もう一度のEscで欄を閉じる。
-            try sendEditorKeys("f", in: window)
+            // もう一度 F で語を全選択した欄を開く。Escは語を消し、もう一度のEscで欄を閉じる。
+            try sendEditorKeys("F", in: window)
             #expect(field()?.string == "fix a" && field()?.selectedRange() == NSRange(location: 0, length: 5))
             try send("\u{1b}", code: 53, to: window)
             try await waitFor { try await shown().count == 5 }

@@ -95,7 +95,7 @@ package struct GitViewState {
     // 1つの文書の中では増えるだけなので、その数が文書の中での開き方の版になる。
     package private(set) var expandedFolds: [String] = []
     package private(set) var visibleFiles: [Int]?
-    // 同じ行へ戻った場合や r で読み直した場合も、古い要求の応答を受け取らない。
+    // 同じ行へ戻った場合や R で読み直した場合も、古い要求の応答を受け取らない。
     package private(set) var revision = 0 {
         didSet { document += 1 }
     }
@@ -536,7 +536,7 @@ package struct GitViewState {
 
 package struct GitViewKeys {
     package enum Command: Equatable {
-        case openFolder, visitFolder, copyPath(PathCopyFormat)
+        case openFolder, quickSwitch(QuickSwitch), copyPath(PathCopyFormat)
         case moveRow(Int), moveSidebar(GitSidebarMove), moveHunk(Int), halfPage(Int), reload, open, close
         case toggleSidebar
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
@@ -588,13 +588,13 @@ package struct GitViewKeys {
             }
         }
         if let movement = Self.movement(key) { return movement }
+        if let picker = QuickSwitch(key) { return .quickSwitch(picker) }
         switch key {
         case KeyStroke("g"): pending = .g; return .consumed
         case KeyStroke("y"): pending = .y; return .consumed
         case KeyStroke("o"): return .openFolder
-        case KeyStroke("z"): return .visitFolder
         case KeyStroke("g", modifiers: .shift): return .moveSidebar(.last)
-        case KeyStroke("r"): return .reload
+        case KeyStroke("r", modifiers: .shift): return .reload
         // 長押しでは切り替えない。キーリピートは上の movement だけを通す。
         case KeyStroke("t"): return .toggleRendered
         case KeyStroke("\t"): return .toggleSidebar
@@ -607,11 +607,11 @@ package struct GitViewKeys {
         case KeyStroke("\u{1b}"): return .cancelRange
         case KeyStroke("/"): return .search(.forward)
         case KeyStroke("?"): return .search(.backward)
-        case KeyStroke("f"), KeyStroke("f", modifiers: .shift): return .filter
+        case KeyStroke("f", modifiers: .shift): return .filter
         // yp の2打目を長押ししても、コピーした項目から移らない。
         case KeyStroke("p"), KeyStroke("p", modifiers: .shift): return .repeatSearch(reverse: true)
         case KeyStroke("b"): return .toggleRefs
-        case KeyStroke("e"), KeyStroke("\r"): return .open
+        case KeyStroke("\r"): return .open
         case KeyStroke("q"): return .close
         default: return .consumed
         }

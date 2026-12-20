@@ -229,6 +229,67 @@ func fileEditorMovesByDisplayLinesAndKeepsLogicalJK(_ sample: String) async thro
     }
 }
 
+@Test @MainActor func quickSwitchRestoresWrappedTextAndFocusAfterExternalCancellation() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let line = String(repeating: "折り返す本文", count: 35)
+        try Data(String(repeating: line + "\n", count: 60).utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("30Gxzz", in: window)
+        let before = editor.scrollView.contentView.bounds
+        try #require(before.minY > 0 && pane.editorDirty)
+        for external in [false, true] {
+            window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
+            try sendEditorKeys("r", in: window)
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(editor.scrollView.contentView.bounds.width < before.width)
+            if external {
+                pane.open(path: pane.directoryPath)
+                await pane.externalOpenTask?.value
+                #expect(pane.statusMessage.contains("先に保存"))
+            } else {
+                try sendEditorKeys("\u{1b}", in: window)
+            }
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(editor.scrollView.contentView.bounds == before)
+            #expect(window.firstResponder === editor.textView)
+        }
+        try sendEditorKeys("ix\u{1b}", in: window)
+        #expect(editor.model.text.contains("x"))
+    }
+}
+
+@Test @MainActor func quickSwitchKeepsTheScrolledPositionWhenFocusMovesToTheText() async throws {
+    try await withBrowser(fixtureExtension: "md") { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data(String(repeating: "text\n", count: 200).utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
+        try sendEditorKeys("r", in: window)
+        try #require(pane.isChoosingLocation)
+        // 本文をスクロールしてクリックしたときと同じ順で、フォーカスとカーソルを移す。
+        let clip = editor.scrollView.contentView
+        clip.scroll(to: NSPoint(x: 0, y: 1200))
+        editor.scrollView.reflectScrolledClipView(clip)
+        try #require(clip.bounds.minY > clip.bounds.height)
+        let offset = try #require(editor.textView.characterIndex(atY: clip.bounds.midY))
+        try #require(window.makeFirstResponder(editor.textView))
+        editor.model.placeCursor(offset)
+        editor.render()
+        try await waitFor { !pane.isChoosingLocation }
+        let selectedLine = try #require(editor.textView.lineFragment(at: offset))
+        #expect(editor.textView.visibleRect.intersects(selectedLine))
+    }
+}
+
 @Test @MainActor func fileEditorReflowsWhenLineNumbersGainADigit() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane

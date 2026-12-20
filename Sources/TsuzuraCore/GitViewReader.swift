@@ -36,7 +36,7 @@ package struct GitViewReader: Sendable {
     package private(set) var expectedBranch: String?
 
     /// 同じworktreeを読む読み手か。ルートのパスと所属の両方で照らす。同じパスへ別のworktreeが移ってきたあとに
-    /// 開き直した読み手とは別のものとして扱う(`e` の待ちの間に読み手が替わったときに開かない)。
+    /// 開き直した読み手とは別のものとして扱う(Enterの待ちの間に読み手が替わったときに開かない)。
     package func sameWorktree(as other: GitViewReader) -> Bool {
         worktree.root.path.utf8.elementsEqual(other.worktree.root.path.utf8) && expectedIdentity == other.expectedIdentity
             && expectedBranch == other.expectedBranch

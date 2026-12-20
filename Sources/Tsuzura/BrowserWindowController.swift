@@ -47,7 +47,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private var isPreviewEnabled: Bool { !defaults.bool(forKey: hiddenKey) }
     private var shouldShowPreview: Bool {
         guard isPreviewEnabled else { return false }
-        if activePane.gitView != nil { return activePane.isChoosingVisitedFolder }
+        if activePane.isChoosingLocation { return true }
+        if activePane.gitView != nil { return false }
         guard let editor = activePane.fileEditor else { return true }
         return PreviewController.showsPreviewWhileEditing(editor.file.target)
     }
@@ -655,7 +656,7 @@ class BrowserWindow: NSWindow {
                 default: return super.performKeyEquivalent(with: event)
                 }
             }
-            if browser.workspace.isJumping { return handlePaneKey(event, in: browser) }
+            if browser.workspace.isJumping || pane.awaitingQuickSwitch { return handlePaneKey(event, in: browser) }
             if pane.fileEditor != nil, let redo = event.editorRedoEquivalent {
                 sendEvent(redo)
                 return true
@@ -798,7 +799,7 @@ class BrowserWindow: NSWindow {
                 editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
                 return
             }
-            if pane.fileEditor != nil, key == KeyStroke("w", modifiers: .control) {
+            if pane.fileEditor != nil, !pane.isChoosingLocation, key == KeyStroke("w", modifiers: .control) {
                 _ = pane.handle(key: key)
                 return
             }

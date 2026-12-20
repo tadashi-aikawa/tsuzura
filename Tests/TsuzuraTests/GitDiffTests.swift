@@ -242,12 +242,12 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             view.reload(automatically: true)
             await view.loading?.value
             #expect(try await readDiff(view, selected) == "src")
-            try sendEditorKeys("r", in: window)
+            try sendEditorKeys("R", in: window)
             await view.loading?.value
             #expect(try await readDiff(view, selected) == "src")
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             try await waitFor { browser.activePane.gitView == nil && !browser.activePane.isLoading }
-            window.sendEvent(try editorKeyEvent("e", [], "e", isARepeat: true, in: window))
+            window.sendEvent(try editorKeyEvent("\r", [], "\r", isARepeat: true, in: window))
             #expect(browser.activePane.inputMode == .navigation)
             #expect(browser.activePane.directoryPath == root.appending(component: "src").path)
         }
@@ -306,7 +306,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(try await readDiff(view, selected) == "last.txt")
             _ = try await view.diff.evaluateJavaScript("document.querySelector('[data-index=\"2\"]').click()")
             try await waitFor { view.state.fileIndex == 2 }
-            try sendEditorKeys("r", in: window)
+            try sendEditorKeys("R", in: window)
             await view.loading?.value
             #expect(try await readDiff(view, selected) == "B/c.txt")
             try sendEditorKeys("J", in: window)
@@ -521,7 +521,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             await view.diffLoading?.value
             #expect(view.state.file?.status == .deleted)
             #expect(view.state.content == .text(old: "text", new: nil))
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             let pane = browser.activePane
             try await waitFor { (try? status(pane)) == "作業ツリーにありません" }
             try sendEditorKeys("j", in: window)
@@ -536,7 +536,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(try await readDiff(view, reason).contains("大きすぎる"))
             try sendEditorKeys("j", in: window)
             #expect(try await readDiff(view, reason).contains("読み取れません"))
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             await pane.fileRead?.value
             #expect(try status(pane).contains("シンボリックリンク"))
             #expect(external == nil && pane.fileEditor == nil)
@@ -577,7 +577,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             for (index, path) in ["folder/file", "link", "test.command", "too-large"].enumerated() {
                 if index > 0 { try sendEditorKeys("j", in: window) }
                 try #require(view.state.file?.path == path)
-                try sendEditorKeys(index.isMultiple(of: 2) ? "\r" : "e", in: window)
+                try sendEditorKeys("\r", in: window)
                 await pane.fileRead?.value
                 #expect(try status(pane).contains(index < 2 ? "シンボリックリンク" : "エディターで開けません"))
                 #expect(pane.fileEditor == nil && external == nil)
@@ -664,7 +664,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(pane.fileRead == previous)
             try send("\r", code: 36, isARepeat: true, to: window)
             #expect(pane.fileRead == previous)
-            try sendEditorKeys(close == ":q\r" ? "e" : "\r", in: window)
+            try sendEditorKeys("\r", in: window)
             #expect(pane.fileRead != previous)
             try await waitFor { pane.fileEditor != nil }
             #expect(pane.fileEditor?.model.text == "current" && view.isHidden)
@@ -741,7 +741,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             try #require(view.selectCommit(common))
             await view.diffLoading?.value
             try #require(view.state.selectedPath != nil)
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             view.cancelRange()
             await pane.fileRead?.value
             #expect(pane.fileEditor == nil)
@@ -761,7 +761,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             try sendEditorKeys("yp", in: window)
             await pane.operations.pathCopyTask?.value
             #expect(board.string(forType: .string) == folder.resolvingSymlinksInPath().path)
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             await pane.gitRootTask?.value
             try #require(browser.activePane !== pane)
             #expect(browser.activePane.directoryPath == folder.resolvingSymlinksInPath().path)
@@ -794,7 +794,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             let middle = try #require(view.graph?.commits.first { $0.hash == head }?.parents.first)
             let common = try #require(view.graph?.commits.first { $0.parents.isEmpty }?.hash)
             let sidePath = file.resolvingSymlinksInPath().path
-            for (hash, key) in [(head, "e"), (common, "\r"), (middle, "\r")] {
+            for hash in [head, common, middle] {
                 // 共通のコミットだけ固定が必要。途中のコミットでは外す。
                 try #require(view.selectCommit(hash, pin: hash == head ? nil : .branch("refs/heads/side")))
                 await view.diffLoading?.value
@@ -802,7 +802,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
                 try sendEditorKeys("yp", in: window)
                 await pane.operations.pathCopyTask?.value
                 #expect(board.string(forType: .string) == sidePath)
-                try sendEditorKeys(key, in: window)
+                try sendEditorKeys("\r", in: window)
                 await pane.fileRead?.value
                 let editor = try #require(pane.fileEditor)
                 #expect(editor.file.url.path == sidePath)
@@ -842,7 +842,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             try sendEditorKeys("yp", in: window)
             await pane.operations.pathCopyTask?.value
             #expect(board.string(forType: .string) == view.reader.root.appending(component: "0.txt").path)
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             await pane.fileRead?.value
             let editor = try #require(pane.fileEditor)
             #expect(editor.file.gitReader?.expectedBranch == "refs/heads/main")
@@ -884,7 +884,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             let view = try await openGraph(browser, window)
             await view.diffLoading?.value
             let pane = browser.activePane
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             await pane.fileRead?.value
             let editor = try #require(pane.fileEditor)
             try sendEditorKeys("x:w\r", in: window)
@@ -894,7 +894,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             let first = try #require(second.graph?.commits.first { $0.parents.isEmpty }?.hash)
             try #require(second.selectCommit(first, pin: .branch("refs/heads/main")))
             await second.diffLoading?.value
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             await browser.activePane.fileRead?.value
             #expect(browser.activePane === pane && pane.fileEditor === editor)
             #expect(editor.file.gitReader?.expectedBranch == "refs/heads/main")
@@ -943,7 +943,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(pane.statusMessage == "side のworktreeを確認できません")
             try #require(view.selectCommit(head))
             await view.diffLoading?.value
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             await pane.fileRead?.value
             #expect(pane.fileEditor == nil && pane.statusMessage == "side のworktreeを確認できません")
         }
@@ -980,7 +980,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(browser.activePane.previewEntry?.path == sideFile)
             try sendEditorKeys("q", in: window)
             #expect(browser.activePane === pane)
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             try await waitFor { pane.fileEditor != nil }
             #expect(pane.fileEditor?.model.text == "worktreeの変更")
             #expect(pane.fileEditor?.file.url.resolvingSymlinksInPath().path
@@ -1013,7 +1013,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             let start = try #require(view.state.selection.flatMap { view.state.rows.firstIndex(of: $0) })
             try sendEditorKeys(String(repeating: "K", count: start), in: window)
             await view.diffLoading?.value
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             try await waitFor { pane.fileEditor != nil }
             try sendEditorKeys("x", in: window)
             // worktreeを消し、同じパスに別のリポジトリを置く
@@ -1048,7 +1048,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             await view.diffLoading?.value
             try #require(view.state.selection?.isWorkingTree == true && view.state.file?.path == "0.txt")
             try git(side, "checkout", "-q", "--", "0.txt")
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             view.reload(automatically: true)
             await view.loading?.value
             await pane.fileRead?.value
@@ -1076,7 +1076,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             await view.diffLoading?.value
             let selection = view.state.selection
             #expect(view.state.content == .text(old: nil, new: "text"))
-            try sendEditorKeys("e", in: window)
+            try sendEditorKeys("\r", in: window)
             try await waitFor { pane.fileEditor != nil }
             let editor = try #require(pane.fileEditor)
             #expect(editor.model.text == "current")
@@ -1101,7 +1101,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             try sendEditorKeys("gt\r", in: window)
             let original = browser.activePane
             try await waitFor { original.fileEditor != nil }
-            try sendEditorKeys("xgte", in: window)
+            try sendEditorKeys("xgt\r", in: window)
             try await waitFor { browser.activePane === original }
             #expect(original.editorDirty && pane.fileEditor == nil)
         }

@@ -57,6 +57,21 @@ public enum KeyResult: Equatable {
     case unhandled
 }
 
+/// 一覧と同じ4つの入力だけをエディターとGitビューにも通す。
+package enum QuickSwitch: Equatable {
+    case visited, recent, editorHistory, descendants
+
+    package init?(_ key: KeyStroke?) {
+        switch PaneKeys.interpret(key, after: [], mode: .navigation) {
+        case .command(.visitFolder): self = .visited
+        case .command(.recentFiles): self = .recent
+        case .command(.editorHistory): self = .editorHistory
+        case .command(.findDescendants): self = .descendants
+        default: return nil
+        }
+    }
+}
+
 public enum PaneKeys {
     private static let selectionBindings: [KeyStroke: PaneCommand] = [
         KeyStroke("y"): .copy, KeyStroke("d"): .trash,

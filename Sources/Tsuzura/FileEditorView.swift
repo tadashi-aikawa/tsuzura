@@ -43,13 +43,14 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private var rendering = false
     let syntaxDrawing = EditorSyntaxDrawing()
     private var yankTimer: Task<Void, Never>?
-    private struct SearchOrigin {
+    private struct ScrollOrigin {
         let y: CGFloat
         let cursor: Int
         let size: NSSize
         let cursorY: CGFloat?
     }
-    private var searchOrigin: SearchOrigin?
+    private var searchOrigin: ScrollOrigin?
+    private var locationOrigin: ScrollOrigin?
     private var pageColumn: (x: CGFloat, crossedWrap: Bool)?
     private var displayLineX: CGFloat?
 
@@ -244,8 +245,23 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         showSearchResult(from: origin, revealMatch: query != nil)
     }
 
-    private func showSearchResult(from origin: SearchOrigin, revealMatch: Bool = true) {
-        let follow = origin.cursor != model.cursor || (revealMatch && model.hasSearchHighlights)
+    func rememberLocationScroll() {
+        let bounds = scrollView.contentView.bounds
+        locationOrigin = ScrollOrigin(y: bounds.minY, cursor: model.cursor, size: bounds.size,
+                                      cursorY: textView.lineFragment(at: model.cursor).map { $0.minY - bounds.minY })
+    }
+
+    func finishLocationScroll(restoring: Bool) {
+        guard let origin = locationOrigin else { return }
+        locationOrigin = nil
+        // 本文のクリックでフォーカスが移ったときは、クリックした位置を優先する。
+        guard restoring else { return }
+        // 候補のプレビューを閉じ、本文が元の幅で折り返されてから位置を戻す。
+        window?.contentView?.layoutSubtreeIfNeeded()
+        scrollVertically(to: restoredY(from: origin), allowBlankAfterEOF: true)
+    }
+
+    private func restoredY(from origin: ScrollOrigin) -> CGFloat {
         var y = origin.y
         let size = scrollView.contentView.bounds.size
         if origin.size != size, let cursorY = origin.cursorY,
@@ -254,6 +270,12 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             let offset = wasVisible ? min(cursorY, max(0, size.height - fragment.height)) : cursorY
             y = fragment.minY - offset
         }
+        return y
+    }
+
+    private func showSearchResult(from origin: ScrollOrigin, revealMatch: Bool = true) {
+        let follow = origin.cursor != model.cursor || (revealMatch && model.hasSearchHighlights)
+        let y = restoredY(from: origin)
         scrollVertically(to: y, allowBlankAfterEOF: true)
         render(followCursor: follow, verticalOrigin: y, previousRow: model.line(at: origin.cursor))
     }
@@ -387,6 +409,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
 
     func reload(_ file: EditorFile) {
+        locationOrigin = nil
         resetVerticalColumns()
         jumpInvalidated?()
         clearYankHighlight()
@@ -443,7 +466,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         // カーソルが表示範囲外でも、ジャンプを始めた時点の本文を対象にする。
         if case .jump = action { return action }
         if !searching, model.searchInput != nil {
-            searchOrigin = SearchOrigin(y: origin.y, cursor: startingCursor, size: clip.bounds.size,
+            searchOrigin = ScrollOrigin(y: origin.y, cursor: startingCursor, size: clip.bounds.size,
                                         cursorY: textView.lineFragment(at: startingCursor).map { $0.minY - origin.y })
             render(followCursor: false)
             return action

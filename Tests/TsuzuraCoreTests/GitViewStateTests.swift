@@ -70,8 +70,10 @@ import Testing
         #expect(keys.interpret(key, isRepeat: true) == command)
     }
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
-        (KeyStroke("\r"), .open), (KeyStroke("e"), .open), (KeyStroke("r"), .reload),
-        (KeyStroke("o"), .openFolder), (KeyStroke("z"), .visitFolder),
+        (KeyStroke("\r"), .open), (KeyStroke("r", modifiers: .shift), .reload),
+        (KeyStroke("o"), .openFolder), (KeyStroke("z"), .quickSwitch(.visited)),
+        (KeyStroke("r"), .quickSwitch(.editorHistory)), (KeyStroke("e"), .quickSwitch(.recent)),
+        (KeyStroke("f"), .quickSwitch(.descendants)), (KeyStroke("f", modifiers: .shift), .filter),
         (KeyStroke("\t"), .toggleSidebar),
         (KeyStroke("q"), .close), (KeyStroke("g", modifiers: .shift), .moveSidebar(.last)),
     ] {
@@ -88,8 +90,6 @@ import Testing
     #expect(keys.interpret(KeyStroke(" "), isRepeat: true) == .consumed)
     #expect(keys.interpret(KeyStroke("b")) == .toggleRefs)
     #expect(keys.interpret(KeyStroke("b"), isRepeat: true) == .consumed)
-    #expect(keys.interpret(KeyStroke("f")) == .filter)
-    #expect(keys.interpret(KeyStroke("f"), isRepeat: true) == .consumed)
     for key in ["h", "x", "l"] {
         #expect(keys.interpret(KeyStroke(key)) == .consumed)
         #expect(!keys.isPending)
@@ -114,7 +114,7 @@ import Testing
     }
     _ = keys.interpret(KeyStroke("y"))
     #expect(keys.interpret(KeyStroke("y"), isRepeat: true) == .consumed)
-    #expect(keys.interpret(KeyStroke("f")) == .filter)
+    #expect(keys.interpret(KeyStroke("f")) == .quickSwitch(.descendants))
 }
 
 @Test func gitViewHoldingGReleasesPrefixBeforeTheNextMovement() {

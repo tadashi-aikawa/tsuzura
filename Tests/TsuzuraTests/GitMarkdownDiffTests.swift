@@ -253,7 +253,7 @@ private let kVKT: UInt16 = 17
             try sendEditorKeys("t", in: window)
             #expect(view.state.prefersRendered != before)
             #expect(try await readMarkdown(view, mode) == shown)
-            try sendEditorKeys("r", in: window)
+            try sendEditorKeys("R", in: window)
             try await settled()
         }
     }
@@ -399,7 +399,7 @@ private let kVKT: UInt16 = 17
                         document.querySelector('.body > .state')?.textContent ?? ''].join(' ');
                 """, arguments: ["revision": view.state.revision], in: nil, contentWorld: .defaultClient)
             #expect(dropped as? String == "false false 表示しています…")
-            try sendEditorKeys("r", in: window)
+            try sendEditorKeys("R", in: window)
             try await waitFor {
                 try await readMarkdown(view, "String(!document.body.inert && !!document.querySelector('.mdd'))") == "true"
             }
@@ -919,7 +919,7 @@ private let kVKT: UInt16 = 17
             try git(root, "add", ".")
             try git(root, "commit", "-qm", "next")
             try png(5).write(to: docs.appending(component: "logo.png"))
-            try sendEditorKeys("r", in: window)
+            try sendEditorKeys("R", in: window)
             try await waitFor { view.state.rows.count == rows + 1 }
             try sendEditorKeys("J", in: window)
             try await waitFor { if case .commit = view.state.selection { true } else { false } }
@@ -995,7 +995,7 @@ private let kVKT: UInt16 = 17
             try git(root, "add", "agents/obsidia/note.md")
             try git(root, "commit", "-qm", "next")
             let rows = view.state.rows.count
-            try sendEditorKeys("r", in: window)
+            try sendEditorKeys("R", in: window)
             try await waitFor { view.state.rows.count == rows + 1 }
             #expect(view.state.selection == .uncommitted)
             try sendEditorKeys("J", in: window)
