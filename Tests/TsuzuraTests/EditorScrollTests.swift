@@ -69,7 +69,10 @@ private let scrollBody = String(repeating: scrollBlock, count: 850) + "end"
         }
         try sendEditorKeys("\r", in: window)
         #expect(editor.model.row == row + 1)
-        try checkPosition()
+        // 幅によっては、行を分けると折り返しの行数が減る。増減した高さの分だけ下の行がずれる。
+        let upper = try #require(view.lineBounds(for: row, in: editor.model))
+        let lower = try #require(view.lineBounds(for: row + 1, in: editor.model))
+        try checkPosition(extraHeight: upper.height + lower.height - wrapped.height - view.lineHeight)
     }
 }
 
