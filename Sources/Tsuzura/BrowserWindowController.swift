@@ -663,7 +663,8 @@ class BrowserWindow: NSWindow {
             }
             let key = KeyStroke(event: event, editor: pane.fileEditor != nil)
             if pane.fileEditor != nil && event.modifierFlags.contains(.command) {
-                if key == KeyStroke("w", modifiers: .command) || key?.editorJumpCharacter != nil
+                if key == KeyStroke("w", modifiers: .command) || key == KeyStroke("j", modifiers: .command)
+                    || key?.editorJumpCharacter != nil
                     || key?.editorHalfPageCharacter != nil || key?.editorNumberCharacter != nil {
                     if pane.handle(key: key) { return true }
                 }

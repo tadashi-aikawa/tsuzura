@@ -47,11 +47,13 @@ private final class RecentFileSearchFixture: RecentFileSearching {
     }
 }
 
-@Test(.enabled(if: GitWorktree.executable() != nil), arguments: [false, true], ["e", "z", "f", "r"])
-@MainActor func quickSwitchFromEditorOrGit(git: Bool, key: String) async throws {
+@Test(.enabled(if: GitWorktree.executable() != nil), arguments: ["Ctrl+J", "⌘J", "Git"], ["e", "z", "f", "r"])
+@MainActor func quickSwitchFromEditorOrGit(sourceKey: String, key: String) async throws {
+    let git = sourceKey == "Git"
     let visits = VisitedFolderStore()
     let search = RecentFileSearchFixture()
-    try await withBrowser(fixtureExtension: "txt", visitedFolders: visits, recentFileSearch: search) { browser, window in
+    try await withBrowser(fixtureExtension: "txt", visitedFolders: visits, keyWindowCheck: { _ in true },
+                          recentFileSearch: search) { browser, window in
         let root = try repository(browser.activePane)
         let folder = root.appending(component: "訪問先", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -71,8 +73,13 @@ private final class RecentFileSearchFixture: RecentFileSearching {
         let selected = source.gitView?.state.selection
         for confirm in [false, true] {
             if !git {
-                window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
-                #expect(try status(source).contains("Ctrl+J"))
+                if sourceKey == "⌘J" {
+                    let event = try editorKeyEvent("j", .command, "j", in: window)
+                    try #require(window.performKeyEquivalent(with: event))
+                } else {
+                    window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
+                }
+                #expect(try status(source).contains(sourceKey))
             }
             try sendEditorKeys(key, in: window)
             let input = try #require(window.firstResponder as? NSTextView)

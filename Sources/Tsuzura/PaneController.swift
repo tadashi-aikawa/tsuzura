@@ -48,7 +48,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var jumpHasNoMatches = false
     private var jumpMatches: [Int: RowJump.Match] = [:]
     private var prefixKeys = PanePrefixKeys()
-    private(set) var awaitingQuickSwitch = false
+    private var quickSwitchPrefix: String?
+    var awaitingQuickSwitch: Bool { quickSwitchPrefix != nil }
     var awaitingPrefixKey: Bool {
         if awaitingQuickSwitch { return true }
         if fileEditor == nil, let gitView { return gitView.keys.awaitingPrefixKey }
@@ -358,7 +359,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         workspace?.cancelJump()
         if fileEditor != nil, searchField != nil { finishSearch(committing: nil) }
         fileEditor?.model.cancelPending()
-        awaitingQuickSwitch = false
+        quickSwitchPrefix = nil
         let wasEnteringCommand = prefixKeys.commandLine != nil || gitView?.keys.commandLine != nil
         gitView?.keys = GitViewKeys()
         prefixKeys = PanePrefixKeys()
@@ -970,7 +971,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         editor.clearYankHighlight()
         if awaitingQuickSwitch {
             guard !lastKeyWasRepeat else { return true }
-            awaitingQuickSwitch = false
+            quickSwitchPrefix = nil
             updateStatus()
             if let picker = QuickSwitch(key) { beginQuickSwitch(picker) }
             return true
@@ -993,15 +994,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             shortcut = key?.editorHalfPageCharacter ?? key?.editorNumberCharacter
             if model.mode == .normal { shortcut = shortcut ?? key?.editorJumpCharacter }
         }
-        if key?.modifiers.contains(.command) == true && shortcut == nil { return false }
-        if savingEditor { return true }
-        if key == KeyStroke("j", modifiers: .control), model.mode == .normal, !model.isEnteringText {
-            guard !lastKeyWasRepeat else { return true }
+        if model.mode == .normal, !model.isEnteringText, let key, key.key == "j",
+           key.modifiers == .command || key.modifiers == .control {
+            guard !savingEditor, !lastKeyWasRepeat else { return true }
             model.cancelPending()
-            awaitingQuickSwitch = true
+            quickSwitchPrefix = key.modifiers == .command ? "⌘J" : "Ctrl+J"
             setStatus("")
             return true
         }
+        if key?.modifiers.contains(.command) == true && shortcut == nil { return false }
+        if savingEditor { return true }
         guard let key else { return editor.model.mode != .insert }
         if editor.model.mode == .insert && (key.editorCharacter != "\u{1b}" || editor.textView.hasMarkedText()) { return false }
         guard let character = shortcut ?? key.editorCharacter else { return true }
@@ -1617,7 +1619,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let model = editor.model
             if pathField.showsUnsavedMark != model.dirty { updatePath() }
             let pending = editorJumpCommand ?? (model.pending == " " ? "Space" : model.pending)
-            let command = awaitingQuickSwitch ? "Ctrl+J" : awaitingPrefixKey ? "Ctrl+W" : pending
+            let command = quickSwitchPrefix ?? (awaitingPrefixKey ? "Ctrl+W" : pending)
             statusLabel.stringValue = [model.mode.rawValue, model.dirty ? "[+]" : "", model.searchStatus,
                                        command, model.message, statusMessage]
                 .filter { !$0.isEmpty }.joined(separator: "　")
