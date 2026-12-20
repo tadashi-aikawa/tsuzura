@@ -57,8 +57,11 @@ final class EditorGitPreview: NSView {
     }
 
     private func updateColors() {
-        layer?.backgroundColor = PaneStyle.candidates.cgColor
-        layer?.borderColor = PaneStyle.divider.cgColor
+        // 初期化中の描画用の外観は、アプリで固定した外観と異なることがある。
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = PaneStyle.candidates.cgColor
+            layer?.borderColor = PaneStyle.divider.cgColor
+        }
     }
 
     private static func formatted(_ preview: EditorGitBase.Preview) -> NSAttributedString {

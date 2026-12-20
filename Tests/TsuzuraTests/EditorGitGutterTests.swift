@@ -21,10 +21,12 @@ import Testing
         }
     }
 
-    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
-    func editorGitPreviewShowsOneHunkWithoutMovingTheCursor(_ appearance: NSAppearance.Name) async throws {
+    @Test(arguments: [TsuzuraConfig.Appearance.light, .dark])
+    func editorGitPreviewShowsOneHunkWithoutMovingTheCursor(_ appearance: TsuzuraConfig.Appearance) async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
-            window.appearance = NSAppearance(named: appearance)
+            let original = NSApp.appearance
+            defer { NSApp.appearance = original }
+            TsuzuraApp.applyAppearance(appearance)
             let pane = browser.activePane
             let url = try #require(pane.previewEntry?.url)
             try Data("先頭\n旧1\n間\n削除\n末尾\n消す\n".utf8).write(to: url)
@@ -37,6 +39,10 @@ import Testing
             try sendEditorKeys("jj d", in: window)
             try await waitFor { editor.gitPreview != nil }
             let preview = try #require(editor.gitPreview)
+            window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                #expect(preview.layer?.backgroundColor == PaneStyle.candidates.cgColor)
+                #expect(preview.layer?.borderColor == PaneStyle.divider.cgColor)
+            }
             #expect(preview.content.string == "- 旧1\n+ 新1\n+ 新2")
             #expect(editor.bounds.contains(preview.frame))
             #expect(window.firstResponder === editor.textView)
