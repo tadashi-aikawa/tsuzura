@@ -14,6 +14,62 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitDiffTests {
+    @Test func stagingKeepsTreeAndAcceptsRapidToggles() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            for name in ["0.txt", "1.txt", "2.txt"] {
+                try Data("変更\n".utf8).write(to: root.appending(path: name))
+            }
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            await view.diffLoading?.value
+            let tree = try #require(view.treeRevision)
+            let marks = "[...document.querySelectorAll('.stage-mark')].map(n => n.getAttribute('aria-label')).join(',')"
+            var graphs = 0
+            view.graphReloaded = { graphs += 1 }
+            try sendEditorKeys(" j j  ", in: window)
+            try await waitFor { !pane.isOperating }
+            #expect(view.treeRevision == tree)
+            #expect(try await readDiff(view, marks) == "ステージ済み,ステージ済み,未ステージ")
+            #expect(try await readDiff(view, "document.querySelector('.stage-count').textContent") == "ステージ済み 2件")
+            #expect(view.state.file?.path == "2.txt")
+            try sendEditorKeys("aac", in: window)
+            try await waitFor { !pane.isOperating }
+            #expect(pane.commitPanel == nil)
+            #expect(try await readDiff(view, marks) == "未ステージ,未ステージ,未ステージ")
+            try sendEditorKeys(" c", in: window)
+            try await waitFor { !pane.isOperating }
+            try #require(pane.commitPanel != nil)
+            try sendEditorKeys("\u{1b}ZQ", in: window)
+            #expect(graphs == 0 && view.treeRevision == tree)
+            #expect(try await view.reader.staging().files() == view.state.files)
+        }
+    }
+
+    @Test func stagingMarkdownChangesImageSourceWithoutRebuildingTree() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(path: "note.md")
+            try Data("# 元\n".utf8).write(to: file)
+            try git(root, "add", "note.md")
+            try git(root, "commit", "-qm", "Markdown")
+            try Data("# 変更\n![](photo.jpg)\n".utf8).write(to: file)
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let tree = try #require(view.treeRevision)
+            for stage in [GitDiffFile.Stage.staged, .unstaged] {
+                let document = view.state.document
+                try sendEditorKeys(" d", in: window)
+                try await waitFor { !browser.activePane.isOperating }
+                await view.diffLoading?.value
+                #expect(browser.activePane.statusMessage.contains("ステージ操作中"))
+                #expect(view.state.file?.stage == stage)
+                #expect(view.state.document > document)
+                #expect(view.treeRevision == tree)
+            }
+        }
+    }
+
     @Test func stagingAndCommittingFromGitView() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)

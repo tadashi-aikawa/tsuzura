@@ -217,6 +217,11 @@ struct GitTransport: Sendable {
                 throw GitSync.Failure.unknown("時間切れです。実行結果を確認してから再試行してください"
                     + (detail.isEmpty ? "" : "\n\n" + detail))
             }
+            // 両方ともEOFならpollは通知を受けられない。終了通知までの短い間だけ待つ。
+            if streams.allSatisfy({ $0.fd < 0 }) {
+                Thread.sleep(forTimeInterval: 0.001)
+                continue
+            }
             let ready = streams.withUnsafeMutableBufferPointer { poll($0.baseAddress, 2, 50) }
             if ready <= 0 { continue }
             for i in streams.indices where streams[i].revents != 0 {
@@ -227,7 +232,7 @@ struct GitTransport: Sendable {
                 if data[i].count > 262144 { data[i].removeFirst(data[i].count - 262144) }
             }
         }
-        process.waitUntilExit()
+        // ループを抜ける条件にプロセスの終了も含む。ここで再びRunLoopを回さない。
         let output = String(decoding: data[0], as: UTF8.self)
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
             let safe = diagnostics()

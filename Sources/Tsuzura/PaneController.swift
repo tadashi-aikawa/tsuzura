@@ -188,7 +188,26 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
     }
 
+    private struct StageInput {
+        let action: GitStaging.Action
+        let index: Int?
+        let tree: Int
+    }
+    private var stagingQueue: [StageInput]?
+
     private func startStaging(_ action: GitStaging.Action, in git: GitView) {
+        // 連打中も移動は受け付ける。実行時のカーソル位置でなく、打鍵した行を記録する。
+        if stagingQueue != nil {
+            guard isActivePane, let tree = git.treeRevision, !git.isReadingFileList,
+                  git.state.outline != .shown, git.state.selection?.isWorkingTree == true,
+                  stagingQueue?.last?.action != .commit,
+                  action == .toggleAll || action == .commit || (action == .toggle && git.state.activeFolder == nil) else {
+                setStatus("ステージ操作中のため、この操作は受け付けません")
+                return
+            }
+            stagingQueue?.append(StageInput(action: action, index: git.state.fileIndex, tree: tree))
+            return
+        }
         guard isActivePane, !isOperating, pushPanel == nil, commitPanel == nil,
               let window = git.window, window.attachedSheet == nil else { return }
         do {
@@ -229,6 +248,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             return
         }
         isOperating = true
+        if plan.changesIndexOnly {
+            stagingQueue = []
+            Task { await changeIndex(plan, in: git, repo: repo) }
+            return
+        }
         Task {
             var writingTree = false, started = false
             defer {
@@ -265,6 +289,49 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
         }
     }
+    private func changeIndex(_ first: GitStaging.Plan, in git: GitView, repo: String) async {
+        var plan = first
+        var updated: GitStaging?
+        var commit = false
+        defer {
+            stagingQueue = nil
+            isOperating = false
+            operations.finishSync(repo, pullStarted: false, checkout: false, refresh: true,
+                                  refreshMarks: true, updatedView: updated == nil ? nil : git)
+            if commit && updated != nil { startStaging(.commit, in: git) }
+        }
+        do {
+            while true {
+                let result = try await plan.changeIndex(dirtyCount: git.selectedDirtyCount)
+                guard let result, git.applyStages(result, plan: plan) else {
+                    updated = nil
+                    setStatus(stagingQueue?.isEmpty == false ? "一覧が変わったため続きの操作を中止しました" : "\(plan.operation.rawValue)しました")
+                    return
+                }
+                updated = result
+                guard let input = stagingQueue?.first else {
+                    if statusMessage.isEmpty { setStatus("\(plan.operation.rawValue)しました") }
+                    return
+                }
+                stagingQueue?.removeFirst()
+                guard input.tree == git.treeRevision, isActivePane else {
+                    setStatus("操作先が変わったため続きの操作を中止しました")
+                    return
+                }
+                if input.action == .commit { commit = true; return }
+                guard let next = try git.plan(input.action, at: input.index) else {
+                    setStatus("操作先が変わったため続きの操作を中止しました")
+                    return
+                }
+                plan = next
+            }
+        } catch {
+            updated = nil
+            let detail = (error as? GitSync.Failure)?.message ?? (error as? GitViewError)?.status ?? error.localizedDescription
+            setStatus(detail)
+        }
+    }
+
     private(set) var pushPanel: GitPushPanel?
     var showSyncFailure: (NSAlert, NSWindow) async -> Void = { alert, window in
         _ = await alert.beginSheetModal(for: window)

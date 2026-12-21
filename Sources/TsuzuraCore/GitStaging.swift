@@ -11,14 +11,14 @@ package struct GitStaging: Sendable {
     package let reader: GitViewReader
     let location: GitSync.Location?
     let branchHeaders: [Data]
-    let cached: Data
-    let staged: [Data: GitDiffFile]
-    let unstaged: [Data: GitDiffFile]
+    private(set) var status: Data
+    private(set) var staged: [Data: GitDiffFile]
+    private(set) var unstaged: [Data: GitDiffFile]
     let untracked: Set<Data>
     let intentToAdd: Set<Data>
     let submodules: Set<Data>
     let submoduleDiffs: [Data: Data]
-    let stamps: [Data: Stamp]
+    private(set) var stamps: [Data: Stamp]
     let blocked: Bool
     package let branch: String
     package var count: Int { staged.count }
@@ -62,6 +62,24 @@ package struct GitStaging: Sendable {
             seconds = info.st_ctimespec.tv_sec
             nanos = info.st_ctimespec.tv_nsec
         }
+    }
+
+    // porcelain v2 の X、インデックスのモード、blob、パスを照合する。
+    // 作業ツリーだけの追記や未追跡の追加はコミットの対象を変えない。
+    private func indexEntries() throws -> [Data: [Data]] {
+        var entries: [Data: [Data]] = [:]
+        for record in try GitViewRead.records(status) where record.starts(with: "1 ".utf8) {
+            let fields = record.split(separator: 32, maxSplits: 8, omittingEmptySubsequences: false)
+            guard fields.count == 9, let x = fields[1].first else { throw GitViewError.invalidOutput }
+            if x != 46 { entries[fields[8]] = [Data([x]), fields[4], fields[7]] }
+        }
+        return entries
+    }
+
+    func entry(for key: Data) -> GitDiffFile? {
+        guard var file = unstaged[key] ?? staged[key] else { return nil }
+        file.stage = staged[key] == nil ? .unstaged : unstaged[key] == nil ? .staged : .partial
+        return file
     }
 
     package func files(preferStaged file: GitDiffFile? = nil) -> [GitDiffFile] {
@@ -120,6 +138,88 @@ package struct GitStaging: Sendable {
         package var trashCount: Int { paths.filter(snapshot.untracked.contains).count }
         package var singlePath: String? { count == 1 ? String(data: paths[0], encoding: .utf8) : nil }
 
+        package var changesIndexOnly: Bool { operation == .stage || operation == .unstage }
+
+        package func matches(_ changes: GitStaging) -> Bool {
+            snapshot.location == changes.location && snapshot.status == changes.status
+        }
+
+        // 通常の変更では前後1回ずつのstatusで足りる。差分の再計算や履歴の再取得は行わない。
+        // nil は書き込み済みで、改名や相殺などのため一覧を再取得する必要があることを表す。
+        package func changeIndex(dirtyCount: Int?) async throws -> GitStaging? {
+            precondition(changesIndexOnly)
+            let reader = snapshot.reader
+            guard let location = snapshot.location, snapshot.submodules.isDisjoint(with: paths),
+                  try await reader.read(bytes: reader.limits.diffBytes, { try $0.stageStatus() }) == snapshot.status else {
+                try await execute()
+                return nil
+            }
+            try await FileIO.run {
+                Result { try run(location, message: "", trash: { _ in throw GitViewError.invalidOutput }) }
+            }.get()
+            do {
+                return try await updatedStaging(reader, at: location, dirtyCount: dirtyCount)
+            } catch {
+                throw GitViewError.failed("\(operation.rawValue)しましたが、表示の更新に失敗しました。一覧を再取得します")
+            }
+        }
+
+        private func updatedStaging(_ reader: GitViewReader, at location: GitSync.Location, dirtyCount: Int?) async throws -> GitStaging? {
+            try await reader.read(bytes: reader.limits.diffBytes) { read in
+                guard GitSync.Location(root: snapshot.root) == location else { throw GitViewError.noWorktree }
+                let status = try read.stageStatus()
+                if let changes = try applying(status) { return changes }
+
+                // 新規、削除、一部ステージでは行数や改名の組が変わりうる。statusは共用し、
+                // グラフ上の件数と対象外の行が同じなら新しい対象行だけを渡す。
+                guard let dirtyCount, try read.dirtyCount() == dirtyCount else { return nil }
+                let changes = try reader.staging(read, status: status)
+                let targets = Set(paths)
+                guard changes.location == location, !changes.blocked,
+                      changes.branchHeaders == snapshot.branchHeaders,
+                      changes.staged.filter({ !targets.contains($0.key) }) == snapshot.staged.filter({ !targets.contains($0.key) }),
+                      changes.unstaged.filter({ !targets.contains($0.key) }) == snapshot.unstaged.filter({ !targets.contains($0.key) }),
+                      paths.allSatisfy({ changes.entry(for: $0)?.stage == (operation == .stage ? .staged : .unstaged) }) else {
+                    return nil
+                }
+                return changes
+            }
+        }
+
+        // .M と M. の間だけなら比較元・行数・並びは同じ。新しいblobはGitの実行結果から取る。
+        // 別の行、HEAD、作業ツリーの内容にも変化があれば推測で一覧を作らない。
+        private func applying(_ status: Data) throws -> GitStaging? {
+            let before = try GitViewRead.records(snapshot.status)
+            let after = try GitViewRead.records(status)
+            guard before.count == after.count else { return nil }
+            var pending = Set(paths)
+            var result = snapshot
+            let adding = operation == .stage
+            for (old, new) in zip(before, after) where old != new {
+                let prefix = adding ? "1 .M N... " : "1 M. N... "
+                let next = adding ? "1 M. N... " : "1 .M N... "
+                guard old.starts(with: prefix.utf8), new.starts(with: next.utf8) else { return nil }
+                let a = old.split(separator: 32, maxSplits: 8, omittingEmptySubsequences: false)
+                let b = new.split(separator: 32, maxSplits: 8, omittingEmptySubsequences: false)
+                guard a.count == 9, b.count == 9, a[8] == b[8], a[6] == b[6],
+                      a[3] == b[3], a[5] == b[5], pending.remove(b[8]) != nil else { return nil }
+                let key = Data(b[8])
+                guard let file = adding ? result.unstaged.removeValue(forKey: key) : result.staged.removeValue(forKey: key),
+                      file.status == .modified, let path = file.worktreePath,
+                      let stamp = Stamp(root: snapshot.root, path: path, submodule: false),
+                      stamp == snapshot.stamps[key] else { return nil }
+                let blob = String(decoding: b[7], as: UTF8.self)
+                guard GitViewRead.isHash(blob) else { return nil }
+                let moved = GitDiffFile(path: path, oldPath: nil, rawPath: key, status: file.status,
+                                        additions: file.additions, deletions: file.deletions, binary: file.binary,
+                                        oldBlob: file.oldBlob, newBlob: adding ? blob : nil, workingCopy: !adding)
+                if adding { result.staged[key] = moved } else { result.unstaged[key] = moved }
+            }
+            guard pending.isEmpty else { return nil }
+            result.status = status
+            return result
+        }
+
         package func execute(message: String = "") async throws {
             try await execute(message: message) { url in
                 try FileManager.default.trashItem(at: url, resultingItemURL: nil)
@@ -130,7 +230,8 @@ package struct GitStaging: Sendable {
             let reader = snapshot.reader
             let current = try await reader.staging()
             guard let location = snapshot.location, current.location == location, !current.blocked,
-                  current.branchHeaders == snapshot.branchHeaders, current.cached == snapshot.cached else {
+                  current.branchHeaders == snapshot.branchHeaders, current.staged == snapshot.staged,
+                  try current.indexEntries() == snapshot.indexEntries() else {
                 throw GitViewError.failed("ブランチまたはステージが変わりました。変更を確認してください")
             }
             if operation == .stage || operation == .discard {
@@ -229,68 +330,85 @@ package struct GitStaging: Sendable {
     }
 }
 
+private extension GitViewRead {
+    func stageStatus() throws -> Data {
+        try git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z",
+                 "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"])
+    }
+}
+
 extension GitViewReader {
     package func staging(repeating: Bool = false) async throws -> GitStaging {
         if repeating { try await Task.sleep(for: Self.repeatDelay) }
         return try await read(bytes: limits.diffBytes) { read in
-            let location = GitSync.Location(root: worktree.root)
-            let status = try read.git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z",
-                                       "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"])
-            let records = try GitViewRead.records(status)
-            let headers = records.filter { $0.starts(with: "# branch.".utf8) }
-            guard let oid = headers.first, oid.starts(with: "# branch.oid ".utf8),
-                  let name = headers.first(where: { $0.starts(with: "# branch.head ".utf8) }) else {
-                throw GitViewError.invalidOutput
-            }
-            let branch = String(decoding: name.dropFirst("# branch.head ".utf8.count), as: UTF8.self)
-            let options = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "--numstat",
-                           "--ignore-submodules=dirty", "-z", "--"]
-            let cached = try read.git(["diff", "--cached", "-M"] + options)
-            let work = try read.git(["diff", "--no-renames"] + options)
-            let staged = try GitViewRead.parseDiff(cached, workingCopy: false)
-            var unstaged = try GitViewRead.parseDiff(work, workingCopy: true)
-            // index → 作業ツリーで A になる新規ファイルは git add -N。restore すると空になる。
-            let intentToAdd = Set(unstaged.filter { $0.status == .added }.map(\.rawPath))
-            var untracked = intentToAdd
-            var submodules = Set<Data>()
-            for record in records where record.starts(with: "1 ".utf8) {
-                let fields = record.split(separator: 32, maxSplits: 8, omittingEmptySubsequences: false)
-                guard fields.count == 9 else { throw GitViewError.invalidOutput }
-                if fields[4].elementsEqual("160000".utf8) || fields[5].elementsEqual("160000".utf8) {
-                    submodules.insert(Data(fields[8]))
-                }
-            }
-            for record in records where record.starts(with: "? ".utf8) && record.last != 47 {
-                let raw = Data(record.dropFirst(2))
-                untracked.insert(raw)
-                unstaged.append(GitDiffFile(path: try GitViewRead.path(raw), oldPath: nil, rawPath: raw,
-                                           status: .added, additions: nil, deletions: 0, binary: false,
-                                           oldBlob: nil, newBlob: nil, workingCopy: true))
-            }
-            var stamps: [Data: GitStaging.Stamp] = [:]
-            var submoduleDiffs: [Data: Data] = [:]
-            for file in unstaged where file.status != .deleted {
-                try read.check()
-                if let path = file.worktreePath {
-                    let module = submodules.contains(file.rawPath)
-                    stamps[file.rawPath] = .init(root: worktree.root, path: path, submodule: module)
-                    // --raw では作業ツリーのhashが0になる。子のHEADが動いてもフォルダのctimeは変わらない。
-                    if module && stamps[file.rawPath] != nil {
-                        submoduleDiffs[file.rawPath] = try read.git([
-                            "--literal-pathspecs", "diff", "--submodule=short", "--ignore-submodules=dirty",
-                            "--no-ext-diff", "--no-textconv", "--no-color", "--full-index", "--", path,
-                        ])
-                    }
-                }
-            }
-            let blocked = records.contains { $0.starts(with: "u ".utf8) }
-            func map(_ files: [GitDiffFile]) -> [Data: GitDiffFile] {
-                Dictionary(files.map { ($0.rawPath, $0) }, uniquingKeysWith: { _, last in last })
-            }
-            return GitStaging(reader: self, location: location, branchHeaders: headers, cached: cached,
-                              staged: map(staged), unstaged: map(unstaged), untracked: untracked,
-                              intentToAdd: intentToAdd, submodules: submodules, submoduleDiffs: submoduleDiffs, stamps: stamps,
-                              blocked: blocked, branch: branch)
+            try staging(read, status: read.stageStatus())
         }
+    }
+
+    fileprivate func staging(_ read: GitViewRead, status: Data) throws -> GitStaging {
+        let location = GitSync.Location(root: worktree.root)
+        let records = try GitViewRead.records(status)
+        let headers = records.filter { $0.starts(with: "# branch.".utf8) }
+        guard let oid = headers.first, oid.starts(with: "# branch.oid ".utf8),
+              let name = headers.first(where: { $0.starts(with: "# branch.head ".utf8) }) else {
+            throw GitViewError.invalidOutput
+        }
+        let branch = String(decoding: name.dropFirst("# branch.head ".utf8.count), as: UTF8.self)
+        let options = ["--no-ext-diff", "--no-textconv", "--no-abbrev", "--raw", "--numstat",
+                       "--ignore-submodules=dirty", "-z", "--"]
+        // --no-renames なので通常の追跡ファイルは「1 XY …」。変更のない側のdiffは起動しない。
+        // 未追跡の「?」はstatusから直接作る。競合などの別形式は両方を調べる。
+        func hasChanges(at offset: Int) -> Bool {
+            records.contains { record in
+                if record.starts(with: "# ".utf8) || record.starts(with: "? ".utf8) { return false }
+                return !record.starts(with: "1 ".utf8) || record.dropFirst(offset).first != 46
+            }
+        }
+        let cached = try hasChanges(at: 2) ? read.git(["diff", "--cached", "-M"] + options) : Data()
+        let work = try hasChanges(at: 3) ? read.git(["diff", "--no-renames"] + options) : Data()
+        let staged = try GitViewRead.parseDiff(cached, workingCopy: false)
+        var unstaged = try GitViewRead.parseDiff(work, workingCopy: true)
+        // index → 作業ツリーで A になる新規ファイルは git add -N。restore すると空になる。
+        let intentToAdd = Set(unstaged.filter { $0.status == .added }.map(\.rawPath))
+        var untracked = intentToAdd
+        var submodules = Set<Data>()
+        for record in records where record.starts(with: "1 ".utf8) {
+            let fields = record.split(separator: 32, maxSplits: 8, omittingEmptySubsequences: false)
+            guard fields.count == 9 else { throw GitViewError.invalidOutput }
+            if fields[4].elementsEqual("160000".utf8) || fields[5].elementsEqual("160000".utf8) {
+                submodules.insert(Data(fields[8]))
+            }
+        }
+        for record in records where record.starts(with: "? ".utf8) && record.last != 47 {
+            let raw = Data(record.dropFirst(2))
+            untracked.insert(raw)
+            unstaged.append(GitDiffFile(path: try GitViewRead.path(raw), oldPath: nil, rawPath: raw,
+                                       status: .added, additions: nil, deletions: 0, binary: false,
+                                       oldBlob: nil, newBlob: nil, workingCopy: true))
+        }
+        var stamps: [Data: GitStaging.Stamp] = [:]
+        var submoduleDiffs: [Data: Data] = [:]
+        for file in unstaged + staged where file.status != .deleted && stamps[file.rawPath] == nil {
+            try read.check()
+            if let path = file.worktreePath {
+                let module = submodules.contains(file.rawPath)
+                stamps[file.rawPath] = .init(root: worktree.root, path: path, submodule: module)
+                // --raw では作業ツリーのhashが0になる。子のHEADが動いてもフォルダのctimeは変わらない。
+                if module && file.workingCopy && stamps[file.rawPath] != nil {
+                    submoduleDiffs[file.rawPath] = try read.git([
+                        "--literal-pathspecs", "diff", "--submodule=short", "--ignore-submodules=dirty",
+                        "--no-ext-diff", "--no-textconv", "--no-color", "--full-index", "--", path,
+                    ])
+                }
+            }
+        }
+        let blocked = records.contains { $0.starts(with: "u ".utf8) }
+        func map(_ files: [GitDiffFile]) -> [Data: GitDiffFile] {
+            Dictionary(files.map { ($0.rawPath, $0) }, uniquingKeysWith: { _, last in last })
+        }
+        return GitStaging(reader: self, location: location, branchHeaders: headers, status: status,
+                          staged: map(staged), unstaged: map(unstaged), untracked: untracked,
+                          intentToAdd: intentToAdd, submodules: submodules, submoduleDiffs: submoduleDiffs, stamps: stamps,
+                          blocked: blocked, branch: branch)
     }
 }

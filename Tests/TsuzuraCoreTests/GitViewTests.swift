@@ -37,6 +37,50 @@ private struct Repository {
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 struct GitViewTests {
+    @Test func stagingChangesOnlyRequestedRowsAndRejectsStaleInput() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("a", "基準\n")
+            try repo.write("b", "残す\n")
+            try repo.write("gone", "削除\n")
+            try repo.commit("最初")
+            try repo.write("a", "最初の編集\n")
+            try repo.run("add", "a")
+            try repo.write("a", "次の編集\n")
+            try repo.write("b", "別の変更\n")
+            try repo.write("new", "新規\n")
+            try FileManager.default.removeItem(at: root.appending(path: "gone"))
+            var changes = try await repo.reader.staging()
+            for path in ["a", "b", "new", "gone", "gone", "new", "a", "b"] {
+                let file = try #require(changes.files().first { $0.path == path })
+                let result = try await changes.plan(.toggle, file: file).changeIndex(dirtyCount: 4)
+                changes = try #require(result)
+                let actual = try await repo.reader.staging()
+                #expect(changes.files() == actual.files())
+                #expect(changes.count == actual.count)
+            }
+            let pending = try changes.plan(.toggle, file: changes.files().first)
+            try repo.write("a", "別のプロセスの編集\n")
+            await #expect(throws: GitViewError.self) { try await pending.changeIndex(dirtyCount: 4) }
+            #expect(try await repo.reader.staging().count == 0)
+        }
+    }
+
+    @Test func stagingCancelsOutChangesAndRequestsNewTree() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("a", "元")
+            try repo.commit("最初")
+            try repo.write("a", "変更")
+            try repo.run("add", "a")
+            try repo.write("a", "元")
+            let changes = try await repo.reader.staging()
+            let plan = try changes.plan(.toggleAll, file: nil)
+            #expect(try await plan.changeIndex(dirtyCount: 1) == nil)
+            #expect(try await repo.reader.staging().files().isEmpty)
+        }
+    }
+
     @Test func stagingDiscardsIntentToAddViaTrash() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)

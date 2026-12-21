@@ -38,7 +38,8 @@ final class PaneOperations {
     }
 
     func finishSync(_ repo: String, pullStarted: Bool, checkout: Bool, refresh: Bool,
-                    feedback: String = "", refreshMarks: Bool = false, committedTree: URL? = nil) {
+                    feedback: String = "", refreshMarks: Bool = false, committedTree: URL? = nil,
+                    updatedView: GitView? = nil) {
         let marked = activeRepositories.removeValue(forKey: repo) ?? []
         for view in marked { view.showSync(nil, feedback: feedback) }
         if pullStarted, let tree = pulling {
@@ -53,7 +54,7 @@ final class PaneOperations {
             }
             if let view = pane.gitView {
                 if view.graph?.syncRepository == repo || marked.contains(view) {
-                    if refresh { pane.reload() }
+                    if refresh && view !== updatedView { pane.reload() }
                 }
             } else if checkout {
                 pane.reloadAfterOperation(focus: nil, removed: [])

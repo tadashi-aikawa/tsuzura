@@ -569,7 +569,9 @@ private extension GitViewRead {
         }
         return result
     }
+}
 
+extension GitViewRead {
     func dirtyCount() throws -> Int {
         // 一覧の Git 表示と同じ dirty を使う。parliament の none はサブモジュールを調べる子プロセスが
         // サンドボックスに拒否され、cannot fork() で status ごと失敗する。内部だけの編集は件数に含めない。
@@ -585,7 +587,9 @@ private extension GitViewRead {
         }
         return count
     }
+}
 
+private extension GitViewRead {
     func tags(limit: Int) throws -> (refs: [Ref], truncated: Bool) {
         let data = try git(["for-each-ref", "--sort=refname", "--sort=-creatordate", "--count=\(limit + 1)",
                             "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)",

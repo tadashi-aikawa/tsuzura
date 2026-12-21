@@ -23,7 +23,7 @@ final class GitView: NSView {
     let diff = WebPreview(content: .gitDiff)
     private(set) var diffLoading: Task<Void, Never>?
     private(set) var fileDrawing: Task<Void, Error>?
-    private var treeRevision: Int?
+    private(set) var treeRevision: Int?
     private var staging: GitStaging?
 
     func toggleStageSide() {
@@ -32,14 +32,59 @@ final class GitView: NSView {
         readFiles(stagedSide: !staged)
     }
 
-    func plan(_ action: GitStaging.Action) throws -> GitStaging.Plan? {
+    func plan(_ action: GitStaging.Action, at index: Int? = nil) throws -> GitStaging.Plan? {
         guard state.selection?.isWorkingTree == true, state.filterHits == nil,
               state.outline != .shown, treeRevision != nil, !isReadingFileList,
               let staging, diffReader?.sameWorktree(as: staging.reader) == true,
               staging.repository == graph?.syncRepository else { return nil }
-        if state.activeFolder != nil && (action == .toggle || action == .discard) { return nil }
-        return try staging.plan(action, file: state.file)
+        if index == nil, state.activeFolder != nil && (action == .toggle || action == .discard) { return nil }
+        return try staging.plan(action, file: index.map { state.files[$0] } ?? state.file)
     }
+    var selectedDirtyCount: Int? {
+        if state.selection == .uncommitted { return graph?.dirtyCount }
+        return graph?.worktrees.first { $0.selection == state.selection }?.dirtyCount
+    }
+
+    /// 同じworktreeの同じ一覧だけに適用する。別の行の本文を読んでいるときは待たせない。
+    func applyStages(_ changes: GitStaging, plan: GitStaging.Plan) -> Bool {
+        guard let staging, let treeRevision, !isReadingFileList, state.selection?.isWorkingTree == true,
+              diffReader?.sameWorktree(as: changes.reader) == true, plan.matches(staging) else { return false }
+        self.staging = changes
+        let wasPartial = state.file?.stage == .partial
+        let indexes = state.updateStages(changes, plan: plan)
+        guard indexes.count == plan.count else { return false }
+        guard let json = try? JSONEncoder().encode(indexes.map { state.files[$0] }) else { return false }
+        diff.callAsyncJavaScript("return gitDiff.stages(generation, indexes, json, count)", arguments: [
+            "generation": treeRevision, "indexes": indexes, "json": String(decoding: json, as: UTF8.self), "count": changes.count,
+        ], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, self.treeRevision == treeRevision else { return }
+            if (try? result.get()) as? Bool != true { readFiles() }
+        }
+        guard let index = state.fileIndex, let file = state.file else { return true }
+        let selected = indexes.contains(index)
+        // Markdownの本文が同じでも、埋め込み画像を読む側やインデックスの画像が替わる。
+        let refreshImages = selected && (file.isImage || state.fileIsMarkdown)
+            || state.fileIsMarkdown && state.prefersRendered && indexes.contains { state.files[$0].isImage }
+        guard selected || refreshImages else { return true }
+        listingBase = changes.base(for: file)
+        if refreshImages { state.invalidateImageSource() }
+        // フィルター・改行変換などでステージの本文だけが変わる場合がある。
+        // チェックの描画と次の操作を止めずに確かめ、同じ本文ならスクロール位置も保つ。
+        if wasPartial || refreshImages || state.content == nil {
+            updateFile()
+        } else {
+            diffLoading?.cancel()
+            diffLoading = Task { [weak self, request = state.revision, previous = state.content] in
+                do {
+                    _ = try await self?.readContent(file, request: request, previous: previous)
+                } catch {
+                    if !Task.isCancelled { self?.diffFailed() }
+                }
+            }
+        }
+        return true
+    }
+
     private(set) var state = GitViewState() {
         // 文書(本文・行とファイル・描画かソースか)が替わったら、画像の読み込みを取り消して数え直す。
         // 画像の無い文書やソース差分へ移ったときも、待っている読み込みを残さない。

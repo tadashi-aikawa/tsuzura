@@ -1,4 +1,4 @@
-import { computed, createApp, h, nextTick, shallowRef, watch } from "vue";
+import { computed, createApp, h, nextTick, shallowReactive, shallowRef, watch } from "vue";
 import DiffFileTree from "./DiffFileTree.vue";
 import DiffImagePair from "./DiffImagePair.vue";
 import DiffSourceView from "./DiffSourceView.vue";
@@ -82,7 +82,7 @@ const dark = matchMedia("(prefers-color-scheme: dark)");
 const theme = shallowRef(dark.matches ? "dark" : "light");
 dark.addEventListener("change", () => { theme.value = dark.matches ? "dark" : "light"; });
 let files = [];
-let stagedCount = null;
+const stagedCount = shallowRef(null);
 let version = 0;
 let request = 0;
 let renderID = 0;
@@ -434,7 +434,7 @@ function render() {
       h("div", { class: "side-tabs", role: "tablist", "aria-label": "差分のサイドバー" }, [
         sidebarTab("files", "ファイル", !showingOutline.value),
         items.length > 0 && sidebarTab("outline", "見出し", showingOutline.value),
-        stagedCount !== null && h("span", { class: "stage-count" }, "ステージ済み " + stagedCount + "件"),
+        stagedCount.value !== null && h("span", { class: "stage-count" }, "ステージ済み " + stagedCount.value + "件"),
       ]),
       // タブを戻したときにフォルダの開閉とスクロール位置を保つため、ツリーを作り直さない。
       h("div", { class: ["side-scroll", { copied: !!highlight.value }], role: "tabpanel",
@@ -622,6 +622,17 @@ globalThis.gitDiff = {
     keptTop = null;
     document.body.inert = true;
   },
+  // 同じツリー内の更新。選択行が先に動いても、操作した行のチェックだけを替える。
+  stages(generation, indexes, json, count) {
+    if (generation !== version || document.body.inert) return false;
+    const rows = JSON.parse(json);
+    for (const [i, index] of indexes.entries()) {
+      const row = rows[i];
+      Object.assign(files[index], { additions: undefined, oldPath: undefined }, row);
+    }
+    stagedCount.value = count;
+    return true;
+  },
   selectFolder(generation, selection) {
     if (generation !== version || document.body.inert) return;
     folder.value = selection;
@@ -632,7 +643,11 @@ globalThis.gitDiff = {
     rendered.value = render;
     if (json !== null) {
       files = JSON.parse(json);
-      stagedCount = files[0]?.stage ? files.filter(file => file.stage !== "unstaged").length : null;
+      stagedCount.value = null;
+      if (files[0]?.stage) {
+        files = files.map(file => shallowReactive(file));
+        stagedCount.value = files.filter(file => file.stage !== "unstaged").length;
+      }
       version = generation;
       nodes.value = tree(files, selection);
       matches.value = treeMatches(nodes.value, offsets);

@@ -268,7 +268,7 @@ package struct GitWorktree {
             }
         }
         while openPipes == 0, process.isRunning, !isCancelled(), clock.now < readDeadline {
-            Thread.sleep(forTimeInterval: 0.01)
+            Thread.sleep(forTimeInterval: 0.001)
         }
         guard !isCancelled() else { return .stopped }
         guard openPipes == 0, !process.isRunning else { return .timedOut }
