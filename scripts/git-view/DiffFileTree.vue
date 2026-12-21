@@ -7,6 +7,7 @@ import DiffTreeIcon from "./DiffTreeIcon.vue";
 
 const STATUS_LABEL = { added: "追加", modified: "変更", deleted: "削除", renamed: "名前の変更" };
 const STATUS_MARK = { added: "A", modified: "M", deleted: "D", renamed: "R" };
+const STAGE_LABEL = { staged: "ステージ済み", partial: "一部ステージ済み", unstaged: "未ステージ" };
 
 const props = defineProps<{
   nodes: DiffTreeNode[];
@@ -50,6 +51,8 @@ const emit = defineEmits<{ select: [index: number]; folder: [first: number, dept
         :data-index="node.index"
         @click="emit('select', node.index)"
       >
+        <span v-if="node.file.stage" class="stage-mark" :class="node.file.stage"
+          role="img" :aria-label="STAGE_LABEL[node.file.stage]" :title="STAGE_LABEL[node.file.stage]"></span>
         <span class="badge" :class="`is-${node.file.status}`" :title="STATUS_LABEL[node.file.status]">
           {{ STATUS_MARK[node.file.status] }}
         </span>
@@ -167,6 +170,28 @@ details:not([open]) > .dir > .when-open {
 .file.on :deep(.tree-icon) {
   color: var(--bg);
 }
+
+.stage-mark {
+  display: grid;
+  place-content: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  color: var(--diff-add);
+}
+.stage-mark.unstaged { color: var(--fg-mid); }
+.on .stage-mark { color: inherit; }
+.stage-mark.staged::after {
+  content: "";
+  width: 7px;
+  height: 4px;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.stage-mark.partial::after { content: ""; width: 7px; height: 2px; background: currentColor; }
 
 .badge {
   flex: none;

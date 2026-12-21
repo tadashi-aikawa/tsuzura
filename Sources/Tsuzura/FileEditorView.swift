@@ -81,7 +81,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         gitPreviewTask?.cancel()
     }
 
-    @objc private func reloadGitBase() {
+    @objc func reloadGitBase() {
         dismissGitPreview()
         gitLoad?.cancel()
         gitComparison?.cancel()
@@ -287,7 +287,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         }
     }
 
-    init(file: EditorFile, board: NSPasteboard) {
+    init(file: EditorFile, board: NSPasteboard, tracksGit: Bool = true) {
         self.file = file
         self.board = board
         model = VimEditor(file: file, searchHistory: Self.searchHistory)
@@ -352,6 +352,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         syntaxDrawing.editor = self
         render()
         // 外部でコミットしただけならファイルの更新日時は変わらない。
+        guard tracksGit else { return }
         NotificationCenter.default.addObserver(self, selector: #selector(reloadGitBase),
             name: NSApplication.didBecomeActiveNotification, object: nil)
         reloadGitBase()

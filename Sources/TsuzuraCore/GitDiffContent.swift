@@ -424,6 +424,12 @@ extension GitViewReader {
         }
         // ルートコミットの旧側は空なので、画像は無い。
         guard let tree = side == .old ? base.old : base.new else { return GitImageNames(paths: [:], truncated: false) }
+        if tree == GitDiffBase.index {
+            return try await read(bytes: limits.diffBytes) { read in
+                let (data, truncated) = try read.gitPrefix(["ls-files", "-z", "--cached"])
+                return GitImageNames.parse(Self.completeRecords(data, truncated: truncated), truncated: truncated)
+            }
+        }
         guard GitViewRead.isHash(tree) else { throw GitViewError.invalidOutput }
         return try await read(bytes: limits.diffBytes) { read in
             let (data, truncated) = try read.gitPrefix(["ls-tree", "-r", "-z", "--full-tree", tree, "--"])
@@ -497,6 +503,23 @@ extension GitViewReader {
         }
         // ルートコミットの旧側は空なので、画像は無い。
         guard let tree = side == .old ? base.old : base.new else { return none }
+        if tree == GitDiffBase.index {
+            return try await read(bytes: limits.diffBytes) { read in
+                let data = try read.git(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"] + candidates)
+                var entries: [Data: Data] = [:]
+                for record in try GitViewRead.records(data) {
+                    guard let tab = record.firstIndex(of: 9) else { throw GitViewError.invalidOutput }
+                    entries[Data(record[(tab + 1)...])] = record[..<tab]
+                }
+                guard let entry = candidates.lazy.compactMap({ entries[Data($0.utf8)] }).first else { return none }
+                let fields = entry.split(separator: 32).map { String(decoding: $0, as: UTF8.self) }
+                guard fields.count == 3, ["100644", "100755"].contains(fields[0]), fields[2] == "0",
+                      let size = try read.blobSizes([fields[1]])[fields[1]], size <= limit else {
+                    return GitImageLookup(location: nil, examined: [], blocked: true)
+                }
+                return GitImageLookup(location: GitImageLocation(source: .blob(fields[1]), size: size), examined: [])
+            }
+        }
         guard GitViewRead.isHash(tree) else { throw GitViewError.invalidOutput }
         return try await read(bytes: limits.diffBytes) { read in
             // ls-tree はパスをワイルドカードとして読まない。パスはバイト列のまま照らす(NFCとNFDだけが違う名前を混同しない)。

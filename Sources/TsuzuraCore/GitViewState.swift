@@ -541,6 +541,7 @@ package struct GitViewKeys {
         case toggleSidebar
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
         case cycleImageMode, flipImage, toggleRefs, keymap
+        case staging(GitStaging.Action), toggleStageSide
         case search(SearchDirection), repeatSearch(reverse: Bool)
         case consumed
     }
@@ -599,9 +600,15 @@ package struct GitViewKeys {
         case KeyStroke("t"): return .toggleRendered
         case KeyStroke("\t"): return .toggleSidebar
         case KeyStroke("s"): return .toggleDiffLayout
-        // 画像の見せ方(並べる・差分・切り替え)を巡る。Spaceは切り替えで新旧を入れ替える。
+        // 画像の新旧は履歴と未コミット変更で同じキーにする。
         case KeyStroke("i"): return .cycleImageMode
-        case KeyStroke(" "): return .flipImage
+        case KeyStroke("x"): return .flipImage
+        case KeyStroke(" "): return .staging(.toggle)
+        case KeyStroke("a"): return .staging(.toggleAll)
+        case KeyStroke("m"): return .toggleStageSide
+        case KeyStroke("d"): return .staging(.discard)
+        case KeyStroke("d", modifiers: .shift): return .staging(.discardAll)
+        case KeyStroke("c"): return .staging(.commit)
         // 一覧の v と同じく、今いる行を起点にして J・K で範囲を広げる。
         case KeyStroke("v"): return .toggleRange
         case KeyStroke("\u{1b}"): return .cancelRange
@@ -628,8 +635,8 @@ package struct GitViewKeys {
         // 変更のかたまりの移動はparliamentと同じ。どこに居るかは差分のページが持つ。
         case KeyStroke("]"), KeyStroke("j", modifiers: .control): .moveHunk(1)
         case KeyStroke("["), KeyStroke("k", modifiers: .control): .moveHunk(-1)
-        case KeyStroke("d"): .halfPage(1)
-        case KeyStroke("u"): .halfPage(-1)
+        case KeyStroke("d", modifiers: .control), KeyStroke("d", modifiers: .command): .halfPage(1)
+        case KeyStroke("u", modifiers: .control), KeyStroke("u", modifiers: .command): .halfPage(-1)
         default: nil
         }
     }

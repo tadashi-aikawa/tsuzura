@@ -36,11 +36,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private(set) var fileRead: Task<Void, Never>?
     private var gitEditorPath: String?
     private(set) var savingEditor = false
-    var editorDirty: Bool { fileEditor?.model.dirty == true }
+    var editorDirty: Bool { fileEditor?.model.dirty == true || commitPanel != nil }
     var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
     private(set) var gitView: GitView?
     private var gitViewTop: NSLayoutConstraint?
-    var preferredResponder: NSView { fileEditor?.textView ?? gitView ?? table as NSView }
+    var preferredResponder: NSView { commitPanel?.editor.textView ?? fileEditor?.textView ?? gitView ?? table as NSView }
     var layoutCommand: ((LayoutCommand) -> Void)?
     weak var workspace: PaneWorkspace?
     private var jumpQuery: String?
@@ -183,6 +183,88 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     let operations: PaneOperations
     private var pendingOperationReload: (focus: URL?, removed: [FileReference])?
     private(set) var isOperating = false
+    private(set) var commitPanel: GitCommitPanel?
+    var confirmDiscard: (NSAlert, NSWindow) async -> Bool = { alert, window in
+        await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
+    }
+
+    private func startStaging(_ action: GitStaging.Action, in git: GitView) {
+        guard isActivePane, !isOperating, pushPanel == nil, commitPanel == nil,
+              let window = git.window, window.attachedSheet == nil else { return }
+        do {
+            guard let plan = try git.plan(action) else { return }
+            fileRead?.cancel()
+            guard action == .commit else { execute(plan, in: git); return }
+            holdsLastKey = true
+            let panel = GitCommitPanel(plan.snapshot, board: clipboard.board)
+            panel.frame = view.bounds
+            panel.finish = { [weak self, weak git] message in
+                guard let self, let git else { return }
+                if let message { execute(plan, in: git, message: message) }
+                else {
+                    dismissCommit()
+                    setStatus("コミットを中止しました")
+                }
+            }
+            commitPanel = panel
+            view.addSubview(panel)
+            window.makeFirstResponder(panel.editor.textView)
+        } catch {
+            setStatus((error as? GitViewError)?.status ?? error.localizedDescription)
+        }
+    }
+
+    private func dismissCommit() {
+        commitPanel?.removeFromSuperview()
+        commitPanel = nil
+        if isActivePane { view.window?.makeFirstResponder(gitView) }
+    }
+
+    private func execute(_ plan: GitStaging.Plan, in git: GitView, message: String = "") {
+        guard let window = git.window, let repo = plan.snapshot.repository, !isOperating,
+              operations.reserve(repo) else {
+            let reason = "このリポジトリでGitの操作中です"
+            commitPanel?.failed(reason)
+            setStatus(reason)
+            return
+        }
+        isOperating = true
+        Task {
+            var writingTree = false, started = false
+            defer {
+                isOperating = false
+                operations.finishSync(repo, pullStarted: writingTree, checkout: writingTree, refresh: started,
+                                      refreshMarks: started && !writingTree,
+                                      committedTree: started && plan.operation == .commit ? plan.snapshot.root : nil)
+            }
+            do {
+                if plan.operation == .discard {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "未ステージの変更を戻しますか？"
+                    let target = plan.singlePath ?? "\(plan.count)件のファイル"
+                    var lines = [plan.snapshot.root.path, target]
+                    if plan.trashCount > 0 { lines.append("新規ファイル\(plan.trashCount)件はゴミ箱へ移します。") }
+                    if plan.skipped > 0 { lines.append("サブモジュール\(plan.skipped)件は変更しません。") }
+                    if plan.count > plan.trashCount { lines.append("追跡中のファイルの変更は元に戻せません。") }
+                    alert.informativeText = lines.joined(separator: "\n")
+                    alert.addButton(withTitle: "キャンセル").keyEquivalent = "\r"
+                    alert.addButton(withTitle: "変更を戻す").hasDestructiveAction = true
+                    guard await confirmDiscard(alert, window), git.window === window, isActivePane else { return }
+                    try operations.beginPull(plan.snapshot.root, operation: plan.operation.rawValue)
+                    writingTree = true
+                }
+                started = true
+                try await plan.execute(message: message)
+                if plan.operation == .commit { dismissCommit() }
+                setStatus(plan.operation == .discard ? "未ステージの変更を戻しました" : "\(plan.operation.rawValue)しました")
+            } catch {
+                let detail = (error as? GitSync.Failure)?.message ?? (error as? GitViewError)?.status ?? error.localizedDescription
+                commitPanel?.failed(detail)
+                setStatus(detail)
+            }
+        }
+    }
     private(set) var pushPanel: GitPushPanel?
     var showSyncFailure: (NSAlert, NSWindow) async -> Void = { alert, window in
         _ = await alert.beginSheetModal(for: window)
@@ -190,7 +272,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var executeSync: (GitSync) async throws -> GitSync.Outcome = { try await $0.execute() }
 
     func startSync(_ action: GitSync.Action, graph: GitCommitGraph) {
-        guard !isOperating, pushPanel == nil, isActivePane, let gitView, fileEditor == nil, let window = gitView.window,
+        guard !isOperating, pushPanel == nil, commitPanel == nil, isActivePane, let gitView, fileEditor == nil, let window = gitView.window,
               window.attachedSheet == nil, gitView.graph == graph else { return }
         guard let repo = graph.syncRepository else {
             setStatus("作業ツリーの所属を確認できません")
@@ -930,6 +1012,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
+    func refreshGitMarks() {
+        gitStatusLoader.invalidatePreviewCache()
+        refreshGitStatus(after: .now)
+    }
+
     private func refreshGitStatus(after listingStarted: ContinuousClock.Instant) {
         invalidateGitStatusRead()
         guard state.readError == nil else {
@@ -1075,6 +1162,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 fileRead?.cancel()
                 gitView.moveSidebar(move, repeating: lastKeyWasRepeat)
             case .halfPage(let step): gitView.scrollDiff(step)
+            case .staging(let action): startStaging(action, in: gitView)
+            case .toggleStageSide: gitView.toggleStageSide()
             case .copyPath(let format):
                 copyGitPath(format, in: gitView)
             case .openFolder:

@@ -9,6 +9,11 @@ enum EditorLineEnding: UInt8, Sendable {
 }
 
 public struct EditorFile: Sendable {
+    // コミット欄はファイルを開かず、保存先はパネル内のバッファだけ。
+    package static var commitMessage: Self {
+        let url = URL(filePath: "/dev/null/COMMIT_EDITMSG")
+        return Self(url: url, target: url, raw: "", hasBOM: false, info: stat())
+    }
     // 読み込み時の上限。挿入中に上限を越えた本文も保存できる。
     package static let limit = 1024 * 1024
     package let url: URL

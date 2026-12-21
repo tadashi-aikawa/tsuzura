@@ -188,7 +188,7 @@ const highlightMeta = computed(() => {
     <figure class="face" :data-side="shown.key">
       <figcaption class="label">{{ shown.label }}</figcaption>
       <!-- 新旧の両方を重ねて読み込んでおき、見せる側だけを出す。ラベルと画像を同じ瞬間に入れ替える -->
-      <div class="stage flip" title="クリックか Space で変更前と変更後を切り替えます" @click="emit('flip')">
+      <div class="stage flip" title="クリックか x で変更前と変更後を切り替えます" @click="emit('flip')">
         <p v-if="shown.broken" class="note alert">画像として読めませんでした</p>
         <!-- URLが替わった側の <img> は作り直す。読み込みの間に前の画像を残さない -->
         <template v-for="entry in faces" :key="`${entry.key}:${entry.src}`">

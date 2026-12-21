@@ -123,7 +123,8 @@ struct GitTransport: Sendable {
     var ssh = "/usr/bin/ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"
     var timeout: Duration = .seconds(60)
 
-    func run(_ args: [String], pushing: Bool, reader: GitViewReader, deadline: ContinuousClock.Instant) throws -> String {
+    func run(_ args: [String], pushing: Bool, reader: GitViewReader, deadline: ContinuousClock.Instant,
+             input: Data? = nil) throws -> String {
         guard ContinuousClock.now < deadline else { throw GitSync.Failure("実行時間の上限に達しました") }
         var env = ProcessInfo.processInfo.environment.filter {
             ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK"].contains($0.key)
@@ -134,8 +135,8 @@ struct GitTransport: Sendable {
             env["GIT_CONFIG_GLOBAL"] = "/dev/null"
         }
         let root = reader.worktree.root
-        if pushing {
-            // pre-pushの git -C が別のリポジトリを扱えるよう、親への探索だけを止める。
+        if pushing || args.first == "commit" {
+            // フックの git -C が別のリポジトリを扱えるよう、親への探索だけを止める。
             let parent = root.deletingLastPathComponent().path
             guard !parent.contains(":") else { throw GitSync.Failure("親フォルダのパスに : が含まれています") }
             env["GIT_CEILING_DIRECTORIES"] = parent
@@ -162,7 +163,19 @@ struct GitTransport: Sendable {
         process.currentDirectoryURL = reader.worktree.root
         process.arguments = ["--no-pager", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
                              "-c", "submodule.recurse=false", "-c", "core.fsmonitor=false"] + args
-        process.standardInput = FileHandle.nullDevice
+        // 長いパス一覧やコミットメッセージは引数に載せない。匿名の一時ファイルなら、
+        // hookの出力待ちと標準入力の書き込み待ちが互いに詰まらない。
+        let stream = input == nil ? nil : tmpfile()
+        defer { if let stream { fclose(stream) } }
+        if let input {
+            guard let stream else { throw GitSync.Failure("Gitの入力を準備できません") }
+            let handle = FileHandle(fileDescriptor: fileno(stream), closeOnDealloc: false)
+            try handle.write(contentsOf: input)
+            try handle.seek(toOffset: 0)
+            process.standardInput = handle
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
         let out = Pipe(), err = Pipe()
         process.standardOutput = out
         process.standardError = err

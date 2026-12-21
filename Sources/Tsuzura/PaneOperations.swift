@@ -13,23 +13,23 @@ final class PaneOperations {
     }
     private(set) var pulling: URL?
 
-    func reserve(_ repo: String, action: GitSync.Action, source: GitView? = nil) -> Bool {
+    func reserve(_ repo: String, action: GitSync.Action? = nil, source: GitView? = nil) -> Bool {
         guard activeRepositories[repo] == nil else { return false }
         let views = panes.allObjects.compactMap(\.gitView).filter { $0.graph?.syncRepository == repo }
         activeRepositories[repo] = views
         // 同じリポジトリの別のworktreeに、そのブランチをpullしたような表示を出さない。
-        for view in views { view.showSync(view === source ? action.rawValue : "locked") }
+        for view in views { view.showSync(view === source ? action?.rawValue : "locked") }
         return true
     }
 
-    func beginPull(_ root: URL) throws {
+    func beginPull(_ root: URL, operation: String = "pull") throws {
         guard !blocksHistory, !isReplayingHistory, !panes.allObjects.contains(where: \.savingEditor) else {
-            throw GitViewError.failed("ファイル操作中はpullできません")
+            throw GitViewError.failed("ファイル操作中は\(operation)を実行できません")
         }
         for pane in panes.allObjects {
             if let file = pane.fileEditor?.file, FileUndoHistory.overlaps(file.url, tree: root) ||
                 FileUndoHistory.overlaps(file.target, tree: root) {
-                throw GitViewError.failed("pullする作業ツリーのエディターを閉じてください")
+                throw GitViewError.failed("\(operation)の前に、対象の作業ツリーのエディターを閉じてください")
             }
         }
         pulling = root
@@ -37,7 +37,8 @@ final class PaneOperations {
         for pane in panes.allObjects where pane.fileEditor == nil { pane.fileRead?.cancel() }
     }
 
-    func finishSync(_ repo: String, pullStarted: Bool, checkout: Bool, refresh: Bool, feedback: String = "") {
+    func finishSync(_ repo: String, pullStarted: Bool, checkout: Bool, refresh: Bool,
+                    feedback: String = "", refreshMarks: Bool = false, committedTree: URL? = nil) {
         let marked = activeRepositories.removeValue(forKey: repo) ?? []
         for view in marked { view.showSync(nil, feedback: feedback) }
         if pullStarted, let tree = pulling {
@@ -45,12 +46,19 @@ final class PaneOperations {
             if checkout { history.discardOperations(in: tree) }
         }
         for pane in panes.allObjects {
+            if let committedTree, let editor = pane.fileEditor,
+               FileUndoHistory.overlaps(editor.file.url, tree: committedTree) ||
+               FileUndoHistory.overlaps(editor.file.target, tree: committedTree) {
+                editor.reloadGitBase()
+            }
             if let view = pane.gitView {
                 if view.graph?.syncRepository == repo || marked.contains(view) {
                     if refresh { pane.reload() }
                 }
             } else if checkout {
                 pane.reloadAfterOperation(focus: nil, removed: [])
+            } else if refreshMarks {
+                pane.refreshGitMarks()
             }
         }
     }

@@ -158,6 +158,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let operations = browser?.activePane.operations ?? .shared
         guard !operations.isOperating else { return .terminateCancel }
         if let browser {
+            if let panel = browser.panes.compactMap(\.commitPanel).first {
+                let notice = "コミットメッセージを保存して閉じるか、:q! で破棄してください"
+                if browser.activePane.commitPanel === panel { panel.failed(notice) }
+                else { browser.activePane.setStatus(notice) }
+                return .terminateCancel
+            }
             guard !browser.panes.contains(where: \.savingEditor) else { return .terminateCancel }
             let dirty = browser.panes.filter(\.editorDirty)
             if !dirty.isEmpty {

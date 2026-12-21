@@ -24,6 +24,22 @@ final class GitView: NSView {
     private(set) var diffLoading: Task<Void, Never>?
     private(set) var fileDrawing: Task<Void, Error>?
     private var treeRevision: Int?
+    private var staging: GitStaging?
+
+    func toggleStageSide() {
+        guard !isReadingFileList, state.outline != .shown, state.activeFolder == nil,
+              let staged = state.file?.stagedSide else { return }
+        readFiles(stagedSide: !staged)
+    }
+
+    func plan(_ action: GitStaging.Action) throws -> GitStaging.Plan? {
+        guard state.selection?.isWorkingTree == true, state.filterHits == nil,
+              state.outline != .shown, treeRevision != nil, !isReadingFileList,
+              let staging, diffReader?.sameWorktree(as: staging.reader) == true,
+              staging.repository == graph?.syncRepository else { return nil }
+        if state.activeFolder != nil && (action == .toggle || action == .discard) { return nil }
+        return try staging.plan(action, file: state.file)
+    }
     private(set) var state = GitViewState() {
         // 文書(本文・行とファイル・描画かソースか)が替わったら、画像の読み込みを取り消して数え直す。
         // 画像の無い文書やソース差分へ移ったときも、待っている読み込みを残さない。
@@ -221,6 +237,7 @@ final class GitView: NSView {
             return await names.value
         }
         guard let tree = request.side == .old ? base.old : base.new else { return nil }
+        if tree == GitDiffBase.index { return try? await source.imageNames(side: request.side, base: base) }
         if let index = treeNames.firstIndex(where: { $0.tree == tree }) { return await treeNames[index].names.value }
         let names = Task { try? await source.imageNames(side: request.side, base: base) }
         treeNames.append((tree, names))
@@ -845,7 +862,8 @@ final class GitView: NSView {
                                  in: nil, in: .defaultClient, completionHandler: nil)
     }
 
-    private func readFiles(repeating: Bool = false, refresh: Bool = false) {
+    private func readFiles(repeating: Bool = false, refresh: Bool = false, stagedSide: Bool? = nil) {
+        let preferred = (stagedSide ?? state.file?.stagedSide) == true ? state.file : nil
         diffLoading?.cancel()
         readingFiles = true
         if !refresh { invalidateTree() }
@@ -856,13 +874,21 @@ final class GitView: NSView {
             do {
                 let files: [GitDiffFile]
                 var base: GitDiffBase?
+                var snapshot: GitStaging?
                 var message = "変更のあるファイルはありません"
                 do {
                     if let selection {
                         guard let reader else { throw GitViewError.noWorktree }
-                        let listing = try await reader.listing(for: selection, repeating: repeating)
-                        files = listing.files
-                        base = listing.base
+                        if selection.isWorkingTree {
+                            let changes = try await reader.staging(repeating: repeating)
+                            files = await FileIO.run { changes.files(preferStaged: preferred) }
+                            snapshot = changes
+                            base = files.first.map(changes.base(for:))
+                        } else {
+                            let listing = try await reader.listing(for: selection, repeating: repeating)
+                            files = listing.files
+                            base = listing.base
+                        }
                     } else {
                         files = []
                     }
@@ -872,11 +898,12 @@ final class GitView: NSView {
                     message = (error as? GitViewError)?.status ?? "ファイルの一覧を取得できません"
                 }
                 guard let self, !Task.isCancelled, state.revision == request else { return }
+                staging = snapshot
                 if refresh, treeRevision != nil, state.files == files, let file = state.file, let base {
                     readingFiles = false
                     // 本文が同じときは WebKit を呼ばず、展開した行とスクロール位置も残す。
                     // 本文が替われば文書が進み、画像はこの一覧の比較元から、新しい文書の番号で読み直される。
-                    listingBase = base
+                    listingBase = snapshot?.base(for: file) ?? base
                     let drew = try await readContent(file, request: request, previous: state.content)
                     guard !drew, !Task.isCancelled, state.revision == request else { return }
                     // 一覧と本文が同じでも、比較元か作業ツリーの画像が替わっていれば画像だけを読み直す。
@@ -1112,6 +1139,7 @@ final class GitView: NSView {
     @discardableResult
     private func readContent(_ file: GitDiffFile, request: Int, repeating: Bool = false,
                              previous: GitDiffContent? = nil, tree: String? = nil) async throws -> Bool {
+        if let staging { listingBase = staging.base(for: file) }
         var content: GitDiffContent
         // 要求の時点の読み手で、本文もSVGの新旧も読む。
         let source = diffReader
@@ -1214,6 +1242,8 @@ final class GitView: NSView {
     // Webが本文を受け取ったら true。古い要求として断られたら false。
     @discardableResult
     private func show(_ data: [String: Any], request: Int, tree: String?) async throws -> Bool {
+        var data = data
+        if let staged = state.file?.stagedSide { data["stagedSide"] = staged }
         let render = state.prefersRendered
         guard let tree else {
             return try await diff.runScriptApplied("return gitDiff.show(revision, data, render)",
@@ -1288,7 +1318,10 @@ final class GitView: NSView {
             clearError()
             statusChanged?()
         }
-        if let show = action["showOutline"] as? Bool, action["document"] as? Int == state.document {
+        if let side = action["stagedSide"] as? Bool, action["revision"] as? Int == state.revision,
+           let current = state.file?.stagedSide, current != side {
+            toggleStageSide()
+        } else if let show = action["showOutline"] as? Bool, action["document"] as? Int == state.document {
             showOutline(show)
         } else if let first = action["first"] as? Int, let depth = action["depth"] as? Int {
             state.selectFolder(firstFile: first, depth: depth)

@@ -648,6 +648,10 @@ class BrowserWindow: NSWindow {
         if event.type == .keyDown, let browser = windowController as? BrowserWindowController,
            browser.keyWindowCheck?(self) ?? isKeyWindow {
             let pane = browser.activePane
+            if let panel = pane.commitPanel {
+                if panel.handleEquivalent(event) { return true }
+                return super.performKeyEquivalent(with: event)
+            }
             if handleTabShortcut(event, in: browser) { return true }
             if pane.pushPanel != nil { return super.performKeyEquivalent(with: event) }
             if keymap != nil {
@@ -671,6 +675,8 @@ class BrowserWindow: NSWindow {
                 return super.performKeyEquivalent(with: event)
             }
             if pane.awaitingPrefixKey { return pane.handle(key: key) }
+            if pane.gitView != nil, !pane.isChoosingLocation, key?.editorHalfPageCharacter != nil,
+               (firstResponder as? NSTextView)?.isFieldEditor != true { return pane.handle(key: key) }
             if key == KeyStroke("c", modifiers: .command), firstResponder === pane.table,
                pane.copySelection(from: browser.preview) { return true }
             switch PaneKeys.interpret(key, after: [], mode: .navigation) {
@@ -692,6 +698,11 @@ class BrowserWindow: NSWindow {
             case .leftMouseDown: bar.cancelPress()
             default: break
             }
+        }
+        if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.commitPanel {
+            if event.type == .keyDown, panel.handle(event.editorEscapeEquivalent) { return }
+            sendAppKitEvent(event)
+            return
         }
         if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.pushPanel {
             if event.type == .keyDown {
@@ -910,7 +921,7 @@ class BrowserWindow: NSWindow {
         if browser.workspace.isJumping || heldJumpKeys.contains(event.keyCode) { return true }
         let key = KeyStroke(event: event)
         if key == KeyStroke("w", modifiers: .command) { return true }
-        guard browser.activePane.fileEditor == nil,
+        guard browser.activePane.fileEditor == nil, browser.activePane.commitPanel == nil,
               (firstResponder as? NSTextView)?.isFieldEditor != true else { return false }
         return PaneKeys.interpret(key, after: [], mode: browser.activePane.inputMode)
             == .command(.closeOrHide)

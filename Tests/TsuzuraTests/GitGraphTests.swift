@@ -849,7 +849,9 @@ private func position(_ pane: PaneController) throws -> String {
                 let map = try #require(host.keymap)
                 let rows = try #require(map.scroll.documentView)
                 let groups = rows.subviews
-                try #require(groups.count == 5)
+                try #require(groups.count == (git ? 6 : 5))
+                let second = groups[groups.count - 3]
+                let tabs = try #require(groups.last)
                 map.scroll.scrollerStyle = .legacy
                 map.needsLayout = true
                 for width in [850, 1120, 850, 420, 1120] {
@@ -869,15 +871,15 @@ private func position(_ pane: PaneController) throws -> String {
                         #expect(!groups.prefix(index).contains { $0.frame.intersects(group.frame) })
                     }
                     if width == 1120 {
-                        #expect(groups[0].frame.maxX < groups[2].frame.minX)
-                        #expect(groups[2].frame.maxX < groups[4].frame.minX)
-                        #expect(groups[0].frame.minY == groups[4].frame.minY)
+                        #expect(groups[0].frame.maxX < second.frame.minX)
+                        #expect(second.frame.maxX < tabs.frame.minX)
+                        #expect(groups[0].frame.minY == tabs.frame.minY)
                         #expect(rows.frame.height <= map.scroll.contentSize.height)
                         #expect(map.scroll.contentView.bounds.minY == 0)
                     } else if width == 850 {
-                        #expect(groups[0].frame.minX == groups[4].frame.minX)
-                        #expect(groups[0].frame.maxX < groups[2].frame.minX)
-                        #expect(groups[4].frame.minY > groups[3].frame.maxY)
+                        #expect(groups[0].frame.minX == tabs.frame.minX)
+                        #expect(groups[0].frame.maxX < second.frame.minX)
+                        #expect(groups.dropLast().allSatisfy { tabs.frame.minY > $0.frame.maxY })
                     } else {
                         #expect(columns.count == 1)
                         map.handle(KeyStroke("j"))

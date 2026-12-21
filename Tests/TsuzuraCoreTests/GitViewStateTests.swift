@@ -62,7 +62,8 @@ import Testing
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
         (KeyStroke("j", modifiers: .shift), .moveRow(1)), (KeyStroke("k", modifiers: .shift), .moveRow(-1)),
         (KeyStroke("j"), .moveSidebar(.next)), (KeyStroke("k"), .moveSidebar(.previous)),
-        (KeyStroke("d"), .halfPage(1)), (KeyStroke("u"), .halfPage(-1)),
+        (KeyStroke("d", modifiers: .control), .halfPage(1)), (KeyStroke("u", modifiers: .control), .halfPage(-1)),
+        (KeyStroke("d", modifiers: .command), .halfPage(1)), (KeyStroke("u", modifiers: .command), .halfPage(-1)),
         (KeyStroke("]"), .moveHunk(1)), (KeyStroke("["), .moveHunk(-1)),
         (KeyStroke("j", modifiers: .control), .moveHunk(1)), (KeyStroke("k", modifiers: .control), .moveHunk(-1)),
     ] {
@@ -75,6 +76,9 @@ import Testing
         (KeyStroke("r"), .quickSwitch(.editorHistory)), (KeyStroke("e"), .quickSwitch(.recent)),
         (KeyStroke("f"), .quickSwitch(.descendants)), (KeyStroke("f", modifiers: .shift), .filter),
         (KeyStroke("\t"), .toggleSidebar),
+        (KeyStroke(" "), .staging(.toggle)), (KeyStroke("a"), .staging(.toggleAll)),
+        (KeyStroke("d"), .staging(.discard)), (KeyStroke("d", modifiers: .shift), .staging(.discardAll)),
+        (KeyStroke("c"), .staging(.commit)), (KeyStroke("x"), .flipImage), (KeyStroke("m"), .toggleStageSide),
         (KeyStroke("q"), .close), (KeyStroke("g", modifiers: .shift), .moveSidebar(.last)),
     ] {
         #expect(keys.interpret(key) == command)
@@ -86,15 +90,12 @@ import Testing
     #expect(keys.interpret(KeyStroke("s"), isRepeat: true) == .consumed)
     #expect(keys.interpret(KeyStroke("i")) == .cycleImageMode)
     #expect(keys.interpret(KeyStroke("i"), isRepeat: true) == .consumed)
-    #expect(keys.interpret(KeyStroke(" ")) == .flipImage)
-    #expect(keys.interpret(KeyStroke(" "), isRepeat: true) == .consumed)
     #expect(keys.interpret(KeyStroke("b")) == .toggleRefs)
     #expect(keys.interpret(KeyStroke("b"), isRepeat: true) == .consumed)
-    for key in ["h", "x", "l"] {
+    for key in ["h", "u", "l"] {
         #expect(keys.interpret(KeyStroke(key)) == .consumed)
         #expect(!keys.isPending)
     }
-    #expect(keys.interpret(KeyStroke("d", modifiers: .shift)) == .consumed)
     #expect(keys.interpret(nil) == .consumed)
 }
 

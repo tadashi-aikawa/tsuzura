@@ -250,6 +250,13 @@ package final class VimEditor {
         savedFinalEnding = file.finalEnding
         updateDirty()
     }
+
+    package func saveDraft() {
+        saved = buffer.string
+        savedEndings = buffer.mixedEndings
+        savedFinalEnding = buffer.finalEnding
+        updateDirty()
+    }
     private func updateDirty() {
         dirty = !buffer.string.isEqual(to: saved as String) || buffer.mixedEndings != savedEndings
             || buffer.finalEnding != savedFinalEnding

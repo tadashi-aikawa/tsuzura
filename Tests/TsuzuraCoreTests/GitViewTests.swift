@@ -37,6 +37,187 @@ private struct Repository {
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 struct GitViewTests {
+    @Test func stagingDiscardsIntentToAddViaTrash() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("a", "最初")
+            try repo.commit("初版")
+            try repo.write("new.txt", "新しい本文")
+            try repo.run("add", "-N", "new.txt")
+            let plan = try await repo.reader.staging().plan(.discardAll, file: nil)
+            try #require(plan.trashCount == 1)
+            let destination = home.appending(path: "trashed")
+            try await plan.execute { try FileManager.default.moveItem(at: $0, to: destination) }
+            #expect(try String(contentsOf: destination, encoding: .utf8) == "新しい本文")
+            #expect(try await repo.reader.staging().files().isEmpty)
+        }
+    }
+
+    @Test func stagingRespectsCommitHookGlobsAndIgnoresNestedRepository() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("a.txt", "最初")
+            try repo.run("init", "-q", "nested")
+            let hook = root.appending(path: ".git/hooks/pre-commit")
+            try repo.write(".git/hooks/pre-commit", """
+                #!/bin/sh
+                test -z "$GIT_DIR$GIT_WORK_TREE" || exit 1
+                test "$(git diff --cached --name-only -- '*.txt')" = a.txt || exit 1
+
+                """)
+            try #require(chmod(hook.path, 0o755) == 0)
+            let changes = try await repo.reader.staging()
+            try #require(changes.files().map(\.path) == ["a.txt"])
+            try await changes.plan(.toggleAll, file: nil).execute()
+            try await repo.reader.staging().plan(.commit, file: nil).execute(message: "検査済み")
+            #expect(try await repo.reader.graph().commits.first?.subject == "検査済み")
+        }
+    }
+
+    @Test func stagingHandlesSymlinksAndIgnoresUnrelatedEdits() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            let link = root.appending(path: "docs/link")
+            try repo.write("docs/target", "元")
+            try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "target")
+            let changes = try await repo.reader.staging()
+            let file = try #require(changes.files().first { $0.path == "docs/link" })
+            try repo.write("other", "別の変更")
+            try await changes.plan(.toggle, file: file).execute()
+            let staged = try await repo.reader.staging()
+            try #require(staged.count == 1)
+            try FileManager.default.removeItem(at: link)
+            try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "missing")
+            let mixed = try await repo.reader.staging()
+            try await mixed.plan(.discard, file: file).execute()
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == "target")
+            try await staged.plan(.toggleAll, file: nil).execute()
+            #expect(try await repo.reader.staging().count == 3)
+        }
+    }
+
+    @Test func stagingTargetsOnlySelectedWorktreeAndHandlesRenames() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("before", "元")
+            try repo.commit("初版")
+            let side = home.appending(component: "side", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", "-b", "side", side.path)
+            try repo.run("-C", side.path, "mv", "before", "after")
+            try repo.write("before", "main")
+            let graph = try await repo.reader.graph()
+            let tree = try #require(graph.worktrees.first { !$0.current })
+            let reader = try #require(await repo.reader.opening(worktree: tree.root, expected: tree.identity))
+            var changes = try await reader.staging()
+            #expect(changes.branch == "side" && changes.repository == graph.syncRepository)
+            let rename = try #require(changes.files().first)
+            #expect(rename.status == .renamed && rename.stage == .staged)
+            try await changes.plan(.toggle, file: rename).execute()
+            changes = try await reader.staging()
+            #expect(changes.count == 0 && changes.files().count == 2)
+            try await changes.plan(.toggleAll, file: nil).execute()
+            try await reader.staging().plan(.commit, file: nil).execute(message: "改名")
+            #expect(try await reader.graph().head != graph.head)
+            #expect(try await repo.reader.graph().head == graph.head)
+            #expect(try await repo.reader.staging().count == 0)
+            #expect(try String(contentsOf: root.appending(path: "before"), encoding: .utf8) == "main")
+        }
+    }
+
+    @Test func stagingTrashFailureKeepsUntrackedFile() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("new", "残す")
+            let changes = try await repo.reader.staging()
+            let plan = try changes.plan(.discard, file: changes.files().first)
+            await #expect(throws: POSIXError.self) {
+                try await plan.execute { _ in throw POSIXError(.EACCES) }
+            }
+            #expect(try String(contentsOf: root.appending(path: "new"), encoding: .utf8) == "残す")
+        }
+    }
+
+    @Test func stagingMixedFileAndDiscardPreserveIndex() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("a", "元")
+            try repo.write("gone", "復元")
+            try repo.commit("最初")
+            try repo.write("a", "ステージ")
+            let changes = try await repo.reader.staging()
+            try await changes.plan(.toggle, file: changes.files().first).execute()
+            try repo.write("a", "元")
+            try FileManager.default.removeItem(at: root.appending(path: "gone"))
+            try repo.write("new", "未追跡")
+            try repo.write(".gitignore", "ignored\n")
+            try repo.run("add", ".gitignore")
+            try repo.write("ignored", "残す")
+            let mixed = try await repo.reader.staging()
+            let work = try #require(mixed.files().first { $0.path == "a" })
+            let cached = try #require(mixed.files(preferStaged: work).first { $0.path == "a" })
+            #expect(work.stage == .partial && !work.showsStaged && cached.showsStaged)
+            #expect(try await repo.reader.content(of: work) == .text(old: "ステージ", new: "元"))
+            #expect(try await repo.reader.content(of: cached) == .text(old: "元", new: "ステージ"))
+            let discard = try mixed.plan(.discardAll, file: nil)
+            #expect(discard.count == 3 && discard.trashCount == 1)
+            try await discard.execute { url in
+                #expect(url.lastPathComponent == "new")
+                try FileManager.default.moveItem(at: url, to: home.appending(path: "trashed"))
+            }
+            #expect(try String(contentsOf: root.appending(path: "a"), encoding: .utf8) == "ステージ")
+            #expect(try String(contentsOf: root.appending(path: "gone"), encoding: .utf8) == "復元")
+            #expect(try String(contentsOf: root.appending(path: "ignored"), encoding: .utf8) == "残す")
+            #expect(try await repo.reader.staging().files().allSatisfy { $0.stage == .staged })
+        }
+    }
+
+    @Test func stagingUnbornLiteralPathsAndCommitOnlyIndex() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write(":*\n.txt", "first")
+            try repo.write("a.txt", "next")
+            var changes = try await repo.reader.staging()
+            let file = try #require(changes.files().first { $0.path == ":*\n.txt" })
+            try await changes.plan(.toggle, file: file).execute()
+            changes = try await repo.reader.staging()
+            #expect(changes.count == 1)
+            try await changes.plan(.toggleAll, file: nil).execute()
+            changes = try await repo.reader.staging()
+            #expect(changes.count == 2)
+            try await changes.plan(.toggleAll, file: nil).execute()
+            changes = try await repo.reader.staging()
+            #expect(changes.count == 0)
+            try await changes.plan(.toggle, file: file).execute()
+            let commit = try await repo.reader.staging().plan(.commit, file: nil)
+            try repo.write(":*\n.txt", "later")
+            try await commit.execute(message: "最初\n\n本文\n")
+            #expect(try await repo.reader.graph().commits.first?.subject == "最初")
+            let remaining = try await repo.reader.staging()
+            #expect(remaining.count == 0 && remaining.files().count == 2)
+            let later = try #require(remaining.files().first { $0.path == file.path })
+            #expect(try await repo.reader.content(of: later) == .text(old: "first", new: "later"))
+        }
+    }
+
+    @Test func stagingStopsAfterExternalEditOrIndexChange() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("a", "最初")
+            try repo.commit("最初")
+            try repo.write("a", "変更")
+            let discard = try await repo.reader.staging().plan(.discardAll, file: nil)
+            try repo.write("a", "更新")
+            await #expect(throws: GitViewError.self) { try await discard.execute() }
+            #expect(try String(contentsOf: root.appending(path: "a"), encoding: .utf8) == "更新")
+            try repo.run("add", "a")
+            let plan = try await repo.reader.staging().plan(.commit, file: nil)
+            try repo.write("a", "差し替え")
+            try repo.run("add", "a")
+            await #expect(throws: GitViewError.self) { try await plan.execute(message: "別の内容") }
+            #expect(try await repo.reader.graph().commits.count == 1)
+        }
+    }
+
     @Test func symlinkBlobContainsItsTargetButWorkingCopyDoesNotFollowIt() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)
@@ -80,6 +261,16 @@ struct GitViewTests {
                          "-c", "user.email=fixture@example.invalid", "commit", "-qam", "advance")
             #expect(try await repo.reader.graph().dirtyCount == 1)
             let work = try await repo.reader.files(for: .uncommitted)
+            let changes = try await repo.reader.staging()
+            #expect(throws: GitViewError.self) {
+                _ = try changes.plan(.discard, file: changes.files().first)
+            }
+            let pending = try changes.plan(.toggleAll, file: nil)
+            try repo.run("-C", root.appending(component: "module").path, "-c", "user.name=Fixture",
+                         "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "advance again")
+            await #expect(throws: GitViewError.self) { try await pending.execute() }
+            try await repo.reader.staging().plan(.toggleAll, file: nil).execute()
+            #expect(try await repo.reader.staging().files().first?.stage == .staged)
             try repo.commit("update gitlink")
             let hash = try #require(try await repo.reader.graph().head)
             let committed = try await repo.reader.files(for: .commit(hash))

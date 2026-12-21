@@ -819,6 +819,30 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
 .file.on[data-v-difffiletree] .tree-icon {
   color: var(--bg);
 }
+.stage-mark[data-v-difffiletree] {
+  display: grid;
+  place-content: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  color: var(--diff-add);
+}
+.stage-mark.unstaged[data-v-difffiletree] { color: var(--fg-mid);
+}
+.on .stage-mark[data-v-difffiletree] { color: inherit;
+}
+.stage-mark.staged[data-v-difffiletree]::after {
+  content: "";
+  width: 7px;
+  height: 4px;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.stage-mark.partial[data-v-difffiletree]::after { content: ""; width: 7px; height: 2px; background: currentColor;
+}
 .badge[data-v-difffiletree] {
   flex: none;
   width: 1em;
@@ -3232,6 +3256,7 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
 .file.on[data-v-difffiletree] .tree-icon { color: var(--tsz-on-cursor); }
 .side { font-family: var(--git_sidebar-family, inherit); --file-size: var(--git_sidebar-size, 13px); }
 .side-tabs { height: auto; min-height: 30px; flex-wrap: wrap; }
+.stage-count { margin-left: auto; align-self: center; padding: 0 4px; color: var(--fg-mid); font-size: 11px; }
 .side-tabs button { font-size: calc(var(--file-size) * 12 / 13); }
 .file[data-v-difffiletree], .dir[data-v-difffiletree] {
   height: max(26px, calc(var(--file-size) * 1.55 + 5px)); padding: 0 8px;

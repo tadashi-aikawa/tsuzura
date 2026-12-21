@@ -14,6 +14,120 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitDiffTests {
+    @Test func stagingAndCommittingFromGitView() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try git(root, "config", "user.name", "テスト")
+            try git(root, "config", "user.email", "test@example.invalid")
+            try git(root, "config", "core.hooksPath", "/dev/null")
+            try git(root, "config", "commit.gpgSign", "false")
+            let url = root.appending(path: "new.txt")
+            try Data("ステージ".utf8).write(to: url)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let mark = "document.querySelector('.on .stage-mark')?.getAttribute('aria-label') ?? ''"
+            #expect(try await readDiff(view, mark) == "未ステージ")
+            try sendEditorKeys("c", in: window)
+            #expect(pane.commitPanel == nil)
+            try sendEditorKeys(" ", in: window)
+            try await waitFor { !pane.isOperating && view.state.file?.stage == .staged }
+            #expect(try await readDiff(view, mark) == "ステージ済み")
+            try Data("追記".utf8).write(to: url)
+            view.reload(automatically: true)
+            await view.loading?.value
+            #expect(try await readDiff(view, mark) == "一部ステージ済み")
+            #expect(view.state.content == .text(old: "ステージ", new: "追記"))
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('.stage-side button:last-child').click()")
+            try await waitFor { view.state.file?.stagedSide == true }
+            await view.diffLoading?.value
+            #expect(view.state.content == .text(old: nil, new: "ステージ"))
+            try sendEditorKeys("m", in: window)
+            await view.diffLoading?.value
+            #expect(view.state.file?.stagedSide == false)
+            #expect(view.state.content == .text(old: "ステージ", new: "追記"))
+            try sendEditorKeys("c", in: window)
+            let panel = try #require(pane.commitPanel)
+            #expect(window.firstResponder === panel.editor.textView)
+            panel.editor.textView.insertText("件名\n\n本文", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try sendEditorKeys("\u{1b}:w\r", in: window)
+            #expect(pane.commitPanel === panel && !pane.isOperating)
+            try sendEditorKeys(":q\r", in: window)
+            try await waitFor { !pane.isOperating && pane.commitPanel == nil && view.graph?.commits.first?.subject == "件名" }
+            await view.diffLoading?.value
+            #expect(window.firstResponder === view)
+            #expect(view.state.content == .text(old: "ステージ", new: "追記"))
+            #expect(try await readDiff(view, mark) == "未ステージ")
+            pane.confirmDiscard = { alert, _ in
+                #expect(alert.informativeText.contains("new.txt"))
+                #expect(alert.buttons.first?.title == "キャンセル")
+                return false
+            }
+            try sendEditorKeys("d", in: window)
+            try await waitFor { !pane.isOperating }
+            #expect(try String(contentsOf: url, encoding: .utf8) == "追記")
+            pane.confirmDiscard = { _, _ in true }
+            try sendEditorKeys("D", in: window)
+            try await waitFor { !pane.isOperating && view.state.selection?.isWorkingTree == false }
+            #expect(try String(contentsOf: url, encoding: .utf8) == "ステージ")
+        }
+    }
+
+    @Test func stagingCommitRefreshesEditorInBackgroundTab() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let original = browser.activePane
+            let url = try #require(original.previewEntry?.url)
+            let root = try repository(original)
+            try git(root, "config", "user.name", "テスト")
+            try git(root, "config", "user.email", "test@example.invalid")
+            try git(root, "config", "core.hooksPath", "/dev/null")
+            try git(root, "config", "commit.gpgSign", "false")
+            try Data("変更".utf8).write(to: url)
+            try git(root, "add", "--", url.lastPathComponent)
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            try sendEditorKeys("gt\r", in: window)
+            try await waitFor { original.fileEditor?.gitDiff.modified.contains(0) == true }
+            try sendEditorKeys("gt", in: window)
+            await view.loading?.value
+            await view.diffLoading?.value
+            try sendEditorKeys("csubject\u{1b}ZZ", in: window)
+            try await waitFor { view.graph?.commits.first?.subject == "subject" }
+            try await waitFor { original.fileEditor?.gitDiff == EditorGitDiff() }
+            #expect(original.fileEditor?.model.text == "変更")
+        }
+    }
+
+    @Test func stagingCommitCancellationAndChangedIndex() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let url = root.appending(path: "draft")
+            try Data("初版".utf8).write(to: url)
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            await view.diffLoading?.value
+            try sendEditorKeys("a", in: window)
+            try await waitFor { !pane.isOperating && view.state.file?.stage == .staged }
+            await view.diffLoading?.value
+            let head = view.graph?.head
+            for keys in ["\u{1b}:wq\r", "   \u{1b}ZZ", "cancel\u{1b}:q!\r", "draft\u{1b}:w\rZQ"] {
+                try sendEditorKeys("c", in: window)
+                try #require(pane.commitPanel != nil)
+                try sendEditorKeys(keys, in: window)
+                #expect(pane.commitPanel == nil && !pane.isOperating && window.firstResponder === view)
+            }
+            try sendEditorKeys("cmessage\u{1b}", in: window)
+            let panel = try #require(pane.commitPanel)
+            try Data("差し替え".utf8).write(to: url)
+            try git(root, "add", "draft")
+            try sendEditorKeys(":wq\r", in: window)
+            try await waitFor { !pane.isOperating }
+            #expect(pane.commitPanel === panel && panel.editor.model.text == "message")
+            #expect(try await view.reader.graph().head == head)
+            try sendEditorKeys("ZQ", in: window)
+            #expect(pane.commitPanel == nil)
+        }
+    }
+
     @Test func mergeAndLimitShowOnlyCompleteChanges() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
@@ -181,7 +295,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             browser.activePane.feedbackTimeScale = 100
             try sendEditorKeys("jyp", in: window)
             try await waitFor { try await readDiff(view, highlighted) == "b" }
-            try sendEditorKeys("d", in: window)
+            window.sendEvent(try editorKeyEvent("d", .control, "\u{4}", in: window))
             #expect(try await readDiff(view, highlighted).isEmpty)
             try sendEditorKeys("yp", in: window)
             try await waitFor { try await readDiff(view, highlighted) == "b" }
@@ -417,7 +531,8 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             await view.diffLoading?.value
             _ = try await view.diff.evaluateJavaScript("document.querySelector('summary').click()")
             try await waitFor { view.state.visibleFiles == [1] }
-            try sendEditorKeys("Gd", in: window)
+            try sendEditorKeys("G", in: window)
+            window.sendEvent(try editorKeyEvent("d", .control, "\u{4}", in: window))
             #expect(view.state.selectedFolder == nil)
             let offset = "String(document.querySelector('.body').scrollTop)"
             let bottom = try await readDiff(view, offset)
@@ -441,12 +556,13 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             let view = try await openGraph(browser, window)
             let offset = "String(document.querySelector('.body').scrollTop)"
             #expect(try await readDiff(view, offset) == "0")
-            try sendEditorKeys("d", in: window)
+            window.sendEvent(try editorKeyEvent("d", .control, "\u{4}", in: window))
             let middle = try await readDiff(view, offset)
             #expect(middle != "0")
-            try sendEditorKeys("u", in: window)
+            window.sendEvent(try editorKeyEvent("u", .command, "u", in: window))
             #expect(try await readDiff(view, offset) == "0")
-            try sendEditorKeys("dd", in: window)
+            window.sendEvent(try editorKeyEvent("d", .control, "\u{4}", in: window))
+            window.sendEvent(try editorKeyEvent("d", .control, "\u{4}", in: window))
             let scrolled = try await readDiff(view, offset)
             #expect(scrolled != middle && scrolled != "0")
             try sendEditorKeys("G", in: window)

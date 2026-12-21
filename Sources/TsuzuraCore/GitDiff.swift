@@ -20,9 +20,14 @@ package struct GitDiffFile: Sendable, Equatable, Encodable {
     let newBlob: String?
     let workingCopy: Bool
 
-    private enum CodingKeys: CodingKey { case path, oldPath, status, additions, deletions, binary }
+    package enum Stage: String, Encodable, Sendable { case staged, unstaged, partial }
+    package var stage: Stage?
+    package var stagedSide: Bool? { stage == .partial ? showsStaged : nil }
+    package var showsStaged: Bool { !workingCopy && stage != nil }
 
-    fileprivate static func treeOrder(_ files: [Self]) -> [Self] {
+    private enum CodingKeys: CodingKey { case path, oldPath, status, additions, deletions, binary, stage }
+
+    static func treeOrder(_ files: [Self]) -> [Self] {
         // 各階層でフォルダを先に並べる。a と a/b が同じ変更に含まれるときも別の行になる。
         files.map { (file: $0, parts: $0.path.components(separatedBy: "/")) }.sorted { lhs, rhs in
             for i in 0..<min(lhs.parts.count, rhs.parts.count) {
@@ -67,6 +72,8 @@ extension GitDiffFile {
 /// 一覧を取得した時点の比較元。描画差分の画像を、本文と同じ版から読むために一覧と一緒に持つ。
 /// 取得のたびに HEAD を引き直すと、一覧のあとに HEAD が動いたとき、本文と画像が別の版になる。
 package struct GitDiffBase: Equatable, Sendable {
+    // Gitのhashと重ならない。閲覧のために write-tree でオブジェクトを作らない。
+    package static let index = ":index"
     /// 旧側のコミットかツリーの hash。ルートコミットの旧側は空なので nil。
     package let old: String?
     /// 新側のコミットの hash。未コミット変更は作業ツリーから読むので nil。

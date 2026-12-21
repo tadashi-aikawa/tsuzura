@@ -22,6 +22,12 @@ final class KeymapView: NSView {
             ("f", "作業ツリーの配下を検索"),
             ("r", "最近開いたファイル"),
         ]),
+        ("未コミット変更", [
+            ("Space", "ステージ・アンステージ"),
+            ("a", "全件ステージ・アンステージ"),
+            ("d  D", "未ステージの変更を戻す・全件戻す"),
+            ("c", "コミットメッセージを編集"),
+        ]),
         ("コミットグラフ", [
             ("J  K", "次・前の行"),
             ("F", "件名・作者・hashで絞り込む"),
@@ -31,13 +37,15 @@ final class KeymapView: NSView {
             ("R", "グラフと差分を再読み込み"),
         ]),
         ("差分と画像", [
-            ("d  u", "半ページ下・上へ"),
+            ("Ctrl+D or ⌘D", "半ページ下へ"),
+            ("Ctrl+U or ⌘U", "半ページ上へ"),
             ("]  [", "次・前の変更"),
             ("Ctrl+J  Ctrl+K", "次・前の変更"),
+            ("m", "未ステージとステージ済みを切り替え"),
             ("s", "左右・1列を切り替え"),
             ("t", "描画・ソースを切り替え"),
             ("i", "画像の表示方法を切り替え"),
-            ("Space", "変更前・変更後の画像を切り替え"),
+            ("x", "変更前・変更後の画像を切り替え"),
         ]),
     ]
     private static let explorerSections: [Section] = [
@@ -228,8 +236,9 @@ final class KeymapView: NSView {
         super.layout()
         let margin: CGFloat = bounds.height < 400 ? 12 : 28
         let padding = Self.padding
-        // 先頭の2組ずつを左右に並べ、タブ操作は両ビューで同じ位置に置く。
-        let left = groups[0...1], right = groups[2...3], common = groups[4]
+        // 末尾のタブ操作と、その手前の2組は両ビューで同じ列に置く。
+        let sections = groups.dropLast()
+        let left = sections.dropLast(2), right = sections.suffix(2), common = groups[sections.endIndex]
         let leftWidth = left.map(\.frame.width).max() ?? 0
         let rightWidth = right.map(\.frame.width).max() ?? 0
         let tabWidth = common.frame.width
@@ -266,7 +275,7 @@ final class KeymapView: NSView {
                 let gap = floor((available - leftWidth - rightWidth) / 4)
                 y = max(place(left, x: gap), place(right, x: leftWidth + 3 * gap))
             } else {
-                y = place(groups[0...3], x: padding)
+                y = place(sections, x: padding)
             }
             commonOrigin = NSPoint(x: 0, y: y)
             common.frame.origin = NSPoint(x: groups[0].frame.minX, y: y + padding)

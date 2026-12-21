@@ -229,13 +229,17 @@ extension GitViewRead {
                      destination: destination, remote: remote)
     }
 
-    func checkPull(_ location: GitSync.Location) throws {
+    func checkIdle(_ location: GitSync.Location, operation: String) throws {
         for marker in ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply",
                        "rebase-merge", "sequencer", "BISECT_START", "index.lock"] {
             if FileManager.default.fileExists(atPath: location.gitDir + "/" + marker) {
-                throw GitSync.Failure("Gitの操作中はpullできません")
+                throw GitSync.Failure("Gitの操作中は\(operation)を実行できません")
             }
         }
+    }
+
+    func checkPull(_ location: GitSync.Location) throws {
+        try checkIdle(location, operation: "pull")
         guard try git(["status", "--porcelain=v1", "-z", "--untracked-files=normal",
                        "--ignore-submodules=dirty"]).isEmpty else { throw GitSync.Failure("未コミット変更があります") }
     }

@@ -279,14 +279,14 @@ private let kVKT: UInt16 = 17
             let hundredFifty = "String([...document.querySelectorAll('.mdd ins')].some(ins => ins.textContent === '百五十'))"
             #expect(try await readMarkdown(view, "String(!!document.querySelector('.mdd'))") == "true")
             #expect(try await readMarkdown(view, offset) == "0")
-            try sendEditorKeys("d", in: window)
+            window.sendEvent(try editorKeyEvent("d", .control, "\u{4}", in: window))
             let half = try await readMarkdown(view, offset)
             #expect(half != "0")
             try sendEditorKeys("G", in: window)
             #expect(try await readMarkdown(view, offset) == half)
             try sendEditorKeys("gg", in: window)
             #expect(try await readMarkdown(view, offset) == half)
-            try sendEditorKeys("u", in: window)
+            window.sendEvent(try editorKeyEvent("u", .command, "u", in: window))
             #expect(try await readMarkdown(view, offset) == "0")
 
             // 古い要求への応答は描かない。描画差分のまま残る。
@@ -300,7 +300,7 @@ private let kVKT: UInt16 = 17
             #expect(try await readMarkdown(view, "String(!!document.querySelector('.mdd') && !!document.querySelector('.file.on'))") == "true")
 
             // スクロールした後の t は本文を取り直さない。続けて押しても最後の向きにそろう。
-            try sendEditorKeys("d", in: window)
+            window.sendEvent(try editorKeyEvent("d", .control, "\u{4}", in: window))
             #expect(try await readMarkdown(view, offset) != "0")
             try sendEditorKeys("t", in: window)
             try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.src'))") == "true" }
@@ -479,7 +479,7 @@ private let kVKT: UInt16 = 17
 
             // 待ちの表示の間に t が続いても、最初の t の前のスクロール位置へ戻す。
             // キーの間隔は揃わないので、待ちの表示が出たのを確かめてから2回目を呼ぶ。
-            try sendEditorKeys("d", in: window)
+            window.sendEvent(try editorKeyEvent("d", .control, "\u{4}", in: window))
             let top = try await readMarkdown(view, "String(document.querySelector('.body').scrollTop)")
             #expect(top != "0")
             let toggled = try await view.diff.callAsyncJavaScript("""
@@ -922,10 +922,10 @@ private let kVKT: UInt16 = 17
             try sendEditorKeys("s", in: window)
             #expect(browser.gitDiffLayout == layout)
 
-            // 交互に切り替え。変更後から見せ、Space とクリックで入れ替える。
+            // 交互に切り替え。変更後から見せ、x とクリックで入れ替える。
             try sendEditorKeys("i", in: window)
             try await waitFor { try await readMarkdown(view, label) == "変更後" }
-            try sendEditorKeys(" ", in: window)
+            try sendEditorKeys("x", in: window)
             try await waitFor { try await readMarkdown(view, label) == "変更前" }
             _ = try await view.diff.evaluateJavaScript("document.querySelector('.stage.flip').click()")
             try await waitFor { try await readMarkdown(view, label) == "変更後" }
@@ -1694,7 +1694,7 @@ private let kVKT: UInt16 = 17
             try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.src'))") == "true" }
             #expect(try await readMarkdown(view, "String(!!document.querySelector('.outline'))") == "false")
             #expect(view.state.outline == .unavailable)
-            #expect(try await readMarkdown(view, "document.querySelector('.side-tabs').textContent") == "ファイル")
+            #expect(try await readMarkdown(view, "[...document.querySelectorAll('.side-tabs [role=tab]')].map(t => t.textContent).join('')") == "ファイル")
             try sendEditorKeys("t", in: window)
             try await waitFor { view.state.outline == .hidden }
             try sendEditorKeys("\tjj", in: window)
@@ -1712,7 +1712,8 @@ private let kVKT: UInt16 = 17
             let view = try await openGraph(browser, window)
             try await choose("a.txt", in: view)
             let height = "String(document.querySelector('.side-scroll').clientHeight)"
-            let tabs = "document.querySelector('.side-tabs').textContent"
+            let tabs = "[...document.querySelectorAll('.side-tabs [role=tab]')].map(t => t.textContent).join('')"
+            #expect(try await readMarkdown(view, "document.querySelector('.stage-count').textContent") == "ステージ済み 0件")
             let active = "document.querySelector('.side-tabs [aria-selected=true]').textContent"
             let here = "document.querySelector('.outline [aria-current]')?.textContent.trim() ?? ''"
             let initial = try await readMarkdown(view, height)

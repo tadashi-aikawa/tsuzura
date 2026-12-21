@@ -82,6 +82,7 @@ const dark = matchMedia("(prefers-color-scheme: dark)");
 const theme = shallowRef(dark.matches ? "dark" : "light");
 dark.addEventListener("change", () => { theme.value = dark.matches ? "dark" : "light"; });
 let files = [];
+let stagedCount = null;
 let version = 0;
 let request = 0;
 let renderID = 0;
@@ -433,6 +434,7 @@ function render() {
       h("div", { class: "side-tabs", role: "tablist", "aria-label": "差分のサイドバー" }, [
         sidebarTab("files", "ファイル", !showingOutline.value),
         items.length > 0 && sidebarTab("outline", "見出し", showingOutline.value),
+        stagedCount !== null && h("span", { class: "stage-count" }, "ステージ済み " + stagedCount + "件"),
       ]),
       // タブを戻したときにフォルダの開閉とスクロール位置を保つため、ツリーを作り直さない。
       h("div", { class: ["side-scroll", { copied: !!highlight.value }], role: "tabpanel",
@@ -448,6 +450,10 @@ function render() {
     h("div", { class: "grip", ...gripHandlers }),
     h("section", { class: "pane" }, [
       file && h("div", { class: "bar" }, [
+        typeof data.stagedSide === "boolean" && h("p", { class: "view-mode stage-side" }, [
+          modeButton(!data.stagedSide, "未ステージ", () => post({ stagedSide: false, revision: request })),
+          modeButton(data.stagedSide, "ステージ済み", () => post({ stagedSide: true, revision: request })),
+        ]),
         h("p", { class: "path", title }, [
           file.oldPath ? file.oldPath + " → " : "", path.slice(0, leaf), h("span", { class: "leaf" }, path.slice(leaf)),
         ]),
@@ -626,6 +632,7 @@ globalThis.gitDiff = {
     rendered.value = render;
     if (json !== null) {
       files = JSON.parse(json);
+      stagedCount = files[0]?.stage ? files.filter(file => file.stage !== "unstaged").length : null;
       version = generation;
       nodes.value = tree(files, selection);
       matches.value = treeMatches(nodes.value, offsets);
@@ -759,7 +766,7 @@ globalThis.gitDiff = {
     imageMode.value = value;
     flipped.value = false;
   },
-  // Space。交互に切り替えで変更前と変更後を入れ替える。ほかの見せ方では何もしない。
+  // x。交互に切り替えで変更前と変更後を入れ替える。ほかの見せ方では何もしない。
   flip() {
     if (document.body.inert || imageMode.value !== "flip" || !files[selected.value]) return false;
     const data = content.value;

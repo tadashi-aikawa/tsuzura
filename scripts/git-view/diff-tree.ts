@@ -1,4 +1,5 @@
 type FileEntry = {
+  stage?: "staged" | "partial" | "unstaged";
   path: string;
   status: "modified" | "renamed" | "added" | "deleted";
   additions?: number;
