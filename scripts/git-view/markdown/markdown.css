@@ -740,7 +740,7 @@
  * - 色の `--border`・`--inset`・`--secondary`・`--background` はSwiftの `WebPreview` が
  *   プレビューと同じ `PaneStyle` から渡す
  * - 写した元の規則は上に残し、ここで上書きする。parliamentの更新を写すときに突き合わせられるように
- * - 差分の色(追加・削除の背景とガター)はparliamentのまま
+ * - TSUZURA: 変更行と行内のハイライトの配色はソース差分と共通の diff.css で指定する
  */
 .msg-heading {
   margin: var(--md-heading-margin);

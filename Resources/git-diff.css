@@ -2128,7 +2128,7 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
  * - 色の `--border`・`--inset`・`--secondary`・`--background` はSwiftの `WebPreview` が
  *   プレビューと同じ `PaneStyle` から渡す
  * - 写した元の規則は上に残し、ここで上書きする。parliamentの更新を写すときに突き合わせられるように
- * - 差分の色(追加・削除の背景とガター)はparliamentのまま
+ * - TSUZURA: 変更行と行内のハイライトの配色はソース差分と共通の diff.css で指定する
  */
 .msg-heading {
   margin: var(--md-heading-margin);
@@ -3027,14 +3027,31 @@ body { display: flex; flex-direction: column; height: 100vh; user-select: none; 
   --diff-add: light-dark(#11724c, #4cba8a);
   --diff-del: light-dark(#b4453a, #e0837a);
   --diff-mod: light-dark(#8a6a00, #e2c05a);
-  --diff-add-soft: light-dark(#e7f3ed, #1f2f28);
-  --diff-del-soft: light-dark(#fceceb, #33211f);
-  --diff-add-strong: light-dark(#c8e9d7, #2c5741);
-  --diff-del-strong: light-dark(#f6cdc9, #5c322e);
+  --diff-add-soft: light-dark(#e7f3ed, #1e392b);
+  --diff-del-soft: light-dark(#fceceb, #462927);
+  --diff-add-strong: light-dark(#c8e9d7, #286344);
+  --diff-del-strong: light-dark(#f6cdc9, #773c37);
   /* 栞(いま居る変更のかたまり)の藍と、バッジの字。parliamentの `tokens.css` と同じ値 */
   --diff-bookmark: light-dark(#9d87e8, #8776cc);
   --diff-bookmark-ink: light-dark(#41358a, #dfc5ff);
 }
+
+@media (prefers-color-scheme: dark) {
+  /* 行内のハイライトに重なる字だけ、シンタックスの色を残して明るくする。 */
+  .src .diff-tailwindcss-wrapper .diff-line-syntax-raw [data-diff-highlight] {
+    color: color-mix(in srgb, currentColor 60%, white);
+  }
+  .src .diff-line-syntax-raw :is(.hljs-comment, .hljs-code, .hljs-formula) > [data-diff-highlight] {
+    color: #c9d2db;
+  }
+  .mdd-view :is(.mark-ins, .mark-del) {
+    --link: #90caff;
+    --fg-dim: #c9d2db;
+  }
+  /* 畳んだ削除の件数にも削除行の背景が付く。 */
+  .mdd-view .mdd-fold { color: var(--fg-mid); }
+}
+
 .path { margin: 0; flex: 1; }
 .side { min-width: 0; }
 .body { overflow-anchor: none; }

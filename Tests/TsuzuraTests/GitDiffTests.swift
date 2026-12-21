@@ -465,6 +465,56 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         }
     }
 
+    @Test func changeColorsFollowAppearance() async throws {
+        try await withBrowser { _, window in
+            let web = WebPreview(content: .gitDiff)
+            window.contentView?.addSubview(web)
+            try await web.prepareIfNeeded()
+            for (revision, dark) in [(1, true), (3, false)] {
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                try await web.runScript("""
+                    gitDiff.layout('unified');
+                    return gitDiff.select(JSON.stringify([{ path: 'a.js', status: 'modified' }]), revision, 0, revision,
+                        { oldText: 'const id = 123; // fetch previous state',
+                          newText: 'const id = 456; // fetch current state' }, false);
+                    """, arguments: ["revision": revision])
+                // 外観が替わってから差分ライブラリのテーマが追いつくまで待つ。
+                let theme = "document.querySelector('.diff-tailwindcss-wrapper')?.dataset.theme"
+                try await waitFor {
+                    try await web.evaluateJavaScript(theme) as? String == (dark ? "dark" : "light")
+                }
+                let colors = try await web.runScriptString("""
+                    const marks = [...document.querySelectorAll('.hljs-comment [data-diff-highlight]')];
+                    const result = marks.flatMap(mark => [
+                        getComputedStyle(mark.closest('td')).backgroundColor,
+                        getComputedStyle(mark).backgroundColor,
+                        getComputedStyle(mark).color
+                    ]);
+                    const number = document.querySelector('.hljs-number [data-diff-highlight]');
+                    result.push(getComputedStyle(number).color === getComputedStyle(number.parentElement).color ? 'plain' : 'tinted');
+                    await gitDiff.select(JSON.stringify([{ path: 'a.md', status: 'modified' }]), revision, 0, revision,
+                        { oldText: '[地図](map.md) は [西口](west.md) です。',
+                          newText: '[地図](map.md) は [東口](east.md) です。', markdown: true }, true);
+                    const link = document.querySelector('.mark-ins .tok-link');
+                    const plain = document.querySelector('.tok-link');
+                    if (!link || !plain) return 'リンクの描画に失敗';
+                    result.push(getComputedStyle(link).color === getComputedStyle(plain).color ? 'plain' : getComputedStyle(link).color);
+                    return result.join('|');
+                    """, arguments: ["revision": revision + 1])
+                let expected = dark ? [
+                    "rgb(70, 41, 39)", "rgb(119, 60, 55)", "rgb(201, 210, 219)",
+                    "rgb(30, 57, 43)", "rgb(40, 99, 68)", "rgb(201, 210, 219)",
+                    "tinted", "rgb(144, 202, 255)",
+                ] : [
+                    "rgb(252, 236, 235)", "rgb(246, 205, 201)", "rgb(106, 115, 125)",
+                    "rgb(231, 243, 237)", "rgb(200, 233, 215)", "rgb(106, 115, 125)",
+                    "plain", "plain",
+                ]
+                #expect(colors == expected.joined(separator: "|"))
+            }
+        }
+    }
+
     @Test func restrictedWebContentAndTheme() async throws {
         let server = try PreviewHTTPProbe()
         defer { server.stop() }
