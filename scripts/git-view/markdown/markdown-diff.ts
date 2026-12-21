@@ -51,7 +51,12 @@ export type InlineMark = "equal" | "ins" | "del";
  * 同じ印が続くトークンのまとまり。`tokens` は**素の `InlineToken[]`** なので、
  * 描くときは `<ins>` / `<del>` で包んで既存の `MessageTokens` へ渡すだけでよい。
  */
-export type MarkedRun = { mark: InlineMark; tokens: InlineToken[] };
+export type MarkedRun = {
+  mark: InlineMark;
+  tokens: InlineToken[];
+  /** TSUZURA: 字が同じでも装飾が違う equal 区間だけ、左に描く変更前のトークンを残す */
+  before?: InlineToken[];
+};
 
 /** テーブルの1行。`cells` は列ごとの行内差分 */
 export type DiffTableRow = { status: BlockStatus; cells: MarkedRun[][] };
@@ -621,6 +626,11 @@ class TokenReader {
   /** 正 = 先に食い過ぎた文字数 / 負 = 手前で止めて残した文字数 */
   private owed = 0;
 
+  /** TSUZURA: 分割しないトークンを直前の変更へ渡した分だけ、一致区間の先頭を読み終えている */
+  get ahead(): number {
+    return Math.max(0, this.owed);
+  }
+
   /**
    * @param changed 変更に触れるトークンの位置。**`equal` の取り分にしない**印
    */
@@ -714,8 +724,16 @@ const mergeRuns = (runs: readonly MarkedRun[]): MarkedRun[] => {
     if (run.tokens.length === 0) continue;
     const last = merged.at(-1);
     /* TSUZURA: 引数へ展開しない。1つの run のトークンは本文の長さに比例し、引数の数の上限で落ちる */
-    if (last && last.mark === run.mark) for (const token of run.tokens) last.tokens.push(token);
-    else merged.push({ mark: run.mark, tokens: [...run.tokens] });
+    if (last && last.mark === run.mark) {
+      /* TSUZURA: 装飾が違う区間の前後も左右で同じ範囲にまとめる。HTMLリストでは再度ここを通る */
+      if (run.before && !last.before) last.before = [...last.tokens];
+      if (last.before) for (const token of run.before ?? run.tokens) last.before.push(token);
+      for (const token of run.tokens) last.tokens.push(token);
+    } else {
+      const copy: MarkedRun = { mark: run.mark, tokens: [...run.tokens] };
+      if (run.before) copy.before = [...run.before];
+      merged.push(copy);
+    }
   }
   return merged;
 };
@@ -780,20 +798,23 @@ const equalRuns = (
   oldTokens: readonly InlineToken[],
   newTokens: readonly InlineToken[],
 ): MarkedRun[] =>
-  alignByText(oldTokens, newTokens).flatMap((group): MarkedRun[] =>
-    targetsKey(group.old) === targetsKey(group.new)
-      ? [{ mark: "equal", tokens: group.new }]
-      : [
-          { mark: "del", tokens: group.old },
-          { mark: "ins", tokens: group.new },
-        ],
-  );
+  alignByText(oldTokens, newTokens).flatMap((group): MarkedRun[] => {
+    // TSUZURA: 分割できないトークンが境界をまたいだときも、片側だけの字を反対側へ複製しない。
+    if (targetsKey(group.old) !== targetsKey(group.new) || tokensText(group.old) !== tokensText(group.new))
+      return [
+        { mark: "del", tokens: group.old },
+        { mark: "ins", tokens: group.new },
+      ];
+    const run: MarkedRun = { mark: "equal", tokens: group.new };
+    // TSUZURA: 装飾の境界は左右で違うため、トークンを1つずつ対応付けず区間ごと残す。
+    if (tokensKey(group.old) !== tokensKey(group.new)) run.before = group.old;
+    return [run];
+  });
 
 /**
  * 行内の語レベル差分。**新旧を1本の流れに畳む**(消えた語と足された語が同じ行に並ぶ)。
  *
- * 一致した部分は**新しい側のトークン**を出す。古い側にしか無い装飾やリンク先を残すと、
- * 「いまの本文」を読んでいるつもりの読み手に**過去の行き先**を渡すことになる。
+ * TSUZURA: 一致した部分は1列では新しい側だけを出し、左右では各版の装飾を使う。
  */
 export const inlineRuns = (
   oldTokens: readonly InlineToken[],
@@ -955,16 +976,31 @@ const textRuns = (
       runs.push({ mark: "del", tokens: oldReader.take(size, "del") });
       return;
     }
-    /*
-     * 一致部分は**新しい側**を出す。古い側を読み進めるのは位置合わせのためだけ…ではなく、
-     * **行き先だけが変わったトークンを見つけるため**でもある(`equalRuns`)。
-     */
+    // TSUZURA: 変更語を含む太字やコードは丸ごと del / ins に入る。反対側の地の文も
+    // その境界で切り、装飾の外にある共通の前置きや末尾まで1列で重複させない。
+    const start = Math.min(size, Math.max(oldReader.ahead, newReader.ahead));
+    if (start) {
+      runs.push({ mark: "del", tokens: oldReader.take(start, "equal") });
+      runs.push({ mark: "ins", tokens: newReader.take(start, "equal") });
+    }
+    let left = oldReader.take(size - start, "equal");
+    let right = newReader.take(size - start, "equal");
+    const leftSize = left.reduce((sum, token) => sum + token.text.length, 0);
+    const rightSize = right.reduce((sum, token) => sum + token.text.length, 0);
+    let tail: MarkedRun | undefined;
+    if (leftSize !== rightSize) {
+      const longer = new TokenReader(leftSize > rightSize ? left : right);
+      if (leftSize > rightSize) left = longer.take(rightSize, "equal");
+      else right = longer.take(leftSize, "equal");
+      const mark = leftSize > rightSize ? "del" : "ins";
+      tail = { mark, tokens: longer.take(Math.abs(leftSize - rightSize), mark) };
+    }
     /*
      * TSUZURA: 引数へ展開しない。複数行のHTMLリストは1項目の本文をつないで整列するので、
      * 1行ごとの長さの歯止めの内側でも、1つの一致に十数万のトークンが入り、引数の数の上限で落ちる
      */
-    for (const run of equalRuns(oldReader.take(size, "equal"), newReader.take(size, "equal")))
-      runs.push(run);
+    for (const run of equalRuns(left, right)) runs.push(run);
+    if (tail) runs.push(tail);
   });
   const oldRest = oldReader.rest();
   const newRest = newReader.rest();
@@ -1647,8 +1683,15 @@ export const sideText = (runs: readonly MarkedRun[], side: DiffSide): string =>
 export const keepsStatus = (status: BlockStatus, side: DiffSide): boolean =>
   status !== (side === "old" ? "added" : "removed");
 
-const sideRuns = (runs: readonly MarkedRun[], side: DiffSide): MarkedRun[] =>
-  runs.filter((run) => keepsMark(run.mark, side));
+const sideRuns = (runs: readonly MarkedRun[], side: DiffSide): MarkedRun[] => {
+  const kept: MarkedRun[] = [];
+  // TSUZURA: 左右を分ける時点で旧側だけ装飾を戻す。表のセルも同じ経路を通る。
+  for (const run of runs) {
+    if (!keepsMark(run.mark, side)) continue;
+    kept.push(side === "old" && run.before ? { mark: run.mark, tokens: run.before } : run);
+  }
+  return kept;
+};
 
 const sideRow = (row: DiffTableRow, side: DiffSide): DiffTableRow => ({
   ...row,

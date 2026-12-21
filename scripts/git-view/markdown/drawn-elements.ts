@@ -85,7 +85,8 @@ const runsElements = (runs: readonly MarkedRun[], side: DiffSide | null): number
     if (side !== null && !keepsMark(run.mark, side)) continue;
     /* `ins` / `del` の包み */
     if (run.mark !== "equal") sum += 1;
-    for (const token of run.tokens) {
+    const tokens = side === "old" ? run.before ?? run.tokens : run.tokens;
+    for (const token of tokens) {
       sum += PAIRED_TOKENS.has(token.kind) ? 2 : 1;
       /* 区間の切れ目のあとで、同じ印の包みを作り直す分 */
       if (run.mark !== "equal" && isListToken(token)) sum += 1;
@@ -169,7 +170,7 @@ const faceElements = (block: MarkdownDiffBlock, side: DiffSide): number => {
 /**
  * 本文直下の表(`MarkdownDiffTable`)。行の箱・グリッド・行の印と、左右それぞれに
  * 境・行番号・行ごとのガター・表の箱・行・全列のセル(箱と本文の箱)を描く。
- * 片側に無い行も反対側の中身を見えないセルとして抱えるので、セルの中身は両側の印を数える。
+ * 変更した行は左右の装飾に合わせて数える。追加・削除行は反対側の見えないセルにも同じ中身が入る。
  */
 const tableElements = (block: DiffTableBlock): number => {
   let pairs = 0;
@@ -178,11 +179,15 @@ const tableElements = (block: DiffTableBlock): number => {
   for (const row of tableRows(block)) {
     pairs += 1;
     columns = Math.max(columns, row.cells.length);
-    for (const cell of row.cells) runs += runsElements(cell, null);
+    for (const cell of row.cells) {
+      // 装飾の付け外しで新旧の要素数が異なるセルは、それぞれの版を数える。
+      if (row.status === "modified") runs += runsElements(cell, "old") + runsElements(cell, "new");
+      else runs += SIDES.length * runsElements(cell, null);
+    }
   }
   /* 片側ごとに、境・行番号・表の箱と、ガター・行の箱・セル(格子の項目と本文の箱) */
   const item = GRID_ITEM.table;
-  return 2 + item * pairs + SIDES.length * (3 + (item + 1) * pairs + (item + 1) * pairs * columns + runs);
+  return 2 + item * pairs + SIDES.length * (3 + (item + 1) * pairs + (item + 1) * pairs * columns) + runs;
 };
 
 /**

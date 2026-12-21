@@ -29,6 +29,34 @@ private let kVKT: UInt16 = 17
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitMarkdownDiffTests {
+    @Test func renderedDiffKeepsFormattingOnEachSide() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(path: "format.md")
+            try Data("追加と**解除**と斜体と~~取消~~とコード\n".utf8).write(to: file)
+            try git(root, "add", "format.md")
+            try git(root, "commit", "-qm", "format")
+            try Data("**追加**と解除と*斜体*と取消と`コード`\n".utf8).write(to: file)
+            let view = try await openGraph(browser, window)
+            try await choose("format.md", in: view)
+            let formatting = """
+                [...document.querySelectorAll('.mdd-row.is-changed .msg-line-body')].map(line => {
+                    const bold = line.querySelector('strong');
+                    const heavier = Number(getComputedStyle(bold).fontWeight) > Number(getComputedStyle(line).fontWeight);
+                    return [line.textContent, heavier, ...[...line.querySelectorAll('strong, em, del, code')]
+                        .map(token => token.localName + '=' + token.textContent)].join(',');
+                }).join('|')
+                """
+            let before = "追加と解除と斜体と取消とコード,true,strong=解除,del=取消"
+            let after = "追加と解除と斜体と取消とコード,true,strong=追加,em=斜体,code=コード"
+            #expect(try await readMarkdown(view, formatting) == "\(before)|\(after)")
+
+            try sendEditorKeys("s", in: window)
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.mdd.is-unified'))") == "true" }
+            #expect(try await readMarkdown(view, formatting) == after)
+        }
+    }
+
     @Test func renderedDiffKeepsParenthesesInLinkDestinations() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)

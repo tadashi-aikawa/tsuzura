@@ -97,6 +97,14 @@ describe("入れ子の描画差分", () => {
     ["> 親\n>> [表示](./x.md#a)", "> 親\n>> [表示](./x.md#b)"],
     ["> 親\n>> [!note] ![[face.webp|24x24]]", "> 親\n>> [!note] ![[face.webp|48x48]]"],
     ["> 親\n>> **重要**な語", "> 親\n>> **重要**な変更語"],
+    ["重要な話", "**重要**な話"],
+    ["**重要**な話", "重要な話"],
+    ["- **[開く](a.md)** と *斜体*", "- [開く](a.md) と ~~斜体~~"],
+    ["> **太字** と 変更前", "> 太字 と 変更後"],
+    ["文中の **alpha one** です", "文中の alpha two です"],
+    ["文中の alpha one です", "文中の **alpha two** です"],
+    ["| 列 |\n|---|\n| `コード` |", "| 列 |\n|---|\n| コード |"],
+    ["<ul><li>項目</li></ul>", "<ul><li>**項目**</li></ul>"],
   ];
 
   test.each(pairs)("左右投影がそれぞれの原文の木を復元する: %s → %s", (before, after) => {
@@ -490,6 +498,22 @@ describe("alignMarkdownBlocks", () => {
     expect(block.status).toBe("modified");
     if (block.kind !== "line") throw new Error("line のはず");
     expect(marks(block.runs).every(([mark]) => mark === "equal")).toBe(true);
+  });
+
+  test.each([
+    ["**alpha one**", "alpha two"],
+    ["alpha one", "**alpha two**"],
+    ["`one beta`", "two beta"],
+    ["**one beta**", "two beta"],
+    ["**one two**", "one three"],
+  ])("TSUZURA: 装飾の中の語も変えた1列で前後の本文を重ねない: %s → %s", (before, after) => {
+    const line = (word: string) => `変更のない前置き ${word} 共通の末尾`;
+    const block = align(line(before), line(after))[0];
+    if (block.kind !== "line") throw new Error("line のはず");
+    const runs = marks(block.runs);
+    expect(runs[0]).toEqual(["equal", "変更のない前置き "]);
+    expect(runs.at(-1)).toEqual(["equal", " 共通の末尾"]);
+    expect(runsText(block.runs).match(/変更のない前置き|共通の末尾/g)).toEqual(["変更のない前置き", "共通の末尾"]);
   });
 
   test("見出しの明示idだけが変わっても modified として出る", () => {

@@ -17,6 +17,18 @@ const rendered = (before: string | null, after: string | null) => {
 const DEFAULT_LIMITS = { work: 10_000_000, cells: 10_000 };
 
 describe("描く要素の数の見積もり", () => {
+  test("装飾を外した側と付けた側の要素をそれぞれ数える", () => {
+    const plain = "前と中と後";
+    const bold = "前と**中**と後";
+    for (const line of [(s: string) => s, (s: string) => `| 列 |\n|---|\n| ${s} |`]) {
+      const base = rendered(line(plain), line(plain)).elements;
+      const added = rendered(line(plain), line(bold)).elements;
+      const removed = rendered(line(bold), line(plain)).elements;
+      expect(removed).toBe(added);
+      expect(removed).toBeGreaterThanOrEqual(base + 2);
+    }
+  });
+
   test("5周目のレビューの3万行は、Vueのマウントの前に止まる", () => {
     const common = "a\n".repeat(29_999);
     /*
