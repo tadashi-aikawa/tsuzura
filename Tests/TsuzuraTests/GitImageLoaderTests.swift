@@ -207,14 +207,28 @@ struct GitImageLoaderTests {
     }
 
     @Test func requestFromAnotherGenerationIsNotPassed() async throws {
+        @MainActor final class Gate {
+            var started = false
+            var opened = false
+        }
         let loader = GitImageLoader()
         let reads = Reads()
+        let gate = Gate()
         let first = try request("a.png")
         // 読んでいる間に世代が進んだら、読み終えても渡さない。
-        let stale = Task { @MainActor in await load(loader, first, reads: reads, delay: .milliseconds(50)) }
-        try await Task.sleep(for: .milliseconds(10))
+        // 読み始めたのを見てから世代を進め、そのあとで読み終える。
+        // 待ち時間で順番を決めると、CIのランナーが混んだときに読み終えるほうが先になる。
+        let stale = Task { @MainActor in
+            await loader.load(first, locate: { self.location(1) }, read: { location in
+                gate.started = true
+                while !gate.opened { await Task.yield() }
+                return Data(count: location.size)
+            })
+        }
+        while !gate.started { await Task.yield() }
         loader.advance(.new)
         #expect(await load(loader, try request("b.png", generation: 1), reads: reads) != nil)
+        gate.opened = true
         #expect(await stale.value == nil)
     }
 }
