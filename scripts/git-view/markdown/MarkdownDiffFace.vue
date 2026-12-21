@@ -28,7 +28,7 @@ import { bulletHang } from "./bullet-hang";
 import { type BulletRunsLabel, bulletRunsLabel } from "./bullet-label";
 import { calloutFace } from "./callout";
 import type { MarkdownDiffBlock, MarkedRun } from "./markdown-diff";
-import { cellMark } from "./markdown-diff";
+import { cellMark, formattingMark } from "./markdown-diff";
 import { MAX_CONTAINER_DEPTH } from "./message-tokens";
 import CalloutIcon from "./CalloutIcon.vue";
 import DiffGutter from "./DiffGutter.vue";
@@ -59,6 +59,12 @@ provide(footnoteSideKey, computed(() => props.side ?? inheritedSide.value));
 /** フェイスの状態クラス。空のフェイスは `is-absent`(状態の色を1つも持たない) */
 const faceClass = (): string => (props.block ? `is-${props.block.status}` : "is-absent");
 
+// TSUZURA: 複数行の引用やコールアウトは、変更のある行や題だけに背景を付ける。
+const formatClass = (runs: MarkedRun[]): string | undefined => {
+  const mark = formattingMark(runs);
+  return mark && `format-${mark}`;
+};
+
 /**
  * コンテナの中の行。`MarkdownBody.blockLines` と同じ形で、**引用だけが複数行を抱える**。
  * コードとテーブルは自前のコンテナを持つのでここへは来ない。
@@ -87,7 +93,7 @@ const headingClass = (block: MarkdownDiffBlock): string | null =>
 
 <template>
   <DiffGutter v-if="!nested" :status="block ? block.status : 'absent'" />
-  <div class="mdd-body" :class="[faceClass(), { 'is-nested': nested }]">
+  <div class="mdd-body" :class="[faceClass(), { 'is-nested': nested }, block && 'runs' in block && formatClass(block.runs)]">
     <template v-if="block">
       <section v-if="block.kind === 'footnote'" class="msg-footnote" :aria-label="`${block.status === 'removed' ? '削除された旧版の' : ''}脚注 ${block.number}`">
         <span class="msg-footnote-number" :title="`脚注ID: ${block.id}`"><span v-if="block.status === 'removed'">旧 </span>{{ block.number }}.</span>
@@ -157,7 +163,7 @@ const headingClass = (block: MarkdownDiffBlock): string | null =>
         class="msg-callout"
         :class="`is-${calloutFace(block.type)}`"
       >
-        <div class="msg-callout-title">
+        <div class="msg-callout-title" :class="formatClass(block.title)">
           <CalloutIcon :face="calloutFace(block.type)" />
           <span v-if="block.titled" class="msg-line-body">
             <MarkedRuns :runs="block.title" />
@@ -179,7 +185,7 @@ const headingClass = (block: MarkdownDiffBlock): string | null =>
         class="msg-block msg-quote msg-quote-composite"
       >
         <template v-for="(inner, at) in block.blocks" :key="at">
-          <div v-if="inner.kind === 'line'" class="msg-line" :class="`is-${inner.status}`">
+          <div v-if="inner.kind === 'line'" class="msg-line" :class="[`is-${inner.status}`, formatClass(inner.runs)]">
             <span class="msg-line-body">
               <MarkedRuns :runs="inner.runs" />
             </span>
@@ -214,6 +220,7 @@ const headingClass = (block: MarkdownDiffBlock): string | null =>
               'msg-bullet': block.kind === 'bullet',
             },
             headingClass(block),
+            block.kind === 'quote' && formatClass(runs),
             block.kind === 'quote' && block.lines ? `is-${block.lines[at].status}` : null,
           ]"
           :style="block.kind === 'bullet' ? { '--bullet-hang': bulletHang(block).width } : undefined"
@@ -262,20 +269,22 @@ const headingClass = (block: MarkdownDiffBlock): string | null =>
 }
 
 /*
- * ブロックの背景。**まるごとその状態のときだけ**(`added` / `removed`)。
- * `modified` に背景を敷かないのは、変わったのがブロックの一部だから
- * ── 全体を塗ると、行内の `ins` / `del` が背景に飲まれて「どこが」が消える。
+ * TSUZURA: 装飾を変更した行には追加・削除と同じ薄い背景を敷く。変更した語は MarkedRuns が濃く塗る。
  */
 .mdd-body.is-added,
-.mdd-body.is-removed {
+.mdd-body.is-removed,
+.mdd-body.format-ins,
+.mdd-body.format-del {
   border-radius: 4px;
 }
 
-.mdd-body.is-added {
+.mdd-body.is-added,
+.format-ins {
   background: var(--diff-add-soft);
 }
 
-.mdd-body.is-removed {
+.mdd-body.is-removed,
+.format-del {
   background: var(--diff-del-soft);
 }
 

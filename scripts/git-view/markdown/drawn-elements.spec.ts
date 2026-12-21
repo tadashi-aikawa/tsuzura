@@ -25,7 +25,8 @@ describe("描く要素の数の見積もり", () => {
       const added = rendered(line(plain), line(bold)).elements;
       const removed = rendered(line(bold), line(plain)).elements;
       expect(removed).toBe(added);
-      expect(removed).toBeGreaterThanOrEqual(base + 2);
+      // 変更語と前後の本文に分かれて左右に2要素ずつ増え、さらに強調の包みが1つずつ付く。
+      expect(removed).toBe(base + 6);
     }
   });
 

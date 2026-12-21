@@ -43,17 +43,93 @@ private let kVKT: UInt16 = 17
                 [...document.querySelectorAll('.mdd-row.is-changed .msg-line-body')].map(line => {
                     const bold = line.querySelector('strong');
                     const heavier = Number(getComputedStyle(bold).fontWeight) > Number(getComputedStyle(line).fontWeight);
-                    return [line.textContent, heavier, ...[...line.querySelectorAll('strong, em, del, code')]
+                    return [line.textContent, heavier, ...[...line.querySelectorAll('strong, em, del:not(.mark-del), code')]
                         .map(token => token.localName + '=' + token.textContent)].join(',');
                 }).join('|')
                 """
             let before = "追加と解除と斜体と取消とコード,true,strong=解除,del=取消"
             let after = "追加と解除と斜体と取消とコード,true,strong=追加,em=斜体,code=コード"
             #expect(try await readMarkdown(view, formatting) == "\(before)|\(after)")
+            let highlights = """
+                [...document.querySelectorAll('.mdd-row.is-changed .mdd-body')].map(body => {
+                    const marks = [...body.querySelectorAll('.mark-ins, .mark-del')];
+                    const background = getComputedStyle(body).backgroundColor;
+                    const visible = color => color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent';
+                    const distinct = visible(background) && marks.every(mark => {
+                        const color = getComputedStyle(mark).backgroundColor;
+                        return visible(color) && color !== background;
+                    });
+                    return [distinct, marks[0]?.className, ...marks.map(mark => mark.textContent)].join(',');
+                }).join('|')
+                """
+            let removed = "true,mark-del,追加,解除,斜体,取消,コード"
+            let added = "true,mark-ins,追加,解除,斜体,取消,コード"
+            #expect(try await readMarkdown(view, highlights) == "\(removed)|\(added)")
 
             try sendEditorKeys("s", in: window)
             try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.mdd.is-unified'))") == "true" }
             #expect(try await readMarkdown(view, formatting) == after)
+            #expect(try await readMarkdown(view, highlights) == added)
+        }
+    }
+
+    @Test func renderedDiffHighlightsOnlyAffectedLinesAndCells() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(path: "format.md")
+            try Data("""
+                > 引用の駅
+                > 同じ行
+
+                > [!note] 題の駅
+                > 本文
+
+                | 場所 | 時刻 |
+                | --- | --- |
+                | 駅 | 正午 |
+
+                集合は**駅**の北口
+                """.utf8).write(to: file)
+            try git(root, "add", "format.md")
+            try git(root, "commit", "-qm", "format")
+            try Data("""
+                > 引用の**駅**
+                > 同じ行
+
+                > [!note] 題の**駅**
+                > 本文
+
+                | 場所 | 時刻 |
+                | --- | --- |
+                | **駅** | 正午 |
+
+                集合は駅の南口
+                """.utf8).write(to: file)
+            let view = try await openGraph(browser, window)
+            try await choose("format.md", in: view)
+            let affected = """
+                [...document.querySelectorAll('.msg-quote .msg-line, .msg-callout-title, .mdd-cell')]
+                    .filter(el => el.matches('.format-ins, .format-del, .is-cell-ins, .is-cell-del'))
+                    .map(el => [el.matches('.format-ins, .is-cell-ins') ? '+' : '-', el.textContent.trim()].join(''))
+                    .join(',')
+                """
+            #expect(try await readMarkdown(view, affected) == "-引用の駅,+引用の駅,-題の駅,+題の駅,-駅,+駅")
+            let mixedSides = try await readMarkdown(view, """
+                [...document.querySelectorAll('.mdd-body')].filter(el => el.textContent.includes('集合'))
+                    .map(el => el.matches('.format-del') ? '-' : el.matches('.format-ins') ? '+' : '?').join('')
+                """)
+            #expect(mixedSides == "-+")
+            try sendEditorKeys("s", in: window)
+            try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.mdd.is-unified'))") == "true" }
+            #expect(try await readMarkdown(view, affected) == "+引用の駅,+題の駅,+駅")
+            let mixed = try await readMarkdown(view, """
+                (() => {
+                    const body = [...document.querySelectorAll('.mdd-body')].find(el => el.textContent.includes('集合'));
+                    return [body.matches('.format-ins, .format-del'), !!body.querySelector('.mark-del'),
+                            body.querySelector('.mark-ins')?.textContent].join(',');
+                })()
+                """)
+            #expect(mixed == "false,true,駅")
         }
     }
 

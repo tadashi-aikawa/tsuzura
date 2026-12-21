@@ -84,7 +84,7 @@ const runsElements = (runs: readonly MarkedRun[], side: DiffSide | null): number
   for (const run of runs) {
     if (side !== null && !keepsMark(run.mark, side)) continue;
     /* `ins` / `del` の包み */
-    if (run.mark !== "equal") sum += 1;
+    if (run.mark !== "equal" || run.before) sum += 1;
     const tokens = side === "old" ? run.before ?? run.tokens : run.tokens;
     for (const token of tokens) {
       sum += PAIRED_TOKENS.has(token.kind) ? 2 : 1;

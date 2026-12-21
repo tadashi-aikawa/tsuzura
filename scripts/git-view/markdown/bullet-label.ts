@@ -118,7 +118,8 @@ export const bulletRunsLabel = (runs: MarkedRun[], status: BlockStatus): BulletR
   const [head, ...tail] = runs;
   if (!head) return null;
   const whole = status === "added" || status === "removed";
-  if (head.mark !== "equal" && !whole) return null;
+  // TSUZURA: 装飾を変えたラベルも、行内の強調が消えないように本文のまま描く。
+  if ((head.mark !== "equal" || head.before) && !whole) return null;
   /* `理由:遅い` → `理由:重い` は `equal` が `理由:` で切れる。後ろに印が続くなら行末ではない */
   const split = splitLabelTokens(head.tokens, tail.length === 0);
   if (!split) return null;

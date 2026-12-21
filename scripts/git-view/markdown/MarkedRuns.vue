@@ -12,7 +12,7 @@
 import { computed, inject } from "vue";
 import { footnoteSideKey } from "./footnote-side";
 import { listLayout, segmentRuns } from "./html-list";
-import type { MarkedRun } from "./markdown-diff";
+import { displayMark, type MarkedRun } from "./markdown-diff";
 import HtmlListItem from "./HtmlListItem.vue";
 import MessageTokens from "./MessageTokens.vue";
 
@@ -29,7 +29,8 @@ const props = defineProps<{
 const inheritedSide = inject(footnoteSideKey, computed(() => "new" as const));
 const layout = computed(() => {
   const entries = props.runs.flatMap((run) =>
-    run.tokens.map((token) => ({ token, mark: run.mark })),
+    // TSUZURA: HTMLリストの区間へ分け直す前に、装飾の変更も表示用の印へ変える。
+    run.tokens.map((token) => ({ token, mark: displayMark(run) })),
   );
   /* 番号は**このペインの版**で数える(左のペインの `equal` の項目は旧の番号) */
   return listLayout(entries, props.footnoteSide ?? inheritedSide.value)?.map((segment) => ({
@@ -53,7 +54,7 @@ const layout = computed(() => {
     </template>
   </template>
   <template v-else><template v-for="(run, at) in runs" :key="at">
-    <ins v-if="run.mark === 'ins'" class="mark-ins"><MessageTokens footnote-side="new" :tokens="run.tokens" /></ins>
+    <ins v-if="displayMark(run) === 'ins'" class="mark-ins"><MessageTokens footnote-side="new" :tokens="run.tokens" /></ins>
     <del v-else-if="run.mark === 'del'" class="mark-del"><MessageTokens footnote-side="old" :tokens="run.tokens" /></del>
     <MessageTokens v-else :footnote-side="footnoteSide" :tokens="run.tokens" />
   </template></template>

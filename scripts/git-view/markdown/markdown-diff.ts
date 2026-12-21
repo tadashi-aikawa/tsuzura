@@ -324,11 +324,7 @@ const tokenKey = (token: InlineToken): string => {
 /**
  * トークンの**行き先と埋め込み寸法**を見るキー(`ins` / `del` を付けるかの判定用)。
  *
- * `tokenKey` から**字面と装飾を外してある**のが要点。行き先を持たない種別
- * (地の文・装飾・コードスパン)は互いに区別しないので、`**重要**` → `重要` の
- * ような**付け外しだけの変更は色にしない** ── あれは可視テキストが1文字も動かないうえ、
- * 1列(重ね書き)では同じ字が赤と緑で2度出るので、**読める量に対して騒がしすぎる**。
- * 装飾が変わった事実は、行が `modified` と出ることで既に語られている。
+ * TSUZURA: 装飾だけの変更は1列で同じ字を2回出さずに強調するため、行き先とは分けて比べる。
  */
 const targetKey = (token: InlineToken): string => {
   const to = tokenTarget(token);
@@ -408,8 +404,7 @@ const blockText = (block: MessageBlock): string => {
  * それは変更で、**押した先が変わったことに気づけないほうが害が大きい**。
  *
  * 行内の `ins` / `del` は可視テキストの差から作るが、**行き先だけが変わったトークンは
- * `equalRuns` が丸ごと拾う**。拾わないままなのは**装飾の付け外しだけ**で、
- * こちらは行が `modified` と出ることに任せる(理由は `targetKey`)。
+ * `equalRuns` が丸ごと拾う**。TSUZURAでは装飾だけの変更もそこで区間に分ける。
  */
 const blockKey = (block: MessageBlock): string => {
   const cached = blockKeys.get(block);
@@ -726,10 +721,9 @@ const mergeRuns = (runs: readonly MarkedRun[]): MarkedRun[] => {
     if (run.tokens.length === 0) continue;
     const last = merged.at(-1);
     /* TSUZURA: 引数へ展開しない。1つの run のトークンは本文の長さに比例し、引数の数の上限で落ちる */
-    if (last && last.mark === run.mark) {
-      /* TSUZURA: 装飾が違う区間の前後も左右で同じ範囲にまとめる。HTMLリストでは再度ここを通る */
-      if (run.before && !last.before) last.before = [...last.tokens];
-      if (last.before) for (const token of run.before ?? run.tokens) last.before.push(token);
+    // TSUZURA: 装飾が変わった区間と前後の地の文は、どちらも equal だが強調の範囲が違う。
+    if (last && last.mark === run.mark && !!last.before === !!run.before) {
+      if (last.before && run.before) for (const token of run.before) last.before.push(token);
       for (const token of run.tokens) last.tokens.push(token);
     } else {
       const copy: MarkedRun = { mark: run.mark, tokens: [...run.tokens] };
@@ -743,6 +737,59 @@ const mergeRuns = (runs: readonly MarkedRun[]): MarkedRun[] => {
 /** 印を1つだけ付けた run 列(`equal` / `added` / `removed` のブロックで使う) */
 const plainRuns = (tokens: readonly InlineToken[], mark: InlineMark): MarkedRun[] =>
   mergeRuns([{ mark, tokens: [...tokens] }]);
+
+/**
+ * TSUZURA: 同じ本文を新旧どちらかの装飾が切り替わるたびに区切る。
+ * 「**中央口**で赤い傘」→「中央口で**赤い傘**」では中央の「で」に色を付けない。
+ * 行き先と範囲は比較済みなので、リンクは途中で切れない。
+ */
+const formattingRuns = (old: InlineToken[], fresh: InlineToken[]): MarkedRun[] => {
+  const runs: MarkedRun[] = [];
+  let oldIndex = 0, newIndex = 0;
+  let oldOffset = 0, newOffset = 0;
+  let left: InlineToken[] = [], right: InlineToken[] = [];
+  while (oldIndex < old.length && newIndex < fresh.length) {
+    const a = old[oldIndex];
+    const b = fresh[newIndex];
+    // <br> は字数に入らない。隣の字の装飾とは別に比較し、改行をまたいで強調しない。
+    if (!a.text || !b.text) {
+      if (left.length || right.length) {
+        // 反対側のコードが改行をまたいでいる。改行もこの区間に残す。
+        if (!a.text) left.push(a);
+        if (!b.text) right.push(b);
+      } else if (!a.text && !b.text && tokenKey(a) === tokenKey(b)) {
+        runs.push({ mark: "equal", tokens: [b] });
+      } else {
+        if (!a.text) runs.push({ mark: "del", tokens: [a] });
+        if (!b.text) runs.push({ mark: "ins", tokens: [b] });
+      }
+      if (!a.text) oldIndex++;
+      if (!b.text) newIndex++;
+      continue;
+    }
+    const size = Math.min(a.text.length - oldOffset, b.text.length - newOffset);
+    // コードの途中で印を切り替えると枠が割れる。両側ともコードの外に出るまで1区間にまとめる。
+    if (a.kind === "code") {
+      if (!oldOffset) left.push(a);
+    } else left.push(size === a.text.length ? a : { ...a, text: a.text.slice(oldOffset, oldOffset + size) });
+    if (b.kind === "code") {
+      if (!newOffset) right.push(b);
+    } else right.push(size === b.text.length ? b : { ...b, text: b.text.slice(newOffset, newOffset + size) });
+    oldOffset += size;
+    newOffset += size;
+    if (oldOffset === a.text.length) { oldIndex++; oldOffset = 0; }
+    if (newOffset === b.text.length) { newIndex++; newOffset = 0; }
+    if ((a.kind === "code" && oldOffset) || (b.kind === "code" && newOffset)) continue;
+    const run: MarkedRun = { mark: "equal", tokens: right };
+    if (tokensKey(left) !== tokensKey(right)) run.before = left;
+    runs.push(run);
+    left = [];
+    right = [];
+  }
+  if (oldIndex < old.length) runs.push({ mark: "del", tokens: old.slice(oldIndex) });
+  if (newIndex < fresh.length) runs.push({ mark: "ins", tokens: fresh.slice(newIndex) });
+  return runs;
+};
 
 /**
  * 可視テキストが同じ新旧を、**両側の区切りが揃う最小のかたまり**へ割る。
@@ -807,10 +854,8 @@ const equalRuns = (
         { mark: "del", tokens: group.old },
         { mark: "ins", tokens: group.new },
       ];
-    const run: MarkedRun = { mark: "equal", tokens: group.new };
-    // TSUZURA: 装飾の境界は左右で違うため、トークンを1つずつ対応付けず区間ごと残す。
-    if (tokensKey(group.old) !== tokensKey(group.new)) run.before = group.old;
-    return [run];
+    if (tokensKey(group.old) === tokensKey(group.new)) return [{ mark: "equal", tokens: group.new }];
+    return formattingRuns(group.old, group.new);
   });
 
 /**
@@ -1690,7 +1735,7 @@ const sideRuns = (runs: readonly MarkedRun[], side: DiffSide): MarkedRun[] => {
   // TSUZURA: 左右を分ける時点で旧側だけ装飾を戻す。表のセルも同じ経路を通る。
   for (const run of runs) {
     if (!keepsMark(run.mark, side)) continue;
-    kept.push(side === "old" && run.before ? { mark: run.mark, tokens: run.before } : run);
+    kept.push(side === "old" && run.before ? { ...run, mark: "del", tokens: run.before } : run);
   }
   return kept;
 };
@@ -1708,8 +1753,7 @@ const sideRow = (row: DiffTableRow, side: DiffSide): DiffTableRow => ({
  * だから返すのは元と同じ `MarkdownDiffBlock` で、コンテナも塗りの規則も1本のまま。
  *
  * - `added` は右だけ、`removed` は左だけに立つ(反対側は `null`)
- * - `modified` は**両側に立ち、自分の側の印だけを残す**。`status` は `modified` のままなので、
- *   「背景はブロックまるごとその状態のときだけ」の規則も変わらない(行内の印に語らせる)
+ * - `modified` は**両側に立ち、自分の側の印だけを残す**。TSUZURAでは装飾を変更した行にも背景を付ける。
  * - `equal` は両側に同じものが立つ ── これが左右で**同じ整列行の高さが揃う**根拠でもある
  *
  * 左のペインは**コンテナも旧側に戻す**(`before`)── 見出しのレベルやチェックの状態が変わった行で
@@ -1812,16 +1856,24 @@ export const projectBlock = (
   }
 };
 
+// TSUZURA: 装飾だけ変わった字は1列と右で1回だけ緑、左では赤で描く。
+export const displayMark = (run: MarkedRun): InlineMark =>
+  run.before && run.mark === "equal" ? "ins" : run.mark;
+
 /**
  * セルの塗り。**片側だけのときに塗る** ── 足したものと消したものが同じセルに同居するときは
  * 背景を敷かず、行内の `ins` / `del` に語らせる。混ぜた背景を作ると**どちらでもない色**になり、
  * 緑=増える / 赤=減る の読み方が崩れる。
  */
 export const cellMark = (runs: readonly MarkedRun[]): "ins" | "del" | null => {
-  const ins = runs.some((run) => run.mark === "ins");
-  const del = runs.some((run) => run.mark === "del");
+  const ins = runs.some((run) => displayMark(run) === "ins");
+  const del = runs.some((run) => displayMark(run) === "del");
   return ins && del ? null : ins ? "ins" : del ? "del" : null;
 };
+
+// 1列で削除と追加が混ざる行はセルと同じく、語だけを強調する。
+export const formattingMark = (runs: readonly MarkedRun[]): "ins" | "del" | undefined =>
+  runs.some(run => run.before) ? cellMark(runs) ?? undefined : undefined;
 
 /**
  * 左右に並べたテーブルの**1つの整列行**。片側にしか無い行は、その側が `null` = 空の行。

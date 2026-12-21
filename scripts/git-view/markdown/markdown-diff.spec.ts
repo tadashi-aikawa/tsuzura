@@ -3,6 +3,9 @@ import { describe, expect, test } from "vitest";
 import { changedHunks, foldRemovedBlocks } from "./diff-view";
 import {
   alignMarkdownBlocks,
+  cellMark,
+  displayMark,
+  formattingMark,
   keyIdCount,
   type DiffSide,
   type DiffTableBlock,
@@ -492,12 +495,52 @@ describe("alignMarkdownBlocks", () => {
     ]);
   });
 
-  test("装飾の付け外しだけの行は行内に色を出さない(行が modified と出れば足りる)", () => {
-    const blocks = align("**重要**な話", "重要な話");
-    const block = blocks[0];
-    expect(block.status).toBe("modified");
+  test.each([
+    ["**中央口**で赤い傘", "中央口で**赤い傘**", ["中央口", "赤い傘"]],
+    ["集合は午前10時です", "集合は**午前10時**です", ["午前10時"]],
+    ["**午前中**", "**午前**中", ["中"]],
+    ["集合<br>場所は駅です", "集合<br>場所は**駅**です", ["駅"]],
+    ["**[地図](https://example.org)**を見る", "[地図](https://example.org)を見る", ["地図"]],
+    ["前*斜体*と~~削除~~後", "前斜体と削除後", ["斜体", "削除"]],
+  ])("TSUZURA: 装飾が変わった語だけを左右と1列で強調する: %s → %s", (before, after, words) => {
+    const block = align(before, after)[0];
+    for (const side of ["old", "new", "unified"] as const) {
+      const face = side === "unified" ? block : projectBlock(block, side);
+      if (face?.kind !== "line") throw new Error("line のはず");
+      const changed = face.runs.filter(run => displayMark(run) !== "equal");
+      expect(changed.map(run => runsText([run]))).toEqual(words);
+      expect(cellMark(face.runs)).toBe(side === "old" ? "del" : "ins");
+      expect(runsText(face.runs)).toBe(runsText(blockRuns(align(after, after)[0])));
+    }
+  });
+
+  test.each([
+    ["`foo`.bar を呼ぶ", "`foo.bar` を呼ぶ", "foo", "foo.bar", "foo.bar"],
+    ["`abc`d", "a`bcd`", "abc", "bcd", "abcd"],
+    ["a`bcd`", "`abc`d", "bcd", "abc", "abcd"],
+    ["前`ab`後", "前a<br>b後", "ab", "", "ab"],
+  ])("TSUZURA: コードの枠を途中で分けない: %s → %s", (before, after, oldCode, newCode, word) => {
+    const block = align(before, after)[0];
+    for (const side of ["old", "new", "unified"] as const) {
+      const face = side === "unified" ? block : projectBlock(block, side);
+      if (face?.kind !== "line") throw new Error("line のはず");
+      const code = side === "old" ? oldCode : newCode;
+      const tokens = face.runs.flatMap(run => run.tokens);
+      expect(tokens.filter(token => token.kind === "code").map(token => token.text)).toEqual(code ? [code] : []);
+      expect(runsText(face.runs.filter(run => displayMark(run) !== "equal"))).toBe(word);
+      expect(runsText(face.runs)).toBe(runsText(blockRuns(align(after, after)[0])));
+    }
+  });
+
+  test("TSUZURA: 装飾と本文を一緒に変えた行は左右だけに背景を付ける", () => {
+    const block = align("集合は**駅**の北口", "集合は駅の南口")[0];
     if (block.kind !== "line") throw new Error("line のはず");
-    expect(marks(block.runs).every(([mark]) => mark === "equal")).toBe(true);
+    expect(formattingMark(block.runs)).toBeUndefined();
+    for (const side of ["old", "new"] as const) {
+      const face = projectBlock(block, side);
+      if (face?.kind !== "line") throw new Error("line のはず");
+      expect(formattingMark(face.runs)).toBe(side === "old" ? "del" : "ins");
+    }
   });
 
   test.each([
