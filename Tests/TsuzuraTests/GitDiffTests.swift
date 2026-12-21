@@ -248,6 +248,50 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         }
     }
 
+    @Test func stagingCommitRunsHookWithoutGraftAdviceAndKeepsRejectedDraft() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try git(root, "config", "user.name", "テスト")
+            try git(root, "config", "user.email", "test@example.invalid")
+            try git(root, "config", "commit.gpgSign", "false")
+            try git(root, "config", "advice.graftFileDeprecated", "true")
+            try git(root, "config", "core.hooksPath", ".git/hooks")
+            let hook = root.appending(path: ".git/hooks/pre-commit")
+            try """
+                #!/bin/sh
+                set -e
+                # betterleaksと同じく、子のGitが標準エラーに書き込んだら検査を中止する。
+                diagnostic=$(git diff --cached --name-only 2>&1 >/dev/null)
+                if test -n "$diagnostic"; then echo "$diagnostic" >&2; exit 1; fi
+                if ! test -e .git/allow; then echo "hook rejected" >&2; exit 1; fi
+
+                """.write(to: hook, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+            for path in ["a.md", "b.md"] {
+                try Data("本文\n".utf8).write(to: root.appending(path: path))
+            }
+            try git(root, "add", "a.md", "b.md")
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let pane = browser.activePane
+            let head = view.graph?.head
+            try sendEditorKeys("cmessage\u{1b}:wq\r", in: window)
+            try await waitFor { !pane.isOperating }
+            let panel = try #require(pane.commitPanel)
+            #expect(pane.statusMessage == "hook rejected")
+            #expect(panel.editor.model.text == "message")
+            #expect(try await view.reader.graph().head == head)
+            #expect(try await view.reader.staging().count == 2)
+            try Data().write(to: root.appending(path: ".git/allow"))
+            try sendEditorKeys(":wq\r", in: window)
+            try await waitFor { !pane.isOperating }
+            let closed = pane.commitPanel == nil
+            try #require(closed, "\(pane.statusMessage)")
+            #expect(try await view.reader.graph().commits.first?.subject == "message")
+            #expect(try await view.reader.staging().files().isEmpty)
+        }
+    }
+
     @Test func stagingCommitCancellationAndChangedIndex() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)

@@ -162,7 +162,10 @@ struct GitTransport: Sendable {
         process.executableURL = reader.executable
         process.currentDirectoryURL = reader.worktree.root
         process.arguments = ["--no-pager", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
-                             "-c", "submodule.recurse=false", "-c", "core.fsmonitor=false"] + args
+                             "-c", "submodule.recurse=false", "-c", "core.fsmonitor=false",
+                             // GIT_GRAFT_FILE=/dev/null でもGitは非推奨のヒントを標準エラーに出す。
+                             // フック内のGitにもこの指定を引き継ぎ、betterleaksの検査を妨げない。
+                             "-c", "advice.graftFileDeprecated=false"] + args
         // 長いパス一覧やコミットメッセージは引数に載せない。匿名の一時ファイルなら、
         // hookの出力待ちと標準入力の書き込み待ちが互いに詰まらない。
         let stream = input == nil ? nil : tmpfile()
