@@ -5,7 +5,6 @@ import {
   alignMarkdownBlocks,
   cellMark,
   displayMark,
-  formattingMark,
   keyIdCount,
   type DiffSide,
   type DiffTableBlock,
@@ -532,14 +531,13 @@ describe("alignMarkdownBlocks", () => {
     }
   });
 
-  test("TSUZURA: 装飾と本文を一緒に変えた行は左右だけに背景を付ける", () => {
+  test("TSUZURA: 装飾と本文を一緒に変えても装飾を変えた語を強調する", () => {
     const block = align("集合は**駅**の北口", "集合は駅の南口")[0];
-    if (block.kind !== "line") throw new Error("line のはず");
-    expect(formattingMark(block.runs)).toBeUndefined();
-    for (const side of ["old", "new"] as const) {
-      const face = projectBlock(block, side);
+    for (const side of ["old", "new", "unified"] as const) {
+      const face = side === "unified" ? block : projectBlock(block, side);
       if (face?.kind !== "line") throw new Error("line のはず");
-      expect(formattingMark(face.runs)).toBe(side === "old" ? "del" : "ins");
+      const station = face.runs.find(run => runsText([run]) === "駅");
+      expect(station && displayMark(station)).toBe(side === "old" ? "del" : "ins");
     }
   });
 

@@ -2295,20 +2295,18 @@ details:not([open]) > .dir > .when-open[data-v-difffiletree] {
 }
 
 /*
- * TSUZURA: 装飾を変更した行には追加・削除と同じ薄い背景を敷く。変更した語は MarkedRuns が濃く塗る。
+ * ブロックの背景。**まるごとその状態のときだけ**(`added` / `removed`)。
+ * `modified` に背景を敷かないのは、変わったのがブロックの一部だから
+ * ── 全体を塗ると、行内の `ins` / `del` が背景に飲まれて「どこが」が消える。
  */
 .mdd-body.is-added[data-v-markdowndiffface],
-.mdd-body.is-removed[data-v-markdowndiffface],
-.mdd-body.format-ins[data-v-markdowndiffface],
-.mdd-body.format-del[data-v-markdowndiffface] {
+.mdd-body.is-removed[data-v-markdowndiffface] {
   border-radius: 4px;
 }
-.mdd-body.is-added[data-v-markdowndiffface],
-.format-ins[data-v-markdowndiffface] {
+.mdd-body.is-added[data-v-markdowndiffface] {
   background: var(--diff-add-soft);
 }
-.mdd-body.is-removed[data-v-markdowndiffface],
-.format-del[data-v-markdowndiffface] {
+.mdd-body.is-removed[data-v-markdowndiffface] {
   background: var(--diff-del-soft);
 }
 

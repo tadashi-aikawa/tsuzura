@@ -1753,7 +1753,8 @@ const sideRow = (row: DiffTableRow, side: DiffSide): DiffTableRow => ({
  * だから返すのは元と同じ `MarkdownDiffBlock` で、コンテナも塗りの規則も1本のまま。
  *
  * - `added` は右だけ、`removed` は左だけに立つ(反対側は `null`)
- * - `modified` は**両側に立ち、自分の側の印だけを残す**。TSUZURAでは装飾を変更した行にも背景を付ける。
+ * - `modified` は**両側に立ち、自分の側の印だけを残す**。`status` は `modified` のままなので、
+ *   「背景はブロックまるごとその状態のときだけ」の規則も変わらない(行内の印に語らせる)
  * - `equal` は両側に同じものが立つ ── これが左右で**同じ整列行の高さが揃う**根拠でもある
  *
  * 左のペインは**コンテナも旧側に戻す**(`before`)── 見出しのレベルやチェックの状態が変わった行で
@@ -1870,10 +1871,6 @@ export const cellMark = (runs: readonly MarkedRun[]): "ins" | "del" | null => {
   const del = runs.some((run) => displayMark(run) === "del");
   return ins && del ? null : ins ? "ins" : del ? "del" : null;
 };
-
-// 1列で削除と追加が混ざる行はセルと同じく、語だけを強調する。
-export const formattingMark = (runs: readonly MarkedRun[]): "ins" | "del" | undefined =>
-  runs.some(run => run.before) ? cellMark(runs) ?? undefined : undefined;
 
 /**
  * 左右に並べたテーブルの**1つの整列行**。片側にしか無い行は、その側が `null` = 空の行。

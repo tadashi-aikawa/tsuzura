@@ -55,11 +55,8 @@ private let kVKT: UInt16 = 17
                     const marks = [...body.querySelectorAll('.mark-ins, .mark-del')];
                     const background = getComputedStyle(body).backgroundColor;
                     const visible = color => color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent';
-                    const distinct = visible(background) && marks.every(mark => {
-                        const color = getComputedStyle(mark).backgroundColor;
-                        return visible(color) && color !== background;
-                    });
-                    return [distinct, marks[0]?.className, ...marks.map(mark => mark.textContent)].join(',');
+                    const wordsOnly = !visible(background) && marks.every(mark => visible(getComputedStyle(mark).backgroundColor));
+                    return [wordsOnly, marks[0]?.className, ...marks.map(mark => mark.textContent)].join(',');
                 }).join('|')
                 """
             let removed = "true,mark-del,追加,解除,斜体,取消,コード"
@@ -73,7 +70,7 @@ private let kVKT: UInt16 = 17
         }
     }
 
-    @Test func renderedDiffHighlightsOnlyAffectedLinesAndCells() async throws {
+    @Test func renderedDiffHighlightsOnlyAffectedWordsAndCells() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
             let file = root.appending(path: "format.md")
@@ -108,28 +105,29 @@ private let kVKT: UInt16 = 17
             let view = try await openGraph(browser, window)
             try await choose("format.md", in: view)
             let affected = """
-                [...document.querySelectorAll('.msg-quote .msg-line, .msg-callout-title, .mdd-cell')]
-                    .filter(el => el.matches('.format-ins, .format-del, .is-cell-ins, .is-cell-del'))
-                    .map(el => [el.matches('.format-ins, .is-cell-ins') ? '+' : '-', el.textContent.trim()].join(''))
-                    .join(',')
+                (() => {
+                    const painted = el => !['transparent', 'rgba(0, 0, 0, 0)'].includes(getComputedStyle(el).backgroundColor);
+                    const lines = document.querySelectorAll('.mdd-body.is-modified, .msg-quote .msg-line, .msg-callout-title');
+                    if ([...lines].some(painted)) return 'unexpected line background';
+                    const words = [...document.querySelectorAll('.msg-quote .msg-line, .msg-callout-title')]
+                        .flatMap(line => [...line.querySelectorAll('.mark-ins, .mark-del')])
+                        .filter(painted).map(el => (el.matches('.mark-ins') ? '+' : '-') + el.textContent);
+                    const cells = [...document.querySelectorAll('.mdd-cell:not(.is-head)')]
+                        .filter(painted).map(el => (el.matches('.is-cell-ins') ? '+' : '-') + el.textContent.trim());
+                    return words.concat(cells).join(',');
+                })()
                 """
-            #expect(try await readMarkdown(view, affected) == "-引用の駅,+引用の駅,-題の駅,+題の駅,-駅,+駅")
-            let mixedSides = try await readMarkdown(view, """
-                [...document.querySelectorAll('.mdd-body')].filter(el => el.textContent.includes('集合'))
-                    .map(el => el.matches('.format-del') ? '-' : el.matches('.format-ins') ? '+' : '?').join('')
-                """)
-            #expect(mixedSides == "-+")
+            #expect(try await readMarkdown(view, affected) == "-駅,+駅,-駅,+駅,-駅,+駅")
             try sendEditorKeys("s", in: window)
             try await waitFor { try await readMarkdown(view, "String(!!document.querySelector('.mdd.is-unified'))") == "true" }
-            #expect(try await readMarkdown(view, affected) == "+引用の駅,+題の駅,+駅")
+            #expect(try await readMarkdown(view, affected) == "+駅,+駅,+駅")
             let mixed = try await readMarkdown(view, """
                 (() => {
                     const body = [...document.querySelectorAll('.mdd-body')].find(el => el.textContent.includes('集合'));
-                    return [body.matches('.format-ins, .format-del'), !!body.querySelector('.mark-del'),
-                            body.querySelector('.mark-ins')?.textContent].join(',');
+                    return [!!body.querySelector('.mark-del'), body.querySelector('.mark-ins')?.textContent].join(',');
                 })()
                 """)
-            #expect(mixed == "false,true,駅")
+            #expect(mixed == "true,駅")
         }
     }
 
