@@ -23,7 +23,7 @@
  * ── 対にできなければ削除行と追加行を別々に出すほうが正しい。
  */
 // TSUZURA: jsdiff の `diffArrays` は計算量の予算つきの `boundedDiff` を通して呼ぶ(`diff-budget.ts`)。
-import { boundedDiff, spendDiffWork } from "./diff-budget";
+import { boundedDiff, boundedSvgDiff, spendDiffWork } from "./diff-budget";
 import { isListToken } from "./html-list";
 import type {
   InlineToken,
@@ -376,13 +376,11 @@ const blockText = (block: MessageBlock): string => {
         : block.lines.map(tokensText).join("\n");
     case "code":
       return block.text;
-    /*
-     * SVGは**字が1文字も見えない**ブロックだが、ここが返すのは類似度の分母なので原文を返す
-     * ── 「差し替えられた図」と「別の図が足された」を分ける物差しは、いまのところ原文しかない
-     * (図として似ているかはブラウザにしか分からない)。
-     */
     case "svg":
-    /* mermaidは**字が読める**が、分母としては同じ ── 原文が似ていれば同じ図の描き直し */
+      // TSUZURA: 親の類似度では図を1文字と数える。原文を各階層で比較すると、
+      // 図そのものの比較を制限しても、外側のcalloutで先に予算を使い切ってしまう。
+      return "\uFFFC";
+    /* mermaidは原文の近さで同じ図の描き直しかを判定する。 */
     case "mermaid":
       return block.text;
     case "table":
@@ -583,12 +581,16 @@ const quoteChildren = (block: QuoteBlock): QuoteChild[] =>
  * そこで打ち切って0を返す(呼び出し側は閾値との比較にしか使わない)。長い段落どうしの計算を
  * 閾値の分だけで止めるため。
  */
-const similarity = (left: string, right: string): number => {
+const similarity = (left: string, right: string, svg = false): number => {
   if (!left && !right) return 1;
   const leftChars = [...left];
   const rightChars = [...right];
   const total = leftChars.length + rightChars.length;
-  const changes = boundedDiff(leftChars, rightChars, Math.floor((1 - SIMILARITY_THRESHOLD) * total));
+  // TSUZURA: SVGだけは文書全体の上限より手前で打ち切り、対にせず両方の図を残す。
+  const threshold = Math.floor((1 - SIMILARITY_THRESHOLD) * total);
+  const changes = svg
+    ? boundedSvgDiff(leftChars, rightChars, threshold)
+    : boundedDiff(leftChars, rightChars, threshold);
   if (!changes) return 0;
   let common = 0;
   for (const change of changes) {
@@ -1010,7 +1012,15 @@ const textRuns = (
 };
 
 /** 整列にかける1単位。`key` で突き合わせ、対にしてよいかは `text` の近さで決める */
-type Unit<T> = { key: string; text: string; value: T };
+type Unit<T> = { key: string; text: string; value: T; svg?: boolean };
+
+// TSUZURA: SVGの原文で類似度を測るのは、図どうしを直接比べるときだけ。
+const blockUnit = <T>(block: MessageBlock, value: T): Unit<T> => ({
+  key: blockKey(block),
+  text: block.kind === "svg" ? block.text : blockText(block),
+  svg: block.kind === "svg",
+  value,
+});
 
 /**
  * 整列した1つ。`equal` だけ**両側の値を持つ**(`value` は新しい側)。
@@ -1086,7 +1096,7 @@ const alignUnits = <T>(
       const right = added[k];
       if (
         pairable(left.value, right.value) &&
-        similarity(left.text, right.text) >= SIMILARITY_THRESHOLD
+        similarity(left.text, right.text, left.svg) >= SIMILARITY_THRESHOLD
       ) {
         flush();
         aligned.push({ status: "modified", old: left.value, new: right.value });
@@ -1494,11 +1504,7 @@ const alignChildBlocks = (
   oldBlocks: readonly MessageBlock[],
   newBlocks: readonly MessageBlock[],
 ): MarkdownDiffBlock[] => {
-  const unit = (block: MessageBlock): Unit<MessageBlock> => ({
-    key: blockKey(block),
-    text: blockText(block),
-    value: block,
-  });
+  const unit = (block: MessageBlock) => blockUnit(block, block);
   return markListBreaks(
     alignUnits(oldBlocks.map(unit), newBlocks.map(unit), pairableBlocks),
     (block) => block,
@@ -1538,11 +1544,7 @@ const alignBodyEntries = (
   oldEntries: readonly MessageBlockEntry[],
   newEntries: readonly MessageBlockEntry[],
 ): MarkdownAlignment => {
-  const unit = (entry: MessageBlockEntry): Unit<MessageBlockEntry> => ({
-    key: blockKey(entry.block),
-    text: blockText(entry.block),
-    value: entry,
-  });
+  const unit = (entry: MessageBlockEntry) => blockUnit(entry.block, entry);
   const aligned = markListBreaks(
     alignUnits(oldEntries.map(unit), newEntries.map(unit), (left, right) =>
       pairableBlocks(left.block, right.block),

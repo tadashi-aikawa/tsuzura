@@ -110,6 +110,79 @@ test("上限の直前は描け、1単位でも足りなければ理由を返す"
   });
 });
 
+describe("インラインSVGの比較", () => {
+  const figure = (point: string) =>
+    `<svg viewBox="0 0 999 999"><polyline points="${point.repeat(500)}"/></svg>`;
+  const before = figure("111,222 ");
+  const after = figure("777,888 ");
+
+  test("座標を全面的に変えたら両方の図を残し、後続の本文も比較する", () => {
+    const diff = drawn(`${before}\n色は red です`, `${after}\n色は blue です`, DEFAULT);
+    expect(diff.blocks).toMatchObject([
+      { kind: "svg", status: "removed", text: before },
+      { kind: "svg", status: "added", text: after },
+      { kind: "line", status: "modified" },
+    ]);
+    expect(diff.rows.map((row) => row.span)).toMatchObject([
+      { oldLine: 1, newLine: null },
+      { oldLine: null, newLine: 1 },
+      { oldLine: 2, newLine: 2 },
+    ]);
+  });
+
+  test("長い図の小さな変更は対にし、同じ図は変更なしのままにする", () => {
+    const small = before.replace("111", "112");
+    expect(drawn(`${before}\n${after}`, `${small}\n${after}`, DEFAULT).blocks).toMatchObject([
+      { kind: "svg", status: "modified", before, text: small },
+      { kind: "svg", status: "equal", text: after },
+    ]);
+  });
+
+  test("2,500点のうち離れた100点を動かしても同じ図の変更として扱う", () => {
+    const plot = (move: boolean) => {
+      const points = Array.from({ length: 2500 }, (_, i) => {
+        const x = (i * 13) % 997;
+        return `${move && i % 25 === 0 ? 999 - x : x},${(i * 7) % 997}`;
+      });
+      return `<svg>\n<polyline points="${points.slice(0, 1250).join(" ")}\n${points.slice(1250).join(" ")}"/>\n</svg>`;
+    };
+    expect(drawn(plot(false), plot(true), DEFAULT).blocks).toMatchObject([
+      { kind: "svg", status: "modified" },
+    ]);
+  });
+
+  test("計測用に上限を外したときはSVGの対応付けも打ち切らない", () => {
+    const text = (letter: string) =>
+      `<svg><text>${letter.repeat(800)}${"c".repeat(1500)}</text></svg>`;
+    const limited = drawn(text("a"), text("b"), DEFAULT);
+    expect(limited.blocks.map((block) => block.status)).toEqual(["removed", "added"]);
+    const full = drawn(text("a"), text("b"), UNLIMITED);
+    expect(full.blocks.map((block) => block.status)).toEqual(["modified"]);
+  });
+
+  test("コールアウトの比較で図の原文を再び比較しない", () => {
+    const note = (svg: string) => `> [!note] 図\n> ${svg}`;
+    expect(drawn(note(before), note(after), DEFAULT).blocks).toMatchObject([
+      { kind: "callout", status: "modified", blocks: [
+        { kind: "svg", status: "removed", text: before },
+        { kind: "svg", status: "added", text: after },
+      ] },
+    ]);
+  });
+
+  test("図が複数でも予算を使い切らず、本文自身の上限は保つ", () => {
+    const many = (svg: string) => Array(10).fill(svg).join("\n");
+    const small = before.replace("111", "112");
+    const diff = drawn(`${many(before)}\n\n${before}`, `${many(after)}\n\n${small}`, DEFAULT);
+    expect(diff.blocks).toHaveLength(22);
+    expect(diff.blocks.at(-1)).toMatchObject({ kind: "svg", status: "modified", before, text: small });
+    expect(diff.spent).toBeLessThan(MARKDOWN_DIFF_WORK / 2);
+    expect(drawn(before, after, { ...DEFAULT, work: 1000 }).blocks).toHaveLength(2);
+    expect(renderMarkdownDiff(`${before}\n${noise(4000, 5)}`, `${after}\n${noise(4000, 6)}`).limit)
+      .toBe("work");
+  });
+});
+
 test("別物に書き換えた長い段落の組は既定の予算で止まり、3,000字なら描く", () => {
   expect(renderMarkdownDiff(noise(4000, 5), noise(4000, 6))).toMatchObject({ limit: "work" });
   expect(drawn(noise(3000, 5), noise(3000, 6), DEFAULT).spent).toBeLessThanOrEqual(

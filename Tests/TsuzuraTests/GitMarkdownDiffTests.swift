@@ -1354,6 +1354,44 @@ private let kVKT: UInt16 = 17
         }
     }
 
+    @Test func renderedDiffKeepsBothFiguresAndTextAfterLargeSVGChanges() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let doc = root.appending(path: "figure.md")
+            func write(_ points: String, _ color: String) throws {
+                let text = """
+                    <svg viewBox="0 0 999 999"><polyline stroke="black" points="\(String(repeating: points, count: 250))"/></svg>
+
+                    色は \(color) です
+                    """
+                try Data(text.utf8).write(to: doc)
+            }
+            try write("111,222 333,444 ", "red")
+            try git(root, "add", ".")
+            try git(root, "commit", "-qm", "figure")
+            try write("555,666 777,888 ", "blue")
+            let view = try await openGraph(browser, window)
+            try await choose("figure.md", in: view)
+            for layout in ["split", "unified"] {
+                if layout == "unified" { try sendEditorKeys("s", in: window) }
+                try await waitFor {
+                    try await readMarkdown(view, """
+                        String(!!document.querySelector('.mdd.is-\(layout)') &&
+                            document.querySelectorAll('.mdd img.msg-svg').length === 2 &&
+                            [...document.querySelectorAll('.mdd img.msg-svg')].every(img => img.naturalWidth > 0))
+                        """) == "true"
+                }
+                let result = try await readMarkdown(view, """
+                    [decodeURIComponent(document.querySelector('.mdd-body.is-removed img').src).includes('111,222'),
+                     decodeURIComponent(document.querySelector('.mdd-body.is-added img').src).includes('555,666'),
+                     document.querySelector('.mdd del').textContent,
+                     document.querySelector('.mdd ins').textContent].join(' ')
+                    """)
+                #expect(result == "true true red blue")
+            }
+        }
+    }
+
     @Test func renderedDiffDrawsInlineSVGForEachVersion() async throws {
         try await withBrowser { browser, window in
             window.appearance = NSAppearance(named: .aqua)

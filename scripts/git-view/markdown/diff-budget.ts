@@ -57,6 +57,7 @@ const UNLIMITED: DiffLimits = { work: Number.POSITIVE_INFINITY, cells: Number.PO
 
 let limits = UNLIMITED;
 let spent = 0;
+let svgSpent = 0;
 let cells = 0;
 
 /**
@@ -87,9 +88,10 @@ export const withDiffBudget = <T>(
   budget: DiffLimits,
   run: () => T,
 ): { value: T; spent: number; cells: number } => {
-  const saved = [limits, spent, cells] as const;
+  const saved = [limits, spent, svgSpent, cells] as const;
   limits = budget;
   spent = 0;
+  svgSpent = 0;
   cells = 0;
   try {
     const value = run();
@@ -101,7 +103,7 @@ export const withDiffBudget = <T>(
     }
     throw error;
   } finally {
-    [limits, spent, cells] = saved;
+    [limits, spent, svgSpent, cells] = saved;
   }
 };
 
@@ -193,4 +195,22 @@ export const boundedDiff = <T>(
   }
   spendDiffWork(editWork(edits, shorter, total));
   return wrap(changes);
+};
+
+/**
+ * 図は対にできなくても削除と追加で両方描ける。座標が少しずつ変わった図を対にできるよう、
+ * 文書内のSVGで200万単位を共有する。使い切った後も小さな変更を拾うため、各図には原文を
+ * 2回走査する分を残す。片側512 KiBがすべて図でも合計約410万単位以内。本文の残りの半分は使わない。
+ */
+export const boundedSvgDiff = (left: string[], right: string[], threshold: number) => {
+  if (!Number.isFinite(limits.work)) return boundedDiff(left, right, threshold);
+  const total = left.length + right.length;
+  const work = Math.max(2 * total, 2_000_000 - svgSpent);
+  // 共通の先頭を除く前なので、対角線を端で打ち切れない場合で見積もる。
+  const limit = editsWithin(Math.min(work, Math.floor((limits.work - spent) / 2)), total, total);
+  if (limit < 0) return undefined;
+  const before = spent;
+  const changes = boundedDiff(left, right, Math.min(threshold, limit));
+  svgSpent += spent - before;
+  return changes;
 };
