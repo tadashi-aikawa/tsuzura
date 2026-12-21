@@ -241,7 +241,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func execute(_ plan: GitStaging.Plan, in git: GitView, message: String = "") {
         guard let window = git.window, let repo = plan.snapshot.repository, !isOperating,
-              operations.reserve(repo) else {
+              operations.reserve(repo, showActivity: !plan.changesIndexOnly) else {
             let reason = "このリポジトリでGitの操作中です"
             commitPanel?.failed(reason)
             setStatus(reason)
@@ -305,14 +305,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 let result = try await plan.changeIndex(dirtyCount: git.selectedDirtyCount)
                 guard let result, git.applyStages(result, plan: plan) else {
                     updated = nil
-                    setStatus(stagingQueue?.isEmpty == false ? "一覧が変わったため続きの操作を中止しました" : "\(plan.operation.rawValue)しました")
+                    if stagingQueue?.isEmpty == false { setStatus("一覧が変わったため続きの操作を中止しました") }
                     return
                 }
                 updated = result
-                guard let input = stagingQueue?.first else {
-                    if statusMessage.isEmpty { setStatus("\(plan.operation.rawValue)しました") }
-                    return
-                }
+                // 成功はチェックと件数で示す。ステータス行のブランチ名を消さない。
+                guard let input = stagingQueue?.first else { return }
                 stagingQueue?.removeFirst()
                 guard input.tree == git.treeRevision, isActivePane else {
                     setStatus("操作先が変わったため続きの操作を中止しました")
@@ -339,6 +337,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var executeSync: (GitSync) async throws -> GitSync.Outcome = { try await $0.execute() }
 
     func startSync(_ action: GitSync.Action, graph: GitCommitGraph) {
+        if stagingQueue != nil {
+            setStatus("ステージ操作中のため、\(action.rawValue)を実行できません")
+            return
+        }
         guard !isOperating, pushPanel == nil, commitPanel == nil, isActivePane, let gitView, fileEditor == nil, let window = gitView.window,
               window.attachedSheet == nil, gitView.graph == graph else { return }
         guard let repo = graph.syncRepository else {

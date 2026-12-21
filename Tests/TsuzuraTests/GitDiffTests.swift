@@ -50,13 +50,34 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
             let file = root.appending(path: "note.md")
+            func photo(_ size: Int) throws {
+                let image = try #require(NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: 120, bitsPerSample: 8, samplesPerPixel: 3,
+                    hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                try #require(image.representation(using: .jpeg, properties: [:])).write(to: root.appending(path: "photo.jpg"))
+            }
+            try photo(80)
             try Data("# 元\n".utf8).write(to: file)
-            try git(root, "add", "note.md")
+            try git(root, "add", "note.md", "photo.jpg")
             try git(root, "commit", "-qm", "Markdown")
-            try Data("# 変更\n![](photo.jpg)\n".utf8).write(to: file)
+            try photo(100)
+            let lines = (1...50).map { "本文 \($0)\n\n" }.joined()
+            try Data(("# 変更\n\n![写真](photo.jpg)\n\n" + lines).utf8).write(to: file)
             let view = try await openGraph(browser, window)
             await view.diffLoading?.value
             let tree = try #require(view.treeRevision)
+            let width = "String(document.querySelector('.mdd img')?.naturalWidth)"
+            try await waitFor { try await readDiff(view, width) == "100" }
+            let top = try await readDiff(view, """
+                document.querySelector('.body').scrollTop = 250;
+                String(document.querySelector('.body').scrollTop)
+                """)
+            try #require(top == "250")
+            let position = """
+                String([...document.querySelectorAll('.mdd .msg-line-body')].find(e =>
+                    e.textContent.trim() === '本文 6').getBoundingClientRect().top)
+                """
+            let paragraph = try await readDiff(view, position)
             for stage in [GitDiffFile.Stage.staged, .unstaged] {
                 let document = view.state.document
                 try sendEditorKeys(" d", in: window)
@@ -64,9 +85,83 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
                 await view.diffLoading?.value
                 #expect(browser.activePane.statusMessage.contains("ステージ操作中"))
                 #expect(view.state.file?.stage == stage)
-                #expect(view.state.document > document)
+                #expect(view.state.document == document)
+                try await waitFor { try await readDiff(view, width) == (stage == .staged ? "80" : "100") }
+                #expect(try await readDiff(view, position) == paragraph)
+                #expect(try await readDiff(view, "String(document.querySelector('.body').scrollTop)") == top)
                 #expect(view.treeRevision == tree)
             }
+
+            // Markdownへ戻った直後、showの応答が届く前でも新しい画像を読める。
+            try sendEditorKeys("j", in: window)
+            await view.diffLoading?.value
+            try await view.diff.runScript("""
+                const show = gitDiff.show;
+                gitDiff.show = async (...args) => {
+                    gitDiff.show = show;
+                    const result = await show(...args);
+                    await new Promise(resolve => { globalThis.resumeShow = resolve; });
+                    return result;
+                };
+                """, arguments: [:])
+            try sendEditorKeys("k", in: window)
+            try await waitFor {
+                try await view.diff.callAsyncJavaScript("return !!globalThis.resumeShow", arguments: [:],
+                                                        in: nil, contentWorld: .defaultClient) as? Bool == true
+            }
+            try sendEditorKeys(" ", in: window)
+            try await waitFor { !browser.activePane.isOperating }
+            await view.diffLoading?.value
+            try await view.diff.runScript("resumeShow()", arguments: [:])
+            try await waitFor { try await readDiff(view, width) == "80" }
+        }
+    }
+
+    @Test(arguments: ["md", "txt"]) func stagingKeepsGraphButtonsStatusAndDiffStill(_ ext: String) async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try git(root, "remote", "add", "origin", "git@fixture.invalid:repo")
+            try git(root, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+            try git(root, "branch", "-q", "--set-upstream-to=origin/main")
+            let lines = (1...90).map { "段落 \($0)\n\n" }.joined()
+            try Data(("# 追加\n\n" + lines).utf8).write(to: root.appending(path: "long.\(ext)"))
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            await view.diffLoading?.value
+            let initial = try status(pane)
+            _ = try await view.web.evaluateJavaScript("""
+                window.locks = 0;
+                new MutationObserver(records => window.locks += records.length)
+                  .observe(document.body, { subtree: true, attributeFilter: ['disabled'] });
+                """)
+            let repo = try #require(view.graph?.syncRepository)
+            let buttons = try await view.web.evaluateJavaScript("document.querySelectorAll('.sync:enabled').length")
+            try #require(buttons as? Int == 3)
+            let top = try await readDiff(view, """
+                window.changes = 0;
+                const body = document.querySelector('.body');
+                new MutationObserver(records => window.changes += records.length)
+                  .observe(body, { childList: true, subtree: true });
+                body.scrollTop = 90;
+                String(body.scrollTop)
+                """)
+            try #require(top != "0")
+            for key in [" ", "a"] {
+                try sendEditorKeys(key, in: window)
+                #expect(!pane.operations.reserve(repo, action: .fetch))
+                try await waitFor { !pane.isOperating }
+                await view.diffLoading?.value
+                let locks = try await view.web.evaluateJavaScript("window.locks") as? Int
+                #expect(locks == 0)
+                #expect(try status(pane) == initial)
+                #expect(try await readDiff(view, "String(window.changes)") == "0")
+                #expect(try await readDiff(view, "String(document.querySelector('.body').scrollTop)") == top)
+            }
+            let graph = try #require(view.graph)
+            try sendEditorKeys(" ", in: window)
+            pane.startSync(.fetch, graph: graph)
+            try await waitFor { !pane.isOperating }
+            #expect(try status(pane).contains("fetchを実行できません"))
         }
     }
 

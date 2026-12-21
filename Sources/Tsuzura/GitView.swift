@@ -67,19 +67,26 @@ final class GitView: NSView {
             || state.fileIsMarkdown && state.prefersRendered && indexes.contains { state.files[$0].isImage }
         guard selected || refreshImages else { return true }
         listingBase = changes.base(for: file)
-        if refreshImages { state.invalidateImageSource() }
+        if refreshImages {
+            // 古い画像の要求を取り消したまま本文の確認を待たず、続けて新しいURLを渡す。
+            resetImageSources()
+            if !wasPartial { updateShownImages(file, request: state.revision) }
+        }
         // フィルター・改行変換などでステージの本文だけが変わる場合がある。
         // チェックの描画と次の操作を止めずに確かめ、同じ本文ならスクロール位置も保つ。
-        if wasPartial || refreshImages || state.content == nil {
+        guard let content = state.content else {
             updateFile()
-        } else {
-            diffLoading?.cancel()
-            diffLoading = Task { [weak self, request = state.revision, previous = state.content] in
-                do {
-                    _ = try await self?.readContent(file, request: request, previous: previous)
-                } catch {
-                    if !Task.isCancelled { self?.diffFailed() }
-                }
+            return true
+        }
+        diffLoading?.cancel()
+        diffLoading = Task { [weak self, request = state.revision] in
+            do {
+                guard let self else { return }
+                // 一部ステージの解消時は差分の切り替えボタンも更新する。
+                let drew = try await readContent(file, request: request, previous: wasPartial ? nil : content)
+                if !drew && refreshImages { updateShownImages(file, request: request) }
+            } catch {
+                if !Task.isCancelled { self?.diffFailed() }
             }
         }
         return true
@@ -335,16 +342,35 @@ final class GitView: NSView {
         return images.isCurrent(request) ? data : nil
     }
 
+    // 本文や見出しを残して、操作前の画像の読み込みだけを取り消す。
+    private func resetImageSources() {
+        imageBase = listingBase
+        images.advance(.old)
+        images.advance(.new)
+        servedStamps = [:]
+        resetWorkNames()
+    }
+
+    private func updateShownImages(_ file: GitDiffFile, request: Int) {
+        guard !Task.isCancelled, state.revision == request, readsImages else { return }
+        let document = state.document
+        let bases = imageBases(for: file)
+        // showの応答待ちでもページは同じ文書を描き始めている。文書番号はページ側でも照合する。
+        guard bases != shownImages else { return }
+        diff.callAsyncJavaScript("return gitDiff.images(bases, document)",
+                                 arguments: ["bases": bases, "document": document],
+                                 in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, case .success(let applied) = result, applied as? Bool == true, state.document == document else { return }
+            shownImages = bases
+        }
+    }
+
     // 自動更新で一覧と本文が同じだったとき、画像だけを読み直すかを決めて世代を進める。
     // 比較元が替わった(一覧のあとに HEAD が動いた)ときは両側を、未コミット変更で作業ツリーの画像が
     // 替わったときは新しい側だけを進める。進めない側の数と大きさは引き継ぐ。
     private func advanceImageGenerations(request: Int) async {
         if imageBase != listingBase {
-            imageBase = listingBase
-            images.advance(.old)
-            images.advance(.new)
-            servedStamps = [:]
-            resetWorkNames()
+            resetImageSources()
             return
         }
         // 名前で引いた画像は、試した候補と見つけたファイルの状態を控えてある。同じ名前のファイルが増えたか減ったかは
@@ -954,15 +980,7 @@ final class GitView: NSView {
                     // 一覧と本文が同じでも、比較元か作業ツリーの画像が替わっていれば画像だけを読み直す。
                     await advanceImageGenerations(request: request)
                     // Webへ反映済みの基準と比べて送る。前の自動更新が世代を進めたあとで取り消されていても、ここで追いつく。
-                    let document = state.document
-                    guard !Task.isCancelled, state.revision == request, readsImages, let shown = shownImages,
-                          case let bases = imageBases(for: file), bases != shown else { return }
-                    diff.callAsyncJavaScript("return gitDiff.images(bases, document)",
-                                             arguments: ["bases": bases, "document": document],
-                                             in: nil, in: .defaultClient) { [weak self] result in
-                        guard let self, case .success(let applied) = result, applied as? Bool == true, state.document == document else { return }
-                        shownImages = bases
-                    }
+                    updateShownImages(file, request: request)
                     return
                 }
                 listingBase = base
@@ -1268,7 +1286,9 @@ final class GitView: NSView {
         }
         let document = state.document
         let applied = try await show(data, request: request, tree: tree)
-        if applied, let sentImages, state.document == document { shownImages = sentImages }
+        if applied, let sentImages, state.document == document, imageBases(for: file) == sentImages {
+            shownImages = sentImages
+        }
         return true
     }
 

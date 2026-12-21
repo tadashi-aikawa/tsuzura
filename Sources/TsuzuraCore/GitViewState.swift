@@ -376,9 +376,6 @@ package struct GitViewState {
         return .selected
     }
 
-    /// 同じ本文でも、ステージ操作前の画像の読み込み結果を受け取らない。
-    package mutating func invalidateImageSource() { revision += 1 }
-
     /// パスも並びも変わっていない。フォルダの開閉、選択、検索、文書の位置を引き継ぐ。
     package mutating func updateStages(_ changes: GitStaging, plan: GitStaging.Plan) -> [Int] {
         let paths = Set(plan.paths)

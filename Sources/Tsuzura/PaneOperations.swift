@@ -13,8 +13,13 @@ final class PaneOperations {
     }
     private(set) var pulling: URL?
 
-    func reserve(_ repo: String, action: GitSync.Action? = nil, source: GitView? = nil) -> Bool {
+    func reserve(_ repo: String, action: GitSync.Action? = nil, source: GitView? = nil, showActivity: Bool = true) -> Bool {
         guard activeRepositories[repo] == nil else { return false }
+        // ステージ操作も排他するが、同期ボタンの濃さや直前の同期結果は変えない。
+        if !showActivity {
+            activeRepositories[repo] = []
+            return true
+        }
         let views = panes.allObjects.compactMap(\.gitView).filter { $0.graph?.syncRepository == repo }
         activeRepositories[repo] = views
         // 同じリポジトリの別のworktreeに、そのブランチをpullしたような表示を出さない。
