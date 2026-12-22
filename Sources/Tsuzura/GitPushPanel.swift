@@ -1,6 +1,82 @@
 import AppKit
 import TsuzuraCore
 
+/// 標準の枠はホバーで見た目が変わらず、`bezelColor` もウィンドウの状態で描かれないことがあるので、背景を自前で描く。
+final class GitPushButton: NSButton {
+    private let hoverColor: NSColor
+    private let hoverTextColor: NSColor
+    private(set) var hovered = false {
+        didSet {
+            guard hovered != oldValue else { return }
+            contentTintColor = hovered ? hoverTextColor : .labelColor
+            needsDisplay = true
+        }
+    }
+    private var shape: NSBezierPath { NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6) }
+
+    init(title: String, hoverColor: NSColor, hoverTextColor: NSColor = .labelColor) {
+        self.hoverColor = hoverColor
+        self.hoverTextColor = hoverTextColor
+        super.init(frame: .zero)
+        self.title = title
+        setButtonType(.momentaryChange)
+        isBordered = false
+        contentTintColor = .labelColor
+        sizeToFit()
+        setFrameSize(NSSize(width: ceil(frame.width) + 24, height: 24))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow,
+            .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func mouseEntered(with event: NSEvent) { updateHover(at: event.locationInWindow) }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+
+    /// マウスが静止したままパネルが出たときやキーウィンドウが替わったときは、mouseEnteredとmouseExitedが届かない。
+    func updateHover() { updateHover(at: window?.mouseLocationOutsideOfEventStream) }
+    @objc private func windowKeyDidChange(_ notification: Notification) { updateHover() }
+
+    private func updateHover(at point: NSPoint?) {
+        guard let point, window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor else {
+            hovered = false
+            return
+        }
+        hovered = bounds.contains(convert(point, from: nil))
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            center.removeObserver(self, name: name, object: nil)
+            if let newWindow { center.addObserver(self, selector: #selector(windowKeyDidChange(_:)), name: name, object: newWindow) }
+        }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        hovered = false
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { shape.fill() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        (hovered ? hoverColor : PaneStyle.button).setFill()
+        shape.fill()
+        if isHighlighted {
+            NSColor.black.withAlphaComponent(0.18).setFill()
+            shape.fill()
+        }
+        if effectiveAppearance.hasHighContrast {
+            NSColor.labelColor.setStroke()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 5.5, yRadius: 5.5).stroke()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
 /// 確認、送信中、成功を同じタブの同じ位置に表示する。
 final class GitPushPanel: NSView {
     enum Phase { case confirming, sending, success }
@@ -16,8 +92,8 @@ final class GitPushPanel: NSView {
     private(set) var panel = NSRect.zero
     let scroll = NSScrollView()
     let content = NSTextView()
-    let cancel = NSButton(title: "キャンセル", target: nil, action: nil)
-    let send: NSButton
+    let cancel = GitPushButton(title: "キャンセル", hoverColor: PaneStyle.buttonHover)
+    let send: GitPushButton
     let art = GitPushArtwork()
     private let title = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
@@ -26,7 +102,8 @@ final class GitPushPanel: NSView {
     init(_ preview: GitSync.PushPreview, returningTo gitView: GitView) {
         self.preview = preview
         previousResponder = gitView
-        send = NSButton(title: "↑ \(preview.commits.count)件をpush", target: nil, action: nil)
+        send = GitPushButton(title: "↑ \(preview.commits.count)件をpush", hoverColor: PaneStyle.cursor,
+                             hoverTextColor: .white)
         super.init(frame: .zero)
         autoresizingMask = [.width, .height]
         wantsLayer = true
@@ -58,8 +135,6 @@ final class GitPushPanel: NSView {
         for button in [cancel, send] {
             button.target = self
             button.action = #selector(choose(_:))
-            button.bezelStyle = .rounded
-            button.sizeToFit()
         }
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         detail.font = PaneFont.defaultPreview
@@ -207,6 +282,7 @@ final class GitPushPanel: NSView {
                            width: 110, height: pictureHeight)
         title.frame = NSRect(x: panel.minX + 10, y: art.frame.minY - 32, width: max(0, width - 20), height: 22)
         detail.frame = title.frame.offsetBy(dx: 0, dy: -21)
+        for button in [cancel, send] { button.updateHover() }
         needsDisplay = true
     }
 

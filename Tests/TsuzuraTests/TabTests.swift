@@ -370,7 +370,7 @@ private func tabFramesStayAlignedWhenOpeningSwitchingAndClosing(_ width: TabPrev
     }
 }
 
-@MainActor private final class TabHoverWindow: BrowserWindow {
+@MainActor final class TabHoverWindow: BrowserWindow {
     var pointer: NSPoint = .zero
     var simulatedKey = false
     override var mouseLocationOutsideOfEventStream: NSPoint { pointer }

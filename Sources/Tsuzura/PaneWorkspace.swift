@@ -23,6 +23,8 @@ enum PaneStyle {
     static let tabBar = color("TabBar", 0xececea, 0x323232)
     static let tabDivider = color("TabDivider", 0xdcdcd9, 0x484848)
     static let tabCloseHover = color("TabCloseHover", 0x000000, 0xffffff, alpha: (0.09, 0.14))
+    static let button = color("Button", 0xebebeb, 0x3c3c3c)
+    static let buttonHover = color("ButtonHover", 0xd2d2cf, 0x5e5e5e)
     static let preview = color("Preview", 0xf5f5f3, 0x262626)
     static let candidates = color("Candidates", 0xffffff, 0x2c2c2c)
     static let cursor = color("Cursor", 0x3d7a35, 0x3f7b37)

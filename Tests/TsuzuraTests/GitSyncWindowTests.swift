@@ -40,6 +40,91 @@ struct GitSyncWindowTests {
         }
     }
 
+    @Test func pushPanelButtonsRespondToHover() async throws {
+        let window = TabHoverWindow()
+        try await withBrowser(window: window) { browser, _ in
+            window.simulatedKey = true
+            _ = try repository(browser.activePane)
+            let view = try await openGraph(browser, window)
+            let overlay = GitPushPanel(GitSync.PushPreview(route: "main → origin/main",
+                url: "git@github.com:tadashi-aikawa/tsuzura.git", range: "5cdc2dd → e45259c",
+                commits: ["e45259c  fix: Gitビューでpre-pushフックの実行環境とエラー表示を直す"]), returningTo: view)
+            let host = browser.activePane.view
+            overlay.frame = host.bounds
+            host.addSubview(overlay)
+            overlay.layoutSubtreeIfNeeded()
+            @MainActor func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+                try #require(NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+            }
+            @MainActor func center(_ button: NSButton) -> NSPoint {
+                button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            }
+            /// 文字に掛からない左端の、描かれた背景の色。
+            @MainActor func background(_ view: NSView) throws -> NSColor {
+                let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                return try #require(bitmap.colorAt(x: 6, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            }
+            // 描いた色はディスプレイの色空間を通るので、同じ色で塗ったビューと比べる。
+            let sample = NSBox(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
+            sample.boxType = .custom
+            sample.borderWidth = 0
+            @MainActor func expectBackground(_ button: NSButton, _ expected: NSColor,
+                                             location: SourceLocation = #_sourceLocation) throws {
+                let drawn = try background(button)
+                sample.fillColor = expected
+                overlay.addSubview(sample)
+                defer { sample.removeFromSuperview() }
+                let color = try background(sample)
+                #expect(abs(drawn.redComponent - color.redComponent) < 0.02
+                    && abs(drawn.greenComponent - color.greenComponent) < 0.02
+                    && abs(drawn.blueComponent - color.blueComponent) < 0.02, sourceLocation: location)
+            }
+            for dark in [false, true] {
+                overlay.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                for (button, name, color, text) in [(overlay.send, "send", PaneStyle.cursor, NSColor.white),
+                                                    (overlay.cancel, "cancel", PaneStyle.buttonHover, .labelColor)] {
+                    #expect(button.trackingAreas.contains {
+                        $0.owner === button && $0.options.isSuperset(of: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect])
+                    })
+                    try expectBackground(button, PaneStyle.button)
+                    let rest = try background(button)
+                    window.pointer = center(button)
+                    button.mouseEntered(with: try event(.mouseEntered, at: window.pointer))
+                    try expectBackground(button, color)
+                    #expect(button.contentTintColor == text)
+                    try capture(overlay, name: "hover-\(name)-\(dark ? "dark" : "light")")
+                    let hover = try background(button)
+                    #expect(abs(hover.redComponent - rest.redComponent) > 0.05)
+                    button.isHighlighted = true
+                    #expect(try background(button).greenComponent < hover.greenComponent - 0.02)
+                    try capture(overlay, name: "press-\(name)-\(dark ? "dark" : "light")")
+                    button.isHighlighted = false
+                    window.pointer = .zero
+                    button.mouseExited(with: try event(.mouseExited, at: .zero))
+                    try expectBackground(button, PaneStyle.button)
+                    #expect(button.contentTintColor == .labelColor)
+                }
+                try capture(overlay, name: "rest-\(dark ? "dark" : "light")")
+            }
+
+            // マウスが静止したまま、パネルが出たときとキーウィンドウが替わったとき。
+            window.pointer = center(overlay.send)
+            overlay.needsLayout = true
+            overlay.layoutSubtreeIfNeeded()
+            #expect(overlay.send.hovered)
+            #expect(!overlay.cancel.hovered)
+            window.simulatedKey = false
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+            #expect(!overlay.send.hovered)
+            window.simulatedKey = true
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+            #expect(overlay.send.hovered)
+            overlay.dismiss()
+        }
+    }
+
     private func capture(_ view: NSView, name: String) throws {
         guard let path = ProcessInfo.processInfo.environment["TSUZURA_PUSH_CAPTURE"] else { return }
         view.layoutSubtreeIfNeeded()
