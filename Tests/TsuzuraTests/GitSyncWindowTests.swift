@@ -49,6 +49,88 @@ struct GitSyncWindowTests {
         try image.write(to: URL(fileURLWithPath: path).appending(component: name + ".jpg"))
     }
 
+    @Test func pushKeyOpensConfirmationWithoutBranchList() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("text".utf8).write(to: root.appending(component: "note.txt"))
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            var executions = 0
+            pane.executeSync = { plan in
+                executions += 1
+                return try await plan.execute()
+            }
+            // 一覧が出ない幅でも使える。
+            window.setContentSize(NSSize(width: 1000, height: 700))
+            window.layoutIfNeeded()
+            try #require(!view.refsAvailable)
+            try sendEditorKeys("P", in: window)
+            #expect(try status(pane) == "今のブランチに追跡先がないためpushできません")
+            try git(root, "remote", "add", "origin", "git@fixture.invalid:repo")
+            try git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+            try git(root, "branch", "-q", "--set-upstream-to=origin/main")
+            view.reload()
+            try sendEditorKeys("P", in: window)
+            #expect(try status(pane) == "グラフの更新後にもう一度pushしてください")
+            await view.loading?.value
+            try sendEditorKeys("P", in: window)
+            #expect(try status(pane) == "pushするコミットがありません")
+            // 追跡先の設定だけが残っている。
+            try git(root, "update-ref", "-d", "refs/remotes/origin/main")
+            view.reload()
+            await view.loading?.value
+            try sendEditorKeys("P", in: window)
+            #expect(try status(pane) == "今のブランチに追跡先がないためpushできません")
+            #expect(!pane.isOperating && pane.pushPanel == nil)
+            try git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+            try git(root, "commit", "--allow-empty", "-qm", "local1")
+            // 新しいグラフを描き終えるまでは始めない。
+            try await view.web.runScript("""
+                const draw = gitGraph.load;
+                gitGraph.load = async (...args) => {
+                    await new Promise(resolve => { globalThis.resumeDraw = resolve; });
+                    gitGraph.load = draw;
+                    return draw(...args);
+                };
+                """, arguments: [:])
+            view.reload()
+            try await waitFor {
+                try await view.web.callAsyncJavaScript("return !!globalThis.resumeDraw", arguments: [:],
+                                                       in: nil, contentWorld: .defaultClient) as? Bool == true
+            }
+            try sendEditorKeys("P", in: window)
+            #expect(try status(pane) == "グラフの更新後にもう一度pushしてください")
+            #expect(!pane.isOperating && pane.pushPanel == nil)
+            try await view.web.runScript("resumeDraw()", arguments: [:])
+            await view.loading?.value
+            try sendEditorKeys("p", in: window)
+            #expect(!pane.isOperating && pane.pushPanel == nil)
+            // 開きかけのエディターは取り消す。
+            await view.diffLoading?.value
+            try #require(view.state.selectedPath == "note.txt")
+            try sendEditorKeys("\r", in: window)
+            let read = try #require(pane.fileRead)
+            #expect(!read.isCancelled)
+            try sendEditorKeys("P", in: window)
+            #expect(read.isCancelled)
+            try await waitFor { pane.pushPanel?.phase == .confirming && window.firstResponder === pane.pushPanel?.cancel }
+            #expect(pane.pushPanel?.send.title == "↑ 1件をpush")
+            // 続けて打っても送信しない。
+            try sendEditorKeys("P", in: window)
+            #expect(pane.pushPanel?.phase == .confirming)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.pushPanel == nil && window.firstResponder === view }
+            #expect(executions == 0 && pane.fileEditor == nil)
+            // 一覧が出る幅で隠していても使える。
+            window.setContentSize(NSSize(width: 1200, height: 700))
+            window.layoutIfNeeded()
+            try #require(view.refsAvailable)
+            try sendEditorKeys("bP", in: window)
+            try await waitFor { pane.pushPanel?.phase == .confirming }
+            pane.pushPanel?.dismiss()
+        }
+    }
+
     @Test func editorInBackgroundTabPreventsPull() async throws {
         try await withBrowser { browser, window in
             let original = browser.activePane

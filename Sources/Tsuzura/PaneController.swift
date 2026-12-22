@@ -1274,6 +1274,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .filter: beginGitFilter()
             case .toggleRefs:
                 if !gitView.toggleRefs() { setStatus(Self.narrowRefsMessage) }
+            case .push:
+                fileRead?.cancel()
+                gitView.requestPush()
             case .tab(let action): workspace?.tabCommand?(action)
             case .layout(let action): layoutCommand?(action)
             case .close: workspace?.closeGitView?()

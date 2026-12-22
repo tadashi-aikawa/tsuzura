@@ -765,6 +765,28 @@ final class GitView: NSView {
         return true
     }
 
+    /// P。一覧を隠していても、幅が足りず出せないときも使える。
+    /// 一覧のボタンが出ない状態のうち、グラフで分かるものはダイアログを出さずに断る。
+    func requestPush() {
+        // 取得を終えても、描き終えるまでは前のグラフが見えている。
+        guard let graph, loading == nil else {
+            statusMessage = "グラフの更新後にもう一度pushしてください"
+            return
+        }
+        func ref(_ name: String?) -> GitCommitGraph.Ref? {
+            name.flatMap { name in graph.refs.first { $0.ref.utf8.elementsEqual(name.utf8) } }
+        }
+        let branch = ref(graph.branch)
+        // 追跡先の設定が残っていても、追跡ブランチは消えていることがある。
+        if ref(branch?.upstream) == nil {
+            statusMessage = "今のブランチに追跡先がないためpushできません"
+        } else if branch?.ahead == 0 {
+            statusMessage = "pushするコミットがありません"
+        } else {
+            syncRequested?(.push, graph)
+        }
+    }
+
     /// 一覧の絞り込み欄の語が替わった。照合はページが行う(parliamentの `filterGraphRefs`)。
     func setRefsFilter(_ query: String) {
         guard query != refsQuery else { return }

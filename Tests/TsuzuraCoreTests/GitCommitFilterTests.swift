@@ -125,7 +125,9 @@ import Testing
     #expect(keys.interpret(KeyStroke("?")) == .search(.backward))
     #expect(keys.interpret(KeyStroke("n")) == .repeatSearch(reverse: false))
     #expect(keys.interpret(KeyStroke("n", modifiers: .shift)) == .repeatSearch(reverse: true))
-    #expect(keys.interpret(KeyStroke("p")) == .repeatSearch(reverse: true))
+    #expect(keys.interpret(KeyStroke("p")) == .consumed)
+    #expect(keys.interpret(KeyStroke("p", modifiers: .shift)) == .push)
+    #expect(keys.interpret(KeyStroke("p", modifiers: .shift), isRepeat: true) == .consumed)
     let first = keys.interpret(KeyStroke("f", modifiers: .shift))
     // 長押しの続きでは開き直さない。
     let repeated = keys.interpret(KeyStroke("f", modifiers: .shift), isRepeat: true)

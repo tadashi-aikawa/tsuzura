@@ -552,7 +552,7 @@ package struct GitViewKeys {
         case moveRow(Int), moveSidebar(GitSidebarMove), moveHunk(Int), halfPage(Int), reload, open, close
         case toggleSidebar
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
-        case cycleImageMode, flipImage, toggleRefs, keymap
+        case cycleImageMode, flipImage, toggleRefs, push, keymap
         case staging(GitStaging.Action), toggleStageSide
         case search(SearchDirection), repeatSearch(reverse: Bool)
         case consumed
@@ -627,8 +627,7 @@ package struct GitViewKeys {
         case KeyStroke("/"): return .search(.forward)
         case KeyStroke("?"): return .search(.backward)
         case KeyStroke("f", modifiers: .shift): return .filter
-        // yp の2打目を長押ししても、コピーした項目から移らない。
-        case KeyStroke("p"), KeyStroke("p", modifiers: .shift): return .repeatSearch(reverse: true)
+        case KeyStroke("p", modifiers: .shift): return .push
         case KeyStroke("b"): return .toggleRefs
         case KeyStroke("\r"): return .open
         case KeyStroke("q"): return .close

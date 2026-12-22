@@ -752,7 +752,7 @@ private func position(_ pane: PaneController) throws -> String {
             #expect(view.state.selectedPath == "d.txt")
             try sendEditorKeys("?txt\rn", in: window)
             #expect(view.state.selectedPath == "a.txt")
-            try sendEditorKeys("p", in: window)
+            try sendEditorKeys("N", in: window)
             #expect(view.state.selectedPath == "c.txt")
             try sendEditorKeys("/md", in: window)
             #expect(view.state.selectedPath == "b.md")
