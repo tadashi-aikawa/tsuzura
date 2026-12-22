@@ -789,7 +789,7 @@ macOS 26以降とSwift 6.2以降が必要です。
 
 ```sh
 swift build
-swift test --no-parallel
+./scripts/test-shard.sh all
 ./scripts/make-app.sh debug
 open .build/TSUZURA.app
 ```
@@ -799,7 +799,10 @@ open .build/TSUZURA.app
     - 組はテストのファイル名で決めます。4番目の組は残りすべてを実行するので、新しいテストファイルを書き足さなくても漏れません。
     - 組の所要時間が偏ったら、スクリプトの `FILES_1`〜`FILES_3` の間でファイルを移します。
   - 依存ライブラリを含む `.build` をキャッシュします。Swift・SDK・`Package.swift`・`Package.resolved` のどれかが変わると作り直します。
-- テストは `swift test --no-parallel` で直列に実行します。
+- 手元の全テストは `./scripts/test-shard.sh all` で実行します。ビルドしてから、CIと同じ4つの組を別々のプロセスで同時に実行します。
+  - 1つのプロセスの中では `--no-parallel` で直列に実行します。並行にすると、AppKitのテストが時間切れになります。一部だけを実行するときは `swift test --no-parallel --filter <名前>` を使います。
+  - 失敗した組はログを残し、そのパスを表示します。
+  - 途中でMacがスリープすると、待っていたテストが時間切れで失敗します。`pmset -g log` でスリープの時刻を確かめてから再実行します。
   - 非表示ウィンドウでQuick LookのHTML描画時のHTTP要求を計測するには `TSUZURA_QUICK_LOOK_HTTP_TEST=1 swift test --no-parallel --filter quickLookHTMLDrawsWithoutRemoteRequests` を実行します。サムネイル生成は `python3 scripts/check-quick-look-html.py` で計測します。
   - 色付け時間の計測は `TSUZURA_PREVIEW_BENCHMARK=1 swift test --no-parallel --filter syntaxPreviewMeasures16KiBInWebKit` で実行します。
   - エディターの初回描画・1文字の入力・再解析の計測は `TSUZURA_EDITOR_BENCHMARK=1 swift test --no-parallel --filter editorSyntaxMeasuresOpenAndInsert` で実行します。
