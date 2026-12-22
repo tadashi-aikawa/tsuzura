@@ -46,6 +46,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let gitPath: String?
     }
     private var fileJumps = EditorFileJumpList<OpenedFile>()
+    /// 一覧を表示せずにエディターで始めたペイン。エディターを終えたら、一覧へ戻らずペインを閉じる。
+    private var closesWithEditor = false
     private(set) var fileJumpTask: Task<Void, Never>?
     // 前後のファイルを読んでいる間に続けて入力した Ctrl+O(偽)と Ctrl+I(真)。
     private var queuedFileJumps: [Bool] = []
@@ -679,15 +681,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     if focusOpenEditor?(url, file) != nil { return }
                 }
                 guard let pane = workspace?.openListingTab?() else { return }
-                pane.open(destination, edit: edit)
+                pane.open(destination, edit: edit, closesWithEditor: true)
             } else {
                 open(destination, edit: edit)
             }
         }
     }
 
-    private func open(_ destination: PathDestination, edit: Bool) {
+    private func open(_ destination: PathDestination, edit: Bool, closesWithEditor: Bool = false) {
         let editor = fileEditor
+        let closesWithEditor = closesWithEditor || self.closesWithEditor
         // 同じファイルをもう編集画面で開いていれば、未保存でも閉じずにそのまま使う。
         // 正規化の違う別名を同じとみなさないよう、分割ペインの照合と同じくUTF-8のバイトで比べる。
         if edit, case .file(let url) = destination, let editor,
@@ -713,7 +716,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("ファイルが見つかりません")
                 return
             }
-            openEditor(url, openingExternally: false)
+            openEditor(url, openingExternally: false, closesWithEditor: closesWithEditor)
             // ファイルの読み込みも、利用者の操作で取り消せるようにする。
             externalEditTask = fileRead
         }
@@ -1242,13 +1245,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .jump(let op, let count):
             if !lastKeyWasRepeat { workspace?.beginEditorJump(op: op, count: count) }
         case .save(let force, let close):
+            // 閉じたあとに操作するペインへ、Enterや Z の繰り返しを渡さない。
+            if close { holdsLastKey = true }
             editor.document.saving = true
             Task {
                 let success = await writeEditor(editor, force: force)
                 editor.document.saving = false
-                if success && close { leaveEditor(force: false) }
+                if success && close { quitEditor(force: false) }
             }
-        case .close(let force): leaveEditor(force: force)
+        case .close(let force):
+            holdsLastKey = true
+            quitEditor(force: force)
         case .tab(let command): workspace?.tabCommand?(command)
         case .showGitDiff:
             // Space d の長押しを、新たな dd による行削除として解釈しない。
@@ -1876,13 +1883,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private enum EditorTarget { case preferExisting, current, split(SplitAxis) }
 
     /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
-    private func openEditor(_ url: URL, target: EditorTarget = .preferExisting,
-                            grepOffset: Int? = nil, openingExternally: Bool = true) {
+    private func openEditor(_ url: URL, target: EditorTarget = .preferExisting, grepOffset: Int? = nil,
+                            openingExternally: Bool = true, closesWithEditor: Bool = false) {
         guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
         fileRead?.cancel()
         // 既定のアプリで開く場合に空のペインが残らないよう、本文が確定してから分割する。
         func destination() -> PaneController? {
-            if case .split(let axis) = target { return workspace?.openSplitPane(axis) }
+            if case .split(let axis) = target {
+                let pane = workspace?.openSplitPane(axis)
+                pane?.closesWithEditor = true
+                return pane
+            }
+            self.closesWithEditor = closesWithEditor
             return self
         }
         // 一覧からは指定のペインで本文を共有する。全文検索や外部からの依頼は元の位置へ移る。
@@ -1938,6 +1950,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return editor
     }
 
+    /// `:q` や `:wq` などでエディターを終える。一覧を経ずに開いたペインなら閉じる。
+    private func quitEditor(force: Bool) {
+        let closesPane = closesWithEditor
+        leaveEditor(force: force)
+        if closesPane, fileEditor == nil { workspace?.closePane(self) }
+    }
+
     private func leaveEditor(force: Bool) {
         guard let editor = fileEditor else { return }
         guard force || !editorDirty || editor.document.views.count > 1 else {
@@ -1955,7 +1974,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         workspace?.cancelEditorJump()
         fileRead?.cancel()
         cancelFileJump()
-        if !keepingFileJumps { fileJumps = EditorFileJumpList() }
+        if !keepingFileJumps {
+            fileJumps = EditorFileJumpList()
+            closesWithEditor = false
+        }
         fileEditor = nil
         editor.detach()
         editor.removeFromSuperview()
@@ -2608,6 +2630,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let target = openLocationTarget(for: entry)
             if let file {
                 moveCursor(in: target?.replaceEditor(with: file, gitPath: gitPath), toFileOffset: grepOffset)
+                target?.closesWithEditor = true
                 return
             }
             if target !== self || edit {

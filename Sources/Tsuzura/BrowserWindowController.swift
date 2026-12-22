@@ -146,6 +146,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             return workspaceWidthWithPreview
         }
         tab.closeTabOrHide = { [weak self] in self?.closeTabOrHide() }
+        tab.closeTab = { [weak self, weak tab] in
+            guard let self else { return }
+            // ドラッグの取り消しでタブの順番が戻るので、番号はそのあとに調べる。
+            tabBar.cancelPress()
+            guard let index = tabs.items.firstIndex(where: { $0 === tab }) else { return }
+            closeTab(at: index)
+        }
         tab.tabCommand = { [weak self] command in self?.handleTab(command) }
         tab.openListingTab = { [weak self, weak tab] in
             guard let self, workspace === tab else { return nil }

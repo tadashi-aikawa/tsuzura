@@ -58,6 +58,19 @@ private let bounds = CGRect(x: 0, y: 0, width: 1300, height: 800)
     #expect(!layout.close())
 }
 
+@Test func closingAnotherPaneKeepsTheActiveOneAndForgetsItsFocus() {
+    let a = UUID(), b = UUID(), c = UUID()
+    let layout = PaneLayout(first: a)
+    #expect(layout.split(.columns, new: b, in: bounds))
+    #expect(layout.split(.rows, new: c, in: bounds))
+    #expect(layout.close(b))
+    #expect(layout.active == c && layout.panes == [a, c])
+    #expect(!layout.close(b))
+    // 直前に操作していた b は消えたので、その前の a へ戻る。
+    #expect(layout.close())
+    #expect(layout.active == a)
+}
+
 @Test(arguments: [SplitAxis.columns, .rows])
 func equalizeSizesTheLeavesAndDraggingRespectsTheMinimum(axis: SplitAxis) throws {
     let a = UUID(), b = UUID(), c = UUID()

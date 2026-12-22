@@ -74,6 +74,7 @@ final class PaneWorkspace: NSView {
     var didChangeLayout: (() -> Void)?
     var widthForSplitting: ((CGFloat) -> CGFloat)?
     var closeTabOrHide: (() -> Void)?
+    var closeTab: (() -> Void)?
     var tabCommand: ((TabCommand) -> Void)?
     var openListingTab: (() -> PaneController?)?
     var openGitView: ((GitViewReader) -> Void)?
@@ -170,6 +171,21 @@ final class PaneWorkspace: NSView {
             arrangement.closeOthers()
         case .equalize: arrangement.equalize(in: bounds)
         }
+        applyLayoutChange()
+    }
+
+    /// エディターを終えたペインを閉じる。最後のペインならタブを閉じ、最後のタブなら一覧を残す。
+    /// 保存を待つ間に別のペインやタブへ移っていても、操作中のペインは変えない。
+    func closePane(_ pane: PaneController) {
+        guard controllers.count > 1 else { closeTab?(); return }
+        if pane === activePane, window != nil { handle(.close); return }
+        guard let id = controllers.first(where: { $0.value === pane })?.key else { return }
+        cancelJump()
+        arrangement.close(id)
+        applyLayoutChange()
+    }
+
+    private func applyLayoutChange() {
         let remaining = Set(arrangement.panes)
         for (id, pane) in controllers where !remaining.contains(id) {
             pane.prepareForClose()

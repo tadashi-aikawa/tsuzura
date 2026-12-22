@@ -164,10 +164,14 @@ package final class PaneLayout {
     }
 
     @discardableResult
-    package func close() -> Bool {
-        let order = panes
-        guard order.count > 1, let index = order.firstIndex(of: active), let remaining = root.replacing(active, with: nil) else { return false }
+    package func close(_ id: UUID? = nil) -> Bool {
+        let order = panes, closing = id ?? active
+        guard order.count > 1, let index = order.firstIndex(of: closing), let remaining = root.replacing(closing, with: nil) else { return false }
         root = remaining
+        guard closing == active else {
+            history.removeAll { $0 == closing }
+            return true
+        }
         active = history.popLast() ?? order[index > 0 ? index - 1 : 1]
         return true
     }

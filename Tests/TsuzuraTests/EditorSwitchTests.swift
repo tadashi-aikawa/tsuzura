@@ -354,6 +354,200 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
         }
     }
 
+    @Test(arguments: [":q\r", ":wq\r", "xZZ", "xZQ"])
+    func quittingAFileOpenedFromTheGraphClosesItsTab(_ keys: String) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let first = root.appending(component: "33.txt"), second = root.appending(component: "34.txt")
+            let graph = try await openGraph(browser, window)
+            let pane = browser.activePane
+            try sendEditorKeys("f", in: window)
+            try await choose("33.txt", path: first.path, in: window, pane)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { browser.activePane.fileEditor?.file.url.path == first.path }
+            let opened = browser.activePane
+            #expect(opened !== pane && browser.panes.count == 3)
+            // 同じペインで切り替えても、一覧を通していないことは変わらない。
+            try quickSwitch("f", in: window)
+            try await choose("34.txt", path: second.path, in: window, opened)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { opened.fileEditor?.file.url.path == second.path }
+
+            try sendEditorKeys(keys, in: window)
+            try await waitFor { browser.panes.count == 2 }
+            #expect(browser.activePane === pane && pane.gitView === graph && window.firstResponder === graph)
+            if keys == ":q\r" {
+                // 閉じたキーを長押ししても、元のタブでは何も開かない。
+                window.sendEvent(try editorKeyEvent("\r", [], "\r", isARepeat: true, in: window))
+                #expect(browser.panes.count == 2 && pane.fileEditor == nil)
+            }
+        }
+    }
+
+    @Test func quittingReturnsToTheUnsavedEditorOrKeepsTheListingInTheLastTab() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let target = root.appending(component: "34.txt")
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            try sendEditorKeys("x", in: window)
+            for last in [false, true] {
+                try quickSwitch("f", in: window)
+                try await choose("34.txt", path: target.path, in: window, pane)
+                try sendEditorKeys("\r", in: window)
+                try await waitFor { browser.activePane.fileEditor?.file.url.path == target.path }
+                let opened = browser.activePane
+                if last {
+                    try sendEditorKeys("gT:q!\rgt", in: window)
+                    try sendEditorKeys("gT:tabc\r", in: window)
+                    try await waitFor { browser.panes.count == 1 }
+                    #expect(browser.activePane === opened && opened.fileEditor != nil)
+                }
+                // 未保存なら閉じない。
+                try sendEditorKeys("x:q\r", in: window)
+                #expect(browser.activePane === opened && opened.fileEditor != nil)
+                try sendEditorKeys(":q!\r", in: window)
+                if last {
+                    #expect(browser.activePane === opened && opened.fileEditor == nil && window.firstResponder === opened.table)
+                    try await waitFor { !opened.isLoading }
+                    #expect(opened.previewEntry?.path == target.path)
+                } else {
+                    #expect(browser.panes.count == 1 && browser.activePane === pane)
+                    #expect(pane.editorDirty && window.firstResponder === pane.fileEditor?.textView)
+                }
+            }
+        }
+    }
+
+    @Test func quittingTheRightPaneKeepsTheOtherPaneUntilItShowsAListing() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let target = root.appending(component: "34.txt")
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            for listed in [false, true] {
+                try quickSwitch("f", in: window)
+                try await choose("34.txt", path: target.path, in: window, pane)
+                window.sendEvent(try editorKeyEvent("\r", .control, "\r", in: window))
+                try await waitFor { browser.activePane.fileEditor?.file.url.path == target.path }
+                let right = browser.activePane
+                #expect(right !== pane && right.workspace === pane.workspace)
+                if listed {
+                    // 一覧を表示したあとは、開き直したファイルを閉じても一覧へ戻る。
+                    try sendEditorKeys(" o", in: window)
+                    try await waitFor { !right.isLoading && right.previewEntry?.path == target.path }
+                    #expect(right.fileEditor == nil && browser.panes.count == 2)
+                    try sendEditorKeys("\r", in: window)
+                    try await waitFor { right.fileEditor != nil }
+                }
+                try sendEditorKeys(":q\r", in: window)
+                #expect(browser.panes.count == (listed ? 2 : 1) && browser.activePane === (listed ? right : pane))
+                #expect(pane.fileEditor != nil && (!listed || right.fileEditor == nil))
+            }
+        }
+    }
+
+    @Test(arguments: [("\r", "\r"), ("s", "\u{13}")])
+    func quittingAFileSplitFromTheListingClosesItsPane(_ key: String, _ characters: String) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let listing = browser.activePane
+            // 2回目は、同じファイルを先に開いたエディターと本文を共有する。
+            for shared in [false, true] {
+                if shared {
+                    try sendEditorKeys("t\r", in: window)
+                    try await waitFor { browser.activePane.fileEditor != nil }
+                    try sendEditorKeys("gT", in: window)
+                    try #require(browser.activePane === listing)
+                }
+                let count = browser.panes.count
+                window.sendEvent(try editorKeyEvent(key, .control, characters, in: window))
+                try await waitFor { browser.activePane !== listing && browser.activePane.fileEditor != nil }
+                #expect(browser.panes.count == count + 1)
+                try sendEditorKeys(":q\r", in: window)
+                #expect(browser.panes.count == count && browser.activePane === listing)
+                #expect(listing.fileEditor == nil && window.firstResponder === listing.table)
+            }
+        }
+    }
+
+    /// 同じファイルをほかのタブでも編集していれば、未保存でも閉じて、変更はそちらに残す。
+    @Test(arguments: [":q\r", ":wq\r", "ZQ"])
+    func quittingASharedFileClosesItsPaneAndKeepsTheOtherEditor(_ keys: String) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let target = try repository(pane).appending(component: "34.txt")
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            try quickSwitch("f", in: window)
+            try await choose("34.txt", path: target.path, in: window, pane)
+            window.sendEvent(try editorKeyEvent("\r", .control, "\r", in: window))
+            try await waitFor { browser.activePane.fileEditor?.file.url.path == target.path }
+            let right = browser.activePane
+            try sendEditorKeys("x:tabnew\r", in: window)
+            let other = browser.activePane
+            try await waitFor { !other.isLoading }
+            try sendEditorKeys("\r", in: window)
+            let editor = try #require(other.fileEditor)
+            #expect(editor.model.text == "ext" && other.editorDirty)
+
+            try sendEditorKeys("gT", in: window)
+            try #require(browser.activePane === right)
+            try sendEditorKeys(keys, in: window)
+            try await waitFor { browser.panes.count == 2 }
+            #expect(browser.activePane === pane && window.firstResponder === pane.fileEditor?.textView)
+            #expect(other.fileEditor === editor && editor.model.text == "ext" && other.editorDirty == (keys != ":wq\r"))
+            // 一覧から開いた側は、最後のエディターになっても一覧へ戻る。
+            try sendEditorKeys("gt:q!\r", in: window)
+            #expect(browser.panes.count == 2 && browser.activePane === other && other.fileEditor == nil)
+        }
+    }
+
+    /// 保存を待つ間に移った先のペインやタブを、閉じずに操作中のまま残す。
+    @Test(arguments: [false, true]) func savingAndQuittingInTheBackgroundKeepsTheActivePane(tab: Bool) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let target = root.appending(component: "34.txt")
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            if tab { try sendEditorKeys("x", in: window) }
+            try quickSwitch("f", in: window)
+            try await choose("34.txt", path: target.path, in: window, pane)
+            window.sendEvent(try editorKeyEvent("\r", tab ? [] : .control, "\r", in: window))
+            try await waitFor { browser.activePane.fileEditor?.file.url.path == target.path }
+            let opened = browser.activePane
+            try sendEditorKeys("x:wq\r", in: window)
+            #expect(opened.savingEditor)
+            #expect(pane.focusOpenEditor?(try #require(pane.fileEditor?.file.url), nil) === pane)
+            #expect(browser.activePane === pane && opened.savingEditor)
+            try await waitFor { browser.panes.count == 1 }
+            #expect(browser.activePane === pane && pane.fileEditor != nil && window.firstResponder === pane.fileEditor?.textView)
+            #expect(try String(contentsOf: target, encoding: .utf8) == "ext")
+        }
+    }
+
+    @Test func quittingAnExternalFileOpenedOverTheGraphClosesItsTab() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let listing = browser.activePane
+            _ = try await openGraph(browser, window)
+            let pane = browser.activePane
+            pane.open(path: root.appending(component: "34.txt").path, edit: true)
+            try await waitFor { browser.activePane.fileEditor != nil }
+            try sendEditorKeys(":q\r", in: window)
+            #expect(browser.panes.count == 2 && browser.activePane === pane)
+
+            // 一覧で受けたファイルでは、その一覧を残す。
+            try sendEditorKeys("gT", in: window)
+            listing.open(path: root.appending(component: "34.txt").path, edit: true)
+            try await waitFor { listing.fileEditor != nil }
+            try sendEditorKeys(":q\r", in: window)
+            #expect(browser.panes.count == 2 && browser.activePane === listing && listing.fileEditor == nil)
+        }
+    }
+
     @Test func gitEditorSwitchesOverTheGraphAndRestoresItsWorktree() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let root = try repository(browser.activePane)
