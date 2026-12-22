@@ -144,19 +144,20 @@ package struct EditorSearchMatches: Sendable {
         return low
     }
 
-    func destination(from cursor: Int, forward: Bool, count: Int) -> (position: Int, wrapped: Bool)? {
+    func destination(from cursor: Int, forward: Bool, count: Int,
+                     includingCurrent: Bool = false) -> (range: NSRange, wrapped: Bool)? {
         let total = ranges.count
         guard total > 0 else { return nil }
         let index: Int, wrapped: Bool
         if forward {
-            let next = firstIndex { $0.location > cursor }
+            let next = firstIndex { (includingCurrent ? NSMaxRange($0) : $0.location) > cursor }
             wrapped = count > total - next
             index = (next + (count - 1) % total) % total
         } else {
-            let next = firstIndex { $0.location >= cursor }
+            let next = firstIndex { includingCurrent ? $0.location > cursor : $0.location >= cursor }
             wrapped = count > next
             index = (next + total - count % total) % total
         }
-        return (ranges[index].location, wrapped)
+        return (ranges[index], wrapped)
     }
 }

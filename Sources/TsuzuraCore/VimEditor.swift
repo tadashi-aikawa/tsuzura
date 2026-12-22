@@ -215,7 +215,7 @@ package final class VimEditor {
     package func updateSearchCursor() {
         guard let direction = searchInput, let prompt else { return }
         let match = displayedMatches?.destination(from: prompt.origin, forward: direction == .forward, count: prompt.count)
-        cursor = match.map { buffer.normal($0.position) } ?? prompt.origin
+        cursor = match.map { buffer.normal($0.range.location) } ?? prompt.origin
     }
 
     package init(_ text: String, searchHistory: EditorSearchHistory = .init()) {
@@ -693,6 +693,23 @@ package final class VimEditor {
                 changeCase(conversion, change, in: lineRange(row, last), target: target)
             } else {
                 operate(op, change, range: lineRange(row, last), lastLine: last)
+            }
+        } else if motion == "g", argument == "n" || argument == "N" {
+            let forward = argument == "n"
+            guard let range = searchObject(forward: forward, count: count) else { return nil }
+            desiredColumn = nil
+            if let op {
+                // ドットで一致を探し直せるように、選択幅を記録せずオペレーターのキー列を残す。
+                cursor = range.lowerBound
+                operate(op, change, range: range)
+            } else {
+                let end = buffer.previous(range.upperBound)
+                if !visual { anchor = forward ? range.lowerBound : end }
+                // 後ろ向きの選択と、折り返して起点より前に来た一致は先頭まで選ぶ。
+                let selectToEnd = forward && (!visual || (cursor >= anchor && end >= anchor))
+                cursor = selectToEnd ? end : range.lowerBound
+                mode = .visual
+                return nil
             }
         } else if (op != nil || visual), "ia".contains(motion), let argument {
             if argument == "p" {
@@ -1330,7 +1347,19 @@ package final class VimEditor {
         highlightedPattern = pattern
         let match = matches(for: pattern).destination(from: p, forward: forward, count: count)
         searchWrapped = match?.wrapped == true
-        return match?.position
+        return match?.range.location
+    }
+
+    private func searchObject(forward: Bool, count: Int) -> Range<Int>? {
+        guard let pattern = searchHistory.last?.pattern else { return nil }
+        highlightedPattern = pattern
+        // 選択中はカーソルの隣から探す。後ろ向きの選択では一致の先頭を既に選んでいる。
+        let start = visual && forward ? buffer.next(cursor) : cursor
+        let includingCurrent = !visual || (forward && cursor >= anchor)
+        guard let match = matches(for: pattern).destination(from: start, forward: forward, count: count,
+                                                           includingCurrent: includingCurrent) else { return nil }
+        searchWrapped = match.wrapped
+        return match.range.location..<NSMaxRange(match.range)
     }
 
     private var verticalColumn: Int { desiredColumn ?? buffer.displayColumn(at: cursor) }

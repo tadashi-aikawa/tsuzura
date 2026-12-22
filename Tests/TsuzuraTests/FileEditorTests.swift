@@ -797,6 +797,26 @@ func fileEditorPaintsCurrentAndOtherSearchMatches(_ appearance: NSAppearance.Nam
     }
 }
 
+@Test @MainActor func fileEditorRepeatsChangeOnTheNextSearchMatch() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withBrowser(pasteboard: board) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("a foo b foo\nfoo".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try sendEditorKeys("/foo\rcgn", in: window)
+        #expect(editor.model.mode == .insert)
+        editor.textView.insertText("置換", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try sendEditorKeys("\u{1b}..", in: window)
+        #expect(editor.textView.string == "a 置換 b 置換\n置換")
+        try sendEditorKeys("u", in: window)
+        #expect(editor.textView.string == "a 置換 b 置換\nfoo")
+    }
+}
+
 @Test @MainActor func fileEditorClipsDenseSearchHighlightsAndReindexesReloadedText() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane

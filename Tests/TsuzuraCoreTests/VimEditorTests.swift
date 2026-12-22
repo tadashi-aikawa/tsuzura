@@ -494,6 +494,80 @@ func editorCommentRejectsDelimiterCollisionsAtomically(_ ext: String, _ line: St
     #expect(editor.cursor == 5)
 }
 
+@Test func editorChangesSearchMatchesOneAtATimeAndUndoesEachChange() {
+    let editor = VimEditor("foo a FOO!\nxxfoo")
+    editor.type("/foo\rlcgn")
+    #expect(editor.mode == .insert && editor.cursor == 6)
+    #expect(editor.text == "foo a !\nxxfoo")
+    #expect(editor.register == .init("FOO", linewise: false))
+    editor.type("日本語です\u{1b}.")
+    #expect(editor.text == "foo a 日本語です!\nxx日本語です")
+    editor.key(".")
+    #expect(editor.text == "日本語です a 日本語です!\nxx日本語です")
+    editor.key(".")
+    #expect(editor.mode == .normal && editor.pending.isEmpty)
+    editor.key("u")
+    #expect(editor.text == "foo a 日本語です!\nxx日本語です")
+    editor.type("2u")
+    #expect(editor.text == "foo a FOO!\nxxfoo" && !editor.dirty)
+}
+
+@Test func editorRepeatsSearchOperatorsWithTheLatestPatternAndCount() {
+    let editor = VimEditor("foo foobar foo foo foo")
+    editor.type("*c2gnX\u{1b}")
+    #expect(editor.text == "foo foobar foo X foo")
+    editor.type("1.")
+    #expect(editor.text == "foo foobar foo X X")
+    editor.type("/bar\r.")
+    #expect(editor.text == "foo fooX foo X X")
+    editor.type("/foo\rdgn.")
+    #expect(editor.text == " fooX  X X")
+}
+
+@Test func editorSearchObjectsHaveFixedDirectionsAndRespectCharacterBoundaries() {
+    let editor = VimEditor("a 👨‍👩‍👦 b 👩 c 👩")
+    editor.type("?👩\r0cgnX\u{1b}")
+    #expect(editor.text == "a X b 👩 c 👩")
+    editor.type("n")
+    #expect(editor.column == 10)
+    editor.type("cgNY\u{1b}.")
+    #expect(editor.text == "a X b Y c Y")
+}
+
+@Test func editorSelectsAndExtendsSearchMatches() {
+    let editor = VimEditor("a foo b foo c foo")
+    editor.type("/foo\r\u{1b}gn")
+    #expect(editor.mode == .visual && editor.selection == NSRange(2..<5))
+    #expect(editor.cursor == 4 && editor.hasSearchHighlights)
+    editor.type("gn")
+    #expect(editor.selection == NSRange(2..<11))
+    editor.type("\u{1b}0gN")
+    #expect(editor.selection == NSRange(14..<17) && editor.cursor == 14 && editor.searchWrapped)
+    editor.type("gN")
+    #expect(editor.selection == NSRange(8..<17))
+}
+
+@Test func editorSelectsToTheStartOfMatchesBeforeTheAnchor() {
+    let editor = VimEditor("a foo b foo c foo")
+    editor.type("/foo\r$v0gn")
+    #expect(editor.selection == NSRange(2..<17))
+    editor.type("\u{1b}nngngn")
+    #expect(editor.selection == NSRange(2..<15) && editor.searchWrapped)
+    editor.type("\u{1b}ngNgn")
+    #expect(editor.selection == NSRange(10..<15) && editor.cursor == 14)
+}
+
+@Test func editorFailedSearchObjectsLeaveTheLastChangeAndRegisterIntact() {
+    let editor = VimEditor("abc")
+    editor.type("xcgn")
+    #expect(editor.mode == .normal && editor.pending.isEmpty)
+    editor.type("/missing\rcgndgn")
+    #expect(editor.text == "bc" && editor.cursor == 0 && editor.mode == .normal)
+    #expect(editor.register.text == "a")
+    editor.key(".")
+    #expect(editor.text == "c")
+}
+
 @Test func editorSearchesWordBoundariesWithoutLiteralText() {
     let editor = VimEditor("a b\ncd")
     editor.type(#"/\<"#)
