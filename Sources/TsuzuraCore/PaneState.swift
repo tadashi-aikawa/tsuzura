@@ -499,7 +499,8 @@ public struct PaneState {
                                     focusesPathFile: Bool = false) -> DirectoryRead {
         let prefix = pendingKeys.isEmpty ? pendingWhileLoading : pendingKeys
         pendingWhileLoading = prefix == [KeyStroke("y")] || prefix == [KeyStroke(" ")] ? prefix : []
-        pendingKeys = []
+        // Z の続きは一覧の行に頼らないので、読み込みを挟まないときと同じく続ける。
+        pendingKeys = prefix == [KeyStroke("z", modifiers: .shift)] ? prefix : []
         let request = DirectoryRead(directory: directory, startupFallback: startupFallback,
                                     showsHiddenFiles: showsHiddenFiles, preferredPath: preferredPath,
                                     fallbackIndex: fallbackIndex, fileSystem: fileSystem,

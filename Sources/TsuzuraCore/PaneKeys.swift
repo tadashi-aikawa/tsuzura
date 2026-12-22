@@ -118,6 +118,9 @@ public enum PaneKeys {
         [KeyStroke(","), KeyStroke("m", modifiers: .shift)]: .sort(.newestFirst),
         [KeyStroke(","), KeyStroke(",")]: .sort(.standard),
         [KeyStroke("q")]: .closeOrHide,
+        // エディターを終えるキーと同じ打鍵でも閉じられるようにする。一覧に保存するものは無いので、どちらも同じ。
+        [KeyStroke("z", modifiers: .shift), KeyStroke("z", modifiers: .shift)]: .closeOrHide,
+        [KeyStroke("z", modifiers: .shift), KeyStroke("q", modifiers: .shift)]: .closeOrHide,
     ]
 
     // 「,」はどの続きも使える。「g」は2打目が届いてから、その組み合わせだけを調べる。

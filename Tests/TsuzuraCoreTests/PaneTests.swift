@@ -420,6 +420,27 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
             #expect(PaneKeys.interpret(quit, after: [KeyStroke(firstKey)], mode: .navigation) == .unhandled)
         }
         #expect(PaneKeys.interpret(quit, after: [], mode: .textEntry) == .unhandled)
+
+        // エディターの ZZ・ZQ と同じ打鍵でも閉じる。
+        let z = KeyStroke("z", modifiers: .shift)
+        for second in [z, KeyStroke("q", modifiers: .shift)] {
+            #expect(pane.interpret(z) == .pending([z]))
+            #expect(pane.interpret(second) == .command(.closeOrHide))
+            // 2打の間に再読み込みが始まっても、終わっても閉じる。
+            for finishes in [false, true] {
+                var loaded = PaneState(directory: root, fileSystem: LocalFileSystem())
+                loaded.reload()
+                #expect(loaded.interpret(z) == .pending([z]))
+                let read = try loaded.requireReload()
+                if finishes { loaded.apply(read.load()) }
+                var cancelled = loaded
+                #expect(loaded.interpret(second) == .command(.closeOrHide))
+                #expect(cancelled.interpret(quit) == .unhandled && cancelled.pendingKeys.isEmpty)
+            }
+        }
+        #expect(PaneKeys.interpret(quit, after: [z], mode: .navigation) == .unhandled)
+        #expect(PaneKeys.interpret(KeyStroke("z"), after: [z], mode: .navigation) == .command(.visitFolder))
+        #expect(PaneKeys.interpret(z, after: [z], mode: .textEntry) == .unhandled)
     }
 }
 

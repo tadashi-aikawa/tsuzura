@@ -594,7 +594,7 @@ package struct GitViewKeys {
     }
 
     private var prefix = PanePrefixKeys()
-    private enum Pending { case g, y }
+    private enum Pending { case g, y, z }
     private var pending: Pending?
     // 確認パネルを出せなかったとき、続けて入力したEnterで別の項目を開かない。
     package var discardRejected = false
@@ -628,6 +628,9 @@ package struct GitViewKeys {
             }
             return .consumed
         }
+        if previous == .z {
+            return key == KeyStroke("z", modifiers: .shift) || key == KeyStroke("q", modifiers: .shift) ? .close : .consumed
+        }
         if previous == .g {
             switch key {
             case KeyStroke("g"): return .moveSidebar(.first)
@@ -642,6 +645,7 @@ package struct GitViewKeys {
         switch key {
         case KeyStroke("g"): pending = .g; return .consumed
         case KeyStroke("y"): pending = .y; return .consumed
+        case KeyStroke("z", modifiers: .shift): pending = .z; return .consumed
         case KeyStroke("o"): return .openFolder
         case KeyStroke("g", modifiers: .shift): return .moveSidebar(.last)
         case KeyStroke("r", modifiers: .shift): return .reload

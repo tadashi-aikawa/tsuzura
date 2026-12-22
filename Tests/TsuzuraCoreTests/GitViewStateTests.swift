@@ -118,6 +118,22 @@ import Testing
     #expect(keys.interpret(KeyStroke("f")) == .quickSwitch(.descendants))
 }
 
+@Test func gitViewClosesAfterShiftZOnlyWithASecondPress() {
+    var keys = GitViewKeys()
+    let z = KeyStroke("z", modifiers: .shift)
+    for second in [z, KeyStroke("q", modifiers: .shift)] {
+        #expect(keys.interpret(z) == .consumed)
+        #expect(keys.interpret(z, isRepeat: true) == .consumed)
+        #expect(keys.interpret(second) == .close)
+        #expect(!keys.isPending)
+    }
+    for key in ["z", "q", "j", "\u{1b}"] {
+        _ = keys.interpret(z)
+        #expect(keys.interpret(KeyStroke(key)) == .consumed)
+        #expect(!keys.isPending)
+    }
+}
+
 @Test func gitViewHoldingGReleasesPrefixBeforeTheNextMovement() {
     var keys = GitViewKeys()
     #expect(keys.interpret(KeyStroke("g")) == .consumed)

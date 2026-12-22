@@ -548,6 +548,71 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
         }
     }
 
+    @Test(arguments: ["ZZ", "ZQ"]) func shiftZClosesTheListingAndTheGraphOnce(_ keys: String) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            _ = try repository(pane)
+            let second = try #require(keys.last).lowercased()
+            let hold = { (key: String) in
+                for _ in 0..<3 {
+                    window.sendEvent(try editorKeyEvent(key, .shift, key.uppercased(), isARepeat: true, in: window))
+                }
+            }
+            try sendEditorKeys("tt", in: window)
+            #expect(browser.panes.count == 3)
+            // 1打目の長押しでは閉じず、2打目の長押しで残りのタブを閉じない。
+            try sendEditorKeys("Z", in: window)
+            try hold("z")
+            #expect(browser.panes.count == 3)
+            try sendEditorKeys(String(keys.suffix(1)), in: window)
+            try hold(second)
+            #expect(browser.panes.count == 2)
+
+            try sendEditorKeys("gT", in: window)
+            try await waitFor { !browser.activePane.isLoading }
+            _ = try await openGraph(browser, window)
+            #expect(browser.panes.count == 3)
+            try sendEditorKeys(keys, in: window)
+            try hold(second)
+            #expect(browser.panes.count == 2 && browser.activePane === pane && pane.gitView == nil)
+        }
+    }
+
+    @Test func holdingShiftZKeepsTheEditorAndItsUnsavedText() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            for count in ["", "2"] {
+                try sendEditorKeys("x" + count + "Z", in: window)
+                for _ in 0..<3 { window.sendEvent(try editorKeyEvent("z", .shift, "Z", isARepeat: true, in: window)) }
+                #expect(pane.fileEditor != nil && pane.editorDirty && !pane.savingEditor)
+                try sendEditorKeys("\u{1b}", in: window)
+            }
+            // : の入力では、同じ文字の繰り返しを受け付ける。
+            try sendEditorKeys(":Z", in: window)
+            window.sendEvent(try editorKeyEvent("z", .shift, "Z", isARepeat: true, in: window))
+            #expect(pane.fileEditor?.model.pending == ":ZZ")
+        }
+    }
+
+    @Test func shiftZEnteredWhileOpeningFromTheGraphIsForgotten() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            _ = try write("example", to: root, "src/example.txt")
+            let graph = try await openGraph(browser, window)
+            let pane = browser.activePane
+            try await waitFor { graph.state.selectedPath == "src/example.txt" }
+            try sendEditorKeys("\rZ", in: window)
+            #expect(pane.fileEditor == nil && graph.keys.isPending)
+            try await waitFor { pane.fileEditor != nil }
+            try sendEditorKeys(":q\rZ", in: window)
+            #expect(browser.activePane === pane && pane.gitView === graph && pane.fileEditor == nil)
+            try sendEditorKeys("Z", in: window)
+            #expect(browser.activePane !== pane)
+        }
+    }
+
     @Test func gitEditorSwitchesOverTheGraphAndRestoresItsWorktree() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let root = try repository(browser.activePane)

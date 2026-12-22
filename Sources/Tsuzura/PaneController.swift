@@ -1269,6 +1269,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .openFolder: openEditorFolder(of: editor)
         case .travelFile(let count, let forward): travelFile(count: count, forward: forward, from: editor)
         case nil:
+            // Z を長押ししただけで保存して閉じない。回数付きの 2Z も含める。
+            if editor.model.pending.drop(while: \.isNumber) == "Z" { holdsLastKey = true }
             if let direction = editor.model.searchInput, searchField == nil { beginSearch(direction: direction) }
         }
         return true
@@ -1365,7 +1367,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 gitView.requestPush()
             case .tab(let action): workspace?.tabCommand?(action)
             case .layout(let action): layoutCommand?(action)
-            case .close: workspace?.closeGitView?()
+            case .close:
+                holdsLastKey = true
+                workspace?.closeGitView?()
             case .consumed: break
             }
             return true
@@ -1408,8 +1412,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         switch result {
         case .unhandled: return false
         case .consumeUntilKeyUp: holdsLastKey = true
-        case .pending: break
+        // Z を長押ししただけで ZZ にしない。
+        case .pending(let keys): if keys == [KeyStroke("z", modifiers: .shift)] { holdsLastKey = true }
         case .command(let command):
+            // 閉じたあとに操作するペインへ、Enterや Z の繰り返しを渡さない。
+            if closesOrHides { holdsLastKey = true }
             // ファイル操作中に移動を断っても、リピートを通常の j・k にしない。
             if case .moveToGitChange = command { holdsLastKey = true }
             if case .openInSplit = command { holdsLastKey = true }
@@ -1717,6 +1724,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                         existing.refreshGitEditor(file, path: path)
                         return
                     }
+                    // 読み込み中に入力した1打目を、エディターを閉じたあとの打鍵とつなげない。
+                    view.keys = GitViewKeys()
                     showEditor(file).document.gitPath = path
                 case .failure(GitViewError.noWorktree):
                     showUnavailableWorktree(source)

@@ -156,7 +156,7 @@ final class KeymapView: NSView {
             ("Ctrl+⇧Tab or ⌘⇧[", "前のタブ"),
             (":tabc", "タブを閉じる"),
             ("⌘W", "タブを閉じる・最後なら隠す"),
-            ("q or :q", git ? "Gitビューを閉じる" : "ペインを閉じる・最後なら隠す"),
+            ("q or :q or ZZ or ZQ", git ? "Gitビューを閉じる" : "ペインを閉じる・最後なら隠す"),
             ("g?", "キーマップを表示"),
         ])
         groups = ((git ? Self.gitSections : Self.explorerSections) + [tabs]).map(Self.makeGroup)
