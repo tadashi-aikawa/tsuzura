@@ -165,7 +165,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return .terminateCancel
             }
             guard !browser.panes.contains(where: \.savingEditor) else { return .terminateCancel }
-            let dirty = browser.panes.filter(\.editorDirty)
+            var documents = Set<ObjectIdentifier>()
+            let dirty = browser.panes.filter { pane in
+                guard pane.editorDirty, let editor = pane.fileEditor else { return false }
+                return documents.insert(ObjectIdentifier(editor.document)).inserted
+            }
             if !dirty.isEmpty {
                 let alert = NSAlert()
                 alert.messageText = "変更を保存して終了しますか？"

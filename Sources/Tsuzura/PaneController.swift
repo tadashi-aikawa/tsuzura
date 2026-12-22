@@ -12,16 +12,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return state.directory.lastPathComponent
     }
     /// タブとタイトルバーに出す名前。
-    var tabTitle: String { fileEditor?.file.url.lastPathComponent ?? directoryTitle }
+    var tabTitle: String { fileEditor?.displayURL.lastPathComponent ?? directoryTitle }
     /// エディターで開いているファイルのパス。ホームは `~` に縮める。
-    var editorPath: String? { fileEditor.map { displayPath($0.file.url.path, home: home.path) } }
+    var editorPath: String? { fileEditor.map { displayPath($0.displayURL.path, home: home.path) } }
     var inputMode: InputMode { state.inputMode }
     var isLoading: Bool { state.isLoading }
     var cursorIndex: Int? { state.cursorIndex }
     var previewEntry: FileEntry? {
         guard let editor = fileEditor else { return state.previewEntry }
         // 外部で削除されたファイルの代わりに、一覧でカーソルが移った別の行を表示しない。
-        let path = editor.file.url.path
+        let path = editor.displayURL.path
         return state.entries.first { !$0.isDirectory && $0.path.utf8.elementsEqual(path.utf8) }
     }
     var previewFolderSource: PreviewController.FolderSource {
@@ -40,7 +40,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var openExternally: (URL) -> Void = { if !NSWorkspace.shared.open($0) { NSSound.beep() } }
     private(set) var fileEditor: FileEditorView?
     private(set) var fileRead: Task<Void, Never>?
-    private var gitEditorPath: String?
     private struct OpenedFile {
         let url: URL
         let gitReader: GitViewReader?
@@ -50,7 +49,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private(set) var fileJumpTask: Task<Void, Never>?
     // 前後のファイルを読んでいる間に続けて入力した Ctrl+O(偽)と Ctrl+I(真)。
     private var queuedFileJumps: [Bool] = []
-    private(set) var savingEditor = false
+    var savingEditor: Bool { fileEditor?.document.saving == true }
     var editorDirty: Bool { fileEditor?.model.dirty == true || commitPanel != nil }
     var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
     private(set) var gitView: GitView?
@@ -549,7 +548,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let gitReader {
             initial = PaneState(directory: gitReader.root, fileSystem: state.fileSystem)
             initial.showsHiddenFiles = state.showsHiddenFiles
-        } else if let file = fileEditor?.file.url, gitView != nil || !isListing(folderOf: file) {
+        } else if let file = fileEditor?.displayURL, gitView != nil || !isListing(folderOf: file) {
             // Gitビューのペインの一覧は作業ツリーのルートのまま。編集中のファイルのフォルダを開く。
             initial = state.copy(focusing: file)
         } else {
@@ -611,6 +610,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileRead?.cancel()
         cancelFileJump()
         isClosed = true
+        fileEditor?.detach()
         gitView?.stop()
         invalidateFeedback()
         operations.unregister(self)
@@ -691,7 +691,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         // 同じファイルをもう編集画面で開いていれば、未保存でも閉じずにそのまま使う。
         // 正規化の違う別名を同じとみなさないよう、分割ペインの照合と同じくUTF-8のバイトで比べる。
         if edit, case .file(let url) = destination, let editor,
-           editor.file.url.path.utf8.elementsEqual(url.path.utf8) { return }
+           editor.displayURL.path.utf8.elementsEqual(url.path.utf8) { return }
         if let editor {
             guard !editorDirty, !savingEditor else {
                 setStatus("編集中のファイルを先に保存してください")
@@ -898,7 +898,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let editor = fileEditor, !editorDirty, !savingEditor {
             fileRead?.cancel()
             let previous = editor.file
-            fileRead = Task { [weak self, fs = state.fileSystem, gitEditorPath] in
+            fileRead = Task { [weak self, fs = state.fileSystem, gitEditorPath = editor.document.gitPath] in
                 let result = await FileIO.run {
                     Result {
                         if let reader = previous.gitReader, let gitEditorPath { return try reader.readEditorFile(path: gitEditorPath) }
@@ -915,11 +915,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     }
                     return
                 }
-                if !file.sameVersion(previous) {
-                    if searchField != nil { finishSearch(committing: nil) }
-                    editor.reload(file)
-                    if file.target != previous.target { cursorDidChange?() }
-                }
+                if !file.sameVersion(previous) { editor.reload(file) }
             }
         }
         if let locationEntry, locationEntry.kind == .path {
@@ -1246,10 +1242,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .jump(let op, let count):
             if !lastKeyWasRepeat { workspace?.beginEditorJump(op: op, count: count) }
         case .save(let force, let close):
-            savingEditor = true
+            editor.document.saving = true
             Task {
                 let success = await writeEditor(editor, force: force)
-                savingEditor = false
+                editor.document.saving = false
                 if success && close { leaveEditor(force: false) }
             }
         case .close(let force): leaveEditor(force: force)
@@ -1541,7 +1537,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .rename(let entry): beginEditing(.rename(entry))
             case .create: beginEditing(.create)
             case .open(let file):
-                if command == .open && !state.isSelecting { openEditor(file) } else { openExternally(file) }
+                if command == .open && !state.isSelecting { openEditor(file, inCurrentPane: true) } else { openExternally(file) }
             case .read(let request):
                 if command == .toggleHidden { gitStatusLoader.invalidatePreviewCache() }
                 updateStatus()
@@ -1707,8 +1703,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                         existing.refreshGitEditor(file, path: path)
                         return
                     }
-                    gitEditorPath = path
-                    _ = showEditor(file)
+                    showEditor(file).document.gitPath = path
                 case .failure(GitViewError.noWorktree):
                     showUnavailableWorktree(source)
                 case .failure(let error as POSIXError) where error.code == .ENOENT || error.code == .ENOTDIR:
@@ -1737,12 +1732,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         fileRead?.cancel()
         setStatus("")
-        gitEditorPath = path
+        editor.document.gitPath = path
         if file.sameVersion(editor.file) {
             editor.file = file
             return
         }
-        if searchField != nil { finishSearch(committing: nil) }
         editor.reload(file)
     }
 
@@ -1754,7 +1748,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             _ = workspace?.openListingTab?()
             return
         }
-        let file = editor.file.url
+        let file = editor.displayURL
         leaveEditor(force: false)
         showInListing(file)
     }
@@ -1774,17 +1768,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     /// 読み込んだファイルをこのペインのエディターで開く。背後の一覧も移し、:q でそのファイルの行へ戻れるようにする。
     @discardableResult
-    private func replaceEditor(with file: EditorFile, gitPath: String? = nil) -> FileEditorView {
+    private func replaceEditor(with file: EditorFile, gitPath: String? = nil, sharing other: FileEditorView? = nil) -> FileEditorView {
         if let editor = fileEditor { removeFileEditor(editor, keepingFileJumps: true) }
         setStatus("")
         // Gitビューの背後の一覧は作業ツリーのルートのまま残す。
         if gitView == nil { showInListing(file.url) }
-        gitEditorPath = gitPath
-        return showEditor(file)
+        let opened = showEditor(file, sharing: other)
+        if other == nil { opened.document.gitPath = gitPath }
+        return opened
     }
 
     private func openedFile(in editor: FileEditorView) -> OpenedFile {
-        OpenedFile(url: editor.file.url, gitReader: editor.file.gitReader, gitPath: gitEditorPath)
+        OpenedFile(url: editor.displayURL, gitReader: editor.file.gitReader, gitPath: editor.document.gitPath)
     }
 
     /// ファイル内のジャンプリストを使い切った Ctrl+O・Ctrl+I。同じペインで開いた前後のファイルへ移る。
@@ -1825,11 +1820,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 let queued = queuedFileJumps
                 cancelFileJump()
                 guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
-                let existing = focusOpenEditor?(file.url, file)
-                guard existing == nil || existing === self else { return }
+                let existing = workspace?.findOpenEditor?(file.url, file)?.fileEditor
+                let shared = existing.flatMap { $0.document !== editor.document || $0.document.views.count > 1 ? $0 : nil }
+                // 履歴で戻っても共有中の保存先を緩めない。Gitの条件を追加できるのは同じ版のときだけ。
+                if let shared, let reader = file.gitReader, shared.file.gitReader?.sameWorktree(as: reader) != true {
+                    guard shared.file.gitReader == nil, shared.file.sameVersion(file), !shared.model.dirty,
+                          !shared.document.saving, shared.file.url.path.utf8.elementsEqual(file.url.path.utf8) else {
+                        setStatus("編集中のファイルと保存先の条件が異なります")
+                        return
+                    }
+                    shared.document.gitPath = source.gitPath
+                    shared.file = file
+                }
                 fileJumps.travel(to: target, leaving: .init(file: openedFile(in: editor), place: editor.model.place))
-                // 同じパスへ移るときも、開いたときの保存先の条件と読み直した本文に替える。
-                let opened = replaceEditor(with: file, gitPath: source.gitPath)
+                let opened = shared === editor ? editor : replaceEditor(with: file, gitPath: source.gitPath, sharing: shared)
                 opened.model.restore(target.visit.place, travelling: target.remaining, forward: forward)
                 opened.superview?.layoutSubtreeIfNeeded()
                 opened.render()
@@ -1863,13 +1867,21 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
-    private func openEditor(_ url: URL, grepOffset: Int? = nil, openingExternally: Bool = true) {
+    private func openEditor(_ url: URL, inCurrentPane: Bool = false, grepOffset: Int? = nil, openingExternally: Bool = true) {
         guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
         fileRead?.cancel()
-        if let existing = focusOpenEditor?(url, nil) {
+        // 一覧からは編集中の本文をこのペインにも表示する。全文検索や外部からの依頼は元の位置へ移る。
+        func reuse(_ file: EditorFile?) -> Bool {
+            if inCurrentPane {
+                guard let existing = workspace?.findOpenEditor?(url, file), let other = existing.fileEditor else { return false }
+                _ = showEditor(file ?? other.file, sharing: other)
+                return true
+            }
+            guard let existing = focusOpenEditor?(url, file) else { return false }
             moveCursor(in: existing.fileEditor, toFileOffset: grepOffset)
-            return
+            return true
         }
+        if reuse(nil) { return }
         fileRead = Task { [weak self, fs = state.fileSystem] in
             let file = await FileIO.run { try? fs.readEditorFile(url) }
             guard let self, !Task.isCancelled, !isClosed, isActivePane, fileEditor == nil,
@@ -1880,18 +1892,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 if !openingExternally { setStatus("このファイルはエディターで開けません") }
                 return
             }
-            if let existing = focusOpenEditor?(url, file) {
-                moveCursor(in: existing.fileEditor, toFileOffset: grepOffset)
-                return
-            }
+            if reuse(file) { return }
             moveCursor(in: showEditor(file), toFileOffset: grepOffset)
         }
     }
 
-    private func showEditor(_ file: EditorFile) -> FileEditorView {
+    private func showEditor(_ file: EditorFile, sharing other: FileEditorView? = nil) -> FileEditorView {
         operations.editorHistory.record(file.url.path)
-        let editor = FileEditorView(file: file, board: clipboard.board)
+        let editor = FileEditorView(file: file, board: clipboard.board, sharing: other)
         fileEditor = editor
+        editor.willReload = { [weak self] in self?.finishSearch(committing: nil) }
+        editor.targetChanged = { [weak self] in self?.cursorDidChange?() }
         editor.statusChanged = { [weak self] in self?.updateStatus() }
         editor.jumpInvalidated = { [weak self] in self?.workspace?.cancelEditorJump() }
         editor.jumpScrolled = { [weak self] in self?.workspace?.refreshEditorJump() }
@@ -1910,7 +1921,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func leaveEditor(force: Bool) {
         guard let editor = fileEditor else { return }
-        guard force || !editorDirty else { setStatus("未保存の変更があります。:q! で破棄できます"); return }
+        guard force || !editorDirty || editor.document.views.count > 1 else {
+            setStatus("未保存の変更があります。:q! で破棄できます")
+            return
+        }
         removeFileEditor(editor)
         setStatus("")
         render()
@@ -1923,17 +1937,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileRead?.cancel()
         cancelFileJump()
         if !keepingFileJumps { fileJumps = EditorFileJumpList() }
-        gitEditorPath = nil
         fileEditor = nil
+        editor.detach()
         editor.removeFromSuperview()
-        if let index = state.entries.firstIndex(where: { $0.path == editor.file.url.path }) { state.placeCursor(at: index) }
+        if let index = state.entries.firstIndex(where: { $0.path == editor.displayURL.path }) { state.placeCursor(at: index) }
     }
 
     func saveBeforeQuit() async -> Bool {
         guard let editor = fileEditor, editorDirty else { return true }
         guard !savingEditor else { return false }
-        savingEditor = true
-        defer { savingEditor = false }
+        editor.document.saving = true
+        defer { editor.document.saving = false }
         return await writeEditor(editor, force: false)
     }
 
@@ -1956,13 +1970,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             return false
         case .success(let file):
-            editor.file = file
-            editor.model.markSaved(file)
+            editor.markSaved(file)
             setStatus("保存しました")
             // 一覧の再読み込みでリンク先も照合する。先にプレビューを消すとMarkdownのスクロール位置を失う。
             if gitView != nil { reload() }
-            else { reloadAfterOperation(focus: file.url, removed: []) }
-            operations.reloadPeers(of: self, in: [file.url.deletingLastPathComponent(), file.target.deletingLastPathComponent()])
+            else { reloadAfterOperation(focus: editor.displayURL, removed: []) }
+            let folders = editor.document.views.allObjects.map { $0.displayURL.deletingLastPathComponent() }
+            operations.reloadPeers(of: self, in: folders + [file.url.deletingLastPathComponent(), file.target.deletingLastPathComponent()])
             return true
         case .failure(let error):
             setStatus(error.localizedDescription)
@@ -2070,7 +2084,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         fileEditor?.rememberLocationScroll()
         historyReadTask?.cancel()
         historyReadTask = nil
-        let directory = fileEditor?.file.url.deletingLastPathComponent() ?? state.directory
+        let directory = fileEditor?.displayURL.deletingLastPathComponent() ?? state.directory
         locationEntry = LocationEntry(kind: kind, directory: directory, descendants: changes,
                                       changes: changes.map(GitChangePreview.init),
                                       grepExecutable: executable)
@@ -2270,7 +2284,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     /// エディターでは編集中のファイルの作業ツリー、Gitビューでは選んだ行のworktreeのルートから探す。
     private func startDescendantSearch() {
         guard let id = locationEntry?.id else { return }
-        if let file = fileEditor?.file.url {
+        if let file = fileEditor?.displayURL {
             descendantSearchTask = Task { [weak self] in
                 let root = await GitWorktree.searchRoot(for: file)
                 guard let self, !Task.isCancelled, locationEntry?.id == id else { return }
@@ -3576,7 +3590,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func updatePath() {
         // 終了前の保存は候補の入力中にも終わる。パスの行は入力欄のままでも、タブの印は合わせる。
-        let editor = fileEditor.map { (path: $0.file.url.path, unsaved: $0.model.dirty) }
+        let editor = fileEditor.map { (path: $0.displayURL.path, unsaved: $0.model.dirty) }
         if editor?.path != shownEditor?.path || editor?.unsaved != shownEditor?.unsaved {
             shownEditor = editor
             titleDidChange?()
@@ -3590,7 +3604,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             gitStatus = nil
         }
         displayedDirectory = directoryPath
-        let path = fileEditor?.file.url.path ?? directoryPath
+        let path = fileEditor?.displayURL.path ?? directoryPath
         let fileLabel = editorDirty ? "編集中のファイル、未保存の変更あり" : "編集中のファイル"
         pathField.setAccessibilityLabel(fileEditor == nil ? "現在のフォルダ" : fileLabel)
         pathField.show(path: displayPath(path, home: home.path), active: isActivePane, unsaved: editorDirty)

@@ -6,8 +6,6 @@ import TsuzuraCore
 @Test @MainActor func rowJumpConsumesHeldKeysAcrossBothWindowEventPaths() async throws {
     try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in
         let pane = browser.activePane
-        var opens = 0
-        pane.focusOpenEditor = { [weak pane] _, _ in opens += 1; return pane }
         @MainActor func event(_ type: NSEvent.EventType, _ key: String, _ code: UInt16, repeat repeats: Bool = false) throws -> NSEvent {
             try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
@@ -35,14 +33,15 @@ import TsuzuraCore
             let repeatEvent = try event(.keyDown, key, code, repeat: true)
             #expect(window.performKeyEquivalent(with: repeatEvent))
             window.sendEvent(repeatEvent)
-            #expect(opens == 0 && pane.inputMode == .navigation && window.firstResponder === pane.table)
+            #expect(pane.fileRead == nil && pane.inputMode == .navigation && window.firstResponder === pane.table)
             if key == "\u{1b}" { #expect(try status(pane).contains("選択モード")) }
             window.sendEvent(try event(.keyUp, key, code))
             #expect(!window.performKeyEquivalent(with: repeatEvent))
         }
         try send("\u{1b}", code: 53, to: window)
         try send("\r", code: 36, to: window)
-        #expect(opens == 1)
+        try await waitFor { pane.fileEditor != nil }
+        #expect(window.firstResponder === pane.fileEditor?.textView)
     }
 }
 

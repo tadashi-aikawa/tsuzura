@@ -1117,7 +1117,7 @@ func editURLChecksUnsavedChangesAndNavigatesBeforeFocusingAnOpenEditor(inAnother
     }
 }
 
-@Test @MainActor func tabsProtectUnsavedEditorsAndFindThemFromTheListAndEditURL() async throws {
+@Test @MainActor func tabsShareUnsavedEditorsFromTheListAndFocusThemFromEditURL() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         let first = browser.activePane
         try sendEditorKeys("j\r", in: window)
@@ -1134,6 +1134,18 @@ func editURLChecksUnsavedChangesAndNavigatesBeforeFocusingAnOpenEditor(inAnother
         #expect(second.previewEntry?.path == editor.file.url.path)
         #expect(browser.preview.view.window === window)
         try sendEditorKeys("\r", in: window)
+        let other = try #require(second.fileEditor)
+        #expect(browser.activePane === second && window.firstResponder === other.textView)
+        #expect(other.textView.string == "ext" && second.editorDirty)
+        let delegate = AppDelegate(browser: browser)
+        delegate.runQuitAlert = { alert in
+            #expect(alert.informativeText == editor.file.url.path)
+            return .alertThirdButtonReturn
+        }
+        #expect(delegate.applicationShouldTerminate(NSApp) == .terminateCancel)
+        try sendEditorKeys("u", in: window)
+        #expect(editor.textView.string == "text" && !first.editorDirty && !second.editorDirty)
+        try sendEditorKeys("x:q!\rgT", in: window)
         #expect(browser.activePane === first && window.firstResponder === editor.textView)
         #expect(browser.preview.view.window == nil && editor.model.text == "ext")
         try clickClose(browser.tabBar, at: 0)
@@ -1144,7 +1156,6 @@ func editURLChecksUnsavedChangesAndNavigatesBeforeFocusingAnOpenEditor(inAnother
         #expect(try status(first).contains("編集中のファイルを先に保存してください"))
         try sendEditorKeys("gt", in: window)
         try #require(browser.activePane === second)
-        let delegate = AppDelegate(browser: browser)
         var url = URLComponents(string: "tsuzura://edit")
         url?.queryItems = [URLQueryItem(name: "path", value: editor.file.url.path)]
         delegate.application(NSApp, open: [try #require(url?.url)])
@@ -1161,6 +1172,31 @@ func editURLChecksUnsavedChangesAndNavigatesBeforeFocusingAnOpenEditor(inAnother
         #expect(delegate.applicationShouldTerminate(NSApp) == .terminateCancel)
         try sendEditorKeys("gtZQ:tabc\r", in: window)
         #expect(browser.panes.count == 1 && browser.activePane === second)
+    }
+}
+
+@Test @MainActor func sharedEditorsFinishInsertBeforeEditingFromAnotherTab() async throws {
+    try await withBrowser(fixtureExtension: "txt", keyWindowCheck: { _ in true }) { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        let editor = try #require(first.fileEditor)
+        try sendEditorKeys(":tabnew\r", in: window)
+        let second = browser.activePane
+        try await waitFor { !second.isLoading }
+        try sendEditorKeys("gTiabc", in: window)
+        try send("\t", code: 48, modifiers: .control, to: window)
+        try sendEditorKeys("\r", in: window)
+        let other = try #require(second.fileEditor)
+        #expect(other.textView.string == "abctext" && editor.model.mode == .normal)
+        try sendEditorKeys("A!", in: window)
+        try send("\t", code: 48, modifiers: .control, to: window)
+        #expect(browser.activePane === first && other.model.mode == .normal)
+        #expect(editor.textView.string == "abctext!")
+        try sendEditorKeys("u", in: window)
+        #expect(other.textView.string == "abctext")
+        try sendEditorKeys("u", in: window)
+        #expect(other.textView.string == "text" && !first.editorDirty && !second.editorDirty)
     }
 }
 

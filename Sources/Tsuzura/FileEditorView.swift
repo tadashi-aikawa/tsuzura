@@ -26,8 +26,26 @@ extension NSTextView {
 
 @MainActor
 final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
+    // 保存先の照合に使う版と保存中のロックも、同じ本文を表示する全ペインで共有する。
+    final class Document {
+        var file: EditorFile
+        var gitPath: String?
+        var saving = false
+        var displayedRevision = 0
+        let views = NSHashTable<FileEditorView>.weakObjects()
+
+        init(_ file: EditorFile) { self.file = file }
+    }
+    let document: Document
+    let displayURL: URL
+    var willReload: (() -> Void)?
+    var targetChanged: (() -> Void)?
     var file: EditorFile {
-        didSet { reloadGitBase() }
+        get { document.file }
+        set {
+            document.file = newValue
+            for view in document.views.allObjects { view.reloadGitBase() }
+        }
     }
     private(set) var model: VimEditor
     let textView = EditorTextView(frame: .zero)
@@ -186,6 +204,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
 
     private var revealAfterResize = false
+    private var pendingViewportY: CGFloat?
 
     override func setFrameSize(_ newSize: NSSize) {
         if newSize.width != frame.width { resetVerticalColumns() }
@@ -201,9 +220,11 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
 
     override func layout() {
         super.layout()
-        guard revealAfterResize else { return }
-        revealAfterResize = false
-        textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
+        if revealAfterResize {
+            revealAfterResize = false
+            textView.scrollRangeToVisible(NSRange(location: model.cursor, length: 0))
+        }
+        captureViewport()
     }
 
     private func refreshSearchHighlights() {
@@ -281,17 +302,33 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     }
     var active = true {
         didSet {
-            if !active { clearYankHighlight(); dismissGitPreview() }
+            if !active {
+                clearYankHighlight()
+                dismissGitPreview()
+                if document.views.count > 1 { finishSharedInsert() }
+                captureViewport()
+            }
             updateSelectionColor()
             textView.needsDisplay = true
         }
     }
 
-    init(file: EditorFile, board: NSPasteboard, tracksGit: Bool = true) {
-        self.file = file
+    // 挿入開始時のスナップショットに、次のペインでの編集を巻き込まない。
+    private func finishSharedInsert() {
+        guard model.mode == .insert else { return }
+        if textView.hasMarkedText() { textView.unmarkText() }
+        _ = key("\u{1b}")
+    }
+
+    init(file: EditorFile, board: NSPasteboard, tracksGit: Bool = true, sharing other: FileEditorView? = nil) {
+        other?.finishSharedInsert()
+        document = other?.document ?? Document(file)
+        displayURL = file.url
         self.board = board
-        model = VimEditor(file: file, searchHistory: Self.searchHistory)
+        model = other.map { VimEditor(sharing: $0.model) } ?? VimEditor(file: file, searchHistory: Self.searchHistory)
         super.init(frame: .zero)
+        document.views.add(self)
+        other?.captureViewport()
         // 行番号と本文の描画を、共用のステータス行の手前で切り取る。
         clipsToBounds = true
         scrollView.clipsToBounds = true
@@ -372,6 +409,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         updateLineNumbers()
         if !textView.hasMarkedText() { textView.scrollRangeToVisible(textView.selectedRange()) }
         layoutSubtreeIfNeeded()
+        captureViewport()
         jumpScrolled?()
     }
 
@@ -409,7 +447,36 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         if textView.yankHighlight != nil { textView.yankHighlight = nil }
     }
 
+    func detach() {
+        document.views.remove(self)
+        statusChanged = nil
+        willReload = nil
+        targetChanged = nil
+    }
+
+    func markSaved(_ file: EditorFile) {
+        self.file = file
+        model.markSaved(file)
+        for view in document.views.allObjects { view.statusChanged?() }
+    }
+
     func reload(_ file: EditorFile) {
+        let changed = file.target != self.file.target
+        let views = document.views.allObjects
+        for view in views { view.willReload?() }
+        self.file = file
+        let reloaded = VimEditor(file: file, searchHistory: Self.searchHistory)
+        document.displayedRevision = reloaded.revision
+        for view in views {
+            view.reloadModel(view === self ? reloaded : VimEditor(sharing: reloaded))
+        }
+        if changed { for view in views { view.targetChanged?() } }
+    }
+
+    private func reloadModel(_ reloaded: VimEditor) {
+        if let anchor = model.viewportAnchor, pendingViewportY != nil {
+            reloaded.viewportAnchor = min(anchor, reloaded.text.utf16.count)
+        }
         locationOrigin = nil
         resetVerticalColumns()
         jumpInvalidated?()
@@ -418,8 +485,6 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let oldY = textView.lineFragment(at: offset).map { $0.minY - scrollView.contentView.bounds.minY }
         let inserting = model.mode == .insert
         gitDiff = EditorGitDiff()
-        self.file = file
-        let reloaded = VimEditor(file: file, searchHistory: Self.searchHistory)
         reloaded.copyJumpList(from: model)
         reloaded.copySearch(from: model)
         model = reloaded
@@ -427,6 +492,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         if inserting { model.key("i") }
         setupRegister()
         render(reloading: true, cursorY: oldY)
+        captureViewport()
     }
 
     func key(_ character: Character) -> VimEditor.Action? {
@@ -599,6 +665,52 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         }
         textView.needsDisplay = true
         statusChanged?()
+        refreshOtherViews()
+    }
+
+    // キーによる変更と NSTextStorage から届く日本語入力の両方を反映する。
+    private func refreshOtherViews() {
+        guard document.displayedRevision != model.revision else { return }
+        document.displayedRevision = model.revision
+        for view in document.views.allObjects where view !== self {
+            view.resetVerticalColumns()
+            view.clearYankHighlight()
+            // 本文は更新済みで、TextKit にはまだ古い本文がある。同じ表示行を同じ高さに残す。
+            if view.pendingViewportY == nil {
+                let text = view.textView
+                let cursor = text.lineFragment(at: text.selectedRange().location)
+                let visible = cursor?.intersects(text.visibleRect) == true && view.model.mode == .normal
+                if visible { view.model.viewportAnchor = view.model.cursor }
+                if let line = visible ? cursor : view.topFragment() {
+                    view.pendingViewportY = line.minY - view.scrollView.contentView.bounds.minY
+                }
+            }
+            view.render(followCursor: false)
+            if view.window != nil && view.needsLayout { view.layoutSubtreeIfNeeded() }
+            view.restoreViewport()
+        }
+    }
+
+    // 裏のタブでは、表示したときに決まった幅で折り返してから同じ高さへ戻す。
+    func restoreViewport() {
+        guard window != nil, let y = pendingViewportY else { return }
+        if let anchor = model.viewportAnchor {
+            // 非連続レイアウトで、スクロール先が推定座標のままにならないようにする。
+            textView.scrollRangeToVisible(NSRange(location: anchor, length: 0))
+            if let line = textView.lineFragment(at: anchor) { scrollVertically(to: line.minY - y) }
+        }
+        pendingViewportY = nil
+        captureViewport()
+    }
+
+    private func topFragment() -> NSRect? {
+        guard let index = textView.characterIndex(atY: scrollView.contentView.bounds.minY + 0.5) else { return nil }
+        return textView.lineFragment(at: index)
+    }
+
+    private func captureViewport() {
+        guard !active, pendingViewportY == nil, !rendering, document.views.count > 1 else { return }
+        model.viewportAnchor = textView.characterIndex(atY: scrollView.contentView.bounds.minY + 0.5)
     }
 
     private func contextOrigin(for cursorLine: NSRect, from origin: CGFloat, moved: Bool) -> CGFloat {
@@ -646,7 +758,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let width = CGFloat(max(2, String(model.lineCount).count)) * max(8, digit) + 10
         if lineNumberWidth.constant != width {
             resetVerticalColumns()
-            if lineNumberWidth.constant > 0 { revealAfterResize = true }
+            if lineNumberWidth.constant > 0 && pendingViewportY == nil { revealAfterResize = true }
             lineNumberWidth.constant = width
         }
         lineNumbers.needsDisplay = true
@@ -657,6 +769,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         let origin = scrollView.contentView.bounds.origin
         if origin != lastScrollOrigin {
             lastScrollOrigin = origin
+            if !rendering { captureViewport() }
             dismissGitPreview()
             jumpScrolled?()
         }
@@ -676,6 +789,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         textView.needsDisplay = true
         updateLineNumbers()
         statusChanged?()
+        refreshOtherViews()
     }
 }
 

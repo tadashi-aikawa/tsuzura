@@ -166,16 +166,21 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             }
         }
         tab.focusOpenEditor = { [weak self] url, file in self?.focusOpenEditor(url, file: file) }
+        tab.findOpenEditor = { [weak self] url, file in
+            self?.tabs.items.lazy.compactMap { $0.editor(for: url, file: file)?.pane }.first
+        }
     }
 
     private func focusOpenEditor(_ url: URL, file: EditorFile?) -> PaneController? {
         tabBar.cancelPress()
-        for (index, tab) in tabs.items.enumerated() {
-            guard let id = tab.editorID(for: url, file: file) else { continue }
-            tab.focusPane(id)
+        let order = [tabs.selectedIndex] + tabs.items.indices.filter { $0 != tabs.selectedIndex }
+        for index in order {
+            let tab = tabs.items[index]
+            guard let match = tab.editor(for: url, file: file) else { continue }
+            tab.focusPane(match.id)
             selectTab(index)
             if let editor = tab.activePane.fileEditor {
-                tab.activePane.operations.editorHistory.record(editor.file.url.path)
+                tab.activePane.operations.editorHistory.record(editor.displayURL.path)
             }
             return tab.activePane
         }
@@ -275,6 +280,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         window?.initialFirstResponder = activePane.preferredResponder
         focusActivePane()
         updatePreview(immediately: true)
+        // プレビューの表示・非表示で本文の折り返しが変わる。最終の幅で位置を戻す。
+        workspace.layoutSubtreeIfNeeded()
+        for pane in workspace.panes { pane.fileEditor?.restoreViewport() }
     }
 
     private func updateTabBarHeight() {

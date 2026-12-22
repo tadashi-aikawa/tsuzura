@@ -61,6 +61,7 @@ package final class VimEditor {
         let buffer: EditorBuffer
         var cursor: Int
         var lineEdits: [EditorJumpList.LineEdit] = []
+        var peerCursors: [UUID: Int] = [:]
     }
     private struct InsertEdit { let offset: Int; let removed: Int; let text: String }
     private struct Change {
@@ -71,9 +72,32 @@ package final class VimEditor {
         var edits: [InsertEdit] = []
     }
 
-    private(set) var buffer: EditorBuffer {
-        didSet { searchCache = nil; pendingScan = nil }
+    // 同じ本文への変更は、どのペインから取り消しても入力順に戻す。
+    // カーソル、選択、入力途中のキー、検索とジャンプリストはペインごとに持つ。
+    private final class Document {
+        var buffer: EditorBuffer
+        var saved: NSString
+        var savedEndings: [EditorLineEnding]?
+        var savedFinalEnding: EditorLineEnding?
+        var dirty = false
+        var past: [Snapshot] = []
+        var future: [Snapshot] = []
+        var revision = 0
+        let editors = NSHashTable<VimEditor>.weakObjects()
+
+        init(_ buffer: EditorBuffer) {
+            self.buffer = buffer
+            saved = buffer.string
+            savedEndings = buffer.mixedEndings
+            savedFinalEnding = buffer.finalEnding
+        }
     }
+    private let document: Document
+    private let id = UUID()
+    package var viewportAnchor: Int?
+    var buffer: EditorBuffer { document.buffer }
+    package var revision: Int { document.revision }
+    package var dirty: Bool { document.dirty }
     package private(set) var cursor = 0
     package private(set) var mode = Mode.normal
     package private(set) var pending = ""
@@ -95,12 +119,6 @@ package final class VimEditor {
     package func line(at offset: Int) -> Int { buffer.line(offset) }
     package func start(of line: Int) -> Int { buffer.starts[line] }
     package var selection: NSRange { NSRange(visualRange ?? cursor..<cursor) }
-    private var saved: NSString
-    private var savedEndings: [EditorLineEnding]?
-    private var savedFinalEnding: EditorLineEnding?
-    package private(set) var dirty = false
-    private var past: [Snapshot] = []
-    private var future: [Snapshot] = []
     private var jumps = EditorJumpList()
     private var lineEdits: [EditorJumpList.LineEdit] = []
     private var beforeInsert: Snapshot?
@@ -247,18 +265,24 @@ package final class VimEditor {
     package init(_ text: String, searchHistory: EditorSearchHistory = .init()) {
         self.searchHistory = searchHistory
         comment = PreviewLanguage.shebang(in: text).flatMap(EditorComment.init)
-        buffer = EditorBuffer(text)
-        saved = buffer.string
+        document = Document(EditorBuffer(text))
+        document.editors.add(self)
     }
 
     package init(file: EditorFile, searchHistory: EditorSearchHistory = .init()) {
         self.searchHistory = searchHistory
         comment = (PreviewLanguage.file(file.url) ?? PreviewLanguage.shebang(in: file.text)).flatMap(EditorComment.init)
-        buffer = EditorBuffer(file.text, starts: file.starts, mixedEndings: file.mixedEndings, defaultEnding: file.defaultEnding)
+        var buffer = EditorBuffer(file.text, starts: file.starts, mixedEndings: file.mixedEndings, defaultEnding: file.defaultEnding)
         buffer.finalEnding = file.finalEnding
-        saved = buffer.string
-        savedEndings = file.mixedEndings
-        savedFinalEnding = file.finalEnding
+        document = Document(buffer)
+        document.editors.add(self)
+    }
+
+    package init(sharing editor: VimEditor) {
+        searchHistory = editor.searchHistory
+        comment = editor.comment
+        document = editor.document
+        document.editors.add(self)
     }
 
     package func copyJumpList(from previous: VimEditor) {
@@ -290,23 +314,29 @@ package final class VimEditor {
     }
 
     package func markSaved(_ file: EditorFile) {
-        saved = file.text as NSString
-        savedEndings = file.mixedEndings
-        savedFinalEnding = file.finalEnding
+        document.saved = file.text as NSString
+        document.savedEndings = file.mixedEndings
+        document.savedFinalEnding = file.finalEnding
         updateDirty()
     }
 
     package func saveDraft() {
-        saved = buffer.string
-        savedEndings = buffer.mixedEndings
-        savedFinalEnding = buffer.finalEnding
+        document.saved = buffer.string
+        document.savedEndings = buffer.mixedEndings
+        document.savedFinalEnding = buffer.finalEnding
         updateDirty()
     }
     private func updateDirty() {
-        dirty = !buffer.string.isEqual(to: saved as String) || buffer.mixedEndings != savedEndings
-            || buffer.finalEnding != savedFinalEnding
+        document.dirty = !buffer.string.isEqual(to: document.saved as String) || buffer.mixedEndings != document.savedEndings
+            || buffer.finalEnding != document.savedFinalEnding
     }
-    private var snapshot: Snapshot { Snapshot(buffer: buffer, cursor: cursor) }
+    private var snapshot: Snapshot {
+        var item = Snapshot(buffer: buffer, cursor: cursor)
+        if document.editors.count > 1 {
+            for peer in document.editors.allObjects where peer !== self { item.peerCursors[peer.id] = peer.cursor }
+        }
+        return item
+    }
     private var visual: Bool { mode == .visual || mode == .visualLine }
     private var visualRange: Range<Int>? {
         guard visual else { return nil }
@@ -367,22 +397,23 @@ package final class VimEditor {
             || previous.buffer.finalEnding != buffer.finalEnding else { return }
         var entry = previous
         entry.lineEdits = lineEdits
-        past.append(entry)
+        document.past.append(entry)
         // 長いファイルを反復編集しても、履歴だけで際限なくメモリを使わない。
         var units = 0
-        let kept = past.reversed().prefix { item in
+        let kept = document.past.reversed().prefix { item in
             units += item.buffer.end + item.buffer.starts.count * 4 + item.lineEdits.count * 12
             return units <= 8 * 1024 * 1024
         }.count
-        past.removeFirst(max(past.count - max(1, min(128, kept)), 0))
-        future.removeAll()
+        document.past.removeFirst(max(document.past.count - max(1, min(128, kept)), 0))
+        document.future.removeAll()
         if let change { lastChange = change }
         updateDirty()
     }
 
     private func restore(_ item: Snapshot) {
         // 取り消し・やり直しではスナップショットを丸ごと戻す。両端の共通部分は引き続き描く。
-        if displayedHighlights != nil {
+        var changed = 0..<0, inserted = 0
+        if displayedHighlights != nil || document.editors.count > 1 {
             let old = buffer.string, new = item.buffer.string
             var start = 0, oldEnd = old.length, newEnd = new.length
             while start < min(oldEnd, newEnd), old.character(at: start) == new.character(at: start) { start += 1 }
@@ -390,9 +421,21 @@ package final class VimEditor {
                 oldEnd -= 1
                 newEnd -= 1
             }
-            adjustSearchHighlights(replacing: start..<oldEnd, inserted: newEnd - start)
+            changed = start..<oldEnd
+            inserted = newEnd - start
+            adjustSearchHighlights(replacing: changed, inserted: inserted)
         }
-        buffer = item.buffer
+        let previous = buffer
+        document.buffer = item.buffer
+        // 空行の上下どちらに行を戻しても、復元する文字列が改行で終わることがある。
+        let above = item.lineEdits.contains { $0.start <= previous.line(changed.lowerBound) }
+        didReplace(changed, inserted: inserted, previous: previous, insertingAbove: above)
+        // 全削除で全員の位置が0になったときだけ、置換範囲からは復元できない位置を履歴から戻す。
+        if previous.end == 0, !item.peerCursors.isEmpty {
+            for peer in document.editors.allObjects where peer !== self {
+                if let offset = item.peerCursors[peer.id] { peer.cursor = buffer.normal(offset) }
+            }
+        }
         cursor = buffer.normal(item.cursor)
         updateDirty()
     }
@@ -464,7 +507,7 @@ package final class VimEditor {
         }
         let originalRow = row
         replace(start..<end, with: replacement, linewiseStart: first + min(hunk.old.count, hunk.new.count))
-        if reachesEnd { buffer.restoreTailEndings(from: previous.buffer, terminated: terminated) }
+        if reachesEnd { document.buffer.restoreTailEndings(from: previous.buffer, terminated: terminated) }
         if hunk.new.isEmpty {
             // 最終行の上下に削除があるとき、続けて下側も戻せるよう元の行に残す。
             let shift = first <= originalRow ? replacement.utf16.count : 0
@@ -494,7 +537,10 @@ package final class VimEditor {
         let first = buffer.line(range.lowerBound)
         let last = buffer.line(range.upperBound)
         adjustSearchHighlights(replacing: range, inserted: text.utf16.count)
-        buffer.replace(range, with: text, removingAllLines: removingAllLines)
+        let previous = document.editors.count > 1 ? buffer : nil
+        document.buffer.replace(range, with: text, removingAllLines: removingAllLines)
+        let above = linewiseStart.map { $0 <= first } ?? startsOnNewLine
+        didReplace(range, inserted: text.utf16.count, previous: previous, insertingAbove: above)
         let delta = lineCount - oldCount
         guard delta != 0 else { return }
         let edit: EditorJumpList.LineEdit
@@ -506,8 +552,44 @@ package final class VimEditor {
             let removed = linewiseStart == nil ? last - first : max(0, -delta)
             edit = .init(start: start, removed: removed, inserted: removed + delta)
         }
-        jumps.adjust(edit)
+        adjustJumps(edit)
         lineEdits.append(edit)
+    }
+
+    private func adjustJumps(_ edit: EditorJumpList.LineEdit) {
+        for editor in document.editors.allObjects { editor.jumps.adjust(edit) }
+    }
+
+    private func didReplace(_ range: Range<Int>, inserted: Int, previous: EditorBuffer?, insertingAbove: Bool) {
+        document.revision &+= 1
+        searchCache = nil
+        pendingScan = nil
+        guard let previous, document.editors.count > 1 else { return }
+        func shifted(_ offset: Int) -> Int {
+            if offset < range.lowerBound { return buffer.normal(offset) }
+            // 行単位のインデントや大小変換では、置換された範囲内でも元の行と桁を残す。
+            if offset < range.upperBound {
+                let oldRow = previous.line(offset)
+                let column = offset - previous.starts[oldRow]
+                let last = range.lowerBound + inserted
+                let row = min(oldRow, buffer.line(last))
+                return buffer.normal(min(last, buffer.lineEnd(row), buffer.starts[row] + column))
+            }
+            // 空行の先頭と末尾は同じ位置。O や行単位の貼り付けは元の空行を下げ、o は下げない。
+            if !insertingAbove, offset == range.lowerBound, range.isEmpty, previous.lineEnd(previous.line(offset)) == offset {
+                return buffer.normal(offset)
+            }
+            return buffer.normal(offset + inserted - range.count)
+        }
+        for peer in document.editors.allObjects where peer !== self {
+            peer.cursor = shifted(peer.cursor)
+            if peer.visual { peer.anchor = shifted(peer.anchor) }
+            peer.viewportAnchor = peer.viewportAnchor.map(shifted)
+            peer.desiredColumn = nil
+            peer.previousHighlights = nil
+            peer.searchCache = nil
+            peer.pendingScan = nil
+        }
     }
 
     private func adjustSearchHighlights(replacing range: Range<Int>, inserted: Int) {
@@ -518,9 +600,9 @@ package final class VimEditor {
     private func restoreHistory(_ item: Snapshot, undo: Bool) {
         jumps.record(jumpPosition)
         if undo {
-            for edit in item.lineEdits.reversed() { jumps.adjust(edit.inverse) }
+            for edit in item.lineEdits.reversed() { adjustJumps(edit.inverse) }
         } else {
-            for edit in item.lineEdits { jumps.adjust(edit) }
+            for edit in item.lineEdits { adjustJumps(edit) }
         }
         restore(item)
     }
@@ -563,7 +645,7 @@ package final class VimEditor {
         if let beforeInsert {
             if replayingChange && (message == Self.repeatSizeMessage || (text.utf8.count > EditorFile.limit
                 && text.utf8.count > (beforeInsert.buffer.string as String).utf8.count)) {
-                for edit in lineEdits.reversed() { jumps.adjust(edit.inverse) }
+                for edit in lineEdits.reversed() { adjustJumps(edit.inverse) }
                 lineEdits.removeAll(keepingCapacity: true)
                 restore(beforeInsert)
                 message = Self.repeatSizeMessage
@@ -964,10 +1046,10 @@ package final class VimEditor {
             case "u", "\u{12}":
                 for _ in 0..<count {
                     let undo = motion == "u"
-                    guard let item = undo ? past.popLast() : future.popLast() else { break }
+                    guard let item = undo ? document.past.popLast() : document.future.popLast() else { break }
                     var current = snapshot
                     current.lineEdits = item.lineEdits
-                    if undo { future.append(current) } else { past.append(current) }
+                    if undo { document.future.append(current) } else { document.past.append(current) }
                     restoreHistory(item, undo: undo)
                 }
                 modified = false
@@ -1059,17 +1141,21 @@ package final class VimEditor {
         let first = row, last = first + min(lineCount - 1 - first, max(2, count) - 1)
         guard last > first else { return }
         let start = buffer.lineEnd(first)
+        let editors = document.editors.allObjects
+        func join(_ line: Int, offset: Int) {
+            for editor in editors { editor.jumps.join(row: line, into: first, columnOffset: offset) }
+        }
         var endsInWord = start > buffer.starts[first] && buffer.wordKind(buffer.previous(start)) != .space
         var joined = "", offset = start
         for line in (first + 1)...last {
             let begin = buffer.firstNonblank(line), end = buffer.lineEnd(line)
             cursor = offset
             guard begin < end else {
-                jumps.join(row: line, into: first, columnOffset: offset - buffer.starts[first])
+                join(line, offset: offset - buffer.starts[first])
                 continue
             }
             if endsInWord && buffer.character(begin) != ")" { joined.append(" "); offset += 1 }
-            jumps.join(row: line, into: first, columnOffset: offset - buffer.starts[first] - (begin - buffer.starts[line]))
+            join(line, offset: offset - buffer.starts[first] - (begin - buffer.starts[line]))
             joined += buffer.slice(begin..<end)
             offset += end - begin
             endsInWord = buffer.wordKind(buffer.previous(end)) != .space

@@ -250,6 +250,35 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
         }
     }
 
+    @Test func sharedEditorsTravelAndReopenHistoryInTheCurrentPane() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let first = browser.activePane
+            let root = try repository(first)
+            let file = root.appending(component: "34.txt")
+            try await open(file, from: first, in: window)
+            let left = try #require(first.fileEditor)
+            try command("v", code: 9, in: window)
+            let second = browser.activePane
+            try await waitFor { !second.isLoading }
+            try sendEditorKeys("\r", in: window)
+            let right = try #require(second.fileEditor)
+            try quickSwitch("r", in: window)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { !second.isChoosingLocation }
+            #expect(browser.activePane === second && window.firstResponder === right.textView)
+            try quickSwitch("f", in: window)
+            let next = root.appending(component: "33.txt")
+            try await choose("33.txt", path: next.path, in: window, second)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { second.fileEditor?.file.url.path == next.path }
+            try travel(forward: false, in: window)
+            try await waitFor { second.fileEditor?.file.url.path == file.path }
+            #expect(browser.activePane === second)
+            try sendEditorKeys("x", in: window)
+            #expect(left.textView.string == "ext")
+        }
+    }
+
     @Test func modifiedEnterFindsAnEditorInAnotherTab() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let pane = browser.activePane

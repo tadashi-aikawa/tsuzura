@@ -24,6 +24,57 @@ private extension VimEditor {
     }
 }
 
+@Test func sharedEditorsKeepPositionsInsideMultilineChanges() {
+    let writer = VimEditor((1...100).map { "line \($0)" }.joined(separator: "\n"))
+    let reader = VimEditor(sharing: writer)
+    reader.type("50Gll")
+    writer.type("ggVG>")
+    #expect(reader.row == 49 && reader.column == 2)
+    writer.type("u")
+    #expect(reader.row == 49 && reader.column == 2)
+    writer.type("gggUG")
+    #expect(reader.row == 49 && reader.column == 2)
+    writer.type("ggVGd")
+    #expect(reader.cursor == 0)
+    writer.type("u")
+    #expect(reader.row == 49 && reader.column == 2)
+}
+
+@Test(arguments: [("2GOx\u{1b}", 2), ("1Gyyp", 2), ("2GyyP", 2), ("1Gddu", 1),
+                  ("2Gox\u{1b}", 1), ("2Gix\u{1b}", 1)])
+func sharedEditorsKeepTheOriginalEmptyLine(_ keys: String, _ expected: Int) {
+    let writer = VimEditor("one\n\nthree")
+    let reader = VimEditor(sharing: writer)
+    reader.type("j")
+    writer.type(keys)
+    #expect(reader.row == expected)
+}
+
+@Test func sharedEditorsDistinguishRestoringLinesAboveAndBelowAnEmptyLine() throws {
+    let writer = VimEditor("a\n\nb\n")
+    let reader = VimEditor(sharing: writer)
+    reader.type("j")
+    writer.type("3GdGu")
+    #expect(reader.row == 1)
+
+    let changed = VimEditor("a\n\nc")
+    let peer = VimEditor(sharing: changed)
+    peer.type("j")
+    changed.type("j")
+    let base = try EditorGitBase(Data("a\nx\ny\n\nc".utf8))
+    changed.revertGitHunk(base.diff(text: changed.text, finalNewline: false), base: base)
+    #expect(peer.text == "a\nx\ny\n\nc" && peer.row == 3)
+}
+
+@Test func sharedEditorsAdjustJumpsWhenJoiningLines() {
+    let writer = VimEditor("one\ntwo\nthree")
+    let reader = VimEditor(sharing: writer)
+    reader.type("jG")
+    writer.type("J")
+    reader.type("\u{0f}")
+    #expect(reader.row == 0 && reader.column == 4)
+}
+
 @Test func editorDisplayLineMotionsUseCountsAndKeepLogicalMotionsSeparate() {
     let editor = VimEditor("abcdefghijkl\nnext")
     var steps = [Int]()

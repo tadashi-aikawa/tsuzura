@@ -1372,7 +1372,7 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
     }
 }
 
-@Test @MainActor func fileEditorSplitFindsExistingBufferAndProtectsDirtyPane() async throws {
+@Test @MainActor func fileEditorSplitSharesUnsavedTextAndProtectsDirtyPane() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
         try sendEditorKeys("l", in: window)
@@ -1388,12 +1388,174 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
         _ = second.handle(key: KeyStroke("o"))
         #expect(browser.panes.count == 2)
         try sendEditorKeys("\r", in: window)
-        try await waitFor { browser.activePane === pane }
+        let left = try #require(pane.fileEditor)
+        let right = try #require(second.fileEditor)
+        #expect(browser.activePane === second && window.firstResponder === right.textView)
+        #expect(left !== right && right.textView.string == "ext" && second.editorDirty)
+        try sendEditorKeys("li", in: window)
+        #expect(left.model.cursor == 0)
+        right.textView.insertText("猫", replacementRange: right.textView.selectedRange())
+        #expect(left.textView.string == "e猫xt")
+        try sendEditorKeys("\u{1b}:q!\r", in: window)
+        #expect(second.fileEditor == nil && left.model.text == "e猫xt" && pane.editorDirty)
+        try command("h", code: 4, in: window)
+        try #require(browser.activePane === pane)
         _ = pane.handle(key: KeyStroke("w", modifiers: .control))
         _ = pane.handle(key: KeyStroke("c"))
         #expect(browser.panes.count == 2)
         try sendEditorKeys(":q!\r", in: window)
         #expect(pane.fileEditor == nil)
+    }
+}
+
+@Test @MainActor func sharedEditorsKeepTheirCursorsAcrossUndoSaveAndReload() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let first = browser.activePane
+        let url = try #require(first.previewEntry?.url)
+        try Data("abc\r\n🐈def\n".utf8).write(to: url)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        let left = try #require(first.fileEditor)
+        try sendEditorKeys("jl", in: window)
+        try command("v", code: 9, in: window)
+        let second = browser.activePane
+        try await waitFor { !second.isLoading }
+        try sendEditorKeys("l", in: window)
+        let right = try #require(second.fileEditor)
+        #expect(left.model.cursor == 6 && right.model.cursor == 0)
+        try sendEditorKeys("x", in: window)
+        #expect(left.textView.string == "bc\n🐈def" && left.model.cursor == 5)
+        #expect(left.textView.selectedRange() == left.model.selection)
+        try command("h", code: 4, in: window)
+        try sendEditorKeys("u", in: window)
+        #expect(right.textView.string == "abc\n🐈def" && !first.editorDirty && !second.editorDirty)
+        try sendEditorKeys("A!\u{1b}:w\r", in: window)
+        #expect(first.savingEditor && second.savingEditor)
+        try await waitFor { !first.savingEditor }
+        #expect(try Data(contentsOf: url) == Data("abc!\r\n🐈def\n".utf8))
+        #expect(!second.editorDirty && !second.savingEditor)
+        try command("l", code: 37, in: window)
+        #expect(right.model.cursor == 1)
+        try sendEditorKeys("0x:w\r", in: window)
+        try await waitFor { !second.savingEditor }
+        #expect(try Data(contentsOf: url) == Data("bc!\r\n🐈def\n".utf8))
+        #expect(!first.editorDirty && left.textView.string == "bc!\n🐈def")
+        try Data("短".utf8).write(to: url, options: .atomic)
+        first.applicationDidBecomeActive()
+        try await waitFor { left.textView.string == "短" }
+        #expect(right.textView.string == "短" && left.model.cursor == 0)
+        try sendEditorKeys("x", in: window)
+        #expect(left.textView.string.isEmpty && first.editorDirty)
+        try sendEditorKeys(":q\r", in: window)
+        #expect(second.fileEditor == nil && first.editorDirty)
+        try command("h", code: 4, in: window)
+        try sendEditorKeys(":q\r", in: window)
+        #expect(first.fileEditor === left && first.editorDirty)
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func sharedEditorsKeepVisibleLinesAndCommitMarkedTextWhenSwitching(inAnotherTab: Bool) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let first = browser.activePane
+        let file = try #require(first.previewEntry?.url)
+        try Data((1...200).map { "line \($0)" }.joined(separator: "\n").utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        let left = try #require(first.fileEditor)
+        if inAnotherTab { try sendEditorKeys(":tabnew\r", in: window) }
+        else { try command("v", code: 9, in: window) }
+        let second = browser.activePane
+        try await waitFor { !second.isLoading }
+        try sendEditorKeys("\r", in: window)
+        let right = try #require(second.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try sendEditorKeys("100Gzz", in: window)
+        @MainActor func cursorY() throws -> CGFloat {
+            try #require(right.textView.lineFragment(at: right.model.cursor)).minY - right.scrollView.contentView.bounds.minY
+        }
+        let before = try cursorY()
+        if inAnotherTab { try sendEditorKeys("gT", in: window) }
+        else { try command("h", code: 4, in: window) }
+        try sendEditorKeys("i", in: window)
+        left.textView.insertText(String(repeating: "new\n", count: 20), replacementRange: left.textView.selectedRange())
+        #expect(right.model.row == 119)
+        left.textView.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0),
+                                    replacementRange: NSRange(location: NSNotFound, length: 0))
+        if inAnotherTab { try send("\t", code: 48, modifiers: .control, to: window) }
+        else { try command("l", code: 37, in: window) }
+        try #require(browser.activePane === second)
+        let after = try cursorY()
+        #expect(abs(after - before) < 2, "before=\(before) after=\(after)")
+        #expect(!left.textView.hasMarkedText() && left.model.mode == .normal)
+        #expect(right.textView.string == left.textView.string && right.model.text.contains("かなline 1"))
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func sharedEditorsRestoreHiddenTabAfterSavingAndExternalReload(fromListing: Bool) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let first = browser.activePane
+        let file = try #require(first.previewEntry?.url)
+        let suffix = fromListing ? String(repeating: " 折り返す行", count: 28) : ""
+        try Data((1...200).map { "line \($0)" + suffix }.joined(separator: "\n").utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        let left = try #require(first.fileEditor)
+        try sendEditorKeys(":tabnew\r", in: window)
+        let second = browser.activePane
+        try await waitFor { !second.isLoading }
+        try sendEditorKeys("\rgT100Gzz", in: window)
+        let right = try #require(second.fileEditor)
+        @MainActor func cursorY() throws -> CGFloat {
+            try #require(left.textView.lineFragment(at: left.model.cursor)).minY - left.scrollView.contentView.bounds.minY
+        }
+        let before = try cursorY()
+        try sendEditorKeys("gti", in: window)
+        right.textView.insertText(String(repeating: "new\n", count: 20), replacementRange: right.textView.selectedRange())
+        try sendEditorKeys("\u{1b}:w\r", in: window)
+        try await waitFor { !second.savingEditor && !second.editorDirty }
+        try Data((right.model.text + "end").utf8).write(to: file, options: .atomic)
+        second.applicationDidBecomeActive()
+        try await waitFor { left.model.text.hasSuffix("end") }
+        if fromListing {
+            try sendEditorKeys(":q\r", in: window)
+            #expect(browser.preview.view.window === window)
+        }
+        try sendEditorKeys("gT", in: window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(browser.preview.view.window == nil)
+        #expect(left.model.row == 119 && browser.activePane === first)
+        #expect(abs(try cursorY() - before) < 2)
+    }
+}
+
+@Test @MainActor func sharedEditorsKeepAliasInListingAndCloseSearchOnReload() async throws {
+    try await withBrowser(fixtureExtension: "md") { browser, window in
+        let first = browser.activePane
+        let file = try #require(first.previewEntry?.url)
+        let folder = file.deletingLastPathComponent().appending(component: "links", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let alias = folder.appending(component: "alias.md")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        try sendEditorKeys(":tabnew\r", in: window)
+        let second = browser.activePane
+        second.open(path: alias.path)
+        try await waitFor { !second.isLoading && second.previewEntry?.path == alias.path }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { second.fileEditor != nil }
+        #expect(second.tabTitle == "alias.md" && second.previewEntry?.path == alias.path)
+        try sendEditorKeys("/text", in: window)
+        try Data("new".utf8).write(to: file, options: .atomic)
+        first.applicationDidBecomeActive()
+        try await waitFor { second.fileEditor?.model.text == "new" }
+        #expect(window.firstResponder === second.fileEditor?.textView)
+        try sendEditorKeys("x:wq\r", in: window)
+        try await waitFor { second.fileEditor == nil && !second.isLoading }
+        #expect(second.previewEntry?.path == alias.path && first.fileEditor?.model.text == "ew")
+        #expect(try String(contentsOf: alias, encoding: .utf8) == "ew")
     }
 }
 

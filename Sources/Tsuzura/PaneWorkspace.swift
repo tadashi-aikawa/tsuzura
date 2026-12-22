@@ -79,6 +79,7 @@ final class PaneWorkspace: NSView {
     var openGitView: ((GitViewReader) -> Void)?
     var closeGitView: (() -> Void)?
     var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
+    var findOpenEditor: ((URL, EditorFile?) -> PaneController?)?
     var panes: [PaneController] { arrangement.panes.compactMap { controllers[$0] } }
     var activePane: PaneController { controllers[arrangement.active]! }
     private var jump: RowJump?
@@ -208,11 +209,15 @@ final class PaneWorkspace: NSView {
         activePane.cancelExternalOpen()
     }
 
-    func editorID(for url: URL, file: EditorFile?) -> UUID? {
-        controllers.first { _, pane in
-            guard let existing = pane.fileEditor?.file else { return false }
-            return existing.url.path.utf8.elementsEqual(url.path.utf8) || file.map(existing.sameItem) == true
-        }?.key
+    func editor(for url: URL, file: EditorFile?) -> (id: UUID, pane: PaneController)? {
+        for id in [arrangement.active] + arrangement.panes.filter({ $0 != arrangement.active }) {
+            guard let pane = controllers[id], let editor = pane.fileEditor else { continue }
+            let existing = editor.file
+            if existing.url.path.utf8.elementsEqual(url.path.utf8) || file.map(existing.sameItem) == true {
+                return (id, pane)
+            }
+        }
+        return nil
     }
 
     private func updateFocus(from original: PaneController) {
