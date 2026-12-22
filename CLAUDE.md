@@ -795,6 +795,10 @@ open .build/TSUZURA.app
 ```
 
 - CIはビルド、CoreとAppKitのテスト、アプリバンドルの組み立てを検証します。
+  - テストは `scripts/test-shard.sh` で4つの組に分け、別々のジョブで同時に実行します。ジョブの中では直列です。
+    - 組はテストのファイル名で決めます。4番目の組は残りすべてを実行するので、新しいテストファイルを書き足さなくても漏れません。
+    - 組の所要時間が偏ったら、スクリプトの `FILES_1`〜`FILES_3` の間でファイルを移します。
+  - 依存ライブラリを含む `.build` をキャッシュします。Swift・SDK・`Package.swift`・`Package.resolved` のどれかが変わると作り直します。
 - テストは `swift test --no-parallel` で直列に実行します。
   - 非表示ウィンドウでQuick LookのHTML描画時のHTTP要求を計測するには `TSUZURA_QUICK_LOOK_HTTP_TEST=1 swift test --no-parallel --filter quickLookHTMLDrawsWithoutRemoteRequests` を実行します。サムネイル生成は `python3 scripts/check-quick-look-html.py` で計測します。
   - 色付け時間の計測は `TSUZURA_PREVIEW_BENCHMARK=1 swift test --no-parallel --filter syntaxPreviewMeasures16KiBInWebKit` で実行します。
