@@ -804,6 +804,9 @@ open .build/TSUZURA.app
     - 組の所要時間が偏ったら、スクリプトの `FILES_1`〜`FILES_3` の間でファイルを移します。
   - 依存ライブラリを含む `.build` をキャッシュします。Swift・SDK・`Package.swift`・`Package.resolved` のどれかが変わると作り直します。
 - 手元の全テストは `./scripts/test-shard.sh all` で実行します。ビルドしてから、CIと同じ4つの組を別々のプロセスで同時に実行します。
+  - CPUをほぼ使い切るので、マシン全体で1つずつ実行します。別のworktreeやセッションで `all` が実行中なら、終わるまで待ってからビルドを始めます。待つ間は `waiting for another test run` と実行中のパスを表示します。
+    - 待ち時間が加わるので、Agentはバックグラウンドで実行します。
+    - 組の番号の指定と `swift test --filter` は待ちません。
   - 1つのプロセスの中では `--no-parallel` で直列に実行します。並行にすると、AppKitのテストが時間切れになります。一部だけを実行するときは `swift test --no-parallel --filter <名前>` を使います。
   - 失敗した組はログを残し、そのパスを表示します。
   - 途中でMacがスリープすると、待っていたテストが時間切れで失敗します。`pmset -g log` でスリープの時刻を確かめてから再実行します。

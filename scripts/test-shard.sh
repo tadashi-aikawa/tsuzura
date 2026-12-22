@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # テストを4つの組に分け、指定した組だけを直列で実行する。CIは組ごとに別のジョブで実行する。
 # all は手元用。ビルドしてから4組を別々のプロセスで同時に実行し、失敗と集計だけを表示する。
+# ほかの all が実行中なら、終わるまで待ってから始める。
 # 1〜3はファイル名で選び、4は残りすべてを受け持つ。新しいテストファイルは、ここへ書かなくても4で実行される。
 # 組の時間が偏ったら、CIのログの所要時間を見てファイルを移す。
 set -euo pipefail
@@ -24,8 +25,23 @@ for file in $FILES_1 $FILES_2 $FILES_3; do
   fi
 done
 
+# 別のworktreeの all とも重ならないように、マシンで1つのロックを取る。ロックはプロセスが終わると外れる。
+# 途中で止められても組が残っている間は次を始めないよう、組のシェルにもロックを引き継ぐ。
+# swift には渡さない。残ったプロセスがロックを持ち続けると、以後の all が始まらなくなる。
+LOCK="/tmp/tsuzura-test-$UID.lock"
+
+wait_turn() {
+  exec 9>>"$LOCK"
+  if ! lockf -s -t 0 9; then
+    echo "waiting for another test run: $(cat "$LOCK")" >&2
+    lockf -s 9
+  fi
+  echo "$ROOT" >"$LOCK"
+}
+
 run_all() {
-  swift build --package-path "$ROOT" --build-tests
+  wait_turn
+  swift build --package-path "$ROOT" --build-tests 9>&-
   local logs shard failed=0 pids=()
   logs="$(mktemp -d)"
   for shard in 1 2 3 4; do
@@ -56,4 +72,4 @@ case "$SHARD" in
 esac
 
 # ビルドは済んでいるので、ほかの組が .build をロックしていても待たない。
-swift test --package-path "$ROOT" --skip-build --ignore-lock --no-parallel "${SELECT[@]}"
+swift test --package-path "$ROOT" --skip-build --ignore-lock --no-parallel "${SELECT[@]}" 9>&-
