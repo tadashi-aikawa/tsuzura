@@ -1965,7 +1965,7 @@ func fileEditorIgnoresShiftArrowsInNormalAndVisualModes(right: Bool) async throw
         try sendEditorKeys("ix\u{1b}", in: window)
         #expect(pane.editorDirty)
         delegate.application(NSApp, open: [try editURL(text)])
-        try await Task.sleep(for: .milliseconds(100))
+        await (try #require(pane.externalOpenTask)).value
         #expect(pane.fileEditor === editor)
         #expect(pane.externalOpenTask == nil)
 
