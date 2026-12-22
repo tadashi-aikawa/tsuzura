@@ -2,7 +2,7 @@ import AppKit
 import TsuzuraCore
 
 /// 標準の枠はホバーで見た目が変わらず、`bezelColor` もウィンドウの状態で描かれないことがあるので、背景を自前で描く。
-final class GitPushButton: NSButton {
+final class GitPanelButton: NSButton {
     private let hoverColor: NSColor
     private let hoverTextColor: NSColor
     private(set) var hovered = false {
@@ -92,8 +92,8 @@ final class GitPushPanel: NSView {
     private(set) var panel = NSRect.zero
     let scroll = NSScrollView()
     let content = NSTextView()
-    let cancel = GitPushButton(title: "キャンセル", hoverColor: PaneStyle.buttonHover)
-    let send: GitPushButton
+    let cancel = GitPanelButton(title: "キャンセル", hoverColor: PaneStyle.buttonHover)
+    let send: GitPanelButton
     let art = GitPushArtwork()
     private let title = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
@@ -102,7 +102,7 @@ final class GitPushPanel: NSView {
     init(_ preview: GitSync.PushPreview, returningTo gitView: GitView) {
         self.preview = preview
         previousResponder = gitView
-        send = GitPushButton(title: "↑ \(preview.commits.count)件をpush", hoverColor: PaneStyle.cursor,
+        send = GitPanelButton(title: "↑ \(preview.commits.count)件をpush", hoverColor: PaneStyle.cursor,
                              hoverTextColor: .white)
         super.init(frame: .zero)
         autoresizingMask = [.width, .height]

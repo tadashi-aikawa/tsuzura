@@ -56,6 +56,24 @@ export function tree(files: FileEntry[], selected?: { first: number; depth: numb
   return roots;
 }
 
+// 閉じたフォルダも含め、配下がすべて同じ状態のときだけその印を使う。
+export function folderStages(nodes: DiffTreeNode[]) {
+  type Stage = NonNullable<FileEntry["stage"]>;
+  const result = new Map<DiffTreeNode, Stage>();
+  function visit(rows: DiffTreeNode[]): Stage | undefined {
+    let stage: Stage | undefined;
+    for (const node of rows) {
+      const child = node.kind === "dir" ? visit(node.children) : node.file.stage;
+      if (!child) continue;
+      if (node.kind === "dir") result.set(node, child);
+      stage = stage && stage !== child ? "partial" : child;
+    }
+    return stage;
+  }
+  visit(nodes);
+  return result;
+}
+
 // 相対パスの一致を表示中の名前ごとに切り分ける。親フォルダの同じ位置は子の数だけ重ねない。
 export function treeMatches(nodes: DiffTreeNode[], matches: Record<string, number[]>) {
   const result = new Map<DiffTreeNode, number[]>();

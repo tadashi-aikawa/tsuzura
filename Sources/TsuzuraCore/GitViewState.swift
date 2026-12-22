@@ -64,11 +64,11 @@ package struct GitViewState {
     }
     package private(set) var files: [GitDiffFile] = []
     // フォルダの開閉では右の差分を残す。ツリーでの操作対象だけを切り替える。
-    package struct Folder {
+    package struct Folder: Sendable {
         package let firstFile: Int
         package let depth: Int
         let prefix: Data  // 同名のファイルを含めないよう末尾の / まで持つ。
-        var path: String? { String(bytes: prefix.dropLast(), encoding: .utf8) }
+        package var path: String? { String(bytes: prefix.dropLast(), encoding: .utf8) }
     }
     package private(set) var selectedFolder: Folder?
     // 見出しの間もツリーの選択は残すが、開く・コピーの対象は本文のファイル。
@@ -95,6 +95,11 @@ package struct GitViewState {
     // 1つの文書の中では増えるだけなので、その数が文書の中での開き方の版になる。
     package private(set) var expandedFolds: [String] = []
     package private(set) var visibleFiles: [Int]?
+    private struct TreeRow: Equatable {
+        let index: Int
+        let depth: Int  // ファイルは0、フォルダは先頭ファイルのパスの何階層目か。
+    }
+    private var workingTreeRows: [TreeRow]?
     // 同じ行へ戻った場合や R で読み直した場合も、古い要求の応答を受け取らない。
     package private(set) var revision = 0 {
         didSet { document += 1 }
@@ -230,6 +235,7 @@ package struct GitViewState {
         files = []
         selectedFolder = nil
         visibleFiles = nil
+        workingTreeRows = nil
         fileIndex = nil
         content = nil
         revision += 1
@@ -314,6 +320,7 @@ package struct GitViewState {
         selectedFolder = nil
         files = []
         visibleFiles = nil
+        workingTreeRows = nil
         fileIndex = nil
         content = nil
         revision += 1
@@ -396,6 +403,7 @@ package struct GitViewState {
         selectedFolder = folder.flatMap(resolveFolder)
         preferredFolder = nil
         visibleFiles = nil
+        workingTreeRows = nil
         fileIndex = path.flatMap { path in files.firstIndex { $0.rawPath == path } }
             ?? files.indices.first
         content = nil
@@ -466,9 +474,20 @@ package struct GitViewState {
         revision += 1
     }
 
-    package mutating func setVisibleFiles(_ indices: [Int]) {
+    mutating func setVisibleFiles(_ indices: [Int]) {
         guard indices.allSatisfy(files.indices.contains) else { return }
         visibleFiles = indices
+    }
+
+    package mutating func setVisibleTreeRows(_ positions: [[Int]]) {
+        var rows: [TreeRow] = []
+        for pair in positions {
+            guard pair.count == 2, files.indices.contains(pair[0]), pair[1] >= 0 else { return }
+            rows.append(TreeRow(index: pair[0], depth: pair[1]))
+        }
+        // 検索とコミットの差分の移動はファイルだけを対象にする。
+        setVisibleFiles(rows.compactMap { $0.depth == 0 ? $0.index : nil })
+        workingTreeRows = selection?.isWorkingTree == true ? rows : nil
     }
 
     /// Webの文字列と同じUTF-16で、相対パス内の一致の開始・終了位置を交互に渡す。
@@ -512,6 +531,22 @@ package struct GitViewState {
     // ツリーの開閉で隠れたファイルを飛ばす。添字は Core の一覧に対するもの。
     package mutating func moveFile(_ move: GitSidebarMove) {
         guard let index = fileIndex else { return }
+        if let rows = workingTreeRows {
+            let position: Int
+            switch move {
+            case .first: position = 0
+            case .last: position = rows.count - 1
+            case .next, .previous:
+                let current = TreeRow(index: selectedFolder?.firstFile ?? index, depth: selectedFolder?.depth ?? 0)
+                guard let i = rows.firstIndex(of: current) else { return }
+                position = i + (move == .next ? 1 : -1)
+            }
+            guard rows.indices.contains(position) else { return }
+            let row = rows[position]
+            if row.depth == 0 { selectFile(at: row.index) }
+            else { selectFolder(firstFile: row.index, depth: row.depth) }
+            return
+        }
         let offset: Int
         switch move {
         case .first, .last:
@@ -561,6 +596,8 @@ package struct GitViewKeys {
     private var prefix = PanePrefixKeys()
     private enum Pending { case g, y }
     private var pending: Pending?
+    // 確認パネルを出せなかったとき、続けて入力したEnterで別の項目を開かない。
+    package var discardRejected = false
     package var commandLine: String? { prefix.commandLine }
     // 一覧と同じく、メニューのショートカットを消費するのは : と Ctrl+W の途中だけ。
     package var awaitingPrefixKey: Bool { prefix.isPending }

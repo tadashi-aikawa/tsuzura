@@ -37,6 +37,49 @@ private struct Repository {
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 struct GitViewTests {
+    @Test func stagingFolderPreservesIndexAndTrashesOnlyItsOwnNewFiles() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("src/a", "元")
+            try repo.commit("初版")
+            try repo.write("src/a", "ステージ")
+            try repo.run("add", "src/a")
+            try repo.write("src/a", "追記")
+            try repo.write("src/sub/new", "新規")
+            try repo.write("src2/a", "対象外")
+            let changes = try await repo.reader.staging()
+            let folder = GitViewState.Folder(firstFile: 0, depth: 1, prefix: Data("src/".utf8))
+            let plan = try changes.plan(.discard, file: changes.files().last, folder: folder)
+            #expect(plan.count == 2 && plan.trashCount == 1)
+            let trash = home.appending(path: "trash")
+            try await plan.execute { try FileManager.default.moveItem(at: $0, to: trash) }
+            #expect(try String(contentsOf: trash, encoding: .utf8) == "新規")
+            #expect(try String(contentsOf: root.appending(path: "src/a"), encoding: .utf8) == "ステージ")
+            let updated = try await repo.reader.staging()
+            #expect(updated.files().map(\.path) == ["src/a", "src2/a"])
+            #expect(updated.files().map(\.stage) == [.staged, .unstaged])
+            #expect(try updated.plan(.toggle, file: nil, folder: folder).operation == .unstage)
+            #expect(try updated.plan(.toggleAll, file: nil, folder: folder).operation == .stage)
+            #expect(try updated.plan(.discardAll, file: nil, folder: folder).singlePath == "src2/a")
+        }
+    }
+
+    @Test func stagingFolderDoesNotUnstageDeletionOutsideRenamedDestination() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("before", "改名")
+            try repo.write("src/keep", "残す")
+            try repo.commit("初版")
+            try repo.run("mv", "before", "src/after")
+            let changes = try await repo.reader.staging()
+            let folder = GitViewState.Folder(firstFile: 0, depth: 1, prefix: Data("src/".utf8))
+            try await changes.plan(.toggle, file: nil, folder: folder).execute()
+            let updated = try await repo.reader.staging().files()
+            #expect(updated.map(\.path) == ["src/after", "before"])
+            #expect(updated.map(\.stage) == [.unstaged, .staged])
+        }
+    }
+
     @Test func stagingChangesOnlyRequestedRowsAndRejectsStaleInput() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)

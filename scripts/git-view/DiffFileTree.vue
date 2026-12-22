@@ -12,6 +12,7 @@ const STAGE_LABEL = { staged: "ステージ済み", partial: "一部ステージ
 const props = defineProps<{
   nodes: DiffTreeNode[];
   matches: Map<DiffTreeNode, number[]>;
+  stages: Map<DiffTreeNode, keyof typeof STAGE_LABEL>;
   selected: number;
   folder: { first: number; depth: number } | null;
 }>();
@@ -25,9 +26,12 @@ const emit = defineEmits<{ select: [index: number]; folder: [first: number, dept
       <details v-if="node.kind === 'dir'" open>
         <summary
           class="dir"
+          :data-first="node.index" :data-depth="node.depth"
           :class="{ on: folder?.first === node.index && folder.depth === node.depth }"
           @click="emit('folder', node.index, node.depth)"
         >
+          <span v-if="stages.has(node)" class="stage-mark" :class="stages.get(node)"
+            role="img" :aria-label="STAGE_LABEL[stages.get(node)!]" :title="STAGE_LABEL[stages.get(node)!]"></span>
           <DiffTreeIcon class="when-open" name="folder-open" mono />
           <DiffTreeIcon class="when-closed" name="folder" mono />
           <span class="dir-name"><MatchedName :name="node.name" :offsets="matches.get(node)" /></span>
@@ -36,6 +40,7 @@ const emit = defineEmits<{ select: [index: number]; folder: [first: number, dept
         <DiffFileTree
           :nodes="node.children"
           :matches="matches"
+          :stages="stages"
           :selected="selected"
           :folder="folder"
           @folder="(first, depth) => emit('folder', first, depth)"

@@ -13,25 +13,80 @@ struct GitAlertTests {
     }
 
     @Test(.enabled(if: GitWorktree.executable() != nil))
-    func discardPresentsSheetBeforeRestoringFile() async throws {
+    func discardPanelAcceptsImmediateEnterAndEscape() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
-            prepareForSheet(window)
-            defer { window.orderOut(nil) }
             let root = try repository(browser.activePane)
             let file = root.appending(path: "0.txt")
             try Data("変更".utf8).write(to: file)
             let view = try await openGraph(browser, window)
             await view.diffLoading?.value
             let pane = browser.activePane
-            for response in [NSApplication.ModalResponse.alertFirstButtonReturn, .alertSecondButtonReturn] {
-                try sendEditorKeys("d", in: window)
-                try await waitFor { window.attachedSheet != nil }
-                let sheet = try #require(window.attachedSheet)
-                #expect(try String(contentsOf: file, encoding: .utf8) == "変更")
-                window.endSheet(sheet, returnCode: response)
-                try await waitFor { !pane.isOperating && window.attachedSheet == nil }
-            }
+            view.reload(automatically: true)
+            try sendEditorKeys("d\r", in: window)
+            #expect(pane.discardPanel == nil && pane.fileRead == nil)
+            #expect(pane.statusMessage.contains("一覧の更新後"))
+            await view.loading?.value
+            await view.diffLoading?.value
+            try sendEditorKeys("d", in: window)
+            let panel = try #require(pane.discardPanel)
+            #expect(window.attachedSheet == nil && window.firstResponder === panel)
+            #expect(panel.target.stringValue == "0.txt")
+            window.sendEvent(try editorKeyEvent("\r", [], "\r", isARepeat: true, in: window))
+            try sendEditorKeys(" j", in: window)
+            #expect(pane.discardPanel === panel && !pane.isOperating)
+            try sendEditorKeys("\u{1b}", in: window)
+            #expect(pane.discardPanel == nil && window.firstResponder === view)
+            #expect(try String(contentsOf: file, encoding: .utf8) == "変更")
+            try sendEditorKeys("d\r", in: window)
+            #expect(pane.discardPanel == nil && pane.isOperating)
+            try await waitFor { !pane.isOperating }
             #expect(try String(contentsOf: file, encoding: .utf8) == "text")
+        }
+    }
+
+    @Test(.enabled(if: GitWorktree.executable() != nil))
+    func rejectedDiscardDuringStagingConsumesOnlyNextEnter() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("変更".utf8).write(to: root.appending(path: "0.txt"))
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let pane = browser.activePane
+            try sendEditorKeys(" d", in: window)
+            #expect(pane.isOperating && pane.discardPanel == nil)
+            try await waitFor { !pane.isOperating }
+            try sendEditorKeys("\r", in: window)
+            #expect(pane.fileRead == nil && pane.fileEditor == nil)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+        }
+    }
+
+    @Test(.enabled(if: GitWorktree.executable() != nil))
+    func discardPanelCancelsOnTabChangeAndRejectsLaterEdits() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let file = root.appending(path: "0.rtf")
+            try Data("変更".utf8).write(to: file)
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let pane = browser.activePane
+            try sendEditorKeys("d", in: window)
+            let old = try #require(pane.discardPanel)
+            window.sendEvent(try editorKeyEvent("\t", .control, "\t", in: window))
+            #expect(browser.activePane !== pane && pane.discardPanel == nil)
+            try sendEditorKeys("gt", in: window)
+            await view.loading?.value
+            await view.diffLoading?.value
+            try sendEditorKeys("d", in: window)
+            let current = try #require(pane.discardPanel)
+            old.restore.performClick(nil)
+            #expect(pane.discardPanel === current)
+            try Data("あとから変更".utf8).write(to: file)
+            current.restore.performClick(nil)
+            try await waitFor { !pane.isOperating }
+            #expect(pane.discardPanel == nil)
+            #expect(try String(contentsOf: file, encoding: .utf8) == "あとから変更")
         }
     }
 

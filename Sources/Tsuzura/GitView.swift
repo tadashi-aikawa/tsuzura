@@ -32,13 +32,13 @@ final class GitView: NSView {
         readFiles(stagedSide: !staged)
     }
 
-    func plan(_ action: GitStaging.Action, at index: Int? = nil) throws -> GitStaging.Plan? {
+    func plan(_ action: GitStaging.Action, at index: Int? = nil, folder: GitViewState.Folder? = nil) throws -> GitStaging.Plan? {
         guard state.selection?.isWorkingTree == true, state.filterHits == nil,
               state.outline != .shown, treeRevision != nil, !isReadingFileList,
               let staging, diffReader?.sameWorktree(as: staging.reader) == true,
               staging.repository == graph?.syncRepository else { return nil }
-        if index == nil, state.activeFolder != nil && (action == .toggle || action == .discard) { return nil }
-        return try staging.plan(action, file: index.map { state.files[$0] } ?? state.file)
+        return try staging.plan(action, file: index.map { state.files[$0] } ?? state.file,
+                                folder: index == nil ? state.activeFolder : folder)
     }
     var selectedDirtyCount: Int? {
         if state.selection == .uncommitted { return graph?.dirtyCount }
@@ -1155,7 +1155,7 @@ final class GitView: NSView {
         let fromFolder = state.selectedFolder != nil
         state.moveFile(move)
         if previous != state.revision { updateFile(repeating: repeating) }
-        else if fromFolder || move == .first || move == .last { drawFolderSelection() }
+        else if fromFolder || state.selectedFolder != nil || move == .first || move == .last { drawFolderSelection() }
     }
 
     private var folderSelection: Any {
@@ -1392,11 +1392,6 @@ final class GitView: NSView {
         }
         guard let treeRevision, let action = value as? [String: Any],
               action["version"] as? Int == treeRevision else { return }
-        if let indices = action["visible"] as? [Int] {
-            state.setVisibleFiles(indices)
-            if !highlightedQuery.isEmpty { highlightTree(highlightedQuery, refreshing: true) }
-            return
-        }
         // 検索で畳んだ区間を開く要求は、クリックとして扱うと入力欄を閉じてしまう。
         if let document = action["headingClick"] as? Int, document != state.document { return }
         if action["heading"] as? Bool != true {
@@ -1467,12 +1462,18 @@ final class GitView: NSView {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let view, message.frameInfo.isMainFrame else { return }
-            // 裏のタブでも差分は描き終わる。見出しの有無の通知はクリックと違い、
-            // 入力途中のキーや検索に触れず、今の文書のものだけを受け取る。
-            if message.name == "diffAction", let action = message.body as? [String: Any],
-               let headings = action["headings"] as? [String], let document = action["document"] as? Int {
-                view.state.setHeadings(headings, document: document)
-                return
+            // エディターや裏のタブでも差分は描き終わる。クリックと区別し、今の文書とツリーの通知だけを受け取る。
+            if message.name == "diffAction", let action = message.body as? [String: Any] {
+                if let headings = action["headings"] as? [String], let document = action["document"] as? Int {
+                    view.state.setHeadings(headings, document: document)
+                    return
+                }
+                if let rows = action["rows"] as? [[Int]] {
+                    guard let tree = view.treeRevision, action["version"] as? Int == tree else { return }
+                    view.state.setVisibleTreeRows(rows)
+                    if !view.highlightedQuery.isEmpty { view.highlightTree(view.highlightedQuery, refreshing: true) }
+                    return
+                }
             }
             guard view.window != nil, !view.isHidden else { return }
             if message.name == "diffAction" {

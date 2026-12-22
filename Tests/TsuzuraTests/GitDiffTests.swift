@@ -208,16 +208,12 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(window.firstResponder === view)
             #expect(view.state.content == .text(old: "ステージ", new: "追記"))
             #expect(try await readDiff(view, mark) == "未ステージ")
-            pane.confirmDiscard = { alert, _ in
-                #expect(alert.informativeText.contains("new.txt"))
-                #expect(alert.buttons.first?.title == "キャンセル")
-                return false
-            }
             try sendEditorKeys("d", in: window)
-            try await waitFor { !pane.isOperating }
+            let discard = try #require(pane.discardPanel)
+            #expect(discard.target.stringValue == "new.txt")
+            discard.cancel.performClick(nil)
             #expect(try String(contentsOf: url, encoding: .utf8) == "追記")
-            pane.confirmDiscard = { _, _ in true }
-            try sendEditorKeys("D", in: window)
+            try sendEditorKeys("D\r", in: window)
             try await waitFor { !pane.isOperating && view.state.selection?.isWorkingTree == false }
             #expect(try String(contentsOf: url, encoding: .utf8) == "ステージ")
         }
@@ -586,6 +582,83 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         }
     }
 
+    @Test(arguments: [false, true])
+    func folderMovementAfterHiddenTreeRefresh(inEditor: Bool) async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let folder = root.appending(path: "src")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data("編集".utf8).write(to: folder.appending(path: "a.txt"))
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            await view.diffLoading?.value
+            try sendEditorKeys(inEditor ? "\r" : "gt", in: window)
+            try await waitFor { inEditor ? view.isHidden : view.window == nil }
+            try Data("追加".utf8).write(to: folder.appending(path: "b.txt"))
+            view.reload(automatically: true)
+            await view.loading?.value
+            await view.diffLoading?.value
+            try await waitFor { view.state.visibleFiles == [0, 1] }
+            try sendEditorKeys(inEditor ? ":q\r" : "gt", in: window)
+            try await waitFor { browser.activePane === pane && !view.isHidden }
+            await view.loading?.value
+            await view.diffLoading?.value
+            try sendEditorKeys("k", in: window)
+            #expect(view.state.selectedPath == "src")
+        }
+    }
+
+    @Test func folderActionsIncludeHiddenDescendantsAndKeepSiblingChanges() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let paths = ["src/lib/a", "src/b", "src2/c"]
+            for path in paths {
+                let url = root.appending(path: path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("元".utf8).write(to: url)
+            }
+            try git(root, "add", "src", "src2")
+            try git(root, "commit", "-qm", "元")
+            for path in paths { try Data("編集".utf8).write(to: root.appending(path: path)) }
+            try git(root, "add", "src/b")
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let mark = "document.querySelector('.dir.on .stage-mark')?.getAttribute('aria-label') ?? ''"
+            await view.diffLoading?.value
+            try sendEditorKeys("k", in: window)
+            #expect(view.state.selectedPath == "src/lib")
+            try sendEditorKeys("k", in: window)
+            #expect(view.state.selectedPath == "src")
+            #expect(try await readDiff(view, mark) == "一部ステージ済み")
+            try sendEditorKeys(" ", in: window)
+            try await waitFor { !pane.isOperating }
+            #expect(try await readDiff(view, mark) == "ステージ済み")
+            #expect(view.state.files.map(\.stage) == [.staged, .staged, .unstaged])
+            // 2打目が実行される前に別のフォルダへ移っても、どちらもsrc配下を操作する。
+            try sendEditorKeys("  Gk", in: window)
+            #expect(view.state.selectedPath == "src2")
+            try await waitFor { !pane.isOperating }
+            #expect(view.state.files.map(\.stage) == [.staged, .staged, .unstaged])
+            try sendEditorKeys("gg", in: window)
+            _ = try await view.diff.evaluateJavaScript("document.querySelector('summary.dir').click()")
+            try await waitFor { view.state.visibleFiles == [2] }
+            try sendEditorKeys(" j", in: window)
+            #expect(view.state.selectedPath == "src2")
+            try await waitFor { !pane.isOperating }
+            #expect(view.state.files.map(\.stage) == [.unstaged, .unstaged, .unstaged])
+            try sendEditorKeys("kd", in: window)
+            let panel = try #require(pane.discardPanel)
+            #expect(panel.target.stringValue == "src/　2件のファイル")
+            try sendEditorKeys("\u{1b}", in: window)
+            #expect(view.state.selectedPath == "src")
+            for path in paths { #expect(try String(contentsOf: root.appending(path: path), encoding: .utf8) == "編集") }
+            try sendEditorKeys("d\r", in: window)
+            try await waitFor { !pane.isOperating && view.state.files.count == 1 }
+            for path in paths.prefix(2) { #expect(try String(contentsOf: root.appending(path: path), encoding: .utf8) == "元") }
+            #expect(try String(contentsOf: root.appending(path: "src2/c"), encoding: .utf8) == "編集")
+        }
+    }
+
     @Test func selectionFollowsTreeAndSurvivesReload() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
@@ -607,6 +680,10 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(try await readDiff(view, selected) == "last.txt")
             #expect(view.state.content == .text(old: nil, new: "last.txt"))
             try sendEditorKeys("gg", in: window)
+            #expect(view.state.selectedPath == "A")
+            try sendEditorKeys("j", in: window)
+            #expect(view.state.selectedPath == "B")
+            try sendEditorKeys("j", in: window)
             #expect(try await readDiff(view, selected) == "B/c.txt")
             #expect(view.state.content == .text(old: nil, new: "B/c.txt"))
             try sendEditorKeys("j", in: window)
@@ -627,7 +704,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(try await readDiff(view, selected) == "A/a.txt")
             try send("j", code: 38, isARepeat: true, to: window)
             let obsolete = try #require(view.diffLoading)
-            try sendEditorKeys("jjk", in: window)
+            try sendEditorKeys("jjjk", in: window)
             await obsolete.value
             #expect(obsolete.isCancelled)
             #expect(try await readDiff(view, selected) == "B/c.txt")

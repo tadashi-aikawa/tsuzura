@@ -97,32 +97,36 @@ package struct GitStaging: Sendable {
             : GitDiffBase(old: GitDiffBase.index, new: nil)
     }
 
-    package func plan(_ action: Action, file: GitDiffFile?) throws -> Plan {
+    package func plan(_ action: Action, file: GitDiffFile?, folder: GitViewState.Folder? = nil) throws -> Plan {
         guard location != nil, !blocked else {
             throw GitViewError.failed("作業ツリーの所属または変更を確認できないため操作できません")
         }
-        let selected = file.map { [$0.rawPath] } ?? []
+        // フォルダ行では右に残した差分のファイルを使わない。末尾の / を含め、Gitの元のバイト列で絞る。
+        let scope = action == .toggle || action == .discard ? folder : nil
+        func targets(in entries: [Data: GitDiffFile]) -> [Data] {
+            if let scope { return entries.keys.filter { $0.starts(with: scope.prefix) } }
+            if action == .toggleAll || action == .discardAll { return Array(entries.keys) }
+            guard let file, entries[file.rawPath] != nil else { return [] }
+            return [file.rawPath]
+        }
         switch action {
         case .commit:
             guard !staged.isEmpty else { throw GitViewError.failed("ステージ済みの変更がありません") }
             return Plan(snapshot: self, operation: .commit, paths: [])
         case .toggle, .toggleAll:
-            let remove = action == .toggle ? file?.showsStaged == true : unstaged.isEmpty
-            let candidates = remove ? staged : unstaged
-            if candidates.isEmpty { throw GitViewError.failed("変更がありません") }
-            let paths = action == .toggle ? selected : Array(candidates.keys)
-            guard !paths.isEmpty, paths.allSatisfy({ candidates[$0] != nil }) else {
-                throw GitViewError.failed("ファイルを選んでください")
-            }
-            return Plan(snapshot: self, operation: remove ? .unstage : .stage, paths: paths)
+            let additions = targets(in: unstaged)
+            let remove = action == .toggle && scope == nil ? file?.showsStaged == true : additions.isEmpty
+            let paths = remove ? targets(in: staged) : additions
+            guard !paths.isEmpty else { throw GitViewError.failed("変更がありません") }
+            return Plan(snapshot: self, operation: remove ? .unstage : .stage, paths: paths, folder: scope)
         case .discard, .discardAll:
-            let targets = action == .discard ? selected.filter { unstaged[$0] != nil } : Array(unstaged.keys)
-            let paths = targets.filter { !submodules.contains($0) }
-            if paths.isEmpty && !targets.isEmpty {
+            let selected = targets(in: unstaged)
+            let paths = selected.filter { !submodules.contains($0) }
+            if paths.isEmpty && !selected.isEmpty {
                 throw GitViewError.failed("サブモジュールの変更は戻せません")
             }
             guard !paths.isEmpty else { throw GitViewError.failed("未ステージの変更がありません") }
-            return Plan(snapshot: self, operation: .discard, paths: paths, skipped: targets.count - paths.count)
+            return Plan(snapshot: self, operation: .discard, paths: paths, folder: scope, skipped: selected.count - paths.count)
         }
     }
 
@@ -133,6 +137,7 @@ package struct GitStaging: Sendable {
         package let snapshot: GitStaging
         package let operation: Operation
         let paths: [Data]
+        package private(set) var folder: GitViewState.Folder? = nil
         package private(set) var skipped = 0
         package var count: Int { paths.count }
         package var trashCount: Int { paths.filter(snapshot.untracked.contains).count }
@@ -288,7 +293,8 @@ package struct GitStaging: Sendable {
                     trashItems.append((key, path))
                     continue
                 }
-                if let old = file.oldPath {
+                // 別フォルダからの改名は、選んだフォルダの外にある削除をステージに残す。
+                if let old = file.oldPath, folder.map({ old.utf8.starts(with: $0.prefix) }) ?? true {
                     input.append(contentsOf: old.utf8)
                     input.append(0)
                 }

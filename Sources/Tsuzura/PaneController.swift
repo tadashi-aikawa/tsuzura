@@ -184,36 +184,59 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var pendingOperationReload: (focus: URL?, removed: [FileReference])?
     private(set) var isOperating = false
     private(set) var commitPanel: GitCommitPanel?
-    // シートを開く非同期クロージャは、型にも @MainActor がないとメインスレッドを離れる。
-    var confirmDiscard: @MainActor (NSAlert, NSWindow) async -> Bool = { alert, window in
-        await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
-    }
+    private(set) var discardPanel: GitDiscardPanel?
 
     private struct StageInput {
         let action: GitStaging.Action
         let index: Int?
+        let folder: GitViewState.Folder?
         let tree: Int
     }
     private var stagingQueue: [StageInput]?
 
     private func startStaging(_ action: GitStaging.Action, in git: GitView) {
+        let discarding = (action == .discard || action == .discardAll) && git.state.selection?.isWorkingTree == true
+        defer {
+            if discarding { git.keys.discardRejected = discardPanel == nil }
+        }
+        if discarding, git.isReadingFileList || git.treeRevision == nil {
+            setStatus("一覧の更新後にもう一度\(action == .discard ? "d" : "Shift+D")を入力してください")
+            return
+        }
         // 連打中も移動は受け付ける。実行時のカーソル位置でなく、打鍵した行を記録する。
         if stagingQueue != nil {
             guard isActivePane, let tree = git.treeRevision, !git.isReadingFileList,
                   git.state.outline != .shown, git.state.selection?.isWorkingTree == true,
                   stagingQueue?.last?.action != .commit,
-                  action == .toggleAll || action == .commit || (action == .toggle && git.state.activeFolder == nil) else {
+                  action == .toggleAll || action == .commit || action == .toggle else {
                 setStatus("ステージ操作中のため、この操作は受け付けません")
                 return
             }
-            stagingQueue?.append(StageInput(action: action, index: git.state.fileIndex, tree: tree))
+            stagingQueue?.append(StageInput(action: action, index: git.state.fileIndex, folder: git.state.activeFolder, tree: tree))
             return
         }
-        guard isActivePane, !isOperating, pushPanel == nil, commitPanel == nil,
+        guard isActivePane, !isOperating, pushPanel == nil, commitPanel == nil, discardPanel == nil,
               let window = git.window, window.attachedSheet == nil else { return }
         do {
             guard let plan = try git.plan(action) else { return }
             fileRead?.cancel()
+            if plan.operation == .discard {
+                // d に続く Enter を取りこぼさないよう、同じキーイベントの中で確認を始める。
+                holdsLastKey = true
+                let panel = GitDiscardPanel(plan)
+                panel.frame = view.bounds
+                panel.finish = { [weak self, weak git, weak window] approved in
+                    guard let self else { return }
+                    dismissDiscard()
+                    guard approved, isActivePane, !isClosed, let git, gitView === git,
+                          let window, git.window === window, window.attachedSheet == nil else { return }
+                    execute(plan, in: git)
+                }
+                discardPanel = panel
+                view.addSubview(panel)
+                window.makeFirstResponder(panel)
+                return
+            }
             guard action == .commit else { execute(plan, in: git); return }
             holdsLastKey = true
             let panel = GitCommitPanel(plan.snapshot, board: clipboard.board)
@@ -234,6 +257,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
+    private func dismissDiscard() {
+        guard let panel = discardPanel else { return }
+        panel.finish = nil
+        panel.removeFromSuperview()
+        discardPanel = nil
+        if isActivePane { view.window?.makeFirstResponder(gitView) }
+    }
+
     private func dismissCommit() {
         commitPanel?.removeFromSuperview()
         commitPanel = nil
@@ -241,7 +272,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func execute(_ plan: GitStaging.Plan, in git: GitView, message: String = "") {
-        guard let window = git.window, let repo = plan.snapshot.repository, !isOperating,
+        guard git.window != nil, let repo = plan.snapshot.repository, !isOperating,
               operations.reserve(repo, showActivity: !plan.changesIndexOnly) else {
             let reason = "このリポジトリでGitの操作中です"
             commitPanel?.failed(reason)
@@ -264,18 +295,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             do {
                 if plan.operation == .discard {
-                    let alert = NSAlert()
-                    alert.alertStyle = .warning
-                    alert.messageText = "未ステージの変更を戻しますか？"
-                    let target = plan.singlePath ?? "\(plan.count)件のファイル"
-                    var lines = [plan.snapshot.root.path, target]
-                    if plan.trashCount > 0 { lines.append("新規ファイル\(plan.trashCount)件はゴミ箱へ移します。") }
-                    if plan.skipped > 0 { lines.append("サブモジュール\(plan.skipped)件は変更しません。") }
-                    if plan.count > plan.trashCount { lines.append("追跡中のファイルの変更は元に戻せません。") }
-                    alert.informativeText = lines.joined(separator: "\n")
-                    alert.addButton(withTitle: "キャンセル").keyEquivalent = "\r"
-                    alert.addButton(withTitle: "変更を戻す").hasDestructiveAction = true
-                    guard await confirmDiscard(alert, window), git.window === window, isActivePane else { return }
                     try operations.beginPull(plan.snapshot.root, operation: plan.operation.rawValue)
                     writingTree = true
                 }
@@ -318,7 +337,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     return
                 }
                 if input.action == .commit { commit = true; return }
-                guard let next = try git.plan(input.action, at: input.index) else {
+                guard let next = try git.plan(input.action, at: input.index, folder: input.folder) else {
                     setStatus("操作先が変わったため続きの操作を中止しました")
                     return
                 }
@@ -332,6 +351,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private(set) var pushPanel: GitPushPanel?
+    // 非同期クロージャの型にも @MainActor がないとシートをメインスレッド以外で開いてしまう。
     var showSyncFailure: @MainActor (NSAlert, NSWindow) async -> Void = { alert, window in
         _ = await alert.beginSheetModal(for: window)
     }
@@ -342,7 +362,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             setStatus("ステージ操作中のため、\(action.rawValue)を実行できません")
             return
         }
-        guard !isOperating, pushPanel == nil, commitPanel == nil, isActivePane, let gitView, fileEditor == nil, let window = gitView.window,
+        guard !isOperating, pushPanel == nil, commitPanel == nil, discardPanel == nil,
+              isActivePane, let gitView, fileEditor == nil, let window = gitView.window,
               window.attachedSheet == nil, gitView.graph == graph else { return }
         guard let repo = graph.syncRepository else {
             setStatus("作業ツリーの所属を確認できません")
@@ -505,6 +526,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func cancelPendingKeys() {
+        dismissDiscard()
         fileEditor?.dismissGitPreview()
         invalidateFeedback()
         cancelGitNavigation()
@@ -540,6 +562,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func prepareForClose() {
+        dismissDiscard()
         pushPanel?.dismiss()
         fileRead?.cancel()
         isClosed = true
@@ -1213,6 +1236,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 return false
             }
             let command = gitView.keys.interpret(key, isRepeat: lastKeyWasRepeat)
+            if gitView.keys.discardRejected, !lastKeyWasRepeat {
+                gitView.keys.discardRejected = false
+                if command == .open { return true }
+            }
             // Enterの長押しは新しい操作ではない。取得中のツリーに対する検索を残す。
             if !lastKeyWasRepeat || command != .consumed { gitView.discardPendingSearch() }
             statusMessage = ""

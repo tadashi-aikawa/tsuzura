@@ -4,7 +4,7 @@ import DiffImagePair from "./DiffImagePair.vue";
 import DiffSourceView from "./DiffSourceView.vue";
 import MarkdownOutline from "./markdown/MarkdownOutline.vue";
 import { offsetWithin, rowElement, scrollToHeading, scrollToRow, scrollToSourceRow } from "./diff-scroll";
-import { tree, treeMatches } from "./diff-tree";
+import { folderStages, tree, treeMatches } from "./diff-tree";
 import { gapCovering, rowBlockAt } from "./markdown/diff-view";
 import { currentOutlineAt, outlineItems } from "./markdown/markdown-outline";
 import MarkdownDiffView from "./markdown/MarkdownDiffView.vue";
@@ -83,6 +83,7 @@ const theme = shallowRef(dark.matches ? "dark" : "light");
 dark.addEventListener("change", () => { theme.value = dark.matches ? "dark" : "light"; });
 let files = [];
 const stagedCount = shallowRef(null);
+const stages = computed(() => stagedCount.value === null ? new Map() : folderStages(nodes.value));
 let version = 0;
 let request = 0;
 let renderID = 0;
@@ -440,7 +441,8 @@ function render() {
       h("div", { class: ["side-scroll", { copied: !!highlight.value }], role: "tabpanel",
         id: "panel-files", "aria-labelledby": "tab-files", hidden: showingOutline.value }, [
         h(DiffFileTree, {
-          key: version, nodes: nodes.value, matches: matches.value, selected: selected.value, folder: folder.value, onSelect: select,
+          key: version, nodes: nodes.value, matches: matches.value, stages: stages.value,
+          selected: selected.value, folder: folder.value, onSelect: select,
           onFolder: (first, depth) => post({ first, depth }),
         }),
       ]),
@@ -502,15 +504,19 @@ app.config.errorHandler = () => {
 };
 app.mount(document.body);
 
-// 開閉は details が管理し、キーで移動できる添字だけを Core へ返す。
+// 1行にまとめたフォルダも表示順のまま渡す。閉じたフォルダは自身の行だけを残す。
+function postVisibleRows() {
+  const rows = [...document.querySelectorAll("#panel-files .dir, #panel-files .file")]
+    .filter(row => !row.closest("details:not([open]) > .tree"))
+    .map(({ dataset }) => [Number(dataset.first ?? dataset.index), Number(dataset.depth ?? 0)]);
+  post({ rows });
+}
+
 document.addEventListener("toggle", event => {
   if (!event.target.matches(".side-scroll details")) return;
   if (event.target.open && !event.target.dataset.closed) return;
   event.target.dataset.closed = event.target.open ? "" : "1";
-  const visible = [...document.querySelectorAll(".file")]
-    .filter(row => !row.closest("details:not([open])"))
-    .map(row => Number(row.dataset.index));
-  post({ visible });
+  postVisibleRows();
 }, true);
 
 // 塗った後に解決する。隠れたウィンドウでは requestAnimationFrame が来ないので時間でも拾う(parliamentと同じ)。
@@ -662,6 +668,7 @@ globalThis.gitDiff = {
     // 待ちの表示の間の t で本文の描画が差し替わっても、選択行はこの select のものだから。
     const drawn = draw(data);
     await nextTick();
+    if (json !== null && generation === version && stagedCount.value !== null) postVisibleRows();
     if (request === revision) revealSelectedFile();
     // 本文を受け取ったら true(Coreは、Webへ反映した画像の基準をそれで控える)。
     if (await drawn && request === revision) body().scrollTop = 0;

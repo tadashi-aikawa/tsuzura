@@ -1,5 +1,15 @@
 import { expect, test } from "vitest";
-import { tree, treeMatches } from "./diff-tree";
+import { folderStages, tree, treeMatches } from "./diff-tree";
+
+test("閉じた子の変更も親フォルダのステージの印に含める", () => {
+  const files = ["src/sub/a", "src/b", "src2/c"].map((path, i) =>
+    ({ path, status: "modified" as const, deletions: 0, stage: i === 0 ? "unstaged" as const : "staged" as const }));
+  const nodes = tree(files);
+  expect(folderStages(nodes).get(nodes[0])).toBe("partial");
+  expect(folderStages(nodes).get(nodes[1])).toBe("staged");
+  files[0].stage = "staged";
+  expect(folderStages(nodes).get(nodes[0])).toBe("staged");
+});
 
 test("子によって一致の始まりが違っても、共通のフォルダ名で一致した部分をすべて強調する", () => {
   const nodes = tree(["a/b/a/b/a/b/c", "a/b/a/b/c"].map(path => ({ path, status: "added", deletions: 0 })));
