@@ -61,6 +61,12 @@ struct GitViewTests {
             #expect(try updated.plan(.toggle, file: nil, folder: folder).operation == .unstage)
             #expect(try updated.plan(.toggleAll, file: nil, folder: folder).operation == .stage)
             #expect(try updated.plan(.discardAll, file: nil, folder: folder).singlePath == "src2/a")
+            try repo.write("src/new", "未追跡")
+            let separate = try await repo.reader.staging()
+            let group = try separate.plan(.discard, file: nil, folder: folder)
+            #expect(group.hasStagedChanges && group.singlePath == "src/new")
+            let other = GitViewState.Folder(firstFile: 2, depth: 1, prefix: Data("src2/".utf8))
+            #expect(try !separate.plan(.discard, file: nil, folder: other).hasStagedChanges)
         }
     }
 
@@ -247,6 +253,10 @@ struct GitViewTests {
             #expect(try await repo.reader.content(of: cached) == .text(old: "元", new: "ステージ"))
             let discard = try mixed.plan(.discardAll, file: nil)
             #expect(discard.count == 3 && discard.trashCount == 1)
+            #expect(discard.deletedCount == 1)
+            let preview = discard.discardPreview(in: mixed.files(preferStaged: work), limit: 5)
+            #expect(preview.map(\.path) == ["a", "gone", "new"])
+            #expect(preview.first?.workingCopy == true)
             try await discard.execute { url in
                 #expect(url.lastPathComponent == "new")
                 try FileManager.default.moveItem(at: url, to: home.appending(path: "trashed"))
@@ -352,6 +362,12 @@ struct GitViewTests {
             #expect(throws: GitViewError.self) {
                 _ = try changes.plan(.discard, file: changes.files().first)
             }
+            try repo.write("new", "新規")
+            let withNew = try await repo.reader.staging()
+            let discard = try withNew.plan(.discardAll, file: nil)
+            #expect(discard.skipped == 1)
+            #expect(discard.discardPreview(in: withNew.files(), limit: 5).map(\.path) == ["new"])
+            try FileManager.default.removeItem(at: root.appending(path: "new"))
             let pending = try changes.plan(.toggleAll, file: nil)
             try repo.run("-C", root.appending(component: "module").path, "-c", "user.name=Fixture",
                          "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "advance again")

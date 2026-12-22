@@ -3,25 +3,30 @@ import TsuzuraCore
 
 /// 標準の枠はホバーで見た目が変わらず、`bezelColor` もウィンドウの状態で描かれないことがあるので、背景を自前で描く。
 final class GitPanelButton: NSButton {
+    private let fillColor: NSColor
+    private let textColor: NSColor
     private let hoverColor: NSColor
     private let hoverTextColor: NSColor
     private(set) var hovered = false {
         didSet {
             guard hovered != oldValue else { return }
-            contentTintColor = hovered ? hoverTextColor : .labelColor
+            contentTintColor = hovered ? hoverTextColor : textColor
             needsDisplay = true
         }
     }
     private var shape: NSBezierPath { NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6) }
 
-    init(title: String, hoverColor: NSColor, hoverTextColor: NSColor = .labelColor) {
+    init(title: String, hoverColor: NSColor, hoverTextColor: NSColor = .labelColor,
+         fillColor: NSColor = PaneStyle.button, textColor: NSColor = .labelColor) {
+        self.fillColor = fillColor
+        self.textColor = textColor
         self.hoverColor = hoverColor
         self.hoverTextColor = hoverTextColor
         super.init(frame: .zero)
         self.title = title
         setButtonType(.momentaryChange)
         isBordered = false
-        contentTintColor = .labelColor
+        contentTintColor = textColor
         sizeToFit()
         setFrameSize(NSSize(width: ceil(frame.width) + 24, height: 24))
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow,
@@ -66,7 +71,7 @@ final class GitPanelButton: NSButton {
     override func drawFocusRingMask() { shape.fill() }
 
     override func draw(_ dirtyRect: NSRect) {
-        (hovered ? hoverColor : PaneStyle.button).setFill()
+        (hovered ? hoverColor : fillColor).setFill()
         shape.fill()
         if isHighlighted {
             NSColor.black.withAlphaComponent(0.18).setFill()

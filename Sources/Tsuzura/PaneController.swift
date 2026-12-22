@@ -229,7 +229,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if plan.operation == .discard {
                 // d に続く Enter を取りこぼさないよう、同じキーイベントの中で確認を始める。
                 holdsLastKey = true
-                let panel = GitDiscardPanel(plan)
+                let panel = GitDiscardPanel(plan, files: git.state.files)
                 panel.frame = view.bounds
                 panel.finish = { [weak self, weak git, weak window] approved in
                     guard let self else { return }
@@ -307,7 +307,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 started = true
                 try await plan.execute(message: message)
                 if plan.operation == .commit { dismissCommit() }
-                setStatus(plan.operation == .discard ? "未ステージの変更を戻しました" : "\(plan.operation.rawValue)しました")
+                if plan.operation == .discard {
+                    setStatus(plan.trashCount == plan.count
+                        ? "新規ファイル\(plan.count)件をゴミ箱へ移しました" : "未ステージの変更を戻しました")
+                } else {
+                    setStatus("\(plan.operation.rawValue)しました")
+                }
             } catch {
                 let detail = (error as? GitSync.Failure)?.message ?? (error as? GitViewError)?.status ?? error.localizedDescription
                 commitPanel?.failed(detail)

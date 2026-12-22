@@ -648,7 +648,9 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(view.state.files.map(\.stage) == [.unstaged, .unstaged, .unstaged])
             try sendEditorKeys("kd", in: window)
             let panel = try #require(pane.discardPanel)
-            #expect(panel.target.stringValue == "src/　2件のファイル")
+            #expect(panel.target.stringValue == "src/" && panel.count.stringValue == "2件")
+            #expect(panel.title.stringValue.contains("フォルダ内"))
+            #expect(panel.restore.title == "2件を戻す  Enter")
             try sendEditorKeys("\u{1b}", in: window)
             #expect(view.state.selectedPath == "src")
             for path in paths { #expect(try String(contentsOf: root.appending(path: path), encoding: .utf8) == "編集") }

@@ -126,7 +126,8 @@ package struct GitStaging: Sendable {
                 throw GitViewError.failed("サブモジュールの変更は戻せません")
             }
             guard !paths.isEmpty else { throw GitViewError.failed("未ステージの変更がありません") }
-            return Plan(snapshot: self, operation: .discard, paths: paths, folder: scope, skipped: selected.count - paths.count)
+            return Plan(snapshot: self, operation: .discard, paths: paths, folder: scope,
+                        entireWorktree: action == .discardAll, skipped: selected.count - paths.count)
         }
     }
 
@@ -138,10 +139,24 @@ package struct GitStaging: Sendable {
         package let operation: Operation
         let paths: [Data]
         package private(set) var folder: GitViewState.Folder? = nil
+        package private(set) var entireWorktree = false
         package private(set) var skipped = 0
         package var count: Int { paths.count }
         package var trashCount: Int { paths.filter(snapshot.untracked.contains).count }
         package var singlePath: String? { count == 1 ? String(data: paths[0], encoding: .utf8) : nil }
+        package var hasStagedChanges: Bool {
+            if entireWorktree { return !snapshot.staged.isEmpty }
+            if let folder { return snapshot.staged.keys.contains { $0.starts(with: folder.prefix) } }
+            return paths.contains { snapshot.staged[$0] != nil }
+        }
+        package var deletedCount: Int { paths.filter { snapshot.unstaged[$0]?.status == .deleted }.count }
+
+        // 閉じたフォルダも含むツリー順を保ち、表示中の差分がステージ側でも戻す側の状態を出す。
+        package func discardPreview(in files: [GitDiffFile], limit: Int) -> [GitDiffFile] {
+            let targets = Set(paths)
+            return Array(files.lazy.filter { targets.contains($0.rawPath) }
+                .compactMap { snapshot.unstaged[$0.rawPath] }.prefix(limit))
+        }
 
         package var changesIndexOnly: Bool { operation == .stage || operation == .unstage }
 

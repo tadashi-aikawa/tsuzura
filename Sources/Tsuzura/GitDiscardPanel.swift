@@ -2,26 +2,43 @@ import AppKit
 import TsuzuraCore
 
 final class GitDiscardPanel: NSView {
-    private let title = NSTextField(labelWithString: "未ステージの変更を戻しますか？")
+    let title: NSTextField
     private let root: NSTextField
     let target: NSTextField
-    private let notes: [NSTextField]
+    let count: NSTextField
+    private let more = NSTextField(labelWithString: "")
+    private var rows: [(mark: NSTextField, path: NSTextField)] = []
+    private(set) var notes: [NSTextField] = []
     let cancel = GitPanelButton(title: "キャンセル  Esc", hoverColor: PaneStyle.buttonHover)
-    let restore = GitPanelButton(title: "変更を戻す  Enter", hoverColor: .systemRed, hoverTextColor: .white)
+    let restore: GitPanelButton
     private(set) var panel = NSRect.zero
     var finish: ((Bool) -> Void)?
 
-    init(_ plan: GitStaging.Plan) {
-        root = NSTextField(labelWithString: plan.snapshot.root.path)
-        let count = "\(plan.count)件のファイル"
-        let folder = plan.folder?.path.map { "\($0)/　\(count)" }
-        target = NSTextField(labelWithString: folder ?? plan.singlePath ?? count)
-        var lines = [String]()
+    init(_ plan: GitStaging.Plan, files: [GitDiffFile]) {
+        let entireWorktree = plan.entireWorktree
+        let path = displayPath(plan.snapshot.root.path, home: NSHomeDirectory())
+        let multiple = entireWorktree || plan.folder != nil
         let trash = plan.trashCount
-        if plan.count > trash { lines.append("追跡中のファイルで破棄した編集は復元できません。") }
-        if trash > 0 { lines.append("新規ファイル\(trash)件はゴミ箱へ移します。") }
-        if plan.skipped > 0 { lines.append("サブモジュール\(plan.skipped)件は変更しません。") }
-        notes = lines.map { NSTextField(labelWithString: $0) }
+        let tracked = plan.count - trash
+        let deleted = plan.deletedCount
+        let scope = entireWorktree ? "作業ツリー全体" : plan.folder != nil ? "このフォルダ内" : "このファイル"
+        let question = tracked == 0
+            ? (multiple ? "\(scope)の新規ファイルをゴミ箱へ移しますか？" : "新規ファイルをゴミ箱へ移しますか？")
+            : "\(scope)の未ステージの変更を戻しますか？"
+        title = NSTextField(labelWithString: question)
+        root = NSTextField(labelWithString: entireWorktree ? "" : path)
+        let relative = plan.folder == nil ? plan.singlePath : plan.folder?.path.map { "\($0)/" }
+        target = NSTextField(labelWithString: entireWorktree ? path : (relative ?? scope))
+        count = NSTextField(labelWithString: multiple ? "\(plan.count)件" : "")
+        let verb = tracked == 0 ? "ゴミ箱へ移す" : multiple ? "戻す" : "変更を戻す"
+        let amount = multiple ? "\(plan.count)件を" : ""
+        let action = (entireWorktree ? "全" : "") + amount + verb
+        // 白い文字がライトとダークの両方で読めるように、全件のボタンには濃い赤を使う。
+        let red = NSColor(srgbRed: 0.76, green: 0.16, blue: 0.18, alpha: 1)
+        let darkRed = NSColor(srgbRed: 0.64, green: 0.10, blue: 0.13, alpha: 1)
+        restore = GitPanelButton(title: action + "  Enter", hoverColor: entireWorktree ? darkRed : red,
+                                 hoverTextColor: .white, fillColor: entireWorktree ? red : PaneStyle.button,
+                                 textColor: entireWorktree ? .white : .labelColor)
         super.init(frame: .zero)
         autoresizingMask = [.width, .height]
         wantsLayer = true
@@ -29,12 +46,51 @@ final class GitDiscardPanel: NSView {
         root.font = .systemFont(ofSize: 12)
         root.textColor = .secondaryLabelColor
         target.font = .systemFont(ofSize: 13, weight: .medium)
-        for label in [root, target] {
-            label.toolTip = label.stringValue
-            label.lineBreakMode = .byTruncatingMiddle
+        count.font = target.font
+        count.alignment = .right
+        root.toolTip = plan.snapshot.root.path
+        if !entireWorktree, let relative {
+            target.toolTip = plan.snapshot.root.appending(path: relative).path
+        } else {
+            target.toolTip = plan.snapshot.root.path
         }
-        for note in notes { note.font = .systemFont(ofSize: 12) }
-        for label in [title, root, target] + notes { addSubview(label) }
+        for label in [root, target] { label.lineBreakMode = .byTruncatingMiddle }
+        if multiple {
+            for file in plan.discardPreview(in: files, limit: 5) {
+                let (mark, color): (String, NSColor) = switch file.status {
+                case .added: ("A", PaneStyle.gitAdded)
+                case .modified: ("M", PaneStyle.gitModified)
+                case .deleted: ("D", PaneStyle.gitConflict)
+                case .renamed: ("R", PaneStyle.gitUntracked)
+                }
+                let badge = NSTextField(labelWithString: mark)
+                badge.font = PaneFont.gitStatus
+                badge.textColor = color
+                let name = NSTextField(labelWithString: file.path)
+                name.font = .systemFont(ofSize: 12)
+                name.toolTip = file.path
+                name.lineBreakMode = .byTruncatingMiddle
+                rows.append((badge, name))
+                addSubview(badge)
+                addSubview(name)
+            }
+            if plan.count > rows.count { more.stringValue = "ほか\(plan.count - rows.count)件" }
+        }
+        if tracked > deleted {
+            addNote((multiple ? "\(tracked - deleted)件の" : "") + "変更を破棄します。元に戻せません。")
+        }
+        if deleted > 0 {
+            let files = multiple ? "削除したファイル\(deleted)件" : "削除したファイル"
+            addNote(trash > 0 ? "\(files)を復元し、新規\(trash)件をゴミ箱へ移します。" : "\(files)を復元します。")
+        } else if trash > 0 {
+            addNote(multiple ? "新規ファイル\(trash)件をゴミ箱へ移します。" : "ゴミ箱から戻せます。")
+        }
+        var kept = plan.skipped > 0 ? "サブモジュール\(plan.skipped)件は対象外です。" : ""
+        if plan.hasStagedChanges { kept += "ステージ済みの変更は残ります。" }
+        if !kept.isEmpty { addNote(kept, secondary: true) }
+        more.font = root.font
+        more.textColor = .secondaryLabelColor
+        for label in [title, root, target, count, more] + notes { addSubview(label) }
         for button in [cancel, restore] {
             button.target = self
             button.action = #selector(choose(_:))
@@ -45,6 +101,12 @@ final class GitDiscardPanel: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+    private func addNote(_ text: String, secondary: Bool = false) {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 12)
+        if secondary { label.textColor = .secondaryLabelColor }
+        notes.append(label)
+    }
     override var acceptsFirstResponder: Bool { true }
 
     @objc private func choose(_ sender: NSButton) { finish?(sender === restore) }
@@ -64,17 +126,47 @@ final class GitDiscardPanel: NSView {
 
     override func layout() {
         super.layout()
-        let width = min(460, max(0, bounds.width - 24))
-        let height = min(132 + 17 * CGFloat(notes.count), max(0, bounds.height - 8))
+        let width = min(520, max(0, bounds.width - 24))
+        // 高さが足りないときは一覧を省く。対象・件数・変更を破棄する警告とボタンは残す。
+        let available = bounds.height - 8
+        let base = 114 + 17 * CGFloat(notes.count) + (root.stringValue.isEmpty ? 0 : 17)
+        let list = rows.isEmpty ? 0 : 10 + 18 * CGFloat(rows.count + (more.stringValue.isEmpty ? 0 : 1))
+        let compact = base > available
+        let showList = !rows.isEmpty && base + list <= available
+        let height = compact ? 80 + 16 * CGFloat(notes.count) : base + (showList ? list : 0)
         panel = NSRect(x: floor(bounds.midX - width / 2), y: floor(bounds.midY - height / 2),
                        width: width, height: height)
-        let inset: CGFloat = height < 132 + 17 * CGFloat(notes.count) ? 6 : 14
-        let row = NSRect(x: panel.minX + 16, y: panel.maxY - inset - 20, width: width - 32, height: 20)
+        let inset: CGFloat = compact ? 5 : 14
+        var row = NSRect(x: panel.minX + 16, y: panel.maxY - inset - 20, width: width - 32, height: 20)
         title.frame = row
-        root.frame = row.offsetBy(dx: 0, dy: -22)
-        target.frame = row.offsetBy(dx: 0, dy: -40)
-        for (index, note) in notes.enumerated() {
-            note.frame = row.offsetBy(dx: 0, dy: -62 - CGFloat(index) * 17)
+        row.origin.y -= compact ? 18 : 24
+        let countWidth = count.stringValue.isEmpty ? 0 : ceil(count.intrinsicContentSize.width) + 8
+        count.frame = NSRect(x: row.maxX - countWidth, y: row.minY, width: countWidth, height: 19)
+        target.frame = NSRect(x: row.minX, y: row.minY, width: row.width - countWidth, height: 19)
+        root.isHidden = compact || root.stringValue.isEmpty
+        row.size.height = 17
+        if !root.isHidden {
+            row.origin.y -= 17
+            root.frame = row
+        }
+        if showList { row.origin.y -= 10 }
+        for (badge, name) in rows {
+            badge.isHidden = !showList
+            name.isHidden = !showList
+            guard showList else { continue }
+            row.origin.y -= 18
+            badge.frame = NSRect(x: row.minX, y: row.minY, width: 16, height: 16)
+            name.frame = NSRect(x: row.minX + 20, y: row.minY, width: row.width - 20, height: 17)
+        }
+        more.isHidden = !showList || more.stringValue.isEmpty
+        if !more.isHidden {
+            row.origin.y -= 18
+            more.frame = row
+        }
+        row.origin.y -= compact ? 2 : 10
+        for note in notes {
+            row.origin.y -= compact ? 16 : 17
+            note.frame = row
         }
         restore.frame.origin = NSPoint(x: panel.maxX - 16 - restore.frame.width, y: panel.minY + inset)
         cancel.frame.origin = NSPoint(x: restore.frame.minX - 10 - cancel.frame.width, y: restore.frame.minY)
