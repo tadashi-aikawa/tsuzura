@@ -96,7 +96,8 @@ struct GitSyncWindowTests {
                     #expect(button.contentTintColor == text)
                     try capture(overlay, name: "hover-\(name)-\(dark ? "dark" : "light")")
                     let hover = try background(button)
-                    #expect(abs(hover.redComponent - rest.redComponent) > 0.05)
+                    // ダークモードの送信ボタンは赤の成分がほぼ同じなので、どの組でも差が出る緑で比べる。
+                    #expect(abs(hover.greenComponent - rest.greenComponent) > 0.05)
                     button.isHighlighted = true
                     #expect(try background(button).greenComponent < hover.greenComponent - 0.02)
                     try capture(overlay, name: "press-\(name)-\(dark ? "dark" : "light")")
