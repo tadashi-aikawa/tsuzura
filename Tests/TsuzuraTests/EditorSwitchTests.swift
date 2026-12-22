@@ -456,7 +456,9 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
             // 2回目は、同じファイルを先に開いたエディターと本文を共有する。
             for shared in [false, true] {
                 if shared {
-                    try sendEditorKeys("t\r", in: window)
+                    try sendEditorKeys("t", in: window)
+                    try await waitFor { !browser.activePane.isLoading }
+                    try sendEditorKeys("\r", in: window)
                     try await waitFor { browser.activePane.fileEditor != nil }
                     try sendEditorKeys("gT", in: window)
                     try #require(browser.activePane === listing)
