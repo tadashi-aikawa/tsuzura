@@ -525,8 +525,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     func splitCopy(gitReader: GitViewReader? = nil) -> PaneController {
-        var initial = gitReader.map { PaneState(directory: $0.root, fileSystem: state.fileSystem) } ?? state.splitCopy()
-        initial.showsHiddenFiles = state.showsHiddenFiles
+        var initial: PaneState
+        if let gitReader {
+            initial = PaneState(directory: gitReader.root, fileSystem: state.fileSystem)
+            initial.showsHiddenFiles = state.showsHiddenFiles
+        } else if gitView != nil, let file = fileEditor?.file.url {
+            // Gitビューのペインの一覧は作業ツリーのルートのまま。編集中のファイルのフォルダを開く。
+            initial = state.copy(focusing: file)
+        } else {
+            initial = state.splitCopy()
+        }
         let copy = PaneController(state: initial, pasteboard: clipboard.board, operations: operations,
                        home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch,
                        descendantSearch: descendantSearch, iconLoader: fileIcons.loader, gitStatusLoader: gitStatusLoader)

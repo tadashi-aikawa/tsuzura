@@ -118,6 +118,14 @@ public struct PaneState {
         return copy
     }
 
+    /// 編集中のファイルのフォルダを開き、そのファイルにカーソルを合わせる新しいペイン。履歴は空で始める。
+    package func copy(focusing file: URL) -> Self {
+        var copy = Self(directory: file.deletingLastPathComponent(), fileSystem: fileSystem)
+        copy.cursorPath = file.path
+        copy.showsHiddenFiles = showsHiddenFiles || file.lastPathComponent.hasPrefix(".")
+        return copy
+    }
+
     package mutating func cancelPendingKeys() {
         pendingKeys = []
         pendingWhileLoading = []

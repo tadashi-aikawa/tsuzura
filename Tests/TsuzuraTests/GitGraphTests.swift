@@ -59,6 +59,27 @@ private func position(_ pane: PaneController) throws -> String {
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitGraphTests {
+    @Test func newTabFromGitEditorShowsTheEditedFile() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let folder = root.appending(component: "src", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appending(component: "example.txt")
+            try Data("example".utf8).write(to: file)
+            let graph = try await openGraph(browser, window)
+            let pane = browser.activePane
+            try await waitFor { graph.state.selectedPath == "src/example.txt" }
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            try sendEditorKeys(":tabnew\r", in: window)
+            let listing = browser.activePane
+            try #require(listing !== pane)
+            try await waitFor { !listing.isLoading }
+            #expect(listing.directoryPath == folder.path && listing.previewEntry?.path == file.path)
+            #expect(pane.fileEditor != nil && pane.gitView === graph)
+        }
+    }
+
     @Test func quickSwitchInGitEditorUsesTheEditedFolderAndRestoresFocus() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let root = try repository(browser.activePane)
