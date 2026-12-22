@@ -184,7 +184,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var pendingOperationReload: (focus: URL?, removed: [FileReference])?
     private(set) var isOperating = false
     private(set) var commitPanel: GitCommitPanel?
-    var confirmDiscard: (NSAlert, NSWindow) async -> Bool = { alert, window in
+    // シートを開く非同期クロージャは、型にも @MainActor がないとメインスレッドを離れる。
+    var confirmDiscard: @MainActor (NSAlert, NSWindow) async -> Bool = { alert, window in
         await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
     }
 
@@ -331,7 +332,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private(set) var pushPanel: GitPushPanel?
-    var showSyncFailure: (NSAlert, NSWindow) async -> Void = { alert, window in
+    var showSyncFailure: @MainActor (NSAlert, NSWindow) async -> Void = { alert, window in
         _ = await alert.beginSheetModal(for: window)
     }
     var executeSync: (GitSync) async throws -> GitSync.Outcome = { try await $0.execute() }
