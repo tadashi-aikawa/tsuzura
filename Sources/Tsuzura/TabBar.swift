@@ -62,6 +62,11 @@ final class TabBar: NSView {
         let repositoryIcon = NSImageView()
         var iconWidth: CGFloat { repositoryIcon.isHidden ? 0 : 18 }
         let button = CloseButton(frame: .zero)
+        // 名前の全文が入るラベルの幅。選択で太字に変わってもタブの幅が動かないよう、常に太字で測る。
+        // NSTextField は文字の左右に2 ptずつ余白を取るが、intrinsicContentSize には含まれない。
+        var nameWidth: CGFloat {
+            ceil((label.stringValue as NSString).size(withAttributes: [.font: NSFont.boldSystemFont(ofSize: 13)]).width) + 4
+        }
         private var selected = false
 
         override init(frame: NSRect) {
@@ -169,15 +174,28 @@ final class TabBar: NSView {
         needsDisplay = true
     }
 
+    /// 名前の全文が入る幅を行内に収める。余裕があれば短いタブを132 ptまで広げ、
+    /// 足りなければ長いタブだけを同じ幅まで縮める。
+    private func fittedWidths(_ natural: [CGFloat]) -> [CGFloat] {
+        let tight = natural.reduce(0, +) > bounds.width
+        var rest = bounds.width
+        var level: CGFloat = 0
+        for (index, width) in natural.sorted(by: tight ? { $0 < $1 } : { $0 > $1 }).enumerated() {
+            level = rest / CGFloat(natural.count - index)
+            if tight ? width >= level : width <= level { break }
+            rest -= width
+        }
+        return natural.map { tight ? min($0, level) : max($0, min(132, level)) }
+    }
+
     override func layout() {
         super.layout()
         let size = CloseButton.size
-        let widths = tabs.map { max(132, ceil($0.label.intrinsicContentSize.width) + $0.iconWidth + 2 * padding + gap + size) }
-        let equalWidth = widths.reduce(0, +) > bounds.width ? bounds.width / CGFloat(widths.count) : nil
+        let widths = fittedWidths(tabs.map { $0.nameWidth + $0.iconWidth + 2 * padding + gap + size })
         var x: CGFloat = 0
         for (tab, width) in zip(tabs, widths) {
             let left = x.rounded()
-            x += equalWidth ?? width
+            x += width
             tab.frame = NSRect(x: left, y: 0, width: x.rounded() - left, height: bounds.height)
             if case .dragging(_, _, let origin) = press, tab === tabs[selectedIndex] {
                 tab.frame.origin.x = max(0, min(origin, bounds.width - tab.frame.width))
@@ -241,6 +259,9 @@ final class TabBar: NSView {
         if target == selectedIndex {
             while target > 0 && center < tabs[target - 1].frame.midX { target -= 1 }
         }
+        // ウィンドウがディスプレイの端に接していると、マウスカーソルは行の外へ出られず、
+        // 幅の広いタブの中心が短いタブの中心に届かない。行の端に着いたら先頭か末尾へ移す。
+        if x < 1 { target = 0 } else if x >= bounds.width - 1 { target = tabs.count - 1 }
         if target != selectedIndex { move(to: target) }
         needsLayout = true
         layoutSubtreeIfNeeded()

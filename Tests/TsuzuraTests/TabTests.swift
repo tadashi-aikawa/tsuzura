@@ -26,10 +26,10 @@ import Testing
     try tabMouse(.leftMouseUp, bar, x: x)
 }
 
-@Test @MainActor func tabBarUsesEqualWidthsOnlyWhenFolderNamesDoNotFit() throws {
+@Test @MainActor func tabBarUsesEqualWidthsWhenNoFolderNameFits() throws {
     let bar = TabBar(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
     let long = String(repeating: "フォルダ", count: 20)
-    bar.update(titles: ["~", long, "/"], selectedIndex: 1)
+    bar.update(titles: [long, long, long], selectedIndex: 1)
     bar.layoutSubtreeIfNeeded()
     let labels = bar.subviews.compactMap { $0.subviews.first as? NSTextField }
     try #require(labels.count == 3)
@@ -47,10 +47,105 @@ import Testing
         #expect(button.contentTintColor == label.textColor)
         #expect(button.image != nil)
     }
-    bar.frame.size.width = 2000
+}
+
+@Test @MainActor func tabBarGivesUnusedWidthOfShortNamesToLongNames() throws {
+    let bar = TabBar(frame: NSRect(x: 0, y: 0, width: 4000, height: 26))
+    let long = String(repeating: "フォルダ", count: 20)
+    func widths(selected: Int = 1) -> [CGFloat] {
+        bar.update(titles: ["~", long, "scripts", long], selectedIndex: selected)
+        bar.layoutSubtreeIfNeeded()
+        return bar.subviews.map { $0.frame.width }
+    }
+    let roomy = widths()
+    #expect(roomy[0] == 132 && roomy[2] == 132 && roomy[1] == roomy[3] && roomy[1] > 1000)
+    // 短いタブは132 ptより縮めて名前を全文残し、残りを長いタブで等分する。
+    bar.frame.size.width = 700
+    let tight = widths()
+    let labels = bar.subviews.compactMap { $0.subviews.first as? NSTextField }
+    #expect(tight.reduce(0, +) == 700 && tight[0] < tight[2] && tight[2] < 132)
+    #expect(abs(tight[1] - tight[3]) <= 1 && tight[1] > 250)
+    #expect(try labels.map(isTruncated) == [false, true, false, true])
+    // 選択で太字に変わっても、どのタブの幅も動かない。
+    for selected in 0..<4 { #expect(widths(selected: selected) == tight) }
+    // 全文がちょうど入る幅の前後で、どのタブの幅も飛ばない。
+    let whole = tight[0] + tight[2] + 2 * roomy[1]
+    for (extra, truncated) in [(CGFloat(-2), true), (-1, true), (0, false), (1, false), (40, false)] {
+        bar.frame.size.width = whole + extra
+        let near = widths()
+        #expect(near.reduce(0, +) == whole + extra)
+        #expect(zip(near, [tight[0], roomy[1], tight[2], roomy[3]]).allSatisfy { abs($0 - $1) <= max(1, extra) })
+        #expect(try labels.contains(where: isTruncated) == truncated, "\(extra)")
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func draggingAWideTabToTheEdgeOfTheRowPassesAShortTab(wideFirst: Bool) throws {
+    let bar = TabBar(frame: NSRect(x: 0, y: 0, width: 700, height: 26))
+    let window = NSWindow(contentRect: bar.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = bar
+    let long = String(repeating: "フォルダ", count: 20)
+    let original = wideFirst ? [long, "~"] : ["~", long]
+    var titles = original
+    var selected = wideFirst ? 0 : 1
+    bar.select = { [weak bar] in selected = $0; bar?.update(titles: titles, selectedIndex: selected) }
+    bar.moveSelected = { [weak bar] in
+        titles.insert(titles.remove(at: selected), at: $0)
+        selected = $0
+        bar?.update(titles: titles, selectedIndex: selected)
+    }
+    bar.update(titles: titles, selectedIndex: selected)
     bar.layoutSubtreeIfNeeded()
-    #expect(labels.map { $0.frame.width } == [82, ceil(labels[1].intrinsicContentSize.width), 82])
-    #expect(bar.subviews.first?.frame.width == 132)
+    // 端に近い位置をつかむと、行の中だけの移動では中心が短いタブの中心に届かない。
+    let (start, near, edge): (CGFloat, CGFloat, CGFloat) = wideFirst
+        ? (bar.subviews[0].frame.maxX - 40, 690, 699) : (bar.subviews[1].frame.minX + 20, 10, 0)
+    // 非表示のNSWindowはイベントをビューへ配らないので、BrowserWindowと同じく直接渡す。
+    func mouse(_ type: NSEvent.EventType, x: CGFloat) throws {
+        let event = try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 13), modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        switch type {
+        case .leftMouseDown: bar.mouseDown(with: event)
+        case .leftMouseDragged: bar.mouseDragged(with: event)
+        default: bar.mouseUp(with: event)
+        }
+        bar.layoutSubtreeIfNeeded()
+    }
+    for cancel in [true, false] {
+        try mouse(.leftMouseDown, x: start)
+        try mouse(.leftMouseDragged, x: near)
+        #expect(titles == original)
+        try mouse(.leftMouseDragged, x: edge)
+        #expect(titles == original.reversed())
+        // 端から少し戻しても、元の順番へ跳ね返らない。
+        try mouse(.leftMouseDragged, x: near)
+        #expect(titles == original.reversed())
+        if cancel {
+            bar.cancelPress()
+            bar.layoutSubtreeIfNeeded()
+            #expect(titles == original)
+        }
+        try mouse(.leftMouseUp, x: near)
+    }
+    #expect(titles == original.reversed())
+    let frames = bar.subviews.map(\.frame).sorted { $0.minX < $1.minX }
+    #expect(frames[0].minX == 0 && frames[0].maxX == frames[1].minX && frames[1].maxX == 700)
+    #expect((frames[0].width > frames[1].width) == !wideFirst)
+}
+
+@MainActor private func isTruncated(_ label: NSTextField) throws -> Bool {
+    try #require(label.cell).expansionFrame(withFrame: label.bounds, in: label) != .zero
+}
+
+@Test(arguments: [0, 1, 2]) @MainActor func tabBarShowsWholeNamesWhenTheyFit(selected: Int) throws {
+    let bar = TabBar(frame: NSRect(x: 0, y: 0, width: 1000, height: 26))
+    let titles = ["tadashi-aikawa", "obsidian-another-quick-switcher", "日本語のフォルダ名がここにある"]
+    bar.update(titles: titles, selectedIndex: selected, gitTabs: [1])
+    bar.layoutSubtreeIfNeeded()
+    for tab in bar.subviews {
+        let label = try #require(tab.subviews.first as? NSTextField)
+        #expect(try !isTruncated(label), "\(label.stringValue)")
+    }
 }
 
 @Test @MainActor func accessibleTabsSelectTheCorrespondingWorkspace() async throws {
