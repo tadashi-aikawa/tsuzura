@@ -288,7 +288,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         titleBar.label.stringValue = title
         var items = tabs.items.map { tab in
             let pane = tab.activePane
-            return TabBar.Item(title: pane.tabTitle, isGitView: pane.gitView != nil && pane.fileEditor == nil,
+            let gitView = pane.fileEditor == nil ? pane.gitView : nil
+            return TabBar.Item(title: pane.tabTitle, isGitView: gitView != nil,
+                               unpushedCount: gitView?.graph?.aheadCount ?? 0,
                                hasEditor: tab.panes.contains { $0.fileEditor != nil },
                                isUnsaved: tab.panes.contains { $0.fileEditor?.model.dirty == true })
         }

@@ -1491,6 +1491,9 @@ struct GitViewTests {
             try repo.run("branch", "topic")
             let branch = try #require(graph.refs.first { $0.ref == "refs/heads/main" })
             #expect(branch.ahead == 1 && branch.behind == 0)
+            #expect(graph.aheadCount == 1)
+            try repo.run("switch", "-q", "topic")
+            #expect(try await repo.reader.graph().aheadCount == nil)
             try repo.run("switch", "-q", "--detach")
             try repo.write("a", "c")
             try repo.commit("detached")
@@ -1500,7 +1503,7 @@ struct GitViewTests {
             #expect(next.unpushed.count == 3)
             #expect(next.unpushed.contains { $0.name == "topic" && $0.kind == .noUpstream && $0.commitIndices == [1] })
             #expect(next.unpushed.contains { $0.name == root.lastPathComponent && $0.kind == .detached && $0.commitIndices == [0, 1] })
-            #expect(next.branch == nil)
+            #expect(next.branch == nil && next.aheadCount == nil)
         }
     }
 

@@ -33,7 +33,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     private var previewRevision: UInt64 = 0
     var cursorDidChange: (() -> Void)?
-    /// フォルダ・エディターで開いているファイル・未保存の変更の有無のどれかが変わった。
+    /// フォルダ・エディターで開いているファイル・未保存の変更の有無のどれかが変わったか、Gitビューがグラフを読み直した。
     var titleDidChange: (() -> Void)?
     private var shownEditor: (path: String, unsaved: Bool)?
     var togglePreview: (() -> Void)?
@@ -835,6 +835,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             gitView.graphReloaded = { [weak self] in
                 self?.clearGitFilterMessage()
                 self?.updateStatus()
+                self?.titleDidChange?()
             }
             gitView.treeSearchResumed = { [weak self] matched in
                 guard let self else { return }

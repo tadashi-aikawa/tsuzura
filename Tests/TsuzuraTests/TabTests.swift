@@ -154,7 +154,7 @@ func draggingAWideTabToTheEdgeOfTheRowPassesAShortTab(wideFirst: Bool) throws {
     }
 }
 
-@MainActor private func texts(_ tab: NSView) -> [NSTextField] {
+@MainActor func texts(_ tab: NSView) -> [NSTextField] {
     tab.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden && !$0.stringValue.isEmpty }
 }
 
@@ -209,6 +209,50 @@ func draggingAWideTabToTheEdgeOfTheRowPassesAShortTab(wideFirst: Bool) throws {
     update()
     #expect(try !closeButton(bar, at: 0).isHidden)
     #expect(bar.subviews.map(\.frame) == frames && texts(tab).map(\.stringValue) == ["CLAUDE.md", "tsuzura", "●"])
+}
+
+@Test(arguments: [("obsidian-another-quick-switcher", "o…", 2), ("obsidian-another-quick-switcher", "o…", 1234),
+                  ("日本語の長いリポジトリの名前", "日…", 2)]) @MainActor
+func tabBarShowsTheUnpushedCountWhileTheNameIsReadable(name: String, shortest: String, count: Int) throws {
+    let bar = TabBar(frame: NSRect(x: 0, y: 0, width: 1000, height: 26))
+    func update(_ count: Int) {
+        bar.update([TabBar.Item(title: name, isGitView: true, unpushedCount: count),
+                    TabBar.Item(title: "tsuzura", isGitView: true)], selectedIndex: 1)
+        bar.layoutSubtreeIfNeeded()
+    }
+    update(count)
+    let tab = bar.subviews[0]
+    #expect(texts(tab).map(\.stringValue) == [name, "↑\(count)"])
+    #expect(texts(bar.subviews[1]).map(\.stringValue) == ["tsuzura"])
+    #expect(try texts(tab).allSatisfy { try !isTruncated($0) })
+    #expect(tab.accessibilityLabel() == "Gitビュー　\(name)　未pushのコミット\(count)件")
+    // 名前を先頭の1文字と省略記号まで縮めて件数を残し、それも入らない幅で件数を消す。消したあとは狭めても戻らない。
+    var hidden = false
+    var narrowest = CGFloat.infinity
+    for width in stride(from: CGFloat(600), through: 72, by: -1) {
+        bar.frame.size.width = width
+        bar.layoutSubtreeIfNeeded()
+        let shown = texts(tab)
+        let button = try closeButton(bar, at: 0)
+        #expect(!button.isHidden, "\(width)")
+        #expect(zip(shown, shown.dropFirst()).allSatisfy { $0.frame.maxX <= $1.frame.minX }, "\(width)")
+        if shown.count == 2 {
+            #expect(!hidden, "\(width)")
+            narrowest = shown[0].frame.width
+            #expect(shown[1].frame.maxX <= button.frame.minX, "\(width)")
+            #expect(try !isTruncated(shown[1]), "\(width)")
+        } else {
+            hidden = true
+            #expect(shown.first?.stringValue == name, "\(width)")
+        }
+    }
+    #expect(hidden)
+    let limit = ceil((shortest as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) + 4
+    #expect(narrowest >= limit && narrowest <= limit + 1)
+    bar.frame.size.width = 1000
+    update(0)
+    #expect(texts(tab).map(\.stringValue) == [name])
+    #expect(tab.accessibilityLabel() == "Gitビュー　\(name)")
 }
 
 @Test @MainActor func savingBeforeQuitClearsTheTabMarkWhileCandidatesAreOpen() async throws {

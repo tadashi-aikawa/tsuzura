@@ -52,6 +52,8 @@ enum PaneStyle {
     static let gitIgnoredMark = color("GitIgnoredMark", 0x7b7b7b, 0x898989)
     static let gitIgnoredMarkOnCursor = color("GitIgnoredMarkOnCursor", 0xd6d6d6, 0xd6d6d6)
     static let gitBranch = color("GitBranch", 0x404040, 0xd1d1d1)
+    /// 追跡先より先行している件数。ブランチとタグの一覧の「↑N push」と同じ色(`scripts/git-view/tsuzura.css` の `--ahead`)。
+    static let gitAhead = color("GitAhead", 0x0c6542, 0x4cba8a)
     static let gitDim = color("GitDim", 0xa3a3a3, 0x707070)
     static let gitBlank = color("GitBlank", 0xececea, 0x1e1e1e)
     static let jumpLabel = color("JumpLabel", 0xffcf54, 0xffcf54)

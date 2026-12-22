@@ -85,6 +85,13 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
     /// 消えたか、一覧に載せられなかったworktreeのブランチ。取り込み済みに畳まず、移動先にも使わない。
     package var unresolvedCheckoutRefs: [String] = []
 
+    /// 今のブランチが追跡先より先行しているコミットの数。ブランチ一覧の `↑` の件数と同じで、分岐していても数える。
+    /// 追跡先が無いか、detached HEADなら nil。`unpushed` の印と違い、ほかのブランチと推定の分は含めない。
+    package var aheadCount: Int? {
+        guard let branch else { return nil }
+        return refs.first { $0.ref.utf8.elementsEqual(branch.utf8) }?.ahead
+    }
+
     /// 未コミット変更の行。グラフの上から順。変更の無い作業ツリーは出さない。
     package var worktreeRows: [GitViewSelection] {
         if worktrees.isEmpty { return dirtyCount == 0 ? [] : [.uncommitted] }

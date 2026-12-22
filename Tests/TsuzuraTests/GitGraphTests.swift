@@ -257,6 +257,51 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
+    @Test func tabShowsCommitsTheCurrentBranchHasNotPushed() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            try Data("変更".utf8).write(to: root.appending(component: "0.txt"))
+            let graph = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let tab = try #require(browser.tabBar.subviews.last)
+            let name = root.lastPathComponent
+            @MainActor func shown() -> [String] {
+                browser.tabBar.layoutSubtreeIfNeeded()
+                return texts(tab).map(\.stringValue)
+            }
+            // 追跡先が無いブランチはpushできないので、件数を出さない。
+            #expect(shown() == [name])
+            try git(root, "remote", "add", "origin", "git@fixture.invalid:repo")
+            try git(root, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+            try git(root, "branch", "-q", "--set-upstream-to=origin/main")
+            // 裏のタブでも、アプリに戻ったときの読み直しで合わせる。
+            try sendEditorKeys("gt", in: window)
+            try #require(browser.activePane !== pane)
+            pane.applicationDidBecomeActive()
+            await graph.loading?.value
+            #expect(shown() == [name, "↑1"])
+            #expect(tab.accessibilityLabel() == "Gitビュー　\(name)　未pushのコミット1件")
+            #expect(browser.activePane !== pane)
+            try git(root, "commit", "--allow-empty", "-qm", "次")
+            pane.applicationDidBecomeActive()
+            await graph.loading?.value
+            #expect(shown() == [name, "↑2"])
+            // エディターを開いている間は、タブの名前がファイル名に変わるので出さない。
+            try sendEditorKeys("gT", in: window)
+            try #require(browser.activePane === pane)
+            try await waitFor { graph.state.selectedPath == "0.txt" }
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor != nil }
+            #expect(shown() == ["0.txt"])
+            try sendEditorKeys(":q\r", in: window)
+            #expect(shown() == [name, "↑2"])
+            try git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+            graph.reload()
+            await graph.loading?.value
+            #expect(shown() == [name])
+        }
+    }
+
     @Test func insertsToRightNavigatesAndClosesToLeft() async throws {
         try await withBrowser { browser, window in
             let original = browser.activePane

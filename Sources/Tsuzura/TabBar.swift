@@ -60,6 +60,7 @@ final class TabBar: NSView {
     private final class Tab: NSView {
         let label = NSTextField(labelWithString: "")
         let folderLabel = NSTextField(labelWithString: "")
+        let unpushedLabel = NSTextField(labelWithString: "")
         let unsavedMark = NSTextField(labelWithString: "●")
         let repositoryIcon = NSImageView()
         var iconWidth: CGFloat { repositoryIcon.isHidden ? 0 : 18 }
@@ -70,12 +71,22 @@ final class TabBar: NSView {
         private var shownNameWidth: CGFloat { Self.width(of: label.stringValue, font: label.font ?? .systemFont(ofSize: 13)) }
         /// 親フォルダ名と、その左の間隔。
         var folderWidth: CGFloat {
-            folderLabel.stringValue.isEmpty ? 0 : Self.folderGap + Self.width(of: folderLabel.stringValue, font: Self.folderFont)
+            folderLabel.stringValue.isEmpty ? 0 : Self.textGap + Self.width(of: folderLabel.stringValue, font: Self.folderFont)
+        }
+        /// 未pushの件数と、その左の間隔。
+        var unpushedWidth: CGFloat {
+            unpushedLabel.stringValue.isEmpty ? 0
+                : Self.textGap + Self.width(of: unpushedLabel.stringValue, font: Self.unpushedFont)
         }
         /// エディターのあるタブでは、編集と保存のたびにタブの幅が動かないよう、印が無い間も場所を空けておく。
         private(set) var markWidth: CGFloat = 0
         private static let folderFont = NSFont.systemFont(ofSize: 11)
-        private static let folderGap: CGFloat = 4
+        private static let unpushedFont = PaneFont.monospaced(ofSize: 11, weight: .semibold, digitsOnly: true)
+        private static let textGap: CGFloat = 4
+        /// 名前の先頭の1文字と省略記号が入る幅。名前がそれより短ければ全文の幅。
+        private var readableNameWidth: CGFloat {
+            min(shownNameWidth, Self.width(of: label.stringValue.prefix(1) + "…", font: label.font ?? .systemFont(ofSize: 13)))
+        }
         private static let unsavedMarkWidth = width(of: "●", font: .systemFont(ofSize: 13))
         private var selected = false
 
@@ -95,6 +106,9 @@ final class TabBar: NSView {
             folderLabel.lineBreakMode = .byTruncatingTail
             folderLabel.usesSingleLineMode = true
             folderLabel.setAccessibilityElement(false)
+            unpushedLabel.font = Self.unpushedFont
+            unpushedLabel.textColor = PaneStyle.gitAhead
+            unpushedLabel.setAccessibilityElement(false)
             unsavedMark.font = .systemFont(ofSize: 13)
             unsavedMark.textColor = PaneStyle.gitModified
             unsavedMark.setAccessibilityElement(false)
@@ -102,6 +116,7 @@ final class TabBar: NSView {
             repositoryIcon.setAccessibilityElement(false)
             addSubview(label)
             addSubview(folderLabel)
+            addSubview(unpushedLabel)
             addSubview(unsavedMark)
             addSubview(repositoryIcon)
             button.target = self
@@ -123,6 +138,7 @@ final class TabBar: NSView {
             label.font = selected ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: 13)
             label.textColor = color
             folderLabel.stringValue = item.folder ?? ""
+            unpushedLabel.stringValue = item.unpushedCount > 0 ? "↑\(item.unpushedCount)" : ""
             unsavedMark.isHidden = !item.isUnsaved
             markWidth = item.hasEditor ? Self.unsavedMarkWidth : 0
             repositoryIcon.isHidden = !item.isGitView
@@ -130,28 +146,38 @@ final class TabBar: NSView {
             button.normalColor = color
             let name = [title, item.folder].compactMap { $0 }.joined(separator: "　")
             button.setAccessibilityLabel("\(name)を閉じる")
-            setAccessibilityLabel([item.isGitView ? "Gitビュー" : nil, name, item.isUnsaved ? "未保存の変更あり" : nil]
+            setAccessibilityLabel([item.isGitView ? "Gitビュー" : nil, name,
+                                   item.unpushedCount > 0 ? "未pushのコミット\(item.unpushedCount)件" : nil,
+                                   item.isUnsaved ? "未保存の変更あり" : nil]
                 .compactMap { $0 }.joined(separator: "　"))
             setAccessibilitySelected(selected)
             needsDisplay = true
         }
 
-        /// 名前・親フォルダ名・未保存の印を左から詰めて置く。足りなければ、親フォルダ名、名前の順に縮める。
+        /// 名前・親フォルダ名・未pushの件数・未保存の印を左から詰めて置く。足りなければ、親フォルダ名、名前の順に縮める。
         func layoutText(from left: CGFloat, to right: CGFloat) {
             func place(_ field: NSTextField, x: CGFloat, width: CGFloat) {
                 let height = field.intrinsicContentSize.height
                 field.frame = NSRect(x: x, y: floor((bounds.height - height) / 2), width: max(0, width), height: height)
             }
-            let end = max(left, right - markWidth)
-            let isPlain = folderWidth == 0 && markWidth == 0
+            // どのリポジトリかが分からない件数は役に立たないので、名前が読めなくなる幅では件数を出さない。
+            let hidesUnpushed = right - markWidth - unpushedWidth - left < readableNameWidth
+            let unpushed = hidesUnpushed ? 0 : unpushedWidth
+            let end = max(left, right - markWidth - unpushed)
+            let isPlain = folderWidth == 0 && markWidth == 0 && unpushed == 0
             place(label, x: left, width: isPlain ? end - left : min(shownNameWidth, end - left))
             var x = label.frame.maxX
             let folder = min(folderWidth, end - x)
             // 1文字も読めない幅なら出さない。
-            folderLabel.isHidden = folder < Self.folderGap + 20 && folder < folderWidth || folderWidth == 0
+            folderLabel.isHidden = folder < Self.textGap + 20 && folder < folderWidth || folderWidth == 0
             if !folderLabel.isHidden {
-                place(folderLabel, x: x + Self.folderGap, width: folder - Self.folderGap)
+                place(folderLabel, x: x + Self.textGap, width: folder - Self.textGap)
                 x = folderLabel.frame.maxX
+            }
+            unpushedLabel.isHidden = unpushed == 0
+            if !unpushedLabel.isHidden {
+                place(unpushedLabel, x: x + Self.textGap, width: unpushed - Self.textGap)
+                x = unpushedLabel.frame.maxX
             }
             if right - x < markWidth, !unsavedMark.isHidden {
                 // 印も入らない幅では、閉じるボタンの場所に印を出す。未保存のタブはどのみち閉じられない。
@@ -192,6 +218,8 @@ final class TabBar: NSView {
         /// 同じ名前のファイルを見分けるための親フォルダ名。
         var folder: String?
         var isGitView = false
+        /// 今のブランチのまだpushしていないコミットの数。0なら出さない。
+        var unpushedCount = 0
         /// 操作中でないペインも含めて、エディターがあるか。
         var hasEditor = false
         var isUnsaved = false
@@ -260,7 +288,7 @@ final class TabBar: NSView {
         super.layout()
         let size = CloseButton.size
         let widths = fittedWidths(tabs.map {
-            $0.nameWidth + $0.folderWidth + $0.markWidth + $0.iconWidth + 2 * padding + gap + size
+            $0.nameWidth + $0.folderWidth + $0.unpushedWidth + $0.markWidth + $0.iconWidth + 2 * padding + gap + size
         })
         var x: CGFloat = 0
         for (tab, width) in zip(tabs, widths) {
