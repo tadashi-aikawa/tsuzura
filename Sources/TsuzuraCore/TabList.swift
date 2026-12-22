@@ -11,6 +11,25 @@ public enum TabCommand: Equatable, Sendable {
     }
 }
 
+/// 同じ名前のファイルどうしを見分けられる、最も短い親フォルダのパス。`paths` と同じ順に返す。
+/// 名前が重ならないファイルは nil。親フォルダ名も同じなら、違いが出る階層までさかのぼる。
+package func distinguishingFolders(of paths: [String]) -> [String?] {
+    // 区切りに結合文字が続く名前も分けられるよう、UTF-8のバイトで区切る。
+    let files = paths.map { path in
+        let parts = path.utf8.split(separator: UInt8(ascii: "/")).map { String(Substring($0)) }
+        return (path: path, name: parts.last ?? "", folders: (path.utf8.first == UInt8(ascii: "/") ? ["/"] : []) + parts.dropLast())
+    }
+    return files.map { file in
+        let rivals = files.filter { $0.name == file.name && $0.path != file.path }
+        guard !rivals.isEmpty else { return nil }
+        let count = (1...max(1, file.folders.count)).first { count in
+            !rivals.contains { $0.folders.suffix(count) == file.folders.suffix(count) }
+        } ?? file.folders.count
+        let folders = file.folders.suffix(count)
+        return folders.first == "/" ? "/" + folders.dropFirst().joined(separator: "/") : folders.joined(separator: "/")
+    }
+}
+
 package struct TabList<Content> {
     package private(set) var items: [Content]
     package private(set) var selectedIndex = 0

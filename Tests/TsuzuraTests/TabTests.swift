@@ -12,6 +12,12 @@ import Testing
     bar.layoutSubtreeIfNeeded()
 }
 
+private extension TabBar {
+    func update(titles: [String], selectedIndex: Int, gitTabs: Set<Int> = []) {
+        update(titles.enumerated().map { Item(title: $1, isGitView: gitTabs.contains($0)) }, selectedIndex: selectedIndex)
+    }
+}
+
 @MainActor private func closeButton(_ bar: TabBar, at index: Int) throws -> NSButton {
     bar.layoutSubtreeIfNeeded()
     let tabs = try #require(bar.accessibilityTabs() as? [NSView])
@@ -145,6 +151,122 @@ func draggingAWideTabToTheEdgeOfTheRowPassesAShortTab(wideFirst: Bool) throws {
     for tab in bar.subviews {
         let label = try #require(tab.subviews.first as? NSTextField)
         #expect(try !isTruncated(label), "\(label.stringValue)")
+    }
+}
+
+@MainActor private func texts(_ tab: NSView) -> [NSTextField] {
+    tab.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden && !$0.stringValue.isEmpty }
+}
+
+@Test @MainActor func tabBarKeepsTheUnsavedMarkAndDropsTheFolderFirstWhenShort() throws {
+    let bar = TabBar(frame: NSRect(x: 0, y: 0, width: 1000, height: 26))
+    func update(unsaved: Bool = true, selected: Int = 1) {
+        bar.update([TabBar.Item(title: "CLAUDE.md", folder: "tsuzura", hasEditor: true, isUnsaved: unsaved),
+                    TabBar.Item(title: "CLAUDE.md", folder: "parliament", hasEditor: true)], selectedIndex: selected)
+        bar.layoutSubtreeIfNeeded()
+    }
+    update()
+    let tab = bar.subviews[0]
+    #expect(texts(tab).map(\.stringValue) == ["CLAUDE.md", "tsuzura", "●"])
+    #expect(texts(bar.subviews[1]).map(\.stringValue) == ["CLAUDE.md", "parliament"])
+    #expect(try texts(tab).allSatisfy { try !isTruncated($0) })
+    #expect(tab.accessibilityLabel() == "CLAUDE.md　tsuzura　未保存の変更あり")
+    // 保存しても選択が移っても、タブの幅は動かない。
+    let frames = bar.subviews.map(\.frame)
+    update(unsaved: false)
+    #expect(bar.subviews.map(\.frame) == frames && texts(tab).map(\.stringValue) == ["CLAUDE.md", "tsuzura"])
+    update(selected: 0)
+    #expect(bar.subviews.map(\.frame) == frames)
+    #expect(try texts(tab).allSatisfy { try !isTruncated($0) })
+    for width in stride(from: CGFloat(500), through: 134, by: -1) {
+        bar.frame.size.width = width
+        bar.layoutSubtreeIfNeeded()
+        let shown = texts(tab)
+        let button = try closeButton(bar, at: 0)
+        #expect(shown.first?.stringValue == "CLAUDE.md" && shown.last?.stringValue == "●", "\(width)")
+        #expect(shown.last?.frame.width == shown.last.map { ceil($0.attributedStringValue.size().width) + 4 }, "\(width)")
+        #expect(zip(shown, shown.dropFirst()).allSatisfy { $0.frame.maxX <= $1.frame.minX }, "\(width)")
+        #expect(try #require(shown.last).frame.maxX <= button.frame.minX, "\(width)")
+        // 名前が切れるのは、親フォルダ名を消したあとだけ。
+        #expect(try shown.count == 2 || !isTruncated(shown[0]), "\(width)")
+    }
+    #expect(texts(tab).count == 2)
+    // 印も入らない幅では、閉じるボタンの場所に印を出す。広げると元に戻る。
+    for width in stride(from: CGFloat(133), through: 72, by: -1) {
+        bar.frame.size.width = width
+        bar.layoutSubtreeIfNeeded()
+        let mark = try #require(texts(tab).last)
+        let button = try closeButton(bar, at: 0)
+        #expect(mark.stringValue == "●" && tab.bounds.contains(mark.frame), "\(width)")
+        #expect(try !isTruncated(mark), "\(width)")
+        #expect(button.isHidden || mark.frame.maxX <= button.frame.minX, "\(width)")
+        #expect(try !closeButton(bar, at: 1).isHidden, "\(width)")
+    }
+    #expect(try closeButton(bar, at: 0).isHidden)
+    update(unsaved: false)
+    #expect(try !closeButton(bar, at: 0).isHidden)
+    bar.frame.size.width = 1000
+    update()
+    #expect(try !closeButton(bar, at: 0).isHidden)
+    #expect(bar.subviews.map(\.frame) == frames && texts(tab).map(\.stringValue) == ["CLAUDE.md", "tsuzura", "●"])
+}
+
+@Test @MainActor func savingBeforeQuitClearsTheTabMarkWhileCandidatesAreOpen() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        pane.open(path: pane.directoryPath + "/1.txt", edit: true)
+        try await waitFor { pane.fileEditor != nil }
+        try sendEditorKeys(":tabnew\r", in: window)
+        try sendEditorKeys("gTx", in: window)
+        let tab = browser.tabBar.subviews[0]
+        try #require(browser.activePane === pane && texts(tab).map(\.stringValue) == ["1.txt", "●"])
+        window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
+        try sendEditorKeys("r", in: window)
+        try #require(pane.isChoosingLocation)
+        #expect(await pane.saveBeforeQuit())
+        #expect(pane.isChoosingLocation && texts(tab).map(\.stringValue) == ["1.txt"])
+    }
+}
+
+@Test @MainActor func tabsShowTheFileOpenInTheEditorAndItsUnsavedMark() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let first = browser.activePane
+        let folder = URL(filePath: first.directoryPath).appending(component: "docs", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data("text".utf8).write(to: folder.appending(component: "1.txt"))
+        let bar = browser.tabBar
+        @MainActor func shown() -> [[String]] { bar.layoutSubtreeIfNeeded(); return bar.subviews.map { texts($0).map(\.stringValue) } }
+
+        first.open(path: first.directoryPath + "/1.txt", edit: true)
+        try await waitFor { first.fileEditor != nil }
+        #expect(window.title == "1.txt")
+        try sendEditorKeys(":tabnew\r", in: window)
+        let second = browser.activePane
+        #expect(shown() == [["1.txt"], ["~"]] && window.title == "~")
+        second.open(path: folder.path + "/1.txt", edit: true)
+        try await waitFor { second.fileEditor != nil }
+        #expect(shown() == [["1.txt", "~"], ["1.txt", "docs"]] && window.title == "1.txt")
+        try sendEditorKeys("x", in: window)
+        #expect(shown() == [["1.txt", "~"], ["1.txt", "docs", "●"]])
+        // 裏のタブと、分割して操作中でなくなったペインの未保存も示す。
+        try sendEditorKeys("gT", in: window)
+        #expect(shown() == [["1.txt", "~"], ["1.txt", "docs", "●"]])
+        try sendEditorKeys("gt", in: window)
+        try command("v", code: 9, in: window)
+        let list = browser.activePane
+        try #require(list !== second)
+        #expect(shown() == [["1.txt"], ["docs", "●"]] && window.title == "docs")
+        try command("h", code: 4, in: window)
+        try #require(browser.activePane === second)
+        #expect(shown() == [["1.txt", "~"], ["1.txt", "docs", "●"]])
+        try sendEditorKeys(":w\r", in: window)
+        try command("l", code: 37, in: window)
+        try await waitFor { !second.savingEditor && !second.editorDirty }
+        #expect(shown() == [["1.txt"], ["docs"]])
+        try command("h", code: 4, in: window)
+        try sendEditorKeys(":q\r", in: window)
+        #expect(second.fileEditor == nil && window.title == "docs")
+        #expect(shown() == [["1.txt"], ["docs"]])
     }
 }
 

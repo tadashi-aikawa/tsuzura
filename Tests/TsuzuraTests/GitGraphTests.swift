@@ -97,12 +97,23 @@ private func position(_ pane: PaneController) throws -> String {
             let graph = try await openGraph(browser, window)
             let pane = browser.activePane
             try await waitFor { graph.state.file != nil }
+            // Gitビューに戻るまでは、ロゴを外してファイル名を出す。
+            let tab = try #require((browser.tabBar.accessibilityTabs() as? [NSView])?.last)
+            let label = try #require(tab.subviews.first as? NSTextField)
+            let logo = try #require(tab.subviews.compactMap { $0 as? NSImageView }.first)
+            #expect(label.stringValue == root.lastPathComponent && !logo.isHidden)
             try sendEditorKeys("\r", in: window)
             try await waitFor { pane.fileEditor != nil }
+            #expect(label.stringValue == "0.txt" && window.title == "0.txt" && logo.isHidden)
+            #expect(tab.accessibilityLabel() == "0.txt")
             try sendEditorKeys("x", in: window)
+            #expect(tab.accessibilityLabel() == "0.txt　未保存の変更あり")
             let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
             #expect(field.showsUnsavedMark)
-            try sendEditorKeys(":q!\rz", in: window)
+            try sendEditorKeys(":q!\r", in: window)
+            #expect(label.stringValue == root.lastPathComponent && window.title == root.lastPathComponent && !logo.isHidden)
+            #expect(tab.accessibilityLabel() == "Gitビュー　\(root.lastPathComponent)")
+            try sendEditorKeys("z", in: window)
             #expect(pane.isChoosingLocation && !field.showsUnsavedMark)
             #expect(field.accessibilityLabel() == "現在のフォルダ" && field.toolTip == pane.directoryPath)
             graph.rowClicked?()

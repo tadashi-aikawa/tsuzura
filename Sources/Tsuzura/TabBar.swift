@@ -59,24 +59,50 @@ final class TabBar: NSView {
 
     private final class Tab: NSView {
         let label = NSTextField(labelWithString: "")
+        let folderLabel = NSTextField(labelWithString: "")
+        let unsavedMark = NSTextField(labelWithString: "●")
         let repositoryIcon = NSImageView()
         var iconWidth: CGFloat { repositoryIcon.isHidden ? 0 : 18 }
         let button = CloseButton(frame: .zero)
         // 名前の全文が入るラベルの幅。選択で太字に変わってもタブの幅が動かないよう、常に太字で測る。
-        // NSTextField は文字の左右に2 ptずつ余白を取るが、intrinsicContentSize には含まれない。
-        var nameWidth: CGFloat {
-            ceil((label.stringValue as NSString).size(withAttributes: [.font: NSFont.boldSystemFont(ofSize: 13)]).width) + 4
+        var nameWidth: CGFloat { Self.width(of: label.stringValue, font: .boldSystemFont(ofSize: 13)) }
+        /// 今の太さで描いた名前の幅。
+        private var shownNameWidth: CGFloat { Self.width(of: label.stringValue, font: label.font ?? .systemFont(ofSize: 13)) }
+        /// 親フォルダ名と、その左の間隔。
+        var folderWidth: CGFloat {
+            folderLabel.stringValue.isEmpty ? 0 : Self.folderGap + Self.width(of: folderLabel.stringValue, font: Self.folderFont)
         }
+        /// エディターのあるタブでは、編集と保存のたびにタブの幅が動かないよう、印が無い間も場所を空けておく。
+        private(set) var markWidth: CGFloat = 0
+        private static let folderFont = NSFont.systemFont(ofSize: 11)
+        private static let folderGap: CGFloat = 4
+        private static let unsavedMarkWidth = width(of: "●", font: .systemFont(ofSize: 13))
         private var selected = false
+
+        // NSTextField は文字の左右に2 ptずつ余白を取るが、intrinsicContentSize には含まれない。
+        private static func width(of text: String, font: NSFont) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: font]).width) + 4
+        }
 
         override init(frame: NSRect) {
             super.init(frame: frame)
             label.lineBreakMode = .byTruncatingTail
             label.usesSingleLineMode = true
             label.setAccessibilityElement(false)
+            folderLabel.font = Self.folderFont
+            folderLabel.textColor = .secondaryLabelColor
+            // 見分ける手がかりは先頭のフォルダ名なので、末尾を省略する。
+            folderLabel.lineBreakMode = .byTruncatingTail
+            folderLabel.usesSingleLineMode = true
+            folderLabel.setAccessibilityElement(false)
+            unsavedMark.font = .systemFont(ofSize: 13)
+            unsavedMark.textColor = PaneStyle.gitModified
+            unsavedMark.setAccessibilityElement(false)
             repositoryIcon.image = GitIcons.repository
             repositoryIcon.setAccessibilityElement(false)
             addSubview(label)
+            addSubview(folderLabel)
+            addSubview(unsavedMark)
             addSubview(repositoryIcon)
             button.target = self
             button.action = #selector(closeTab)
@@ -89,19 +115,51 @@ final class TabBar: NSView {
 
         required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-        func update(title: String, selected: Bool, git: Bool) {
+        func update(_ item: Item, selected: Bool) {
             self.selected = selected
+            let title = item.title
             let color: NSColor = selected ? .labelColor : .secondaryLabelColor
             label.stringValue = title
             label.font = selected ? .boldSystemFont(ofSize: 13) : .systemFont(ofSize: 13)
             label.textColor = color
-            repositoryIcon.isHidden = !git
+            folderLabel.stringValue = item.folder ?? ""
+            unsavedMark.isHidden = !item.isUnsaved
+            markWidth = item.hasEditor ? Self.unsavedMarkWidth : 0
+            repositoryIcon.isHidden = !item.isGitView
             repositoryIcon.contentTintColor = color
             button.normalColor = color
-            button.setAccessibilityLabel("\(title)を閉じる")
-            setAccessibilityLabel(git ? "Gitビュー　\(title)" : title)
+            let name = [title, item.folder].compactMap { $0 }.joined(separator: "　")
+            button.setAccessibilityLabel("\(name)を閉じる")
+            setAccessibilityLabel([item.isGitView ? "Gitビュー" : nil, name, item.isUnsaved ? "未保存の変更あり" : nil]
+                .compactMap { $0 }.joined(separator: "　"))
             setAccessibilitySelected(selected)
             needsDisplay = true
+        }
+
+        /// 名前・親フォルダ名・未保存の印を左から詰めて置く。足りなければ、親フォルダ名、名前の順に縮める。
+        func layoutText(from left: CGFloat, to right: CGFloat) {
+            func place(_ field: NSTextField, x: CGFloat, width: CGFloat) {
+                let height = field.intrinsicContentSize.height
+                field.frame = NSRect(x: x, y: floor((bounds.height - height) / 2), width: max(0, width), height: height)
+            }
+            let end = max(left, right - markWidth)
+            let isPlain = folderWidth == 0 && markWidth == 0
+            place(label, x: left, width: isPlain ? end - left : min(shownNameWidth, end - left))
+            var x = label.frame.maxX
+            let folder = min(folderWidth, end - x)
+            // 1文字も読めない幅なら出さない。
+            folderLabel.isHidden = folder < Self.folderGap + 20 && folder < folderWidth || folderWidth == 0
+            if !folderLabel.isHidden {
+                place(folderLabel, x: x + Self.folderGap, width: folder - Self.folderGap)
+                x = folderLabel.frame.maxX
+            }
+            if right - x < markWidth, !unsavedMark.isHidden {
+                // 印も入らない幅では、閉じるボタンの場所に印を出す。未保存のタブはどのみち閉じられない。
+                button.isHidden = true
+                place(unsavedMark, x: max(0, button.frame.midX - markWidth / 2), width: markWidth)
+            } else {
+                place(unsavedMark, x: x, width: min(markWidth, right - x))
+            }
         }
 
         @objc func closeTab() {
@@ -129,6 +187,16 @@ final class TabBar: NSView {
         }
     }
 
+    struct Item {
+        var title: String
+        /// 同じ名前のファイルを見分けるための親フォルダ名。
+        var folder: String?
+        var isGitView = false
+        /// 操作中でないペインも含めて、エディターがあるか。
+        var hasEditor = false
+        var isUnsaved = false
+    }
+
     static let height: CGFloat = 26
     private let padding: CGFloat = 14
     private let gap: CGFloat = 6
@@ -152,20 +220,20 @@ final class TabBar: NSView {
         for tab in tabs { tab.button.updateHover(at: point) }
     }
 
-    func update(titles: [String], selectedIndex: Int, gitTabs: IndexSet = []) {
-        if tabs.count != titles.count { press = nil }
-        isHidden = titles.count < 2
+    func update(_ items: [Item], selectedIndex: Int) {
+        if tabs.count != items.count { press = nil }
+        isHidden = items.count < 2
         setAccessibilityElement(!isHidden)
         setAccessibilityRole(.tabGroup)
         self.selectedIndex = selectedIndex
-        while tabs.count > titles.count { tabs.removeLast().removeFromSuperview() }
-        for (index, title) in titles.enumerated() {
+        while tabs.count > items.count { tabs.removeLast().removeFromSuperview() }
+        for (index, item) in items.enumerated() {
             if tabs.count == index {
                 let tab = Tab(frame: .zero)
                 addSubview(tab)
                 tabs.append(tab)
             }
-            tabs[index].update(title: title, selected: index == selectedIndex, git: gitTabs.contains(index))
+            tabs[index].update(item, selected: index == selectedIndex)
         }
         setAccessibilityTabs(tabs)
         setAccessibilityValue(tabs[selectedIndex])
@@ -191,7 +259,9 @@ final class TabBar: NSView {
     override func layout() {
         super.layout()
         let size = CloseButton.size
-        let widths = fittedWidths(tabs.map { $0.nameWidth + $0.iconWidth + 2 * padding + gap + size })
+        let widths = fittedWidths(tabs.map {
+            $0.nameWidth + $0.folderWidth + $0.markWidth + $0.iconWidth + 2 * padding + gap + size
+        })
         var x: CGFloat = 0
         for (tab, width) in zip(tabs, widths) {
             let left = x.rounded()
@@ -203,13 +273,9 @@ final class TabBar: NSView {
             let buttonX = max(0, tab.bounds.width - padding - size)
             tab.button.frame = NSRect(x: buttonX, y: (bounds.height - size) / 2, width: size, height: size)
             tab.button.isHidden = tab.bounds.width < size
-            let label = tab.label
-            let height = label.intrinsicContentSize.height
-            let leftInset = padding + tab.iconWidth
             tab.repositoryIcon.frame = NSRect(x: padding, y: floor((bounds.height - 13) / 2),
                                               width: min(13, max(0, buttonX - gap - padding)), height: 13)
-            label.frame = NSRect(x: leftInset, y: floor((bounds.height - height) / 2),
-                                 width: max(0, buttonX - gap - leftInset), height: height)
+            tab.layoutText(from: padding + tab.iconWidth, to: buttonX - gap)
         }
         updateCloseButtonHover()
         needsDisplay = true

@@ -11,6 +11,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if directoryPath.utf8.elementsEqual(home.path.utf8) { return "~" }
         return state.directory.lastPathComponent
     }
+    /// タブとタイトルバーに出す名前。
+    var tabTitle: String { fileEditor?.file.url.lastPathComponent ?? directoryTitle }
+    /// エディターで開いているファイルのパス。ホームは `~` に縮める。
+    var editorPath: String? { fileEditor.map { displayPath($0.file.url.path, home: home.path) } }
     var inputMode: InputMode { state.inputMode }
     var isLoading: Bool { state.isLoading }
     var cursorIndex: Int? { state.cursorIndex }
@@ -29,7 +33,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     private var previewRevision: UInt64 = 0
     var cursorDidChange: (() -> Void)?
-    var directoryDidChange: (() -> Void)?
+    /// フォルダ・エディターで開いているファイル・未保存の変更の有無のどれかが変わった。
+    var titleDidChange: (() -> Void)?
+    private var shownEditor: (path: String, unsaved: Bool)?
     var togglePreview: (() -> Void)?
     var openExternally: (URL) -> Void = { if !NSWorkspace.shared.open($0) { NSSound.beep() } }
     private(set) var fileEditor: FileEditorView?
@@ -570,7 +576,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         invalidateFeedback()
         operations.unregister(self)
         cursorDidChange = nil
-        directoryDidChange = nil
+        titleDidChange = nil
         layoutCommand = nil
         togglePreview = nil
         readTask?.cancel()
@@ -843,7 +849,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         pathField.isHidden = false
         pathField.setEditing(false)
         setStatus("")
-        directoryDidChange?()
+        titleDidChange?()
         reload()
     }
 
@@ -3271,6 +3277,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func updatePath() {
+        // 終了前の保存は候補の入力中にも終わる。パスの行は入力欄のままでも、タブの印は合わせる。
+        let editor = fileEditor.map { (path: $0.file.url.path, unsaved: $0.model.dirty) }
+        if editor?.path != shownEditor?.path || editor?.unsaved != shownEditor?.unsaved {
+            shownEditor = editor
+            titleDidChange?()
+        }
         guard locationEntry == nil else { return }
         let directoryChanged = displayedDirectory?.utf8.elementsEqual(directoryPath.utf8) != true
         if directoryChanged {
@@ -3286,7 +3298,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         pathField.show(path: displayPath(path, home: home.path), active: isActivePane, unsaved: editorDirty)
         pathField.copiedRange = copiedText?.pathRange
         pathField.toolTip = path
-        if directoryChanged { directoryDidChange?() }
+        if directoryChanged { titleDidChange?() }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {

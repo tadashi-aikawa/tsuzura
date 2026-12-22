@@ -131,13 +131,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     }
 
     private func configure(_ tab: PaneWorkspace) {
-        tab.activeDirectoryDidChange = { [weak self] in self?.updateTitle() }
+        tab.titleDidChange = { [weak self] in self?.updateTitle() }
         tab.updatePreview = { [weak self, weak tab] immediately in
             guard let self, workspace === tab else { return }
             updatePreview(immediately: immediately)
         }
         tab.togglePreview = { [weak self] in self?.togglePreview() }
-        tab.didChangeLayout = { [weak self] in self?.updateMinimumSize() }
+        tab.didChangeLayout = { [weak self] in
+            self?.updateMinimumSize()
+            self?.updateTitle()
+        }
         tab.widthForSplitting = { [weak self] width in
             guard let self, isPreviewEnabled, !isPreviewVisible else { return width }
             return workspaceWidthWithPreview
@@ -280,11 +283,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     }
 
     private func updateTitle() {
-        let title = activePane.directoryTitle
+        let title = activePane.tabTitle
         window?.title = title
         titleBar.label.stringValue = title
-        tabBar.update(titles: tabs.items.map { $0.activePane.directoryTitle }, selectedIndex: tabs.selectedIndex,
-                      gitTabs: IndexSet(tabs.items.indices.filter { tabs.items[$0].activePane.gitView != nil }))
+        var items = tabs.items.map { tab in
+            let pane = tab.activePane
+            return TabBar.Item(title: pane.tabTitle, isGitView: pane.gitView != nil && pane.fileEditor == nil,
+                               hasEditor: tab.panes.contains { $0.fileEditor != nil },
+                               isUnsaved: tab.panes.contains { $0.fileEditor?.model.dirty == true })
+        }
+        let editors = tabs.items.enumerated().compactMap { index, tab in tab.activePane.editorPath.map { (index, $0) } }
+        for ((index, _), folder) in zip(editors, distinguishingFolders(of: editors.map(\.1))) { items[index].folder = folder }
+        tabBar.update(items, selectedIndex: tabs.selectedIndex)
     }
 
     private func updatePreview(immediately: Bool = false) {

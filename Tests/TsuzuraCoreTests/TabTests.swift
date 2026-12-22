@@ -23,6 +23,22 @@ import Testing
     #expect(tabs.items == ["C"] && tabs.active == "C")
 }
 
+@Test(arguments: [
+    (["~/a/one.md", "~/a/two.md"], [nil, nil]),
+    (["~/a/CLAUDE.md", "~/b/two.md", "~/c/CLAUDE.md"], ["a", nil, "c"]),
+    // 親フォルダ名も同じなら、違いが出る階層までさかのぼる。
+    (["~/a/src/index.ts", "~/b/src/index.ts", "~/b/lib/index.ts"], ["a/src", "b/src", "lib"]),
+    (["~/x.md", "~/a/x.md", "/x.md", "/a/x.md"], ["~", "~/a", "/", "/a"]),
+    (["~/src/x.md", "~/a/src/x.md"], ["~/src", "a/src"]),
+    // 同じファイルどうしは見分けようがないので添えない。
+    (["~/a/x.md", "~/a/x.md"], [nil, nil]),
+    (["~/a/X.md", "~/b/x.md"], [nil, nil]),
+    ([], []),
+] as [([String], [String?])])
+func foldersDistinguishFilesWithTheSameName(paths: [String], folders: [String?]) {
+    #expect(distinguishingFolders(of: paths) == folders)
+}
+
 @Test func movingAndClosingTabsPreservesTheSelectedItem() {
     var tabs = TabList(first: "A")
     tabs.insert("B")

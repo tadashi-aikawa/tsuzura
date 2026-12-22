@@ -644,7 +644,7 @@ func fileEditorKeepsTheSavedHiddenPreviewSetting(_ ext: String) async throws {
     }
 }
 
-@Test @MainActor func fileEditorKeepsPanePathLayoutAndFolderTitleAcrossExternalOpen() async throws {
+@Test @MainActor func fileEditorKeepsPanePathLayoutAndUpdatesTitleAcrossExternalOpen() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
         let file = try #require(pane.previewEntry?.url)
@@ -663,7 +663,8 @@ func fileEditorKeepsTheSavedHiddenPreviewSetting(_ ext: String) async throws {
         #expect(pane.view.bounds.maxX - path.ring.frame.maxX == 18)
         #expect(browser.preview.view.superview == nil)
         #expect(path.toolTip == file.path)
-        #expect(bar.label.stringValue == "~" && window.title == "~")
+        let name = file.lastPathComponent
+        #expect(bar.label.stringValue == name && window.title == name)
 
         try sendEditorKeys("x", in: window)
         pane.open(path: child.path)

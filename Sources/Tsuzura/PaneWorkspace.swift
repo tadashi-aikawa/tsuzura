@@ -64,7 +64,7 @@ final class PaneWorkspace: NSView {
     private var controllers: [UUID: PaneController]
     private var dividers: [UUID: PaneDividerView] = [:]
     var updatePreview: ((_ immediately: Bool) -> Void)?
-    var activeDirectoryDidChange: (() -> Void)?
+    var titleDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
     var didChangeLayout: (() -> Void)?
     var widthForSplitting: ((CGFloat) -> CGFloat)?
@@ -98,10 +98,8 @@ final class PaneWorkspace: NSView {
             guard let self, activePane === pane else { return }
             updatePreview?(false)
         }
-        pane.directoryDidChange = { [weak self, weak pane] in
-            guard let self, activePane === pane else { return }
-            activeDirectoryDidChange?()
-        }
+        // 保存中に別のペインへ移ると、操作中でないペインの未保存の印が後から消える。
+        pane.titleDidChange = { [weak self] in self?.titleDidChange?() }
         pane.togglePreview = { [weak self] in self?.togglePreview?() }
         pane.layoutCommand = { [weak self] command in self?.handle(command) }
         addSubview(pane.view)
@@ -209,7 +207,7 @@ final class PaneWorkspace: NSView {
         activePane.isActivePane = true
         addSubview(activePane.view, positioned: .above, relativeTo: nil)
         window?.makeFirstResponder(activePane.preferredResponder)
-        activeDirectoryDidChange?()
+        titleDidChange?()
         updatePreview?(true)
     }
 
