@@ -64,7 +64,9 @@ final class PaneOperations {
                 editor.reloadGitBase()
             }
             if let view = pane.gitView {
-                if view.graph?.syncRepository == repo || marked.contains(view) {
+                // 最初のグラフを読んでいる途中か、worktreeの一覧を取れなかったタブは、どのリポジトリかが分からない。
+                // 古いrefを読んでいることがあるので読み直す。
+                if view.graph?.syncRepository == nil || view.graph?.syncRepository == repo || marked.contains(view) {
                     if refresh && view !== updatedView { pane.reload() }
                 }
             } else if checkout {

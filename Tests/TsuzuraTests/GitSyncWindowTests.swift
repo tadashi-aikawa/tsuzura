@@ -250,6 +250,24 @@ struct GitSyncWindowTests {
         }
     }
 
+    @Test func syncReloadsTabsStillReadingTheirFirstGraph() async throws {
+        try await withBrowser { browser, window in
+            _ = try repository(browser.activePane)
+            let opened = try await openGraph(browser, window)
+            let repo = try #require(opened.graph?.syncRepository)
+            try sendEditorKeys("gT", in: window)
+            browser.activePane.workspace?.openGitView?(opened.reader)
+            let pane = browser.activePane
+            let view = try #require(pane.gitView)
+            let first = try #require(view.loading)
+            try #require(view !== opened && view.graph == nil)
+            pane.operations.finishSync(repo, pullStarted: false, checkout: false, refresh: true)
+            #expect(first.isCancelled)
+            await view.loading?.value
+            #expect(view.graph?.syncRepository == repo)
+        }
+    }
+
     @Test func syncFromBranchList() async throws {
         try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { browser, window in
             let root = try repository(browser.activePane)
