@@ -72,6 +72,27 @@ package struct GitWorktree {
         }
     }
 
+    /// エディターで開いているファイルから配下を探すときの起点。最も内側の作業ツリーのルートを返す。
+    /// 作業ツリーの外と、ルートからの列挙に出てこない無視されたファイルでは nil。
+    package static func searchRoot(for file: URL, timeLimit: Duration = .seconds(1)) async -> URL? {
+        let directory = file.deletingLastPathComponent()
+        return try? await GitViewReader.background { cancelled -> URL? in
+            guard let worktree = Self(containing: directory, isCancelled: cancelled), worktree.relativeDirectory != nil,
+                  let executable = Self.executable() else { return nil }
+            var remaining = 64 * 1024
+            var isListed = false
+            // 列挙と同じ条件で調べる。追跡済みなら .gitignore に一致していても候補に出る。
+            _ = worktree.read(["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                               "--", file.lastPathComponent],
+                              executable: executable, configurationHome: nil, mode: .descendants,
+                              deadline: .now + timeLimit, isCancelled: cancelled, remainingBytes: &remaining) { _ in
+                isListed = true
+                return true
+            }
+            return isListed ? worktree.rootForNavigation(from: directory, isCancelled: cancelled) : nil
+        }
+    }
+
     // sandbox-exec は最初の Git に exec で置き換わる。子プロセスは Git 自身も含めて作らせない。
     private static let readSandbox = """
         (version 1)

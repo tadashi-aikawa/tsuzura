@@ -12,6 +12,8 @@ final class PaneOperations {
         pulling != nil || panes.allObjects.contains { $0.isOperating && $0.gitView == nil }
     }
     private(set) var pulling: URL?
+    /// 候補の確定中に読んだ本文が、pullをまたいでいないかを確かめる。
+    private(set) var pullGeneration: UInt64 = 0
 
     func reserve(_ repo: String, action: GitSync.Action? = nil, source: GitView? = nil, showActivity: Bool = true) -> Bool {
         guard activeRepositories[repo] == nil else { return false }
@@ -38,8 +40,12 @@ final class PaneOperations {
             }
         }
         pulling = root
+        pullGeneration += 1
         // 読み込み開始後にpullをまたいだ古い本文をエディターに渡さない。
-        for pane in panes.allObjects where pane.fileEditor == nil { pane.fileRead?.cancel() }
+        for pane in panes.allObjects {
+            pane.cancelFileJump()
+            if pane.fileEditor == nil { pane.fileRead?.cancel() }
+        }
     }
 
     func finishSync(_ repo: String, pullStarted: Bool, checkout: Bool, refresh: Bool,

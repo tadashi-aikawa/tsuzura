@@ -113,24 +113,35 @@ final class PaneWorkspace: NSView {
         pane.refuse()
     }
 
+    private var splitBounds: CGRect {
+        var result = bounds
+        result.size.width = widthForSplitting?(bounds.width) ?? bounds.width
+        return result
+    }
+
+    /// 操作中のペインを分割できない理由。分割できるなら nil。
+    func splitRefusal(_ axis: SplitAxis) -> String? {
+        if activePane.gitView != nil { return "Gitビューは分割できません" }
+        if arrangement.canSplit(axis, in: splitBounds) { return nil }
+        return axis == .columns ? "左右に分割する幅が足りません" : "上下に分割する高さが足りません"
+    }
+
+    /// 右に新しいペインを開いてフォーカスを移す。分割できなければ nil。
+    func openRightPane() -> PaneController? {
+        guard splitRefusal(.columns) == nil else { return nil }
+        handle(.split(.columns))
+        return activePane
+    }
+
     private func handle(_ command: LayoutCommand) {
         cancelJump()
         let original = activePane
         defer { if activePane !== original { updateFocus(from: original) } }
         switch command {
         case .split(let axis):
-            guard original.gitView == nil else {
-                refuse(original, "Gitビューは分割できません")
-                return
-            }
+            if let reason = splitRefusal(axis) { refuse(original, reason); return }
             let id = UUID()
-            var splitBounds = bounds
-            splitBounds.size.width = widthForSplitting?(bounds.width) ?? bounds.width
-            guard arrangement.split(axis, new: id, in: splitBounds) else {
-                original.setStatus(axis == .columns ? "左右に分割する幅が足りません" : "上下に分割する高さが足りません")
-                original.refuse()
-                return
-            }
+            guard arrangement.split(axis, new: id, in: splitBounds) else { return }
             let pane = original.splitCopy()
             controllers[id] = pane
             install(pane)

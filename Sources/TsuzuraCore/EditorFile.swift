@@ -207,6 +207,13 @@ enum EditorFileBackup {
 }
 
 extension GitViewReader {
+    /// ルートからの相対パス。作業ツリーの外なら nil。
+    package func path(of url: URL) -> String? {
+        let prefix = root.path + "/"
+        guard url.path.utf8.starts(with: prefix.utf8) else { return nil }
+        return String(decoding: url.path.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
+    }
+
     package func readEditorFile(path: String) throws -> EditorFile {
         // 開いたあとでworktreeの跡に別のリポジトリが置かれたら、読み直しもしない。保存はファイルの照合で止まる。
         try checkIdentity()

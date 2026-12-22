@@ -106,9 +106,8 @@ private final class RecentFileSearchFixture: RecentFileSearching {
         }
         try sendEditorKeys("\r", in: window)
         try await waitFor { browser.activePane.directoryPath == folder.path && !browser.activePane.isLoading }
-        if key == "r" { try await waitFor { browser.activePane.fileEditor != nil } }
         #expect(browser.panes.count == count + 1 && browser.activePane.gitView == nil)
-        #expect((browser.activePane.fileEditor != nil) == (key == "r"))
+        #expect(browser.activePane.fileEditor?.file.url.path == (key == "z" ? nil : target.path))
         if key != "z" { #expect(browser.activePane.previewEntry?.path == target.path) }
         try sendEditorKeys("gT", in: window)
         #expect(browser.activePane === source && window.firstResponder === source.preferredResponder)

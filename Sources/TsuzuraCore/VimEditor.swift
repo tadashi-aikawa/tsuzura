@@ -20,6 +20,32 @@ package final class VimEditor {
         case save(force: Bool, close: Bool), close(force: Bool), tab(TabCommand)
         case showGitDiff, moveGitDiff(forward: Bool), revertGitHunk
         case jump(op: String?, count: Int)
+        case openFolder
+        /// ファイル内のジャンプリストだけでは `count` 回移れない。
+        case travelFile(count: Int, forward: Bool)
+    }
+    /// ファイルを離れたときのカーソルとジャンプリスト。
+    package struct Place {
+        fileprivate let position: EditorJumpList.Position
+        fileprivate let jumps: EditorJumpList
+
+        func steps(forward: Bool) -> Int { jumps.steps(from: position, forward: forward) }
+
+        /// 指定の方向へ移れるだけ移った位置。
+        func exhausted(forward: Bool) -> Self {
+            let count = steps(forward: forward)
+            var jumps = jumps
+            guard count > 0, let end = jumps.travel(from: position, by: count, forward: forward) else { return self }
+            return Self(position: end, jumps: jumps)
+        }
+
+        /// 外で短くなった本文に残っている行へ収めた位置。
+        func fitted(to lineCount: Int) -> Self {
+            var position = position, jumps = jumps
+            position.row = min(position.row, lineCount - 1)
+            jumps.keepRows(through: lineCount - 1)
+            return Self(position: position, jumps: jumps)
+        }
     }
     package enum ScrollRequest: Equatable { case top, center, bottom, halfPage(topRow: Int?) }
     package struct Register: Equatable {
@@ -240,6 +266,25 @@ package final class VimEditor {
         jumps.keepRows(through: lineCount - 1)
     }
 
+    package var place: Place { Place(position: jumpPosition, jumps: jumps) }
+
+    /// 別のファイルを開いて離れるときの位置。戻ってから進むと、記録した位置を通って次のファイルへ続く。
+    package var departure: Place {
+        var jumps = jumps
+        jumps.record(jumpPosition)
+        return Place(position: jumpPosition, jumps: jumps)
+    }
+
+    package func jumpSteps(forward: Bool) -> Int { place.steps(forward: forward) }
+
+    /// 離れたときの位置へ戻し、続けて `count` 回移る。外で短くなったファイルでは残っている行に収める。
+    package func restore(_ place: Place, travelling count: Int, forward: Bool) {
+        jumps = place.jumps
+        jumps.keepRows(through: lineCount - 1)
+        move(to: place.position)
+        if count > 0 { _ = travelJumpList(count: count, forward: forward) }
+    }
+
     package func copySearch(from previous: VimEditor) {
         highlightedPattern = previous.highlightedPattern
     }
@@ -430,11 +475,15 @@ package final class VimEditor {
         remember(previous, change: nil)
     }
 
-    private func travelJumpList(count: Int, forward: Bool) {
-        guard let position = jumps.travel(from: jumpPosition, by: count, forward: forward),
-              position.row < lineCount else { return }
+    private func travelJumpList(count: Int, forward: Bool) -> Bool {
+        guard let position = jumps.travel(from: jumpPosition, by: count, forward: forward) else { return false }
+        if position.row < lineCount { move(to: position) }
+        return true
+    }
+
+    private func move(to position: EditorJumpList.Position) {
         desiredColumn = nil
-        let target = position.row
+        let target = min(position.row, lineCount - 1)
         let start = buffer.starts[target]
         cursor = buffer.normal(start + min(position.column, buffer.lineEnd(target) - start))
     }
@@ -648,6 +697,7 @@ package final class VimEditor {
         if mode == .normal {
             if keys == "gt" { return .tab(.next) }
             if keys == "gT" { return .tab(.previous) }
+            if keys == " o" || keys == " O" { return .openFolder }
             if keys == " d" { return .showGitDiff }
             if keys == " u" || keys == " U" { return .revertGitHunk }
             if keys == " j" || keys == " J" { return .moveGitDiff(forward: true) }
@@ -922,7 +972,8 @@ package final class VimEditor {
                 }
                 modified = false
             case "\u{0f}", "\t":
-                travelJumpList(count: count, forward: motion == "\t")
+                let forward = motion == "\t"
+                if !travelJumpList(count: count, forward: forward) { return .travelFile(count: count, forward: forward) }
                 modified = false
             case ".":
                 if let lastChange {

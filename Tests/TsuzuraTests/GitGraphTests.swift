@@ -80,7 +80,7 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
-    @Test func quickSwitchInGitEditorUsesTheEditedFolderAndRestoresFocus() async throws {
+    @Test func quickSwitchInGitEditorUsesTheGitRootAndRestoresFocus() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let root = try repository(browser.activePane)
             let folder = root.appending(component: "src", directoryHint: .isDirectory)
@@ -96,9 +96,11 @@ private func position(_ pane: PaneController) throws -> String {
             try sendEditorKeys("x", in: window)
             window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
             try sendEditorKeys("f", in: window)
+            let input = try #require(window.firstResponder as? NSTextView)
+            input.insertText("example", replacementRange: input.selectedRange())
             let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
             try await waitFor { list.selectedPath == file.path }
-            #expect(list.selectedCandidate?.displayPath == "example.txt")
+            #expect(list.selectedCandidate?.displayPath == "src/example.txt")
             let table = try #require(list.documentView as? FileTableView)
             window.contentView?.layoutSubtreeIfNeeded()
             try await waitFor { mark(in: table, row: 0)?.stringValue == "?" }

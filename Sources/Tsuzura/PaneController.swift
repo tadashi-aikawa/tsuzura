@@ -41,6 +41,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private(set) var fileEditor: FileEditorView?
     private(set) var fileRead: Task<Void, Never>?
     private var gitEditorPath: String?
+    private struct OpenedFile {
+        let url: URL
+        let gitReader: GitViewReader?
+        let gitPath: String?
+    }
+    private var fileJumps = EditorFileJumpList<OpenedFile>()
+    private(set) var fileJumpTask: Task<Void, Never>?
+    // 前後のファイルを読んでいる間に続けて入力した Ctrl+O(偽)と Ctrl+I(真)。
+    private var queuedFileJumps: [Bool] = []
     private(set) var savingEditor = false
     var editorDirty: Bool { fileEditor?.model.dirty == true || commitPanel != nil }
     var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
@@ -66,7 +75,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             updatePath()
             updateRowColors()
             fileEditor?.active = isActivePane
-            if !isActivePane && fileEditor == nil { fileRead?.cancel() }
+            if !isActivePane {
+                cancelFileJump()
+                if fileEditor == nil { fileRead?.cancel() }
+            }
         }
     }
     private var readTask: Task<Void, Never>?
@@ -77,8 +89,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     private let gitStatusLoader: GitStatusLoader
     private var gitStatus: GitFolderStatus? {
-        didSet { pathCompletionList.setGitStatus(gitStatus, ambiguousPaths: state.ambiguousPaths) }
+        didSet { if !usesLocationGitStatus { showPaneGitStatusInCandidates() } }
     }
+    /// 候補の印を、ペインの一覧ではなく検索の起点のフォルダで取得しているか。
+    private var usesLocationGitStatus = false
     private var gitStatusGeneration: UInt64 = 0
     private(set) var gitStatusTask: Task<Void, Never>?
     private var gitStatusWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
@@ -127,7 +141,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private struct LocationEntry {
         let id = UUID()
         let kind: LocationEntryKind
-        let directory: URL
+        var directory: URL
+        /// Gitビューの f で選んだ行のworktree。確定時に所属とブランチを照合し、開いたエディターにも引き継ぐ。
+        var worktree: (reader: GitViewReader, source: GitCommitGraph.WorktreeSource)?
+        var opensRightPane = false
         var query: PathCompletionQuery?
         var listings: [Data: PathListing] = [:]
         var queuedCommands: [PathCompletionCommand] = []
@@ -137,6 +154,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var changes: GitChangePreview?
         var filteredDescendantCount: Int?
         var descendantSubmitMessage: String?
+        var refusal: String?
         var grepExecutable: URL?
         var grepResult: GrepSearch.Snapshot?
         var hasCurrentGrepResult = false
@@ -529,7 +547,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let gitReader {
             initial = PaneState(directory: gitReader.root, fileSystem: state.fileSystem)
             initial.showsHiddenFiles = state.showsHiddenFiles
-        } else if gitView != nil, let file = fileEditor?.file.url {
+        } else if let file = fileEditor?.file.url, gitView != nil || !isListing(folderOf: file) {
             // Gitビューのペインの一覧は作業ツリーのルートのまま。編集中のファイルのフォルダを開く。
             initial = state.copy(focusing: file)
         } else {
@@ -544,8 +562,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return copy
     }
 
+    private func isListing(folderOf file: URL) -> Bool {
+        state.directory.path.utf8.elementsEqual(file.deletingLastPathComponent().path.utf8)
+    }
+
     func cancelPendingKeys() {
         dismissDiscard()
+        cancelFileJump()
         fileEditor?.dismissGitPreview()
         invalidateFeedback()
         cancelGitNavigation()
@@ -584,6 +607,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         dismissDiscard()
         pushPanel?.dismiss()
         fileRead?.cancel()
+        cancelFileJump()
         isClosed = true
         gitView?.stop()
         invalidateFeedback()
@@ -1166,6 +1190,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func handle(_ key: KeyStroke?, in editor: FileEditorView) -> Bool {
+        if fileJumpTask != nil {
+            // 続けて入力した Ctrl+O・Ctrl+I は、ファイルを開いてから1回ずつ移る。別の操作は読み込みより優先する。
+            if let character = key?.editorJumpCharacter ?? key?.editorCharacter, "\u{0f}\t".contains(character) {
+                queuedFileJumps.append(character == "\t")
+                return true
+            }
+            cancelFileJump()
+        }
         if editor.dismissGitPreview(), key?.editorCharacter == "\u{1b}" { return true }
         editor.clearYankHighlight()
         if awaitingQuickSwitch {
@@ -1228,6 +1260,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             holdsLastKey = true
             editor.revertGitHunk()
         case .moveGitDiff(let forward): editor.moveGitDiff(forward: forward)
+        case .openFolder: openEditorFolder(of: editor)
+        case .travelFile(let count, let forward): travelFile(count: count, forward: forward, from: editor)
         case nil:
             if let direction = editor.model.searchInput, searchField == nil { beginSearch(direction: direction) }
         }
@@ -1709,18 +1743,128 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         editor.reload(file)
     }
 
+    /// エディターの Space o。未保存の本文とGitビューは残し、一覧を新しいタブに開く。
+    private func openEditorFolder(of editor: FileEditorView) {
+        // 一覧へ移ったあとの o の長押しで、新規作成を始めない。
+        holdsLastKey = true
+        guard !editorDirty, gitView == nil else {
+            _ = workspace?.openListingTab?()
+            return
+        }
+        let file = editor.file.url
+        leaveEditor(force: false)
+        showInListing(file)
+    }
+
+    /// 一覧をファイルのフォルダへ移し、カーソルを合わせる。すでに表示している行なら、履歴を積まずカーソルだけを移す。
+    private func showInListing(_ file: URL) {
+        if !state.isLoading, isListing(folderOf: file),
+           let index = state.entries.firstIndex(where: { $0.path.utf8.elementsEqual(file.path.utf8) }) {
+            state.placeCursor(at: index)
+            render()
+        } else {
+            let request = state.navigate(to: .file(file))
+            render()
+            load(request)
+        }
+    }
+
+    /// 読み込んだファイルをこのペインのエディターで開く。背後の一覧も移し、:q でそのファイルの行へ戻れるようにする。
+    @discardableResult
+    private func replaceEditor(with file: EditorFile, gitPath: String? = nil) -> FileEditorView {
+        if let editor = fileEditor { removeFileEditor(editor, keepingFileJumps: true) }
+        setStatus("")
+        // Gitビューの背後の一覧は作業ツリーのルートのまま残す。
+        if gitView == nil { showInListing(file.url) }
+        gitEditorPath = gitPath
+        return showEditor(file)
+    }
+
+    private func openedFile(in editor: FileEditorView) -> OpenedFile {
+        OpenedFile(url: editor.file.url, gitReader: editor.file.gitReader, gitPath: gitEditorPath)
+    }
+
+    /// ファイル内のジャンプリストを使い切った Ctrl+O・Ctrl+I。同じペインで開いた前後のファイルへ移る。
+    private func travelFile(count: Int, forward: Bool, from editor: FileEditorView) {
+        guard fileJumps.target(count: count, forward: forward, current: editor.model.jumpSteps(forward: forward)) != nil else { return }
+        guard !editorDirty else {
+            setStatus("編集中のファイルを先に保存してください")
+            return
+        }
+        guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
+        let caret = editor.textView.selectedRange()
+        fileJumpTask = Task { [weak self, fs = state.fileSystem] in
+            var checked = 0
+            while let self, !Task.isCancelled {
+                let current = editor.model.jumpSteps(forward: forward)
+                guard fileJumps.target(count: count, forward: forward, current: current) != nil,
+                      let next = fileJumps.neighbor(checked, forward: forward) else {
+                    fileJumpTask = nil
+                    setStatus("\(forward ? "次" : "前")のファイルを開けません")
+                    // 続けて入力した逆方向の移動は、1回ずつ入力したときと同じく受け付ける。
+                    resumeFileJumps()
+                    return
+                }
+                let source = next.visit.file
+                let file = await FileIO.run {
+                    if let reader = source.gitReader, let path = source.gitPath { return try? reader.readEditorFile(path: path) }
+                    return try? fs.readEditorFile(source.url)
+                }
+                guard !Task.isCancelled else { return }
+                guard !isClosed, isActivePane, fileEditor === editor, !editorDirty, !savingEditor,
+                      editor.model.mode == .normal, state.inputMode == .navigation,
+                      editor.textView.selectedRange() == caret else { cancelFileJump(); return }
+                // 消えたファイルと、エディターで開けなくなったファイルは飛ばす。通り過ぎるファイルも回数に数えない。
+                guard let file else { fileJumps.drop(next); continue }
+                fileJumps.fit(next, to: file)
+                guard let target = fileJumps.target(count: count, forward: forward, current: current),
+                      target.distance == checked else { checked += 1; continue }
+                let queued = queuedFileJumps
+                cancelFileJump()
+                guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
+                let existing = focusOpenEditor?(file.url, file)
+                guard existing == nil || existing === self else { return }
+                fileJumps.travel(to: target, leaving: .init(file: openedFile(in: editor), place: editor.model.place))
+                // 同じパスへ移るときも、開いたときの保存先の条件と読み直した本文に替える。
+                let opened = replaceEditor(with: file, gitPath: source.gitPath)
+                opened.model.restore(target.visit.place, travelling: target.remaining, forward: forward)
+                opened.superview?.layoutSubtreeIfNeeded()
+                opened.render()
+                queuedFileJumps = queued
+                resumeFileJumps()
+                return
+            }
+        }
+    }
+
+    private func resumeFileJumps() {
+        while fileJumpTask == nil, !queuedFileJumps.isEmpty, let editor = fileEditor {
+            let forward = queuedFileJumps.removeFirst()
+            if case .travelFile(let count, let forward) = editor.key(forward ? "\t" : "\u{0f}") {
+                travelFile(count: count, forward: forward, from: editor)
+            }
+        }
+    }
+
+    func cancelFileJump() {
+        fileJumpTask?.cancel()
+        fileJumpTask = nil
+        queuedFileJumps = []
+    }
+
+    private func moveCursor(in editor: FileEditorView?, toFileOffset offset: Int?) {
+        guard let offset, let editor, !editor.model.dirty else { return }
+        editor.model.placeCursor(editor.file.editorOffset(forFileOffset: offset))
+        editor.superview?.layoutSubtreeIfNeeded()
+        editor.render()
+    }
+
     /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
     private func openEditor(_ url: URL, grepOffset: Int? = nil, openingExternally: Bool = true) {
         guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
-        func position(_ editor: FileEditorView?) {
-            guard let grepOffset, let editor, !editor.model.dirty else { return }
-            editor.model.placeCursor(editor.file.editorOffset(forFileOffset: grepOffset))
-            editor.superview?.layoutSubtreeIfNeeded()
-            editor.render()
-        }
         fileRead?.cancel()
         if let existing = focusOpenEditor?(url, nil) {
-            position(existing.fileEditor)
+            moveCursor(in: existing.fileEditor, toFileOffset: grepOffset)
             return
         }
         fileRead = Task { [weak self, fs = state.fileSystem] in
@@ -1734,10 +1878,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 return
             }
             if let existing = focusOpenEditor?(url, file) {
-                position(existing.fileEditor)
+                moveCursor(in: existing.fileEditor, toFileOffset: grepOffset)
                 return
             }
-            position(showEditor(file))
+            moveCursor(in: showEditor(file), toFileOffset: grepOffset)
         }
     }
 
@@ -1771,9 +1915,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if gitView?.state.selection?.isWorkingTree == true { gitView?.reload(automatically: true) }
     }
 
-    private func removeFileEditor(_ editor: FileEditorView) {
+    private func removeFileEditor(_ editor: FileEditorView, keepingFileJumps: Bool = false) {
         workspace?.cancelEditorJump()
         fileRead?.cancel()
+        cancelFileJump()
+        if !keepingFileJumps { fileJumps = EditorFileJumpList() }
         gitEditorPath = nil
         fileEditor = nil
         editor.removeFromSuperview()
@@ -1947,7 +2093,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             pathField.placeholderString = "このフォルダの配下を全文検索"
         case .descendants:
             pathField.stringValue = ""
-            pathField.placeholderString = "このフォルダの配下を絞り込む"
+            // エディターの起点は非同期に決まる。空欄でプレースホルダーを変えると編集が終わるので、起点によらない文言にする。
+            pathField.placeholderString = fileEditor != nil ? "ファイルとフォルダを絞り込む"
+                : gitView != nil ? "Gitルートの配下を絞り込む" : "このフォルダの配下を絞り込む"
         case .gitChanges:
             pathField.stringValue = ""
             pathField.placeholderString = "Gitの変更を絞り込む"
@@ -1975,6 +2123,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func updateLocationCandidates(_ text: String) {
         guard let kind = locationEntry?.kind else { return }
         cancelLocationSubmit()
+        locationEntry?.refusal = nil
         if kind == .grep { searchContents(text); return }
         if kind.usesDescendantSnapshot {
             descendantFilterTask?.cancel()
@@ -2089,10 +2238,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 locationEntry?.hasCurrentGrepResult = true
                 pathCompletionList.show(update.matches.map(\.candidate), areDirectories: false, gitDirectory: directory)
                 if !update.matches.isEmpty { pathCompletionList.select(row ?? 0) }
-                setStatus(update.status)
+                showGrepStatus()
                 cursorDidChange?()
             }
         }
+    }
+
+    private func showGrepStatus() {
+        let status = locationEntry?.grepResult?.status ?? ""
+        setStatus(locationEntry?.refusal.map { $0 + "　" + status } ?? status)
     }
 
     private func cancelLocationSearch() {
@@ -2110,10 +2264,50 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         descendantFilterTask = nil
     }
 
+    /// エディターでは編集中のファイルの作業ツリー、Gitビューでは選んだ行のworktreeのルートから探す。
     private func startDescendantSearch() {
+        guard let id = locationEntry?.id else { return }
+        if let file = fileEditor?.file.url {
+            descendantSearchTask = Task { [weak self] in
+                let root = await GitWorktree.searchRoot(for: file)
+                guard let self, !Task.isCancelled, locationEntry?.id == id else { return }
+                if let root { locationEntry?.directory = root }
+                enumerateDescendants()
+            }
+        } else if let gitView {
+            // グラフが届くまでは、Gitビューを開いた作業ツリーから探す。
+            let source = gitView.worktreeSource ?? .row
+            guard let reader = gitView.diffReader else {
+                closeLocationEntry()
+                setStatus("このworktreeを開けません")
+                return
+            }
+            descendantSearchTask = Task { [weak self] in
+                let result = await reader.withWorktree(source) { $0 }
+                guard let self, !Task.isCancelled, locationEntry?.id == id else { return }
+                guard case .success(let reader) = result else {
+                    closeLocationEntry()
+                    showUnavailableWorktree(source)
+                    return
+                }
+                locationEntry?.directory = reader.root
+                locationEntry?.worktree = (reader, source)
+                enumerateDescendants()
+            }
+        } else {
+            enumerateDescendants()
+        }
+    }
+
+    private func showPaneGitStatusInCandidates() {
+        pathCompletionList.setGitStatus(gitStatus, ambiguousPaths: state.ambiguousPaths)
+    }
+
+    private func enumerateDescendants() {
         guard let entry = locationEntry else { return }
-        // Gitビューのペインには一覧の状態取得がない。エディターでは起点もルートと異なり得る。
-        if gitView != nil {
+        // Gitビューのペインには一覧の状態取得がない。エディターでは起点が一覧のフォルダと異なり得る。
+        if gitView != nil || !entry.directory.path.utf8.elementsEqual(state.directory.path.utf8) {
+            usesLocationGitStatus = true
             pathCompletionList.setGitStatus(nil, ambiguousPaths: [])
             locationGitStatusTask = Task { [weak self, gitStatusLoader, id = entry.id, directory = entry.directory] in
                 let status = await gitStatusLoader.load(in: directory, after: .now)
@@ -2173,7 +2367,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .capacityLimit: "上限で打ち切り　" + progress
         case .timeLimit: "時間上限で打ち切り　" + progress
         }
-        setStatus(locationEntry?.descendantSubmitMessage.map { $0 + "　" + status } ?? status)
+        let message = locationEntry?.refusal ?? locationEntry?.descendantSubmitMessage
+        setStatus(message.map { $0 + "　" + status } ?? status)
     }
 
     private func showListedCandidates(matching query: String) {
@@ -2204,9 +2399,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func handleLocationCommand(_ command: Selector, in editor: NSTextView) -> Bool {
         switch command {
-        case #selector(NSResponder.insertNewline(_:)):
-            if locationEntry?.kind == .path { submitPath(editor.string) }
-            else { submitListedLocation(matching: editor.string) }
+        case #selector(NSResponder.insertNewline(_:)): submitLocation(editor.string, inRightPane: false)
         case #selector(NSResponder.cancelOperation(_:)):
             closeLocationEntry()
             reload()
@@ -2215,6 +2408,21 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case #selector(NSResponder.moveUp(_:)): handleCompletionCommand(.previous, in: editor)
         default: return false
         }
+        return true
+    }
+
+    private func submitLocation(_ text: String, inRightPane: Bool) {
+        guard let kind = locationEntry?.kind, locationSubmitTask == nil else { return }
+        locationEntry?.opensRightPane = inRightPane
+        locationEntry?.refusal = nil
+        if kind == .path { submitPath(text) } else { submitListedLocation(matching: text) }
+    }
+
+    /// 候補の入力中の ⌘Enter・Ctrl+Enter。Enterと同じ行き先を右の新しいペインに開く。IMEの変換中は受けない。
+    func submitLocationInRightPane() -> Bool {
+        guard locationEntry != nil, let editor = pathField.currentEditor() as? NSTextView,
+              editor === view.window?.firstResponder, !editor.hasMarkedText() else { return false }
+        submitLocation(editor.string, inRightPane: true)
         return true
     }
 
@@ -2252,10 +2460,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func selectLocationCandidate(_ row: Int, in editor: NSTextView) {
         visitedRootTask?.cancel()
         cancelLocationSubmit()
+        let wasRefused = locationEntry?.refusal != nil
+        locationEntry?.refusal = nil
         if locationEntry?.kind.usesDescendantSnapshot == true {
             locationEntry?.descendantSubmitMessage = nil
             updateDescendantStatus()
         }
+        else if locationEntry?.kind == .grep, wasRefused { showGrepStatus() }
         else if locationEntry?.kind != .grep { setStatus("") }
         if let pathCompletions { replacePathText(pathCompletions.text(for: row), in: editor) }
         pathCompletionList.select(row)
@@ -2277,6 +2488,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         locationEntry?.queuedCommands.removeAll()
         let input = PathInput(selectedPath ?? text, directory: entry.directory, home: home)
         let edit = entry.kind == .editorHistory
+        // エディターとGitビューで選んだファイルは、一覧を経ずにエディターで開く。
+        let opensEditor = opensLocationElsewhere || entry.opensRightPane && (edit || grepOffset != nil)
+        // 右に一覧を開くときも、別名で編集中のファイルなら分割せずに既存のエディターへ移る。
+        let findsEditor = opensEditor || edit || entry.opensRightPane
+        let readsFile = opensEditor || entry.opensRightPane && operations.hasOpenEditor
+        let pull = (generation: operations.pullGeneration, running: operations.pulling != nil)
         if edit, let selectedPath {
             guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
             // ディスクから消えていても、開いたままの未保存の本文に戻れるようにする。
@@ -2293,13 +2510,33 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     return lstat(selectedPath, &info) != 0 && (errno == ENOENT || errno == ENOTDIR)
                 }
             }
-            // 別名で編集中なら、空の一覧タブを作る前に既存のエディターを探す。
-            var file: EditorFile?
-            if edit, case .file(let url) = destination, self?.opensLocationInNewTab == true,
-               self?.operations.hasOpenEditor == true, !Task.isCancelled {
-                file = await FileIO.run { try? fileSystem.readEditorFile(url) }
+            // 別名で編集中なら、空のタブやペインを作る前に既存のエディターを探す。
+            var found: EditorFile?, gitPath: String?, unavailable = false
+            if let reader = entry.worktree?.reader {
+                if case .file(let url) = destination { gitPath = reader.path(of: url) }
+                let result = await FileIO.run { [gitPath] in
+                    Result<EditorFile?, Error> {
+                        try reader.checkTarget()
+                        guard let gitPath else { return nil }
+                        do { return try reader.readEditorFile(path: gitPath) }
+                        catch GitViewError.noWorktree { throw GitViewError.noWorktree }
+                        catch { return nil }
+                    }
+                }
+                switch result {
+                case .success(let file): found = file
+                case .failure: unavailable = true
+                }
+            } else if readsFile, case .file(let url) = destination, !Task.isCancelled {
+                found = await FileIO.run { try? fileSystem.readEditorFile(url) }
             }
             guard let self, canApplyLocationSubmit(text) else { return }
+            if unavailable, let source = entry.worktree?.source {
+                closeLocationEntry()
+                showUnavailableWorktree(source)
+                return
+            }
+            let file = opensEditor ? found : nil
             if requiresFile {
                 guard case .file = destination else {
                     if missing, let selectedPath {
@@ -2314,10 +2551,31 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("フォルダが見つかりません")
                 return
             }
-            if edit, case .file(let url) = destination, focusOpenEditor?(url, file) != nil { return }
-            closeLocationEntry()
-            if opensLocationInNewTab || edit {
-                locationTarget()?.open(destination, edit: edit)
+            // pullをまたいで読んだ本文は、作業ツリーの今の内容と違うことがある。
+            if file != nil, pull.running || operations.pulling != nil || pull.generation != operations.pullGeneration {
+                reportLocationRefusal(operations.pulling != nil ? "pull中は開けません" : "pullと重なったため開けません")
+                return
+            }
+            if findsEditor, case .file(let url) = destination, let existing = focusOpenEditor?(url, found) {
+                if let file, let gitPath { existing.refreshGitEditor(file, path: gitPath) }
+                moveCursor(in: existing.fileEditor, toFileOffset: grepOffset)
+                return
+            }
+            guard canOpenLocationTarget() else { return }
+            // 保存済みのエディターは同じペインで切り替える。未保存の本文は残して新しいタブに開く。
+            if let file, let editor = fileEditor, !entry.opensRightPane, !editorDirty, !savingEditor {
+                closeLocationEntry()
+                fileJumps.leave(.init(file: openedFile(in: editor), place: editor.model.departure))
+                replaceEditor(with: file)
+                return
+            }
+            let target = openLocationTarget(for: entry)
+            if let file {
+                moveCursor(in: target?.replaceEditor(with: file, gitPath: gitPath), toFileOffset: grepOffset)
+                return
+            }
+            if target !== self || edit {
+                target?.open(destination, edit: edit)
                 return
             }
             let request = state.navigate(to: destination)
@@ -2335,14 +2593,31 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
-    // 未保存の本文やグラフの選択を残すため、移動先の確認後にだけタブを作る。
-    private var opensLocationInNewTab: Bool { gitView != nil || fileEditor != nil }
+    // 編集中の本文やグラフの選択を残すため、選んだフォルダを同じペインでは開かない。
+    private var opensLocationElsewhere: Bool { gitView != nil || fileEditor != nil }
 
-    private func locationTarget() -> PaneController? {
-        guard opensLocationInNewTab else { return self }
+    /// 右に分割できないときは理由を示し、入力欄を残す。
+    private func canOpenLocationTarget() -> Bool {
+        guard locationEntry?.opensRightPane == true, let reason = workspace?.splitRefusal(.columns) else { return true }
+        reportLocationRefusal(reason)
+        return false
+    }
+
+    private func reportLocationRefusal(_ reason: String) {
+        // 列挙や検索が続いても、件数の更新で理由を消さない。
+        locationEntry?.refusal = reason
+        if locationEntry?.kind.usesDescendantSnapshot == true { updateDescendantStatus() }
+        else if locationEntry?.kind == .grep { showGrepStatus() }
+        else { setStatus(reason) }
+    }
+
+    /// 入力欄を閉じ、確定した移動先を開くペインを返す。移動先を確かめたあとにだけタブやペインを作る。
+    private func openLocationTarget(for entry: LocationEntry) -> PaneController? {
+        closeLocationEntry()
+        guard entry.opensRightPane || opensLocationElsewhere else { return self }
         // 候補の入力中は、編集中のファイルの背後の一覧も再読み込みを保留している。
         if gitView == nil { reload() }
-        return workspace?.openListingTab?()
+        return entry.opensRightPane ? workspace?.openRightPane() : workspace?.openListingTab?()
     }
 
     private func submitListedLocation(matching text: String) {
@@ -2385,8 +2660,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("フォルダが見つかりません")
                 return
             }
-            closeLocationEntry()
-            guard let target = locationTarget() else { return }
+            guard canOpenLocationTarget(), let entry = locationEntry, let target = openLocationTarget(for: entry) else { return }
             target.readTask?.cancel()
             target.readTask = nil
             target.state.navigate(using: request, listing: listing)
@@ -2399,7 +2673,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func submitDescendantLocation(matching text: String, in entry: LocationEntry) {
-        guard let captured = entry.descendantEnumeration?.snapshot() ?? entry.descendants else { return }
+        guard let captured = entry.descendantEnumeration?.snapshot() ?? entry.descendants else {
+            // 起点を調べている間も、列挙を始めた直後のEnterと同じに扱う。
+            reportNoDescendantMatch(status: .enumerating)
+            return
+        }
         if entry.descendants?.generation == captured.generation, let count = entry.filteredDescendantCount {
             if let path = pathCompletionList.selectedPath {
                 submitPath(text, selectedPath: path)
@@ -2448,6 +2726,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         locationEntry = nil
         cancelLocationSubmit()
         cancelLocationSearch()
+        if usesLocationGitStatus {
+            usesLocationGitStatus = false
+            showPaneGitStatusInCandidates()
+        }
         state.inputMode = .navigation
         pathField.abortEditing()
         pathField.setEditing(false)

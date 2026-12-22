@@ -22,7 +22,17 @@ struct EditorJumpList {
         index = positions.count
     }
 
-    mutating func travel(from position: Position, by count: Int, forward: Bool) -> Position? {
+    /// `travel` で移れる回数。前後のファイルへ続けて移るときに、このファイルの分を数える。
+    func steps(from position: Position, forward: Bool) -> Int {
+        var list = self
+        list.normalize(at: position)
+        if forward { return max(0, list.positions.count - list.index - 1) }
+        // 上限まで埋まっていると、戻るときに今の位置を記録した分だけ最も古い記録が消える。
+        let drops = list.index == list.positions.count && list.positions.count == Self.capacity
+        return drops ? list.index - 1 : list.index
+    }
+
+    private mutating func normalize(at position: Position) {
         // 同じ行では最後の記録を残す。削除で同じ行へ集まった記録にも適用する。
         var seen: Set<Int> = []
         let kept = positions.indices.reversed().filter { seen.insert(positions[$0].row).inserted }
@@ -31,7 +41,10 @@ struct EditorJumpList {
             positions.removeLast()
             index -= 1
         }
+    }
 
+    mutating func travel(from position: Position, by count: Int, forward: Bool) -> Position? {
+        normalize(at: position)
         if forward {
             guard count < positions.count - index else { return nil }
             index += count

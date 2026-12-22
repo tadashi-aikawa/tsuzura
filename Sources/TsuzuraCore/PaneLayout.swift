@@ -121,12 +121,16 @@ package final class PaneLayout {
         active = id
     }
 
+    package func canSplit(_ axis: SplitAxis, in bounds: CGRect) -> Bool {
+        guard let frame = frames(in: bounds).panes[active] else { return false }
+        let minimum = Node.split(Divider(axis), .pane(active), .pane(active)).minimum
+        return frame.width >= minimum.width && frame.height >= minimum.height
+    }
+
     @discardableResult
     package func split(_ axis: SplitAxis, new id: UUID, in bounds: CGRect) -> Bool {
-        guard let frame = frames(in: bounds).panes[active] else { return false }
         let replacement = Node.split(Divider(axis), .pane(active), .pane(id))
-        guard frame.width >= replacement.minimum.width, frame.height >= replacement.minimum.height,
-              let next = root.replacing(active, with: replacement) else { return false }
+        guard canSplit(axis, in: bounds), let next = root.replacing(active, with: replacement) else { return false }
         root = next
         focus(id)
         return true

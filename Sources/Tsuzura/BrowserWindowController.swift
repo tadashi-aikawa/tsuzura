@@ -662,7 +662,7 @@ class BrowserWindow: NSWindow {
                 if panel.handleEquivalent(event) { return true }
                 return super.performKeyEquivalent(with: event)
             }
-            if handleTabShortcut(event, in: browser) { return true }
+            if handleTabShortcut(event, in: browser) || handleRightPaneKey(event, in: pane) { return true }
             if pane.discardPanel != nil || pane.pushPanel != nil { return super.performKeyEquivalent(with: event) }
             if keymap != nil {
                 switch PaneKeys.interpret(KeyStroke(event: event), after: [], mode: .navigation) {
@@ -825,6 +825,7 @@ class BrowserWindow: NSWindow {
         }
         if handleTabShortcut(event, in: browser) { return }
         let pane = browser.activePane
+        if handleRightPaneKey(event, in: pane) { return }
         let event = pane.fileEditor == nil ? event : (event.editorRedoEquivalent ?? event.editorEscapeEquivalent)
         if let editor = firstResponder as? NSTextView, editor.isFieldEditor {
             let key = KeyStroke(event: event)
@@ -914,6 +915,15 @@ class BrowserWindow: NSWindow {
         if key == KeyStroke("w", modifiers: .command) { browser.workspace.cancelJump() }
         guard let command = TabCommand.shortcut(key) else { return false }
         browser.handleTab(command)
+        return true
+    }
+
+    /// 候補の入力中の ⌘Enter・Ctrl+Enter。離すまでの繰り返しは、開いたペインにも渡さない。
+    private func handleRightPaneKey(_ event: NSEvent, in pane: PaneController) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.control, .shift, .option, .command])
+        guard [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)), modifiers == .command || modifiers == .control,
+              pane.submitLocationInRightPane() else { return false }
+        heldJumpKeys.insert(event.keyCode)
         return true
     }
 
