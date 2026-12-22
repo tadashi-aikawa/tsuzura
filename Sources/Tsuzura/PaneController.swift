@@ -351,13 +351,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         do {
             while true {
-                let result = try await plan.changeIndex(dirtyCount: git.selectedDirtyCount)
-                guard let result, git.applyStages(result, plan: plan) else {
+                let result = try await plan.changeIndex()
+                guard let result, git.applyStages(result.staging, dirtyCount: result.dirtyCount, plan: plan) else {
                     updated = nil
                     if stagingQueue?.isEmpty == false { setStatus("一覧が変わったため続きの操作を中止しました") }
                     return
                 }
-                updated = result
+                updated = result.staging
                 // 成功はチェックと件数で示す。ステータス行のブランチ名を消さない。
                 guard let input = stagingQueue?.first else { return }
                 stagingQueue?.removeFirst()

@@ -51,7 +51,7 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
     package let tagsTruncated: Bool
     package let tagsUnavailable: Bool
     // nil は状態の取得失敗。クリーンと断定せず、未コミット変更を選べるようにする。
-    package let dirtyCount: Int?
+    package var dirtyCount: Int?
     package var hasRemote = false
 
     /// 同じリポジトリのworktree。parliamentの `GraphWorktree`。このGitビューの作業ツリー(`current`)も含む。
@@ -67,7 +67,7 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
         /// このGitビューの作業ツリー
         package let current: Bool
         /// nil は状態の取得失敗。クリーンと断定せず、行を出す
-        package let dirtyCount: Int?
+        package fileprivate(set) var dirtyCount: Int?
         /// 一覧で照らした所属。読み手を開くときも同じ所属かを照らす。ページへは送らない。
         package var identity: GitWorktreeIdentity.Key?
         var syncLocation: GitSync.Location?
@@ -93,6 +93,18 @@ package struct GitCommitGraph: Sendable, Encodable, Equatable {
 
     package var rows: [GitViewSelection] {
         worktreeRows + commits.map { .commit($0.hash) }
+    }
+
+    /// 出ている未コミット変更の行の件数だけを替え、ページで行を引くルートを返す。同じ件数なら nil。
+    /// 行の出入りは扱わないので、0件は渡さない。
+    package mutating func updateDirtyCount(_ count: Int, for selection: GitViewSelection) -> String? {
+        precondition(count > 0)
+        let index = worktrees.firstIndex { $0.selection == selection }
+        guard index.map({ worktrees[$0].dirtyCount }) ?? dirtyCount != count else { return nil }
+        if selection == .uncommitted { dirtyCount = count }
+        guard let index else { return "" }
+        worktrees[index].dirtyCount = count
+        return worktrees[index].root
     }
 
     /// 一覧への移動、ファイル編集、絶対パスのコピーで使う。差分の読み手は切り替えない。

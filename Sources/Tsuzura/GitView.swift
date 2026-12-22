@@ -40,13 +40,22 @@ final class GitView: NSView {
         return try staging.plan(action, file: index.map { state.files[$0] } ?? state.file,
                                 folder: index == nil ? state.activeFolder : folder)
     }
-    var selectedDirtyCount: Int? {
-        if state.selection == .uncommitted { return graph?.dirtyCount }
-        return graph?.worktrees.first { $0.selection == state.selection }?.dirtyCount
+
+    /// グラフを読み直さずに、選んだ行の件数だけを替える。Swiftのグラフも替え、次の自動更新で描き直さない。
+    private func updateDirtyCount(_ count: Int) {
+        guard let selection = state.selection, let generation = submittedRevision,
+              let root = graph?.updateDirtyCount(count, for: selection) else { return }
+        web.callAsyncJavaScript("return gitGraph.dirtyCount(generation, root, count)", arguments: [
+            "generation": generation, "root": root, "count": count,
+        ], in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, submittedRevision == generation, (try? result.get()) as? Bool != true else { return }
+            displayedRevision = nil
+            reload(automatically: true)
+        }
     }
 
     /// 同じworktreeの同じ一覧だけに適用する。別の行の本文を読んでいるときは待たせない。
-    func applyStages(_ changes: GitStaging, plan: GitStaging.Plan) -> Bool {
+    func applyStages(_ changes: GitStaging, dirtyCount: Int?, plan: GitStaging.Plan) -> Bool {
         guard let staging, let treeRevision, !isReadingFileList, state.selection?.isWorkingTree == true,
               diffReader?.sameWorktree(as: changes.reader) == true, plan.matches(staging) else { return false }
         self.staging = changes
@@ -60,6 +69,7 @@ final class GitView: NSView {
             guard let self, self.treeRevision == treeRevision else { return }
             if (try? result.get()) as? Bool != true { readFiles() }
         }
+        if let dirtyCount { updateDirtyCount(dirtyCount) }
         guard let index = state.fileIndex, let file = state.file else { return true }
         let selected = indexes.contains(index)
         // Markdownの本文が同じでも、埋め込み画像を読む側やインデックスの画像が替わる。

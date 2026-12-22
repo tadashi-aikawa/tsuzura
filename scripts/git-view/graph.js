@@ -3,6 +3,9 @@ import CommitHistory from "./CommitHistory.vue";
 import HistoryRefs from "./HistoryRefs.vue";
 
 const graph = shallowRef();
+// グラフを読んだあとに替わった、worktreeのルートごとの未コミット変更の件数。graph を差し替えると、
+// 件数だけの更新でも2,000行のレーンを組み直すので分けて持つ。
+const dirtyCounts = shallowRef(new Map());
 // 絞り込みで当たったコミットのhash。絞り込んでいなければ null。照合はCoreが行い、ここでは描くだけ。
 const filter = shallowRef(null);
 // 選んだ行のコミット。ブランチとタグの一覧で、そのコミットを指す行を示す。
@@ -38,11 +41,11 @@ const sync = action => window.webkit.messageHandlers.selectCommit.postMessage({ 
 
 createApp({
   render: () => graph.value && h("div", { class: ["history-columns", { divided: refsShown.value }] }, [
-    h(CommitHistory, { graph: graph.value, rootName, filter: filter.value, focus: pin.value, faces: faces.value, onSelect: selectRow }),
+    h(CommitHistory, { graph: graph.value, dirtyCounts: dirtyCounts.value, rootName, filter: filter.value, focus: pin.value, faces: faces.value, onSelect: selectRow }),
     // 隠しても部品は残す。タブの選択と「取り込み済み」の開閉を、出し直したときに保つ(parliamentの `HistoryRefSplit` と同じ)。
     withDirectives(h("aside", { id: "history-refs", "aria-label": "ブランチとタグ" }, [
       h(HistoryRefs, {
-        ref: refsList, graph: graph.value, selected: selectedHash.value, query: refsQuery.value,
+        ref: refsList, graph: graph.value, dirtyCounts: dirtyCounts.value, selected: selectedHash.value, query: refsQuery.value,
         running: running.value, feedback: feedback.value, pullBranch: pullBranch.value, onSync: sync,
         pinned: pin.value?.kind === "branch" ? pin.value.ref : null, onSelect: selectRef, onTab: pickRefsTab,
       }),
@@ -142,6 +145,7 @@ globalThis.gitGraph = {
     // Vueは同じhashの行の要素を使い回し、手で足した class と title を戻さない。描き直す前に外す。
     unmark();
     graph.value = JSON.parse(json);
+    dirtyCounts.value = new Map();
     setFilter(hits);
     await nextTick();
     return select(index, range);
@@ -153,6 +157,12 @@ globalThis.gitGraph = {
     return select(index, range);
   },
   select,
+  // ステージで未コミット変更の件数だけが替わった。行の数と並びは同じ。
+  dirtyCount(generation, root, count) {
+    if (generation !== version) return false;
+    dirtyCounts.value = new Map(dirtyCounts.value).set(root, count);
+    return true;
+  },
   // 作者の画像が読めた。行の覚えのキーに画像のURLを入れてあるので、作者の列が替わる行だけを描き直す。
   faces(value) {
     faces.value = value;

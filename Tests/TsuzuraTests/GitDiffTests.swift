@@ -46,6 +46,57 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         }
     }
 
+    @Test func stagingFileInUntrackedFolderUpdatesCountWithoutReloading() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            let side = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+            defer { try? FileManager.default.removeItem(at: side) }
+            try git(root, "worktree", "add", "-q", "-b", "side", side.path)
+            for tree in [root, side] {
+                let folder = tree.appending(path: "folder", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                for name in ["1.txt", "2.txt"] { try Data("新規\n".utf8).write(to: folder.appending(path: name)) }
+            }
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            // 右の一覧は幅が足りないと隠れるだけで、部品は同じ値で描かれている。
+            @MainActor func counts() async throws -> String {
+                let value = try await view.web.evaluateJavaScript("""
+                    [document.querySelector('.worktree[aria-current] .summary').firstChild.textContent.trim(),
+                     ...[...document.querySelectorAll('.branch-row .meta')].map(n => n.textContent.match(/変更\\d+件/)?.[0])].join(',')
+                    """)
+                return try #require(value as? String)
+            }
+            var graphs = 0
+            view.graphReloaded = { graphs += 1 }
+            let rows = try #require(view.graph?.worktreeRows)
+            try #require(rows.count == 2 && view.state.selection == rows[0])
+            for row in rows {
+                if view.state.selection != row { try sendEditorKeys("J", in: window) }
+                try #require(view.state.selection == row)
+                await view.diffLoading?.value
+                let tree = try #require(view.treeRevision)
+                #expect(try await counts().hasPrefix("未コミット変更 1件"))
+                try sendEditorKeys(" ", in: window)
+                try await waitFor { !pane.isOperating }
+                #expect(view.treeRevision == tree)
+                #expect(try await counts().hasPrefix("未コミット変更 2件"))
+            }
+            #expect(try await counts() == "未コミット変更 2件,変更2件,変更2件")
+            #expect(graphs == 0)
+            // Swiftのグラフも同じ件数なら、アプリへ戻ったときの自動更新で描き直さない。
+            view.reload(automatically: true)
+            await view.loading?.value
+            #expect(graphs == 0)
+            // 描き直したあとは、読んだグラフの件数を使う。
+            try git(root, "reset", "-q")
+            view.reload()
+            await view.loading?.value
+            #expect(graphs == 1)
+            #expect(Set(try await counts().split(separator: ",").dropFirst()) == ["変更1件", "変更2件"])
+        }
+    }
+
     @Test func stagingMarkdownChangesImageSourceWithoutRebuildingTree() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)

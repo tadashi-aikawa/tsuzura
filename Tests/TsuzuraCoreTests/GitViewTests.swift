@@ -99,19 +99,46 @@ struct GitViewTests {
             try repo.write("b", "別の変更\n")
             try repo.write("new", "新規\n")
             try FileManager.default.removeItem(at: root.appending(path: "gone"))
+            try repo.write("folder/1", "新規\n")
+            try repo.write("folder/2", "新規\n")
+            var graph = try await repo.reader.graph()
+            #expect(graph.dirtyCount == 5)
             var changes = try await repo.reader.staging()
-            for path in ["a", "b", "new", "gone", "gone", "new", "a", "b"] {
+            for path in ["a", "b", "new", "gone", "folder/1", "folder/2", "folder/2", "folder/1", "gone", "new", "a", "b"] {
                 let file = try #require(changes.files().first { $0.path == path })
-                let result = try await changes.plan(.toggle, file: file).changeIndex(dirtyCount: 4)
-                changes = try #require(result)
+                let result = try #require(try await changes.plan(.toggle, file: file).changeIndex())
+                changes = result.staging
                 let actual = try await repo.reader.staging()
                 #expect(changes.files() == actual.files())
                 #expect(changes.count == actual.count)
+                // 未追跡のフォルダは1件に数えるので、中の1ファイルをステージすると件数が増える。
+                let updated = result.dirtyCount.flatMap { graph.updateDirtyCount($0, for: .uncommitted) }
+                #expect((updated != nil) == (path == "folder/1"))
+                #expect(try await repo.reader.graph() == graph)
             }
-            let pending = try changes.plan(.toggle, file: changes.files().first)
+            let pending = try changes.plan(.toggle, file: changes.files().first { $0.path == "a" })
             try repo.write("a", "別のプロセスの編集\n")
-            await #expect(throws: GitViewError.self) { try await pending.changeIndex(dirtyCount: 4) }
+            await #expect(throws: GitViewError.self) { _ = try await pending.changeIndex() }
             #expect(try await repo.reader.staging().count == 0)
+        }
+    }
+
+    @Test func stagingRequestsNewTreeWhenAnotherFileWasRewritten() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("b", "基準\n")
+            try repo.commit("最初")
+            try repo.write("b", "見えている編集\n")
+            for name in ["1", "2"] { try repo.write("folder/\(name)", "新規\n") }
+            let changes = try await repo.reader.staging()
+            let plan = try changes.plan(.toggle, file: changes.files().first { $0.path == "folder/1" })
+            // 変更行数もgit statusも同じまま、操作していないファイルの中身だけが替わる。
+            try repo.write("b", "見せていない編集\n")
+            let result = try await plan.changeIndex()
+            #expect(result == nil)
+            let actual = try await repo.reader.staging()
+            #expect(actual.count == 1)
+            #expect(actual.files().first { $0.path == "b" } == changes.files().first { $0.path == "b" })
         }
     }
 
@@ -125,7 +152,8 @@ struct GitViewTests {
             try repo.write("a", "元")
             let changes = try await repo.reader.staging()
             let plan = try changes.plan(.toggleAll, file: nil)
-            #expect(try await plan.changeIndex(dirtyCount: 1) == nil)
+            let result = try await plan.changeIndex()
+            #expect(result == nil)
             #expect(try await repo.reader.staging().files().isEmpty)
         }
     }

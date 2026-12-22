@@ -13,6 +13,8 @@ import PinMark from "./PinMark.vue";
 
 const props = defineProps<{
   graph: CommitGraph; rootName: string;
+  /** グラフを読んだあとに替わった未コミット変更の件数。worktreeのルートで引く */
+  dirtyCounts: ReadonlyMap<string, number>;
   /** 絞り込みで当たったコミットのhash。絞り込んでいなければ null。照合はCoreの `GitCommitFilter` が行う */
   filter?: ReadonlySet<string> | null;
   /** 固定しているブランチかコミット。関わる行と線を濃く残し、ほかを薄くする。値はSwiftが持つ */
@@ -20,6 +22,10 @@ const props = defineProps<{
   /** 作者の画像。値はSwiftが持ち、読めるたびに送り直す */
   faces: GraphFaces;
 }>();
+const dirtyLabel = (tree: { root: string; dirtyCount?: number }) => {
+  const count = props.dirtyCounts.get(tree.root) ?? tree.dirtyCount;
+  return count == null ? "未計測" : count + "件";
+};
 // 画像の無い作者は名前の1文字目を丸で囲む(parliamentと同じ)。
 const faceURL = (face?: number) => (face == null ? undefined : props.faces.urls[face]);
 const initial = (author: string) => Array.from(author)[0] ?? "";
@@ -135,7 +141,7 @@ const rows = computed(() => commitRows.value.map((base, i) => {
       @click="emit('select', i, $event.shiftKey, null)">
       <HistoryLane worktree :row="lanes[i]" :above="lanes[i - 1]?.edges" :trunk="trunk" :trunk-commits="trunkCommits"
         :lit="worktreeFocus[i].lit" :above-lit="worktreeFocus[i].aboveLit" :faded="worktreeFocus[i].faded" />
-      <span class="summary">未コミット変更 {{ tree.dirtyCount == null ? '未計測' : tree.dirtyCount + '件' }}
+      <span class="summary">未コミット変更 {{ dirtyLabel(tree) }}
         <span class="tree-name"><GraphRefIcon :kind="tree.branch ? 'local' : 'directory'" /><span>{{ tree.branch ? shortRef(tree.branch) : graphWorktreeName(tree, rootName) }}</span></span>
       </span>
     </button>

@@ -166,7 +166,9 @@ package struct GitStaging: Sendable {
 
         // 通常の変更では前後1回ずつのstatusで足りる。差分の再計算や履歴の再取得は行わない。
         // nil は書き込み済みで、改名や相殺などのため一覧を再取得する必要があることを表す。
-        package func changeIndex(dirtyCount: Int?) async throws -> GitStaging? {
+        // dirtyCount はグラフに出す件数。未追跡のフォルダを1件にまとめて数えるので、中の1ファイルでも替わる。
+        // 件数の替わらない更新では調べず nil を返す。
+        package func changeIndex() async throws -> (staging: GitStaging, dirtyCount: Int?)? {
             precondition(changesIndexOnly)
             let reader = snapshot.reader
             guard let location = snapshot.location, snapshot.submodules.isDisjoint(with: paths),
@@ -178,31 +180,34 @@ package struct GitStaging: Sendable {
                 Result { try run(location, message: "", trash: { _ in throw GitViewError.invalidOutput }) }
             }.get()
             do {
-                return try await updatedStaging(reader, at: location, dirtyCount: dirtyCount)
+                return try await updatedStaging(reader, at: location)
             } catch {
                 throw GitViewError.failed("\(operation.rawValue)しましたが、表示の更新に失敗しました。一覧を再取得します")
             }
         }
 
-        private func updatedStaging(_ reader: GitViewReader, at location: GitSync.Location, dirtyCount: Int?) async throws -> GitStaging? {
+        private func updatedStaging(_ reader: GitViewReader, at location: GitSync.Location) async throws -> (staging: GitStaging, dirtyCount: Int?)? {
             try await reader.read(bytes: reader.limits.diffBytes) { read in
                 guard GitSync.Location(root: snapshot.root) == location else { throw GitViewError.noWorktree }
                 let status = try read.stageStatus()
-                if let changes = try applying(status) { return changes }
+                if let changes = try applying(status) { return (changes, nil) }
 
                 // 新規、削除、一部ステージでは行数や改名の組が変わりうる。statusは共用し、
-                // グラフ上の件数と対象外の行が同じなら新しい対象行だけを渡す。
-                guard let dirtyCount, try read.dirtyCount() == dirtyCount else { return nil }
+                // 対象外の行が同じなら新しい対象行とグラフ上の件数だけを渡す。
+                let dirtyCount = try read.dirtyCount()
                 let changes = try reader.staging(read, status: status)
                 let targets = Set(paths)
-                guard changes.location == location, !changes.blocked,
+                guard dirtyCount > 0, changes.location == location, !changes.blocked,
                       changes.branchHeaders == snapshot.branchHeaders,
                       changes.staged.filter({ !targets.contains($0.key) }) == snapshot.staged.filter({ !targets.contains($0.key) }),
                       changes.unstaged.filter({ !targets.contains($0.key) }) == snapshot.unstaged.filter({ !targets.contains($0.key) }),
+                      // 行数が同じでも外で書き換えられていれば読み直す。新しい控えだけを受け取ると、
+                      // 前の差分を見せたまま、見せていない編集を d で戻せてしまう。
+                      changes.stamps.filter({ !targets.contains($0.key) }) == snapshot.stamps.filter({ !targets.contains($0.key) }),
                       paths.allSatisfy({ changes.entry(for: $0)?.stage == (operation == .stage ? .staged : .unstaged) }) else {
                     return nil
                 }
-                return changes
+                return (changes, dirtyCount)
             }
         }
 

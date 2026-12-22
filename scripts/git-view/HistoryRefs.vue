@@ -9,6 +9,8 @@ import PinMark from "./PinMark.vue";
 
 const props = defineProps<{
   graph: CommitGraph; selected: string | null;
+  /** TSUZURA: グラフを読んだあとに替わった未コミット変更の件数。worktreeのルートで引く */
+  dirtyCounts: ReadonlyMap<string, number>;
   running: string | null;
   feedback: { action: string; label: string } | null;
   pullBranch: string | null;
@@ -107,7 +109,7 @@ defineExpose({ first });
           <!-- 2行目は追跡先と、このブランチを使っているworktree(ディレクトリ名と変更の件数) -->
           <span v-if="row.branch.upstream || row.worktrees.some(tree => tree.root)" class="meta">
             <span v-if="row.branch.upstream" :title="row.branch.upstream"><GraphRefIcon :kind="row.branch.upstream.startsWith('refs/remotes/') ? 'remote' : 'local'" /> {{ shortRef(row.branch.upstream) }}</span>
-            <span v-for="tree in row.worktrees.filter(tree => tree.root)" :key="tree.root" :title="(tree.primary ? '主のworktree · ' : '') + tree.root">{{ tree.root.replace(/\/+$/, '').split('/').pop() }}<template v-if="tree.dirtyCount"> · 変更{{ tree.dirtyCount }}件</template></span>
+            <span v-for="tree in row.worktrees.filter(tree => tree.root)" :key="tree.root" :title="(tree.primary ? '主のworktree · ' : '') + tree.root">{{ tree.root.replace(/\/+$/, '').split('/').pop() }}<template v-if="dirtyCounts.get(tree.root) ?? tree.dirtyCount"> · 変更{{ dirtyCounts.get(tree.root) ?? tree.dirtyCount }}件</template></span>
           </span>
         </button>
         <div v-if="canSync(row)" class="actions">
