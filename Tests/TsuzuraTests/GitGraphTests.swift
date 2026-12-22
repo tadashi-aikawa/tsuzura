@@ -11,9 +11,18 @@ func git(_ root: URL, _ arguments: String...) throws {
     process.environment = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"]
     process.arguments = ["-c", "core.hooksPath=/dev/null", "-c", "user.name=テスト",
                          "-c", "user.email=test@example.invalid"] + arguments
-    try process.run()
-    process.waitUntilExit()
+    try process.runAndWait()
     try #require(process.terminationStatus == 0)
+}
+
+extension Process {
+    /// 起動して終了を待つ。メインスレッドの `waitUntilExit()` は終了に気づくまで60ミリ秒ほどかかるので使わない。
+    func runAndWait() throws {
+        let exited = DispatchSemaphore(value: 0)
+        terminationHandler = { _ in exited.signal() }
+        try run()
+        exited.wait()
+    }
 }
 
 @MainActor

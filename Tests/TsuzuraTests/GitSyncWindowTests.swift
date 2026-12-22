@@ -33,6 +33,7 @@ struct GitSyncWindowTests {
             overlay.send.performClick(nil)
             #expect(await confirmation.value)
             try capture(overlay, name: "sending")
+            overlay.successDuration = .milliseconds(100)
             overlay.complete()
             try capture(overlay, name: "success")
             try await waitFor { overlay.superview == nil }

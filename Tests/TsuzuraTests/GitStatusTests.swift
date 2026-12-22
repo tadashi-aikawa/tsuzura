@@ -171,8 +171,7 @@ func gitChangesPickerShowsTheWholeWorktreeAndNavigatesToAHiddenFile() async thro
             process.currentDirectoryURL = root
             process.environment = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"]
             process.arguments = ["-c", "core.hooksPath=/dev/null"] + arguments
-            try process.run()
-            process.waitUntilExit()
+            try process.runAndWait()
             try #require(process.terminationStatus == 0)
         }
         @MainActor func start() throws {

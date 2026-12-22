@@ -61,6 +61,8 @@ final class PreviewController: NSViewController {
     private var deferredWebRender: WebRender?
     private var imageRead: Task<Void, Never>?
     private var queuedImageRead: (url: URL, fileSystem: any FileSystem)?
+    /// 続けて選んだ項目の更新をまとめる時間。テストでは短くする。
+    var updateDelay: Duration = .milliseconds(120)
     var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil || imageRead != nil || changeRead != nil }
     private var textScroll: NSScrollView?
     private(set) var webPreview: WebPreview?
@@ -270,8 +272,8 @@ final class PreviewController: NSViewController {
                     folderSource: folderSource, resolvesCandidate: resolvesCandidate)
             return
         }
-        pending = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
+        pending = Task { [weak self, updateDelay] in
+            try? await Task.sleep(for: updateDelay)
             guard !Task.isCancelled, let self else { return }
             self.pending = nil
             self.display(entry, checkText: media.checksText, readsImageDimensions: media.readsImageDimensions,

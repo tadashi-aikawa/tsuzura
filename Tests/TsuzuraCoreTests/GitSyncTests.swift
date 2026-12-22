@@ -60,7 +60,7 @@ struct GitSyncTests {
         try await withWorkspace { root, _, home in
             let repo = try SyncFixture(root, home)
             let plan = try await repo.plan(.fetch)
-            let slow = GitTransport(ssh: "/bin/sh -c 'exec /bin/sleep 5'", timeout: .milliseconds(250))
+            let slow = GitTransport(ssh: "/bin/sh -c 'exec /bin/sleep 5'", timeout: .milliseconds(250), terminationGrace: 0.2)
             do {
                 _ = try await plan.execute(using: slow)
                 Issue.record("時間切れを成功にした")
@@ -80,6 +80,7 @@ struct GitSyncTests {
             let plan = try await repo.plan(.push)
             var transport = repo.transport
             transport.timeout = .seconds(2)
+            transport.terminationGrace = 0.2
             do {
                 _ = try await plan.execute(using: transport)
                 Issue.record("時間切れを成功にした")

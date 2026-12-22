@@ -122,6 +122,8 @@ extension GitSync.Failure {
 struct GitTransport: Sendable {
     var ssh = "/usr/bin/ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"
     var timeout: Duration = .seconds(60)
+    /// 時間切れでSIGTERMを送ってからSIGKILLを送るまでの猶予。テストでは短くする。
+    var terminationGrace: TimeInterval = 2
 
     func run(_ args: [String], pushing: Bool, reader: GitViewReader, deadline: ContinuousClock.Instant,
              input: Data? = nil) throws -> String {
@@ -213,7 +215,7 @@ struct GitTransport: Sendable {
                 }
             } else if ContinuousClock.now >= deadline {
                 if group { _ = kill(-pid, SIGTERM) } else if process.isRunning { process.terminate() }
-                Thread.sleep(forTimeInterval: 2)
+                Thread.sleep(forTimeInterval: terminationGrace)
                 if group { _ = kill(-pid, SIGKILL) } else if process.isRunning { _ = kill(pid, SIGKILL) }
                 process.waitUntilExit()
                 let detail = diagnostics()

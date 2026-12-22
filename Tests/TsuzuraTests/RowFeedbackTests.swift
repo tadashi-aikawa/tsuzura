@@ -313,7 +313,7 @@ private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).
 @Test @MainActor func openingRowShowsItselfWhenTheOverlayEnds() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, _ in
         let pane = browser.activePane
-        pane.feedbackTimeScale = 20
+        pane.feedbackTimeScale = 8
         press("yy", in: pane)
         try await waitFor { pane.rowFeedback?.kind == .flash && !pane.isOperating && !pane.isLoading }
         press("p", in: pane)
@@ -355,7 +355,7 @@ private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).
 @Test @MainActor func closingRowStaysInFrontOfTheNewCursorRowAndEndsByItself() async throws {
     try await withTrashBrowser { browser, window, _ in
         let pane = browser.activePane
-        pane.feedbackTimeScale = 20
+        pane.feedbackTimeScale = 8
         press("dd", in: pane)
         try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
         guard !RowFeedbackStyle.reducesMotion else { return }

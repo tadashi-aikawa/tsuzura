@@ -180,6 +180,7 @@ func withBrowser(preview: PreviewController = PreviewController { nil },
                               recentFileSearch: recentFileSearch, descendantSearch: descendantSearch,
                               iconLoader: iconLoader, gitStatusLoader: gitStatusLoader)
     pane.openExternally = { _ in Issue.record("テスト中に既定のアプリで開く操作が呼ばれました") }
+    preview.updateDelay = .milliseconds(10)
     let browser = BrowserWindowController(pane: pane, defaults: defaults ?? MemoryDefaults(), preview: preview,
                                           keyWindowCheck: keyWindowCheck, window: testWindow ?? BrowserWindow(),
                                           startupVisibleFrame: startupVisibleFrame, warmUpPreviewOnFirstDraw: deferTitleBarDrawing)
@@ -697,7 +698,7 @@ func waitFor(sourceLocation: SourceLocation = #_sourceLocation, comment: @autocl
     let deadline = clock.now.advanced(by: .seconds(15))
     while try await !ready() {
         try #require(clock.now < deadline, comment(), sourceLocation: sourceLocation)
-        try await Task.sleep(for: .milliseconds(15))
+        try await Task.sleep(for: .milliseconds(3))
     }
 }
 

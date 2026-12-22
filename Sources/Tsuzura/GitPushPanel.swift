@@ -10,6 +10,8 @@ final class GitPushPanel: NSView {
     private var beginSending: (() -> Bool)?
     private var sawPrefix = false
     private var dismissal: Task<Void, Never>?
+    /// 成功を表示してから閉じるまでの時間。テストでは短くする。
+    var successDuration: Duration = .milliseconds(2400)
     var onDismiss: (() -> Void)?
     private(set) var panel = NSRect.zero
     let scroll = NSScrollView()
@@ -126,7 +128,7 @@ final class GitPushPanel: NSView {
 
     private func showSuccess() {
         art.complete()
-        scheduleDismissal(after: .milliseconds(2400))
+        scheduleDismissal(after: successDuration)
     }
 
     override func viewDidMoveToWindow() {
