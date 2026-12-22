@@ -12,6 +12,43 @@ struct GitAlertTests {
         window.alphaValue = 0
     }
 
+    @Test(.enabled(if: GitWorktree.executable() != nil), arguments: [false, true])
+    func discardColors(dark: Bool) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let root = try repository(browser.activePane)
+            let folder = root.appending(path: "Sources")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try Data("元".utf8).write(to: folder.appending(path: "GitView.swift"))
+            try git(root, "add", "Sources")
+            try git(root, "commit", "-qm", "元")
+            try Data("編集".utf8).write(to: folder.appending(path: "GitView.swift"))
+            try Data("新規".utf8).write(to: folder.appending(path: "PaneStyle.swift"))
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            for key in ["d", "ggd", "D"] {
+                try sendEditorKeys(key, in: window)
+                let panel = try #require(browser.activePane.discardPanel)
+                window.contentView?.layoutSubtreeIfNeeded()
+                let bounds = panel.panel.insetBy(dx: -8, dy: -8)
+                let bitmap = try #require(panel.bitmapImageRepForCachingDisplay(in: bounds))
+                panel.cacheDisplay(in: bounds, to: bitmap)
+                func redAmount(_ point: NSPoint) throws -> CGFloat {
+                    let x = Int((point.x - bounds.minX) / bounds.width * CGFloat(bitmap.pixelsWide))
+                    let y = Int((bounds.maxY - point.y) / bounds.height * CGFloat(bitmap.pixelsHigh))
+                    let color = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                    return color.redComponent - max(color.greenComponent, color.blueComponent)
+                }
+                let button = panel.restore.frame
+                #expect(try redAmount(NSPoint(x: button.minX + 6, y: button.midY)) > 0.4)
+                let background = try redAmount(NSPoint(x: panel.panel.minX + 8, y: panel.panel.midY))
+                #expect((background > 0.05) == (key == "D"))
+                #expect((panel.warning?.image != nil) == (key == "D"))
+                try sendEditorKeys("\u{1b}", in: window)
+            }
+        }
+    }
+
     @Test(.enabled(if: GitWorktree.executable() != nil))
     func discardPanelAcceptsImmediateEnterAndEscape() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
@@ -109,6 +146,9 @@ struct GitAlertTests {
             let all = try #require(browser.activePane.discardPanel)
             window.contentView?.layoutSubtreeIfNeeded()
             #expect(all.title.stringValue == "作業ツリー全体の新規ファイルをゴミ箱へ移しますか？")
+            let warning = try #require(all.warning)
+            #expect(all.panel.contains(warning.frame))
+            #expect(warning.frame.maxY <= all.target.frame.minY && warning.frame.minY >= all.restore.frame.maxY)
             #expect(all.restore.title == "全1件をゴミ箱へ移す  Enter")
             #expect(all.notes.last?.stringValue == "ステージ済みの変更は残ります。")
             #expect(all.bounds.contains(all.panel))

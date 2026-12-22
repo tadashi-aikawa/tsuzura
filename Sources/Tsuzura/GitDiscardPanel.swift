@@ -9,8 +9,9 @@ final class GitDiscardPanel: NSView {
     private let more = NSTextField(labelWithString: "")
     private var rows: [(mark: NSTextField, path: NSTextField)] = []
     private(set) var notes: [NSTextField] = []
-    let cancel = GitPanelButton(title: "キャンセル  Esc", hoverColor: PaneStyle.buttonHover)
+    let cancel: GitPanelButton
     let restore: GitPanelButton
+    let warning: NSImageView?
     private(set) var panel = NSRect.zero
     var finish: ((Bool) -> Void)?
 
@@ -33,16 +34,27 @@ final class GitDiscardPanel: NSView {
         let verb = tracked == 0 ? "ゴミ箱へ移す" : multiple ? "戻す" : "変更を戻す"
         let amount = multiple ? "\(plan.count)件を" : ""
         let action = (entireWorktree ? "全" : "") + amount + verb
-        // 白い文字がライトとダークの両方で読めるように、全件のボタンには濃い赤を使う。
+        // 操作の重さは実行ボタンの赤で、作業ツリー全体が対象のときはパネルの背景でも知らせる。
         let red = NSColor(srgbRed: 0.76, green: 0.16, blue: 0.18, alpha: 1)
         let darkRed = NSColor(srgbRed: 0.64, green: 0.10, blue: 0.13, alpha: 1)
-        restore = GitPanelButton(title: action + "  Enter", hoverColor: entireWorktree ? darkRed : red,
-                                 hoverTextColor: .white, fillColor: entireWorktree ? red : PaneStyle.button,
-                                 textColor: entireWorktree ? .white : .labelColor)
+        cancel = GitPanelButton(title: "キャンセル  Esc", hoverColor: PaneStyle.buttonHover,
+                                fillColor: entireWorktree ? PaneStyle.discardAllCancel : PaneStyle.button)
+        restore = GitPanelButton(title: action + "  Enter", hoverColor: darkRed,
+                                 hoverTextColor: .white, fillColor: red, textColor: .white)
+        warning = entireWorktree ? NSImageView() : nil
         super.init(frame: .zero)
         autoresizingMask = [.width, .height]
         wantsLayer = true
         title.font = .systemFont(ofSize: 15, weight: .semibold)
+        if let warning {
+            title.textColor = PaneStyle.discardAllAccent
+            warning.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 100, weight: .medium))
+            warning.contentTintColor = PaneStyle.discardAllAccent
+            warning.alphaValue = 0.15
+            warning.setAccessibilityElement(false)
+            addSubview(warning)
+        }
         root.font = .systemFont(ofSize: 12)
         root.textColor = .secondaryLabelColor
         target.font = .systemFont(ofSize: 13, weight: .medium)
@@ -170,6 +182,12 @@ final class GitDiscardPanel: NSView {
         }
         restore.frame.origin = NSPoint(x: panel.maxX - 16 - restore.frame.width, y: panel.minY + inset)
         cancel.frame.origin = NSPoint(x: restore.frame.minX - 10 - cancel.frame.width, y: restore.frame.minY)
+        if let warning {
+            let space = target.frame.minY - restore.frame.maxY
+            let size = min(108, space)
+            warning.frame = NSRect(x: panel.maxX - 20 - size, y: restore.frame.maxY + floor((space - size) / 2),
+                                   width: size, height: size)
+        }
         for button in [cancel, restore] { button.updateHover() }
         needsDisplay = true
     }
@@ -178,9 +196,9 @@ final class GitDiscardPanel: NSView {
         NSColor.black.withAlphaComponent(0.32).setFill()
         bounds.fill()
         let shape = NSBezierPath(roundedRect: panel, xRadius: 9, yRadius: 9)
-        PaneStyle.preview.setFill()
+        (warning == nil ? PaneStyle.preview : PaneStyle.discardAllBackground).setFill()
         shape.fill()
-        PaneStyle.tabDivider.setStroke()
+        (warning == nil ? PaneStyle.tabDivider : PaneStyle.discardAllAccent.withAlphaComponent(0.65)).setStroke()
         shape.stroke()
     }
 }
