@@ -76,6 +76,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             updateRowColors()
             fileEditor?.active = isActivePane
             if !isActivePane {
+                if pushPanel?.phase == .success { pushPanel?.dismiss() }
                 cancelFileJump()
                 if fileEditor == nil { fileRead?.cancel() }
             }
@@ -457,7 +458,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 let result = try await executeSync(plan)
                 checkout = result.checkedOut
                 feedback = result.feedback
-                if result.pushed { pushPanel?.complete() } else { pushPanel?.dismiss() }
+                // 裏で成功したときは、戻った直後のキー入力をパネルが消費しないように閉じる。
+                if result.pushed && isActivePane { pushPanel?.complete() } else { pushPanel?.dismiss() }
                 setStatus(result.message)
             } catch {
                 pushPanel?.dismiss()

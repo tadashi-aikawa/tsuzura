@@ -206,26 +206,15 @@ final class GitPushPanel: NSView {
         title.stringValue = "\(preview.commits.count)件をpushしました"
         detail.stringValue = preview.range
         setAccessibilityLabel(title.stringValue)
-        if window != nil { showSuccess() }
-    }
-
-    private func showSuccess() {
         art.complete()
         scheduleDismissal(after: successDuration)
     }
 
     override func viewDidMoveToWindow() {
         sawPrefix = false
-        if window == nil {
-            dismissal?.cancel()
-        } else if phase == .success {
-            showSuccess()
-        }
     }
 
     private func scheduleDismissal(after delay: Duration) {
-        dismissal?.cancel()
-        alphaValue = 1
         dismissal = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }

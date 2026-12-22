@@ -65,7 +65,7 @@ final class GitPushArtwork: NSView {
         CATransaction.commit()
     }
 
-    override func viewDidMoveToWindow() { update(celebrate: succeeded) }
+    override func viewDidMoveToWindow() { update() }
     override func viewDidChangeEffectiveAppearance() { updateColors() }
 
     func start() {

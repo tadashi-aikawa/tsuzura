@@ -321,7 +321,7 @@ struct GitSyncWindowTests {
                 }
                 return try await plan.execute(using: GitTransport(ssh: fail ? "/usr/bin/false" : "/bin/sh '\(ssh.path)'"))
             }
-            enum Response { case cancel, switchTab, hide, send, sendInBackground }
+            enum Response { case cancel, switchTab, hide, send, sendInBackground, returnWhileSending }
             let next = try editorKeyEvent("\t", .control, "\t", in: window)
             @MainActor func request(_ action: GitSync.Action, response: Response = .send) async throws {
                 try await waitFor {
@@ -368,7 +368,7 @@ struct GitSyncWindowTests {
                         window.sendEvent(next)
                     case .hide:
                         pane.cancelInput()
-                    case .send, .sendInBackground:
+                    case .send, .sendInBackground, .returnWhileSending:
                         if response == .send {
                             try sendEditorKeys("\t\r", in: window)
                         } else {
@@ -379,11 +379,16 @@ struct GitSyncWindowTests {
                         #expect(!overlay.art.isHidden)
                         try sendEditorKeys("\u{1b}", in: window)
                         #expect(overlay.phase == .sending)
-                        if response == .sendInBackground {
-                            try await waitFor { executions == 6 }
+                        if response == .sendInBackground || response == .returnWhileSending {
+                            // 送信結果が届く前にタブを移る。
                             try sendEditorKeys("gt", in: window)
                             #expect(browser.activePane !== pane)
                             #expect(overlay.window == nil)
+                            if response == .returnWhileSending {
+                                window.sendEvent(next)
+                                #expect(pane.pushPanel === overlay && overlay.window === window)
+                                #expect(overlay.phase == .sending)
+                            }
                         }
                     }
                 }
@@ -395,9 +400,22 @@ struct GitSyncWindowTests {
                 }
                 if response == .sendInBackground {
                     #expect(browser.activePane.pushPanel == nil)
+                    #expect(pane.pushPanel == nil)
                     window.sendEvent(next)
                     #expect(browser.activePane === pane)
+                    #expect(window.firstResponder === view)
+                    #expect(pane.pushPanel == nil)
+                } else if response == .returnWhileSending {
+                    // グラフの再読み込みを待つ間に成功パネルが自動で閉じる前に確かめる。
+                    #expect(pane.pushPanel?.phase == .success)
+                    #expect(pane.pushPanel?.art.succeeded == true)
                     #expect(pane.pushPanel?.art.drawingCheck == !RowFeedbackStyle.reducesMotion)
+                    try sendEditorKeys("gT", in: window)
+                    #expect(browser.activePane !== pane)
+                    #expect(pane.pushPanel == nil)
+                    window.sendEvent(next)
+                    #expect(browser.activePane === pane)
+                    #expect(pane.pushPanel == nil)
                 }
                 await view.loading?.value
             }
@@ -460,21 +478,31 @@ struct GitSyncWindowTests {
             let text = try #require((alert.accessoryView as? NSScrollView)?.documentView as? NSTextView)
             #expect(text.string.contains("hook-stdout"))
             #expect(text.string.contains("hook-stderr"))
+            // 裏のタブでフックが拒否したときも、失敗を1回だけ知らせる。
+            #expect(failures.count == 3)
+            try await request(.push, response: .sendInBackground)
+            #expect(failures.count == 4)
+            #expect(failures.last?.messageText == "pushできませんでした")
+            #expect(try status(pane) == "pushできませんでした")
             try git(root, "-C", origin.path, "merge-base", "--is-ancestor", "main", before)
             try git(root, "config", "core.hooksPath", "/dev/null")
             try await request(.push, response: .sendInBackground)
-            #expect(executions == 6)
+            #expect(executions == 7)
             #expect(try status(pane) == "2件をpushしました")
             #expect(tab.accessibilityLabel() == "Gitビュー　\(root.lastPathComponent)")
-            #expect(pane.pushPanel?.phase == .success)
-            #expect(pane.pushPanel?.art.succeeded == true)
-            try sendEditorKeys("gT", in: window)
-            #expect(browser.activePane !== pane)
-            window.sendEvent(next)
-            try sendEditorKeys("q", in: window)
-            #expect(pane.pushPanel == nil)
-            #expect(browser.activePane === pane)
-            #expect(failures.count == 3)
+            // 戻った直後の最初のキーがGitビューに届く。
+            try sendEditorKeys("b", in: window)
+            try #require(view.refsHidden)
+            try sendEditorKeys("b", in: window)
+
+            // 送信中に戻れば成功を表示する。成功後に離れると再表示しない。
+            try git(root, "commit", "--allow-empty", "-qm", "local1")
+            try git(root, "commit", "--allow-empty", "-qm", "local2")
+            view.reload()
+            await view.loading?.value
+            try await request(.push, response: .returnWhileSending)
+            #expect(executions == 8)
+            #expect(failures.count == 4)
             #expect(view.graph?.refs.first { $0.ref == "refs/remotes/origin/main" }?.hash == view.graph?.head)
         }
     }
