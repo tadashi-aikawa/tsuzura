@@ -59,6 +59,9 @@ final class GitPanelButton: NSButton {
         hovered = false
     }
 
+    /// ブランチ一覧のpushやfetchのボタンとカーソルをそろえる。
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() { shape.fill() }
 
