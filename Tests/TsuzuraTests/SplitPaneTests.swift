@@ -2,7 +2,7 @@ import AppKit
 import Quartz
 import Testing
 @testable import Tsuzura
-import TsuzuraCore
+@testable import TsuzuraCore
 
 @MainActor
 private func keyEvent(_ key: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [],
@@ -46,6 +46,159 @@ private func sendQuitCommand(to window: NSWindow) throws {
 func status(_ pane: PaneController) throws -> String {
     let footer = try #require(pane.view.subviews.compactMap { $0 as? NSStackView }.first)
     return try #require(footer.arrangedSubviews.compactMap { $0 as? NSTextField }.last).stringValue
+}
+
+@Test(arguments: [NSEvent.ModifierFlags.control, .command], ["\r", "s"]) @MainActor
+func splitOpenTargetsTheCursorRow(_ modifier: NSEvent.ModifierFlags, _ key: String) async throws {
+    for folder in [false, true] {
+        try await withBrowser(fixtureExtension: "txt", startupVisibleFrame: roomyVisibleFrame,
+                              keyWindowCheck: { _ in true }) { browser, window in
+            let source = browser.activePane
+            let root = URL(filePath: source.directoryPath, directoryHint: .isDirectory)
+            if folder {
+                let child = root.appending(component: "子", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+                try Data("中身".utf8).write(to: child.appending(component: "child.txt"))
+                source.reload()
+                try await waitFor { !source.isLoading }
+                try sendEditorKeys("gg", in: window)
+            } else {
+                try sendEditorKeys("vj", in: window)
+            }
+            let item = try #require(source.previewEntry)
+            try #require(item.isDirectory == folder)
+            let characters = modifier == .control && key == "s" ? "\u{13}" : key
+            let event = try editorKeyEvent(key, modifier, characters, in: window)
+            if modifier == .command { try #require(window.performKeyEquivalent(with: event)) }
+            else { window.sendEvent(event) }
+            try await waitFor { browser.activePane !== source && !browser.activePane.isLoading }
+            let target = browser.activePane
+            #expect(browser.panes.count == 2 && target.workspace === source.workspace)
+            #expect(source.directoryPath == root.path && source.previewEntry?.path == item.path && source.fileEditor == nil)
+            #expect(window.firstResponder === target.preferredResponder)
+            if key == "\r" {
+                #expect(target.view.frame.minX >= source.view.frame.maxX)
+            } else {
+                #expect(target.view.frame.minY >= source.view.frame.maxY)
+            }
+            if folder {
+                #expect(target.directoryPath == item.path && target.previewEntry?.name == "child.txt")
+            } else {
+                #expect(target.fileEditor?.file.url.path == item.path)
+                #expect(try status(source).contains("選択モード"))
+            }
+            window.sendEvent(try editorKeyEvent(key, modifier, characters, isARepeat: true, in: window))
+            await target.fileRead?.value
+            #expect(browser.activePane === target && browser.panes.count == 2)
+        }
+    }
+}
+
+@Test @MainActor func splitOpenLeavesTheListingAloneWhenUnavailable() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let source = browser.activePane
+        let file = try #require(source.previewEntry?.url)
+        window.setContentSize(NSSize(width: 550, height: 500))
+        let event = try editorKeyEvent("\r", .control, "\r", in: window)
+        window.sendEvent(event)
+        await source.fileRead?.value
+        #expect(try status(source).contains("左右に分割する幅が足りません"))
+        #expect(browser.activePane === source && source.fileEditor == nil)
+
+        try Data([0]).write(to: file)
+        var external: URL?
+        source.openExternally = { external = $0 }
+        window.sendEvent(event)
+        await source.fileRead?.value
+        #expect(external == file && browser.panes.count == 1)
+    }
+}
+
+@Test @MainActor func splitOpenHandlesTheContextMenuShortcutAndCancelsStaleReads() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let source = browser.activePane
+        try #require(window.makeFirstResponder(source.table))
+        let event = try editorKeyEvent("\r", .control, "\r", in: window)
+        source.reload()
+        window.sendEvent(event)
+        try await waitFor { !source.isLoading }
+        #expect(source.fileRead == nil && browser.panes.count == 1)
+
+        source.table.contextMenuKeyDown(event)
+        let pending = try #require(source.fileRead)
+        try sendEditorKeys("j", in: window)
+        await pending.value
+        #expect(browser.panes.count == 1 && source.previewEntry?.name == "1.txt")
+        source.table.contextMenuKeyDown(event)
+        await source.fileRead?.value
+        #expect(browser.activePane.fileEditor?.file.url.lastPathComponent == "1.txt")
+        #expect(browser.panes.count == 2)
+    }
+}
+
+@Test @MainActor func splitOpenDoesNotTakeOverTextInputOrTheEditor() async throws {
+    try await withBrowser(fixtureExtension: "txt", keyWindowCheck: { _ in true }) { browser, window in
+        let source = browser.activePane
+        for key in ["c", "/", "\r"] {
+            try sendEditorKeys(key, in: window)
+            if key == "\r" { try await waitFor { source.fileEditor != nil } }
+            let responder = window.firstResponder
+            _ = window.performKeyEquivalent(with: try editorKeyEvent("s", .command, "s", in: window))
+            window.sendEvent(try editorKeyEvent("s", .control, "\u{13}", in: window))
+            await source.fileRead?.value
+            #expect(browser.panes.count == 1 && window.firstResponder === responder)
+            try sendEditorKeys("\u{1b}", in: window)
+            try await waitFor { !source.isLoading }
+        }
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func splitOpenReusesUnsavedText(throughLink: Bool) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let source = browser.activePane
+        let file = try #require(source.previewEntry?.url)
+        if throughLink {
+            let link = file.deletingLastPathComponent().appending(component: "z.txt")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { source.fileEditor != nil }
+        try sendEditorKeys("x", in: window)
+        try command("v", code: 9, in: window)
+        let listing = browser.activePane
+        try await waitFor { !listing.isLoading }
+        if throughLink { try sendEditorKeys("G", in: window) }
+        try #require(listing.previewEntry?.name == (throughLink ? "z.txt" : "0.txt"))
+        window.sendEvent(try editorKeyEvent("s", .control, "\u{13}", in: window))
+        await listing.fileRead?.value
+        let target = browser.activePane
+        try #require(target !== source && target !== listing && browser.panes.count == 3)
+        #expect(target.view.frame.minY >= listing.view.frame.maxY)
+        #expect(target.fileEditor?.displayURL.lastPathComponent == listing.previewEntry?.name)
+        #expect(browser.activePane.fileEditor?.model.text == "ext")
+        try sendEditorKeys("x", in: window)
+        #expect(source.fileEditor?.model.text == "xt")
+    }
+}
+
+@Test(.enabled(if: GitWorktree.executable() != nil)) @MainActor
+func splitOpenDoesNotInterruptFileOperationsOrGit() async throws {
+    try await withBrowser(fixtureExtension: "txt", keyWindowCheck: { _ in true }) { browser, window in
+        let source = browser.activePane
+        _ = try repository(source)
+        try sendEditorKeys("yy", in: window)
+        try #require(source.isOperating)
+        let key = try editorKeyEvent("s", .command, "s", in: window)
+        try #require(window.performKeyEquivalent(with: key))
+        #expect(source.fileRead == nil && browser.panes.count == 1)
+        try await waitFor { !source.isOperating && !source.isLoading }
+        let graph = try await openGraph(browser, window)
+        let count = browser.panes.count
+        _ = window.performKeyEquivalent(with: key)
+        window.sendEvent(try editorKeyEvent("s", .control, "\u{13}", in: window))
+        #expect(browser.activePane.gitView === graph && browser.panes.count == count)
+    }
 }
 
 @Test @MainActor func quitKeyCancelsPendingListAndLayoutKeys() async throws {

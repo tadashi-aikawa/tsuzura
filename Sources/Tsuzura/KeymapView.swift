@@ -86,7 +86,8 @@ final class KeymapView: NSView {
             ("Ctrl+W  h  j  k  l", "左・下・上・右へ"),
             ("Ctrl+W  w  =", "次へ・大きさをそろえる"),
             ("Ctrl+W  c  o", "閉じる・ほかを閉じる"),
-            ("⌘Enter", "入力中の候補を右に開く"),
+            ("Ctrl+Enter or ⌘Enter", "行・候補を右に開く"),
+            ("Ctrl+S or ⌘S", "カーソル行を下に開く"),
         ]),
     ]
 

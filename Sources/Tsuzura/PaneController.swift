@@ -1405,6 +1405,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .command(let command):
             // ファイル操作中に移動を断っても、リピートを通常の j・k にしない。
             if case .moveToGitChange = command { holdsLastKey = true }
+            if case .openInSplit = command { holdsLastKey = true }
             // ファイル操作中も検索の色だけは消せる。選択の変更は引き続き止める。
             if command == .cancelSelection { highlightedNameQuery = "" }
             guard closesOrHides || command.isTabCommand || command == .jump || command == .keymap ||
@@ -1536,8 +1537,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 }
             case .rename(let entry): beginEditing(.rename(entry))
             case .create: beginEditing(.create)
+            case .openInSplit(let axis, let entry):
+                if entry.isDirectory {
+                    workspace?.openSplitPane(axis)?.open(.directory(entry.url), edit: false)
+                } else {
+                    openEditor(entry.url, target: .split(axis))
+                }
             case .open(let file):
-                if command == .open && !state.isSelecting { openEditor(file, inCurrentPane: true) } else { openExternally(file) }
+                if command == .open && !state.isSelecting { openEditor(file, target: .current) } else { openExternally(file) }
             case .read(let request):
                 if command == .toggleHidden { gitStatusLoader.invalidatePreviewCache() }
                 updateStatus()
@@ -1866,19 +1873,28 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         editor.render()
     }
 
+    private enum EditorTarget { case preferExisting, current, split(SplitAxis) }
+
     /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
-    private func openEditor(_ url: URL, inCurrentPane: Bool = false, grepOffset: Int? = nil, openingExternally: Bool = true) {
+    private func openEditor(_ url: URL, target: EditorTarget = .preferExisting,
+                            grepOffset: Int? = nil, openingExternally: Bool = true) {
         guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
         fileRead?.cancel()
-        // 一覧からは編集中の本文をこのペインにも表示する。全文検索や外部からの依頼は元の位置へ移る。
+        // 既定のアプリで開く場合に空のペインが残らないよう、本文が確定してから分割する。
+        func destination() -> PaneController? {
+            if case .split(let axis) = target { return workspace?.openSplitPane(axis) }
+            return self
+        }
+        // 一覧からは指定のペインで本文を共有する。全文検索や外部からの依頼は元の位置へ移る。
         func reuse(_ file: EditorFile?) -> Bool {
-            if inCurrentPane {
+            switch target {
+            case .current, .split:
                 guard let existing = workspace?.findOpenEditor?(url, file), let other = existing.fileEditor else { return false }
-                _ = showEditor(file ?? other.file, sharing: other)
-                return true
+                _ = destination()?.showEditor(file ?? other.file, sharing: other)
+            case .preferExisting:
+                guard let existing = focusOpenEditor?(url, file) else { return false }
+                moveCursor(in: existing.fileEditor, toFileOffset: grepOffset)
             }
-            guard let existing = focusOpenEditor?(url, file) else { return false }
-            moveCursor(in: existing.fileEditor, toFileOffset: grepOffset)
             return true
         }
         if reuse(nil) { return }
@@ -1886,14 +1902,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let file = await FileIO.run { try? fs.readEditorFile(url) }
             guard let self, !Task.isCancelled, !isClosed, isActivePane, fileEditor == nil,
                   gitView == nil, state.cursorPath == url.path,
-                  state.inputMode == .navigation, !state.isSelecting else { return }
+                  state.inputMode == .navigation else { return }
+            if state.isSelecting {
+                guard case .split = target else { return }
+            }
             guard let file else {
                 if grepOffset == nil && openingExternally { openExternally(url) }
                 if !openingExternally { setStatus("このファイルはエディターで開けません") }
                 return
             }
             if reuse(file) { return }
-            moveCursor(in: showEditor(file), toFileOffset: grepOffset)
+            moveCursor(in: destination()?.showEditor(file), toFileOffset: grepOffset)
         }
     }
 
@@ -2634,7 +2653,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard entry.opensRightPane || opensLocationElsewhere else { return self }
         // 候補の入力中は、編集中のファイルの背後の一覧も再読み込みを保留している。
         if gitView == nil { reload() }
-        return entry.opensRightPane ? workspace?.openRightPane() : workspace?.openListingTab?()
+        return entry.opensRightPane ? workspace?.openSplitPane(.columns) : workspace?.openListingTab?()
     }
 
     private func submitListedLocation(matching text: String) {

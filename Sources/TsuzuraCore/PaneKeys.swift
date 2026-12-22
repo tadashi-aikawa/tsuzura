@@ -4,6 +4,7 @@ public enum PathCopyFormat: Equatable, Sendable {
 
 public enum PaneCommand: Equatable, Sendable {
     case down, up, first, last, parent, gitRoot, gitChanges, gitView, open, back, forward
+    case openInSplit(SplitAxis)
     case moveToGitChange(SearchDirection)
     case copy, cut, paste, trash, rename, create, undo, redo
     case copyPath(PathCopyFormat)
@@ -91,6 +92,10 @@ public enum PaneKeys {
         [KeyStroke("g"), KeyStroke("t")]: .tab(.next),
         [KeyStroke("g"), KeyStroke("t", modifiers: .shift)]: .tab(.previous),
         [KeyStroke("l")]: .open, [KeyStroke("\r")]: .open,
+        [KeyStroke("\r", modifiers: .control)]: .openInSplit(.columns),
+        [KeyStroke("\r", modifiers: .command)]: .openInSplit(.columns),
+        [KeyStroke("s", modifiers: .control)]: .openInSplit(.rows),
+        [KeyStroke("s", modifiers: .command)]: .openInSplit(.rows),
         [KeyStroke("g"), KeyStroke("x")]: .openExternally,
         [KeyStroke("o", modifiers: .command)]: .back, [KeyStroke("o", modifiers: .control)]: .back,
         [KeyStroke("i", modifiers: .command)]: .forward, [KeyStroke("i", modifiers: .control)]: .forward,

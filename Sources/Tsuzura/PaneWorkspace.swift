@@ -129,11 +129,11 @@ final class PaneWorkspace: NSView {
         return axis == .columns ? "左右に分割する幅が足りません" : "上下に分割する高さが足りません"
     }
 
-    /// 右に新しいペインを開いてフォーカスを移す。分割できなければ nil。
-    func openRightPane() -> PaneController? {
-        guard splitRefusal(.columns) == nil else { return nil }
-        handle(.split(.columns))
-        return activePane
+    /// 分割できなかったときに元のペインで項目を開かない。
+    func openSplitPane(_ axis: SplitAxis) -> PaneController? {
+        let original = activePane
+        handle(.split(axis))
+        return activePane === original ? nil : activePane
     }
 
     private func handle(_ command: LayoutCommand) {

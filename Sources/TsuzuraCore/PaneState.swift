@@ -13,6 +13,7 @@ public enum PathEntryStart: Sendable {
 public enum PaneEffect {
     case none
     case open(URL)
+    case openInSplit(SplitAxis, FileEntry)
     case read(DirectoryRead)
     case findGitRoot, gitChanges, gitView, keymap
     case moveToGitChange(SearchDirection)
@@ -321,6 +322,9 @@ public struct PaneState {
         case .gitChanges: return isSelecting ? .none : .gitChanges
         case .moveToGitChange(let direction): return .moveToGitChange(direction)
         case .gitView: return isSelecting ? .none : .gitView
+        case .openInSplit(let axis):
+            guard let index = cursorIndex else { return .none }
+            return .openInSplit(axis, entries[index])
         case .open:
             guard let index = cursorIndex else { break }
             let entry = entries[index]

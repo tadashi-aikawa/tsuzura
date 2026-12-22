@@ -427,13 +427,16 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     let shifted = KeyStroke("g", modifiers: .shift)
     #expect(PaneKeys.interpret(shifted, after: [], mode: .navigation) == .command(.last))
     for modifiers: KeyStroke.Modifiers in [.command, .control] {
-        for (letter, command): (String, PaneCommand) in [("o", .back), ("i", .forward)] {
+        for (letter, command): (String, PaneCommand) in [
+            ("o", .back), ("i", .forward), ("\r", .openInSplit(.columns)), ("s", .openInSplit(.rows)),
+        ] {
             let key = KeyStroke(letter, modifiers: modifiers)
             #expect(PaneKeys.interpret(key, after: [KeyStroke("g")], mode: .navigation) == .command(command))
             #expect(PaneKeys.interpret(key, after: [], mode: .textEntry) == .unhandled)
         }
     }
     for key in [KeyStroke("q", modifiers: .command), KeyStroke("w", modifiers: .control),
+                KeyStroke("s", modifiers: [.command, .shift]), KeyStroke("\r", modifiers: [.command, .control]),
                 KeyStroke("g", modifiers: [.shift, .command]), KeyStroke("l", modifiers: .option),
                 KeyStroke("\t", modifiers: .control), KeyStroke("o", modifiers: [.shift, .command])] {
         #expect(PaneKeys.interpret(key, after: [], mode: .navigation) == .unhandled)

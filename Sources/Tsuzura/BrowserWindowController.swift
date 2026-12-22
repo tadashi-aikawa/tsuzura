@@ -700,6 +700,11 @@ class BrowserWindow: NSWindow {
             if key == KeyStroke("c", modifiers: .command), firstResponder === pane.table,
                pane.copySelection(from: browser.preview) { return true }
             switch PaneKeys.interpret(key, after: [], mode: .navigation) {
+            case .command(.openInSplit):
+                if pane.fileEditor == nil, pane.gitView == nil, pane.inputMode == .navigation,
+                   (firstResponder as? NSTextView)?.isFieldEditor != true {
+                    return handlePaneKey(event, in: browser)
+                }
             case .command(.enterPath), .command(.redo):
                 if pane.handle(key: key) { return true }
             default: break
@@ -926,6 +931,19 @@ class BrowserWindow: NSWindow {
         guard let command = TabCommand.shortcut(key) else { return false }
         browser.handleTab(command)
         return true
+    }
+
+    // macOSのコンテキストメニューのキーがCtrl+Enterなら、一覧と候補では分割を優先する。
+    override func contextMenuKeyDown(_ event: NSEvent) {
+        if KeyStroke(event: event) == KeyStroke("\r", modifiers: .control),
+           let browser = windowController as? BrowserWindowController {
+            endFeedback(for: event)
+            if consumesKeyRepeat(event) { return }
+            let pane = browser.activePane
+            if handleRightPaneKey(event, in: pane) { return }
+            if firstResponder === pane.table, keymap == nil, handlePaneKey(event, in: browser) { return }
+        }
+        super.contextMenuKeyDown(event)
     }
 
     /// 候補の入力中の ⌘Enter・Ctrl+Enter。離すまでの繰り返しは、開いたペインにも渡さない。

@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-package enum SplitAxis { case columns, rows }
+public enum SplitAxis: Sendable { case columns, rows }
 package enum PaneDirection { case left, down, up, right }
 package enum LayoutCommand: Equatable {
     case split(SplitAxis), move(PaneDirection), next, close, closeOrHide, only, equalize
