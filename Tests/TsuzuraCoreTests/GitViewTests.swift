@@ -650,6 +650,36 @@ struct GitViewTests {
         }
     }
 
+    @Test func forcedSaveStaysInTheWorktreeWhenItsLinkIsReplaced() async throws {
+        try await withWorkspace { root, fs, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("base", "元")
+            try repo.commit("root")
+            let other = home.appending(component: "other", directoryHint: .isDirectory)
+            try repo.run("worktree", "add", "-q", "-b", "other", other.path)
+            let link = home.appending(component: "link", directoryHint: .isDirectory)
+            func point(to target: URL) throws {
+                try? FileManager.default.removeItem(at: link)
+                try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+            }
+            try point(to: root)
+            let opened = try await GitViewReader.open(in: link).readEditorFile(path: "base")
+            #expect(opened.url.path == link.appending(component: "base").path)
+
+            // 消えたファイルは、リンクをたどった元の場所へ作り直せる
+            try FileManager.default.removeItem(at: root.appending(component: "base"))
+            var saved = try fs.saveEditorFile(opened, text: "作り直し", force: true)
+            saved = try fs.saveEditorFile(saved, text: "続き", force: false)
+            #expect(try String(contentsOf: root.appending(component: "base"), encoding: .utf8) == "続き")
+
+            try point(to: other)
+            for force in [false, true] {
+                #expect(throws: GitViewError.noWorktree) { try fs.saveEditorFile(saved, text: "別", force: force) }
+            }
+            #expect(try String(contentsOf: other.appending(component: "base"), encoding: .utf8) == "元")
+        }
+    }
+
     @Test func worktreeReaderStopsWhenItsPathIsReusedAndNewlinesInPathsAreKept() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)

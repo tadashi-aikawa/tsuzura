@@ -333,6 +333,11 @@ extension LocalFileSystem {
 
     public func saveEditorFile(_ file: EditorFile, text: String, force: Bool) throws -> EditorFile {
         let target = file.url.resolvingSymlinksInPath()
+        // 作業ツリーへのリンクが別のworktreeへ替わっていたら、照合したworktreeの外へ書くので :w! でも断る。
+        // 消えたファイルのパスはリンクが解決されないので、親フォルダを解決して比べる。
+        let destination = target.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appending(component: target.lastPathComponent, directoryHint: .notDirectory)
+        guard file.gitReader == nil || destination == file.target else { throw GitViewError.noWorktree }
         var data = file.hasBOM ? Data([0xef, 0xbb, 0xbf]) : Data()
         data.append(contentsOf: file.encoded(text).utf8)
         let info = try EditorFileWriter(data: data, file: file, target: target, force: force).write()
@@ -340,7 +345,7 @@ extension LocalFileSystem {
         var saved = file
         saved.text = text
         saved.starts = [0] + EditorBuffer.newlines(text)
-        saved.target = target
+        saved.target = destination
         saved.stamp = EditorFile.Stamp(info)
         saved.permissions = info.st_mode & 0o7777
         return saved
