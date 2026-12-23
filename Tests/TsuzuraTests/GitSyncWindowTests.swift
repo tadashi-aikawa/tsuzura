@@ -269,34 +269,235 @@ struct GitSyncWindowTests {
         }
     }
 
+    private func incomingCommit(in pane: PaneController) throws -> (URL, URL, URL, URL) {
+        let root = try repository(pane)
+        let dir = root.appending(path: ".git")
+        let origin = dir.appending(component: "origin.git")
+        try git(root, "config", "core.hooksPath", "/dev/null")
+        try git(root, "clone", "--bare", "-q", ".", origin.path)
+        try git(root, "remote", "add", "origin", "git@fixture.invalid:repo")
+        try git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        try git(root, "branch", "-q", "--set-upstream-to=origin/main")
+        try git(root, "switch", "-qc", "peer")
+        try Data("incoming".utf8).write(to: root.appending(component: "incoming"))
+        try git(root, "add", "incoming")
+        try git(root, "commit", "-qm", "incoming")
+        try git(root, "-C", origin.path, "fetch", "-q", root.path, "peer:refs/heads/main")
+        try git(root, "switch", "-q", "main")
+        let ssh = dir.appending(component: "test-ssh")
+        let executable = try #require(GitWorktree.executable())
+        try """
+        unset GIT_DIR GIT_WORK_TREE GIT_CONFIG_PARAMETERS
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+        for arg do last="$arg"; done
+        case "$last" in
+          git-upload-pack*) exec '\(executable.path)' upload-pack '\(origin.path)' ;;
+          git-receive-pack*) exec '\(executable.path)' receive-pack '\(origin.path)' ;;
+          *) exit 1 ;;
+        esac
+        """.write(to: ssh, atomically: true, encoding: .utf8)
+        return (root, dir, origin, ssh)
+    }
+
+    @Test func autoFetchOnOpenAndAfterFiveMinutesOnActivation() async throws {
+        try await withBrowser { browser, window in
+            let (root, _, _, ssh) = try incomingCommit(in: browser.activePane)
+            let operations = browser.activePane.operations
+            var now = ContinuousClock.now
+            operations.fetchClock = { now }
+            operations.configureAutoFetch([root.resolvingSymlinksInPath()])
+            var count = 0
+            operations.executeAutoFetch = { plan in
+                count += 1
+                #expect(plan.action == .fetch)
+                return try await plan.execute(using: GitTransport(ssh: "/bin/sh '\(ssh.path)'"))
+            }
+            let view = try await openGraph(browser, window)
+            let head = view.graph?.head
+            let pane = browser.activePane
+            @MainActor func settle() async throws {
+                await view.loading?.value
+                try await waitFor { !operations.isAutoFetching }
+                await view.loading?.value
+            }
+            try await settle()
+            #expect(count == 1)
+            #expect(view.graph?.head == head)
+            #expect(view.graph?.refs.first { $0.ref == "refs/heads/main" }?.behind == 1)
+            #expect(!FileManager.default.fileExists(atPath: root.appending(component: "incoming").path))
+            now += .seconds(299)
+            pane.applicationDidBecomeActive()
+            try await settle()
+            #expect(count == 1)
+            now += .seconds(1)
+            try sendEditorKeys("R", in: window)
+            try await settle()
+            try sendEditorKeys("gt", in: window)
+            pane.applicationDidBecomeActive()
+            try await settle()
+            #expect(count == 1)
+            try sendEditorKeys("gT", in: window)
+            pane.applicationDidBecomeActive()
+            try await settle()
+            #expect(count == 2)
+            try sendEditorKeys("gt", in: window)
+            let next = try await openGraph(browser, window)
+            try await waitFor { !operations.isAutoFetching }
+            #expect(next !== view && count == 3)
+        }
+    }
+
+    @Test func autoFetchWaitsForConfigAndDoesNotBlockClosingOrStaging() async throws {
+        try await withBrowser { browser, window in
+            let (root, _, _, ssh) = try incomingCommit(in: browser.activePane)
+            let operations = browser.activePane.operations
+            var count = 0
+            var hold = true
+            operations.executeAutoFetch = { plan in
+                count += 1
+                try await waitFor { !hold }
+                return try await plan.execute(using: GitTransport(ssh: "/bin/sh '\(ssh.path)'"))
+            }
+            let view = try await openGraph(browser, window)
+            let repo = try #require(view.graph?.syncRepository)
+            #expect(!operations.isAutoFetching)
+            operations.configureAutoFetch([root.resolvingSymlinksInPath()])
+            try await waitFor { count == 1 }
+            #expect(!operations.isOperating)
+            #expect(!operations.reserve(repo, action: .fetch))
+            try sendEditorKeys("gt", in: window)
+            _ = try await openGraph(browser, window)
+            try sendEditorKeys("q", in: window)
+            #expect(browser.panes.count == 2)
+            try #require(operations.reserve(repo, showActivity: false))
+            hold = false
+            try await waitFor { !operations.isAutoFetching }
+            #expect(count == 1)
+            #expect(view.graph?.refs.first { $0.ref == "refs/heads/main" }?.behind == 0)
+            operations.finishSync(repo, pullStarted: false, checkout: false, refresh: true, updatedView: view)
+            await view.loading?.value
+            #expect(view.graph?.refs.first { $0.ref == "refs/heads/main" }?.behind == 1)
+        }
+    }
+
+    @Test func autoFetchAfterOperationAndNotDuringPushConfirmation() async throws {
+        try await withBrowser { browser, window in
+            let (root, _, _, _) = try incomingCommit(in: browser.activePane)
+            try git(root, "commit", "--allow-empty", "-qm", "ahead")
+            let operations = browser.activePane.operations
+            var now = ContinuousClock.now
+            operations.fetchClock = { now }
+            var count = 0
+            operations.executeAutoFetch = { _ in
+                count += 1
+                return GitSync.Outcome(message: "")
+            }
+            let first = try await openGraph(browser, window)
+            let repo = try #require(first.graph?.syncRepository)
+            operations.configureAutoFetch([])
+            operations.configureAutoFetch([root.resolvingSymlinksInPath()])
+            try #require(operations.reserve(repo, action: .push, source: first))
+            try sendEditorKeys("gt", in: window)
+            let view = try await openGraph(browser, window)
+            #expect(!operations.isAutoFetching)
+            operations.finishSync(repo, pullStarted: false, checkout: false, refresh: false)
+            try await waitFor { !operations.isAutoFetching }
+            #expect(count == 1)
+            let pane = browser.activePane
+            try sendEditorKeys("P", in: window)
+            try await waitFor { pane.pushPanel?.phase == .confirming }
+            now += .seconds(301)
+            pane.applicationDidBecomeActive()
+            await view.loading?.value
+            #expect(!operations.isAutoFetching && count == 1)
+            #expect(pane.pushPanel?.phase == .confirming)
+            pane.pushPanel?.dismiss()
+        }
+    }
+
+    @Test func autoFetchLeavesSyncButtonsDisabledUntilCommitFinishes() async throws {
+        try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { browser, window in
+            let (root, _, _, _) = try incomingCommit(in: browser.activePane)
+            let operations = browser.activePane.operations
+            var hold = true
+            operations.executeAutoFetch = { _ in
+                try await waitFor { !hold }
+                return GitSync.Outcome(message: "")
+            }
+            operations.configureAutoFetch([root.resolvingSymlinksInPath()])
+            let view = try await openGraph(browser, window)
+            let repo = try #require(view.graph?.syncRepository)
+            try await waitFor {
+                try await view.web.evaluateJavaScript("!!document.querySelector('.fetch[aria-busy=true]')") as? Bool == true
+            }
+            try #require(operations.reserve(repo))
+            hold = false
+            try await waitFor { !operations.isAutoFetching }
+            try await waitFor {
+                try await view.web.evaluateJavaScript("!!document.querySelector('.fetch:disabled:not([aria-busy=true])')") as? Bool == true
+            }
+            operations.finishSync(repo, pullStarted: false, checkout: false, refresh: false)
+            try await waitFor {
+                try await view.web.evaluateJavaScript("!!document.querySelector('.fetch:enabled')") as? Bool == true
+            }
+        }
+    }
+
+    @Test func autoFetchStopsSSHOnQuit() async throws {
+        try await withBrowser { browser, window in
+            let (root, dir, _, ssh) = try incomingCommit(in: browser.activePane)
+            let pidFile = dir.appending(component: "test-ssh.pid")
+            try "echo $$ > '\(pidFile.path)'\nexec /bin/sleep 30\n".write(to: ssh, atomically: true, encoding: .utf8)
+            let operations = browser.activePane.operations
+            operations.executeAutoFetch = { try await $0.execute(using: GitTransport(ssh: "/bin/sh '\(ssh.path)'")) }
+            operations.configureAutoFetch([root.resolvingSymlinksInPath()])
+            _ = try await openGraph(browser, window)
+            var sshPID: Int32?
+            try await waitFor {
+                guard let text = try? String(contentsOf: pidFile, encoding: .utf8), text.hasSuffix("\n") else { return false }
+                sshPID = Int32(text.dropLast())
+                return sshPID != nil
+            }
+            let pid = try #require(sshPID)
+            try #require(pid > 0 && kill(pid, 0) == 0)
+            var reply: Bool?
+            let delegate = AppDelegate(browser: browser)
+            #expect(delegate.terminationReply { reply = $0 } == .terminateLater)
+            try await waitFor { reply != nil }
+            #expect(reply == true && !operations.isAutoFetching)
+            try await waitFor { kill(pid, 0) != 0 && errno == ESRCH }
+        }
+    }
+
+    @Test func autoFetchFailureThrottlesRetriesAndManualFetchClearsIt() async throws {
+        try await withBrowser { browser, window in
+            let (root, _, _, ssh) = try incomingCommit(in: browser.activePane)
+            let operations = browser.activePane.operations
+            var count = 0
+            operations.executeAutoFetch = { _ in
+                count += 1
+                throw GitViewError.failed("offline")
+            }
+            operations.configureAutoFetch([root.resolvingSymlinksInPath()])
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            try await waitFor { !operations.isAutoFetching }
+            await view.loading?.value
+            #expect(try status(pane).contains("自動fetch失敗"))
+            #expect(window.attachedSheet == nil)
+            pane.applicationDidBecomeActive()
+            await view.loading?.value
+            #expect(!operations.isAutoFetching && count == 1)
+            pane.executeSync = { try await $0.execute(using: GitTransport(ssh: "/bin/sh '\(ssh.path)'")) }
+            pane.startSync(.fetch, graph: try #require(view.graph))
+            try await waitFor { !pane.isOperating }
+            #expect(!view.autoFetchFailed)
+        }
+    }
+
     @Test func syncFromBranchList() async throws {
         try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { browser, window in
-            let root = try repository(browser.activePane)
-            let dir = root.appending(path: ".git")
-            let origin = dir.appending(component: "origin.git")
-            try git(root, "config", "core.hooksPath", "/dev/null")
-            try git(root, "clone", "--bare", "-q", ".", origin.path)
-            try git(root, "remote", "add", "origin", "git@fixture.invalid:repo")
-            try git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
-            try git(root, "branch", "-q", "--set-upstream-to=origin/main")
-            try git(root, "switch", "-qc", "peer")
-            try Data("incoming".utf8).write(to: root.appending(component: "incoming"))
-            try git(root, "add", "incoming")
-            try git(root, "commit", "-qm", "incoming")
-            try git(root, "-C", origin.path, "fetch", "-q", root.path, "peer:refs/heads/main")
-            try git(root, "switch", "-q", "main")
-            let ssh = dir.appending(component: "test-ssh")
-            let executable = try #require(GitWorktree.executable())
-            try """
-            unset GIT_DIR GIT_WORK_TREE GIT_CONFIG_PARAMETERS
-            export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-            for arg do last="$arg"; done
-            case "$last" in
-              git-upload-pack*) exec '\(executable.path)' upload-pack '\(origin.path)' ;;
-              git-receive-pack*) exec '\(executable.path)' receive-pack '\(origin.path)' ;;
-              *) exit 1 ;;
-            esac
-            """.write(to: ssh, atomically: true, encoding: .utf8)
+            let (root, dir, origin, ssh) = try incomingCommit(in: browser.activePane)
 
             let view = try await openGraph(browser, window)
             let pane = browser.activePane

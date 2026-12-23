@@ -107,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .success(let settings):
                 TsuzuraApp.applyAppearance(settings.appearance)
                 for pane in browser.panes { pane.grepCommand = settings.grepCommand }
+                browser.activePane.operations.configureAutoFetch(settings.autoFetchFolders)
                 GitAuthorImages.shared.configure(GitAuthorFaces(settings.gitAuthors))
                 let errors = settings.errors.map(\.localizedDescription) + PaneFont.configure(settings.fonts)
                 if !errors.isEmpty {
@@ -184,6 +185,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             if !(await pane.saveBeforeQuit()) { reply(false); return }
                         }
                         await visitedFolders?.flush()
+                        if !operations.isOperating && !browser.panes.contains(where: \.editorDirty) {
+                            await operations.stopAutoFetch()
+                        }
                         reply(!operations.isOperating && !browser.panes.contains(where: \.editorDirty))
                     }
                     return .terminateLater
@@ -192,9 +196,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        guard let visitedFolders else { return .terminateNow }
+        guard visitedFolders != nil || operations.isAutoFetching else { return .terminateNow }
         Task {
-            await visitedFolders.flush()
+            await operations.stopAutoFetch()
+            await visitedFolders?.flush()
             reply(true)
         }
         return .terminateLater

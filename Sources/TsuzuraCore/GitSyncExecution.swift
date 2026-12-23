@@ -6,6 +6,7 @@ extension GitSync {
         package let message: String
         package var checkedOut = false
         package var pushed = false
+        package var fetchedChanges = false
         /// ブランチ一覧に短く出す結果。pushは専用のパネルで知らせる。
         package var feedback = ""
     }
@@ -17,33 +18,46 @@ extension GitSync {
     }
 
     func execute(using transport: GitTransport) async throws -> Outcome {
-        let current = try await Self.prepare(action, reader: reader, graph: graph)
+        let current = try await Self.prepare(action, reader: reader, graph: graph, autoFetchFolders: autoFetchFolders)
         guard location == current.location, remotes.map(\.endpoints) == current.remotes.map(\.endpoints),
               tracking == current.tracking, push == current.push else {
             throw Self.changed
+        }
+        // 自動fetchだけはアプリ終了時に通信も打ち切る。手動操作は結果が確定するまで待つ。
+        if autoFetchFolders != nil {
+            return try await GitViewReader.background { cancelled in
+                try run(transport, deadline: .now + transport.timeout, cancelled: cancelled)
+            }
         }
         return try await FileIO.run {
             Result { try run(transport, deadline: .now + transport.timeout) }
         }.get()
     }
 
-    private func run(_ transport: GitTransport, deadline: ContinuousClock.Instant) throws -> Outcome {
+    private func run(_ transport: GitTransport, deadline: ContinuousClock.Instant,
+                     cancelled: @escaping @Sendable () -> Bool = { false }) throws -> Outcome {
         let read = GitViewRead(reader, deadline: deadline, bytes: reader.limits.graphBytes, cancelled: { false })
         func write(_ args: [String], reserve: Duration = .zero) throws -> String {
             guard Location(root: root) == location else { throw Self.changed }
-            return try transport.run(args, pushing: action == .push, reader: reader, deadline: deadline - reserve)
+            return try transport.run(args, pushing: action == .push, reader: reader, deadline: deadline - reserve,
+                                     cancelled: cancelled)
         }
 
         let fetch = ["fetch", "--no-all", "--no-tags", "--no-prune-tags", "--no-recurse-submodules",
                      "--no-auto-maintenance", "--no-write-commit-graph", "--refmap="]
         switch action {
         case .fetch:
+            // 閲覧が契機のときはフックを起動せず、ターミナルでのfetchが残したFETCH_HEADも保つ。
+            let config = autoFetchFolders == nil ? [] : [
+                "-c", "core.hooksPath=/dev/null", "-c", "hook.reference-transaction.enabled=false",
+            ]
+            let options = autoFetchFolders == nil ? [] : ["--no-write-fetch-head", "--upload-pack=git-upload-pack"]
             var failures: [String] = []
             var updated = false
             for remote in remotes {
                 do {
                     // --verbose を付けなければ更新・追加・削除したrefだけが出る。
-                    let report = try write(remote.pin(push: false) + fetch + ["--prune", "--porcelain", "--",
+                    let report = try write(config + remote.pin(push: false) + fetch + options + ["--prune", "--porcelain", "--",
                         remote.name, "+refs/heads/*:refs/remotes/\(remote.name)/*"])
                     if !report.isEmpty { updated = true }
                 } catch let error as Failure {
@@ -52,7 +66,7 @@ extension GitSync {
                 }
             }
             if !failures.isEmpty { throw Failure(failures.joined(separator: "\n")) }
-            return Outcome(message: "fetchしました", feedback: updated ? "fetch完了" : "変更なし")
+            return Outcome(message: "fetchしました", fetchedChanges: updated, feedback: updated ? "fetch完了" : "変更なし")
         case .push:
             guard let t = tracking, let push else { throw Self.changed }
             // leaseだけでは履歴の上書きも通る。prepareで祖先を検証した組だけを完全なhashで送る。
@@ -118,7 +132,7 @@ extension GitSync.Failure {
     }
 }
 
-/// ボタンからの操作だけに使い、グラフの読み込み用Gitとは起動経路を分ける。
+/// 通信・書き込みを伴う操作用。グラフの読み込み用Gitとは起動経路を分ける。
 struct GitTransport: Sendable {
     var ssh = "/usr/bin/ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"
     var timeout: Duration = .seconds(60)
@@ -126,7 +140,7 @@ struct GitTransport: Sendable {
     var terminationGrace: TimeInterval = 2
 
     func run(_ args: [String], pushing: Bool, reader: GitViewReader, deadline: ContinuousClock.Instant,
-             input: Data? = nil) throws -> String {
+             input: Data? = nil, cancelled: @Sendable () -> Bool = { false }) throws -> String {
         guard ContinuousClock.now < deadline else { throw GitSync.Failure("実行時間の上限に達しました") }
         var env = ProcessInfo.processInfo.environment.filter {
             ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK"].contains($0.key)
@@ -186,6 +200,7 @@ struct GitTransport: Sendable {
         process.standardError = err
         let handles = [out.fileHandleForReading, err.fileHandleForReading]
         defer { for handle in handles { try? handle.close() } }
+        if cancelled() { throw CancellationError() }
         try process.run()
         let pid = process.processIdentifier
         let group = getpgid(pid) == pid
@@ -213,11 +228,12 @@ struct GitTransport: Sendable {
                     if group { _ = kill(-pid, SIGTERM) }
                     break
                 }
-            } else if ContinuousClock.now >= deadline {
+            } else if cancelled() || ContinuousClock.now >= deadline {
                 if group { _ = kill(-pid, SIGTERM) } else if process.isRunning { process.terminate() }
-                Thread.sleep(forTimeInterval: terminationGrace)
+                Thread.sleep(forTimeInterval: cancelled() ? 0.2 : terminationGrace)
                 if group { _ = kill(-pid, SIGKILL) } else if process.isRunning { _ = kill(pid, SIGKILL) }
                 process.waitUntilExit()
+                if cancelled() { throw CancellationError() }
                 let detail = diagnostics()
                 throw GitSync.Failure.unknown("時間切れです。実行結果を確認してから再試行してください"
                     + (detail.isEmpty ? "" : "\n\n" + detail))

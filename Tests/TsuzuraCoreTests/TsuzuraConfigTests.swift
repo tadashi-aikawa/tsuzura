@@ -2,6 +2,28 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
+@Test func autoFetchFoldersRequireExplicitDirectories() async throws {
+    try await withWorkspace { root, _, home in
+        let url = root.appending(component: "config.toml")
+        func load(_ setting: String) throws -> TsuzuraConfig {
+            try Data("[git]\n\(setting)\n[appearance]\nmode = 'light'".utf8).write(to: url)
+            return try TsuzuraConfig.load(from: url, home: home)
+        }
+        #expect(try load("").autoFetchFolders.isEmpty)
+        let link = home.appending(component: "repos")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+        let config = try load("auto_fetch_folders = ['~/repos', '\(home.path)']")
+        #expect(config.errors.isEmpty)
+        #expect(config.autoFetchFolders.map(\.path) == [root, home].map { $0.resolvingSymlinksInPath().path })
+        for invalid in ["true", "['/']", "['~/repos', 'rel']", "['~/../']", "['~/missing']", "[123]"] {
+            let rejected = try load("auto_fetch_folders = \(invalid)")
+            #expect(rejected.autoFetchFolders.isEmpty)
+            #expect(rejected.errors.count == 1)
+            #expect(rejected.appearance == .light)
+        }
+    }
+}
+
 @Test func configLoadsFontFamiliesInOrderAndKeepsValidEntries() async throws {
     try await withWorkspace { root, _, _ in
         let url = root.appending(component: "config.toml")

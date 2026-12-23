@@ -159,6 +159,10 @@ final class GitView: NSView {
     var statusChanged: (() -> Void)?
     /// 取得したグラフをCoreへ反映した。当たりが替わりうるので、絞り込みの断りを消させる。
     var graphReloaded: (() -> Void)?
+    enum FetchTrigger { case open, activation }
+    var fetchTrigger: FetchTrigger? = .open
+    var graphDisplayed: (() -> Void)?
+    var autoFetchFailed = false { didSet { statusChanged?() } }
     var treeSearchResumed: ((Bool) -> Void)?
     var headingSearchInvalidated: (() -> Void)?
     var rowClicked: (() -> Void)?
@@ -228,7 +232,7 @@ final class GitView: NSView {
     /// 初回の読み込み中に出す雀。グラフを一度描くか、読み込みに失敗したら消す。
     let loadingArt = GitLoadingView()
     /// グラフを一度でも描き終えたか。`graph` は描く前に入るので、描くのに失敗したあとの `R` で雀を出せるよう分ける。
-    private var drewGraph = false
+    private(set) var drewGraph = false
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -660,6 +664,7 @@ final class GitView: NSView {
                     // 同じ件数でも作業ツリーのパスと本文は変わりうる。
                     if state.selection?.isWorkingTree == true || diffLoading == nil { readFiles(refresh: true) }
                     if !statusMessage.isEmpty { statusMessage = "" }
+                    graphDisplayed?()
                     return
                 }
                 let data = try await FileIO.run { Result { try JSONEncoder().encode(graph) } }.get()
@@ -713,10 +718,12 @@ final class GitView: NSView {
                 loadingArt.dismiss()
                 // 選んでいたworktreeの行が消えて選択を移したときは、その理由を残す(parliamentと同じ)。
                 statusMessage = notice ?? ""
+                graphDisplayed?()
                 // 描いている間は選択と語を送らずに待たせている。どちらかが替わっていたら、今の値で描き直す。
                 if query != state.filterQuery || selected != state.revision { drawGraph() }
             } catch {
                 guard !Task.isCancelled else { return }
+                self?.fetchTrigger = nil
                 self?.loadingArt.dismiss()
                 self?.statusMessage = (error as? GitViewError)?.status ?? "コミットグラフを表示できません"
             }

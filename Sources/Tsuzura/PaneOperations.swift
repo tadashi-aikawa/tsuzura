@@ -8,6 +8,13 @@ final class PaneOperations {
     var editorHistory = EditorFileHistory()
     private let panes = NSHashTable<PaneController>.weakObjects()
     private var activeRepositories: [String: [GitView]] = [:]
+    private var autoFetchFolders: [URL]?
+    private var autoFetchTasks: [String: Task<Void, Never>] = [:]
+    private var lastFetchAttempt: [String: ContinuousClock.Instant] = [:]
+    private var pendingGraphReload: Set<String> = []
+    var fetchClock: () -> ContinuousClock.Instant = { .now }
+    var executeAutoFetch: (GitSync) async throws -> GitSync.Outcome = { try await $0.execute() }
+    var isAutoFetching: Bool { !autoFetchTasks.isEmpty }
     var blocksHistory: Bool {
         pulling != nil || panes.allObjects.contains { $0.isOperating && $0.gitView == nil }
     }
@@ -17,6 +24,8 @@ final class PaneOperations {
 
     func reserve(_ repo: String, action: GitSync.Action? = nil, source: GitView? = nil, showActivity: Bool = true) -> Bool {
         guard activeRepositories[repo] == nil else { return false }
+        // 自動fetch中もローカルのステージ・コミットは受け付ける。通信だけを重ねない。
+        if autoFetchTasks[repo] != nil, action != nil { return false }
         // ステージ操作も排他するが、同期ボタンの濃さや直前の同期結果は変えない。
         if !showActivity {
             activeRepositories[repo] = []
@@ -24,6 +33,7 @@ final class PaneOperations {
         }
         let views = panes.allObjects.compactMap(\.gitView).filter { $0.graph?.syncRepository == repo }
         activeRepositories[repo] = views
+        if autoFetchTasks[repo] != nil { return true }
         // 同じリポジトリの別のworktreeに、そのブランチをpullしたような表示を出さない。
         for view in views { view.showSync(view === source ? action?.rawValue : "locked") }
         return true
@@ -52,7 +62,10 @@ final class PaneOperations {
                     feedback: String = "", refreshMarks: Bool = false, committedTree: URL? = nil,
                     updatedView: GitView? = nil) {
         let marked = activeRepositories.removeValue(forKey: repo) ?? []
-        for view in marked { view.showSync(nil, feedback: feedback) }
+        let fetched = pendingGraphReload.remove(repo) != nil
+        if autoFetchTasks[repo] == nil {
+            for view in marked { view.showSync(nil, feedback: feedback) }
+        }
         if pullStarted, let tree = pulling {
             pulling = nil
             if checkout { history.discardOperations(in: tree) }
@@ -67,7 +80,11 @@ final class PaneOperations {
                 // 最初のグラフを読んでいる途中か、worktreeの一覧を取れなかったタブは、どのリポジトリかが分からない。
                 // 古いrefを読んでいることがあるので読み直す。
                 if view.graph?.syncRepository == nil || view.graph?.syncRepository == repo || marked.contains(view) {
-                    if refresh && view !== updatedView { pane.reload() }
+                    if fetched || (refresh && view !== updatedView) {
+                        pane.reload()
+                    } else if view.drewGraph, view.graph?.syncRepository == repo {
+                        autoFetchIfNeeded(in: view)
+                    }
                 }
             } else if checkout {
                 pane.reloadAfterOperation(focus: nil, removed: [])
@@ -93,6 +110,89 @@ final class PaneOperations {
     func register(_ pane: PaneController) { panes.add(pane) }
 
     func unregister(_ pane: PaneController) { panes.remove(pane) }
+
+    func configureAutoFetch(_ folders: [URL]) {
+        autoFetchFolders = folders
+        // 起動時の設定はウィンドウの表示より遅い。先に描けたタブでも初回を取りこぼさない。
+        for view in panes.allObjects.compactMap(\.gitView) where view.drewGraph {
+            autoFetchIfNeeded(in: view)
+        }
+    }
+
+    func recordFetchAttempt(_ repo: String) {
+        let now = fetchClock()
+        lastFetchAttempt = lastFetchAttempt.filter { now - $0.value < .seconds(300) }
+        lastFetchAttempt[repo] = now
+    }
+
+    func setAutoFetchFailure(_ failed: Bool, repo: String) {
+        for view in panes.allObjects.compactMap(\.gitView) where view.graph?.syncRepository == repo {
+            view.autoFetchFailed = failed
+        }
+    }
+
+    func autoFetchIfNeeded(in view: GitView) {
+        guard let folders = autoFetchFolders, let trigger = view.fetchTrigger, let graph = view.graph else { return }
+        view.fetchTrigger = nil
+        guard graph.allowsAutoFetch(reader: view.reader, folders: folders), let repo = graph.syncRepository else { return }
+        if autoFetchTasks[repo] != nil {
+            view.showSync("locked")
+            return
+        }
+        // push確認中は排他をいったん解放する。ここで通信すると確認後の送信が失敗する。
+        guard !panes.allObjects.contains(where: {
+            $0.pushPanel?.phase == .confirming && $0.gitView?.graph?.syncRepository == repo
+        }) else { return }
+        if trigger == .activation, let last = lastFetchAttempt[repo], fetchClock() - last < .seconds(300) { return }
+        if activeRepositories[repo] != nil {
+            // 別タブの操作が終わったときに、再描画の有無によらず拾い直す。
+            view.fetchTrigger = trigger
+            return
+        }
+        recordFetchAttempt(repo)
+        for other in panes.allObjects.compactMap(\.gitView) where other.graph?.syncRepository == repo {
+            other.showSync(other === view ? "fetch" : "locked")
+        }
+        // タブが閉じても同じリポジトリの残りのタブへ結果を反映する。ビューは保持しない。
+        autoFetchTasks[repo] = Task { [reader = view.reader] in
+            var feedback = ""
+            var refresh = false
+            do {
+                let plan = try await GitSync.prepare(.fetch, reader: reader, graph: graph, autoFetchFolders: folders)
+                try Task.checkCancellation()
+                refresh = true // 複数リモートの一部だけが成功したときも読み直す。
+                let outcome = try await executeAutoFetch(plan)
+                refresh = outcome.fetchedChanges
+                feedback = outcome.feedback
+                setAutoFetchFailure(false, repo: repo)
+            } catch {
+                if !Task.isCancelled { setAutoFetchFailure(true, repo: repo) }
+            }
+            autoFetchTasks[repo] = nil
+            guard !Task.isCancelled else { return }
+            // ステージの連続入力中にツリーを置き換えると、残りの入力が破棄される。
+            if refresh, activeRepositories[repo] != nil {
+                pendingGraphReload.insert(repo)
+                refresh = false
+            }
+            for pane in panes.allObjects {
+                guard let git = pane.gitView else { continue }
+                let current = git.graph?.syncRepository
+                if current == repo {
+                    let locked = activeRepositories[repo]?.contains(git) == true
+                    git.showSync(locked ? "locked" : nil, feedback: locked ? "" : feedback)
+                }
+                if refresh && (current == nil || current == repo) { pane.reload() }
+            }
+        }
+    }
+
+    func stopAutoFetch() async {
+        autoFetchFolders = []
+        let tasks = Array(autoFetchTasks.values)
+        for task in tasks { task.cancel() }
+        for task in tasks { await task.value }
+    }
 
     func refreshCutRows() {
         for pane in panes.allObjects { pane.refreshCutRows() }

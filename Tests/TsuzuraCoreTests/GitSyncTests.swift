@@ -56,6 +56,54 @@ private struct SyncFixture {
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 struct GitSyncTests {
+    @Test func autoFetchRequiresBothWorktreeAndGitDirectory() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try SyncFixture(root, home)
+            let graph = try await repo.reader.graph()
+            let prefix = URL(filePath: String(repo.root.path.dropLast()))
+            #expect(!graph.allowsAutoFetch(reader: repo.reader, folders: []))
+            #expect(!graph.allowsAutoFetch(reader: repo.reader, folders: [prefix]))
+            let other = home.resolvingSymlinksInPath().appending(component: "linked")
+            try repo.run("worktree", "add", "-q", "-b", "another", other.path)
+            let reader = try await GitViewReader.open(in: other)
+            let linked = try await reader.graph()
+            for folders in [[repo.root], [other]] {
+                #expect(!linked.allowsAutoFetch(reader: reader, folders: folders))
+                await #expect(throws: GitSync.Failure.self) {
+                    _ = try await GitSync.prepare(.fetch, reader: reader, graph: linked, autoFetchFolders: folders)
+                }
+            }
+            _ = try await GitSync.prepare(.fetch, reader: reader, graph: linked, autoFetchFolders: [repo.root, other])
+            let link = repo.root.appending(component: "outside")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
+            let alias = try await GitViewReader.open(in: link)
+            #expect(!linked.allowsAutoFetch(reader: alias, folders: [repo.root]))
+        }
+    }
+
+    @Test func autoFetchUpdatesTrackingRefsWithoutHooksOrCheckout() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try SyncFixture(root, home)
+            try repo.advanceRemote()
+            let graph = try await repo.reader.graph()
+            let head = root.appending(path: ".git/FETCH_HEAD")
+            try Data("previous".utf8).write(to: head)
+            try repo.run("config", "hook.reject.event", "reference-transaction")
+            try repo.run("config", "hook.reject.command", "/usr/bin/false")
+            let hook = root.appending(path: ".git/hooks/reference-transaction")
+            try "#!/bin/sh\nexit 1\n".write(to: hook, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hook.path)
+            let plan = try await GitSync.prepare(.fetch, reader: repo.reader, graph: graph, autoFetchFolders: [repo.root])
+            let outcome = try await plan.execute(using: repo.transport)
+            #expect(outcome.fetchedChanges)
+            let updated = try await repo.reader.graph()
+            #expect(updated.head == graph.head)
+            #expect(updated.refs.first { $0.ref == updated.branch }?.behind == 1)
+            #expect(try Data(contentsOf: head) == Data("previous".utf8))
+            #expect(!FileManager.default.fileExists(atPath: root.appending(component: "incoming").path))
+        }
+    }
+
     @Test func slowSSHIsNotReportedAsSuccess() async throws {
         try await withWorkspace { root, _, home in
             let repo = try SyncFixture(root, home)

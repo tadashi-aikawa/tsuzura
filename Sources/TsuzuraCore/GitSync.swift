@@ -78,14 +78,27 @@ package struct GitSync: Sendable {
     let tracking: Tracking?
     let reader: GitViewReader
     let graph: GitCommitGraph
+    let autoFetchFolders: [URL]?
 
     static let changed = Failure("作業ツリー、ブランチまたは接続先が変わりました。グラフを読み直してください")
 
-    package static func prepare(_ action: Action, reader: GitViewReader, graph: GitCommitGraph) async throws -> Self {
+    package static func prepare(_ action: Action, reader: GitViewReader, graph: GitCommitGraph,
+                                autoFetchFolders: [URL]? = nil) async throws -> Self {
         try await reader.read(bytes: reader.limits.graphBytes) { read in
             guard let location = graph.worktrees.first(where: \.current)?.syncLocation,
                   location == Location(root: read.worktreeRoot),
                   reader.root.resolvingSymlinksInPath() == read.worktreeRoot else { throw changed }
+            if let folders = autoFetchFolders {
+                // Gitが実際に使う管理フォルダも照合する。作業ツリーだけが指定範囲内のworktreeでは通信しない。
+                let common = try read.line(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                let gitDir = try read.line(["rev-parse", "--absolute-git-dir"])
+                // macOSの一時フォルダはGitとFoundationで /private/var と /var に分かれる。
+                guard action == .fetch, graph.allowsAutoFetch(reader: reader, folders: folders),
+                      URL(filePath: common).resolvingSymlinksInPath().path.utf8.elementsEqual(location.common.utf8),
+                      URL(filePath: gitDir).resolvingSymlinksInPath().path.utf8.elementsEqual(location.gitDir.utf8) else {
+                    throw changed
+                }
+            }
             let selected = graph.refs.first { $0.ref == graph.branch }?.remote
             if action != .fetch && selected == nil { throw Failure("追跡先がありません") }
             let remotes = try read.syncRemotes(for: action, selected: selected)
@@ -116,12 +129,21 @@ package struct GitSync: Sendable {
             }
             if action == .pull { try read.checkPull(location) }
             return Self(action: action, root: read.worktreeRoot, location: location, push: push,
-                        remotes: remotes, tracking: tracking, reader: reader, graph: graph)
+                        remotes: remotes, tracking: tracking, reader: reader, graph: graph, autoFetchFolders: autoFetchFolders)
         }
     }
 }
 
 extension GitCommitGraph {
+    package func allowsAutoFetch(reader: GitViewReader, folders: [URL]) -> Bool {
+        guard hasRemote, !folders.isEmpty, let location = worktrees.first(where: \.current)?.syncLocation else { return false }
+        return [reader.worktree.root.path, location.gitDir, location.common].allSatisfy { path in
+            folders.contains { folder in
+                path.utf8.elementsEqual(folder.path.utf8) || path.utf8.starts(with: (folder.path + "/").utf8)
+            }
+        }
+    }
+
     /// ルートの表記やworktreeが違っても共通の管理フォルダで排他する。
     package var syncRepository: String? {
         guard let id = worktrees.first(where: \.current)?.syncLocation?.ids.first else { return nil }

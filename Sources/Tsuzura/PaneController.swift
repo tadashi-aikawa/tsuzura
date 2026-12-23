@@ -456,7 +456,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 }
                 refresh = true
                 setStatus("\(action.rawValue)中…")
+                if action == .fetch { operations.recordFetchAttempt(repo) }
                 let result = try await executeSync(plan)
+                if action == .fetch { operations.setAutoFetchFailure(false, repo: repo) }
                 checkout = result.checkedOut
                 feedback = result.feedback
                 // 裏で成功したときは、戻った直後のキー入力をパネルが消費しないように閉じる。
@@ -837,6 +839,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             gitView.syncRequested = { [weak self] action, graph in
                 self?.startSync(action, graph: graph)
             }
+            gitView.graphDisplayed = { [weak gitView, weak operations] in
+                if let gitView { operations?.autoFetchIfNeeded(in: gitView) }
+            }
             gitView.graphReloaded = { [weak self] in
                 self?.clearGitFilterMessage()
                 self?.updateStatus()
@@ -882,6 +887,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         gitView.stop()
         gitView.statusChanged = nil
         gitView.graphReloaded = nil
+        gitView.graphDisplayed = nil
         gitView.rowClicked = nil
         gitView.treeSearchResumed = nil
         gitView.headingSearchInvalidated = nil
@@ -898,6 +904,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func applicationDidBecomeActive() {
         gitStatusLoader.invalidatePreviewCache()
+        if isActivePane, fileEditor == nil, pushPanel?.phase != .confirming, let gitView, gitView.fetchTrigger == nil {
+            gitView.fetchTrigger = .activation
+        }
         if let editor = fileEditor, !editorDirty, !savingEditor {
             fileRead?.cancel()
             let previous = editor.file
@@ -2067,7 +2076,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let rows = gitView.state.rangeRows.count
             let mode = gitView.state.rangeAnchor == nil ? nil : rows > 0 ? "範囲選択　\(rows)件のコミット" : "範囲選択"
             let showsBranch = command == nil && message.isEmpty && mode == nil && branch != nil
-            let text = command ?? (message.isEmpty ? mode ?? branch ?? head ?? "" : message)
+            var text = command ?? (message.isEmpty ? mode ?? branch ?? head ?? "" : message)
+            if command == nil, message.isEmpty, gitView.autoFetchFailed { text += "　自動fetch失敗" }
             statusLabel.showBranchIcon(showsBranch)
             statusLabel.setSingleLineText(NSMutableAttributedString(string: text, attributes: [
                 .foregroundColor: showsBranch ? PaneStyle.gitBranch : NSColor.secondaryLabelColor,

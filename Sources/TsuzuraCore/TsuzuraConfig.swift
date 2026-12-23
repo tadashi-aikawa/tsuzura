@@ -31,6 +31,7 @@ package struct TsuzuraConfig: Sendable {
     package var grepCommand: String?
     /// Gitビューのコミットグラフの作者の画像(`[[git.authors]]`)。読めない行は飛ばし、残りを使う。
     package var gitAuthors: [GitAuthorFaces.Author] = []
+    package var autoFetchFolders: [URL] = []
 
     package var errors: [LoadError] = []
 
@@ -109,6 +110,30 @@ package struct TsuzuraConfig: Sendable {
             return path.hasPrefix("~/") ? home.appending(path: String(path.dropFirst(2))).path : path
         }
 
+        func autoFetchFolders() throws(LoadError) -> [URL] {
+            guard let value = root["git"]?.tomlValue.table?["auto_fetch_folders"] else { return [] }
+            let key = "[git] の auto_fetch_folders"
+            guard let array = value.tomlValue.array else { throw fileError("\(key) はフォルダの配列で指定してください") }
+            var folders: [URL] = []
+            for (i, item) in array.enumerated() {
+                guard let path = item.tomlValue.string, !path.utf8.contains(0),
+                      path.hasPrefix("/") || path.hasPrefix("~/"),
+                      !path.split(separator: "/").contains("..") else {
+                    throw fileError("\(key) の\(i + 1)件目には絶対パスか ~/ で始まるパスを指定してください。.. は使えません")
+                }
+                let url = path.hasPrefix("~/") ? home.appending(path: String(path.dropFirst(2))) : URL(filePath: path)
+                // 起動後にリンク先が変わっても、新しいフォルダを自動で信頼しない。
+                let folder = url.resolvingSymlinksInPath()
+                var directory: ObjCBool = false
+                guard folder.path != "/", FileManager.default.fileExists(atPath: folder.path, isDirectory: &directory),
+                      directory.boolValue else {
+                    throw fileError("\(key) の\(i + 1)件目には / 以外の存在するフォルダを指定してください")
+                }
+                folders.append(folder)
+            }
+            return folders
+        }
+
         // 1件ずつ確かめ、読めない行だけを飛ばす。1行の書き間違いで、ほかの作者の画像まで消さない。
         func gitAuthors() throws(LoadError) -> ([GitAuthorFaces.Author], [LoadError]) {
             guard let git = root["git"] else { return ([], []) }
@@ -184,6 +209,7 @@ package struct TsuzuraConfig: Sendable {
         }
         do { config.globalHotKey = try globalHotKey() } catch { config.errors.append(error) }
         do { config.grepCommand = try grepCommand() } catch { config.errors.append(error) }
+        do { config.autoFetchFolders = try autoFetchFolders() } catch { config.errors.append(error) }
         do {
             let (authors, errors) = try gitAuthors()
             config.gitAuthors = authors
