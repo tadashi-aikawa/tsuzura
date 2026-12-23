@@ -634,6 +634,7 @@ package struct GitViewKeys {
         if previous == .g {
             switch key {
             case KeyStroke("g"): return .moveSidebar(.first)
+            case KeyStroke("z"): return .quickSwitch(.gitRepositories)
             case KeyStroke("?"): return .keymap
             case KeyStroke("t"): return .tab(.next)
             case KeyStroke("t", modifiers: .shift): return .tab(.previous)

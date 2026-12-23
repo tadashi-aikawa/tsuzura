@@ -288,6 +288,21 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     }
 }
 
+@Test func gitRepositoryKeySurvivesLoadingButNotTextEntryOrSelection() throws {
+    let g = KeyStroke("g"), z = KeyStroke("z")
+    #expect(PaneKeys.interpret(z, after: [g], mode: .textEntry) == .unhandled)
+    try withFolder { root in
+        try Data().write(to: root.appending(component: "file"))
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        let loading = try pane.requireReload()
+        #expect(pane.interpret(g) == .pending([g]))
+        pane.apply(loading.load())
+        #expect(pane.interpret(z) == .command(.gitRepositories))
+        pane.setSelected(true, path: root.appending(component: "file").path)
+        guard case .none = pane.handle(.gitRepositories) else { Issue.record("選択モードでgzが始まる"); return }
+    }
+}
+
 @Test func gitChangesKeyIsSeparateFromJumpAndSurvivesLoading() throws {
     let g = KeyStroke("g")
     let s = KeyStroke("s")

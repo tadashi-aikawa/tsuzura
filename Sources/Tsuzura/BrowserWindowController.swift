@@ -16,6 +16,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     fileprivate let defaults: UserDefaults
     static let lastDirectoryKey = "lastDirectoryPath"
     static let editorHistoryKey = "editorFileHistory"
+    static let gitViewHistoryKey = "gitViewHistory"
     static let windowSizeKey = "windowSize"
     static let previewFractionKey = "previewFraction"
     static let gitGraphHeightKey = "gitGraphHeight"
@@ -64,7 +65,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
          startupVisibleFrame: NSRect? = nil, warmUpPreviewOnFirstDraw: Bool = false) {
         self.preview = preview
         self.defaults = defaults
-        pane.operations.editorHistory = EditorFileHistory(paths: defaults.object(forKey: Self.editorHistoryKey) as? [String] ?? [])
+        pane.operations.editorHistory = RecentPaths(paths: defaults.object(forKey: Self.editorHistoryKey) as? [String] ?? [])
+        pane.operations.gitViewHistory = RecentPaths(paths: defaults.object(forKey: Self.gitViewHistoryKey) as? [String] ?? [])
         if let saved = defaults.object(forKey: Self.previewFractionKey) as? Double,
            saved.isFinite, saved > 0, saved < 1 {
             savedPreviewFraction = CGFloat(saved)
@@ -159,8 +161,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             handleTab(.new)
             return activePane
         }
-        tab.openGitView = { [weak self, weak tab] reader in
+        tab.openGitView = { [weak self, weak tab] reader, reuse in
             guard let self, workspace === tab else { return }
+            if reuse {
+                tabBar.cancelPress()
+                if let index = tabs.items.firstIndex(where: {
+                    let pane = $0.activePane
+                    return pane.fileEditor == nil && pane.gitView?.reader.sameWorktree(as: reader) == true
+                }) {
+                    selectTab(index)
+                    return
+                }
+            }
             handleTab(.new, gitReader: reader)
         }
         tab.closeGitView = { [weak self, weak tab] in
@@ -278,6 +290,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         previous.removeFromSuperview()
         split.insertArrangedSubview(workspace, at: 0)
         workspace.activePane.isActivePane = true
+        activePane.recordGitView()
         updateTitle()
         updateTabBarHeight()
         // タブの行が出たままだと分割ビューの高さが変わらず、リサイズ処理が走らない。
@@ -365,6 +378,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         // 隠したまま強制終了しても、アクティブなペインのフォルダを次回の起動で開けるようにする。
         defaults.set(activePane.directoryPath, forKey: Self.lastDirectoryKey)
         defaults.set(activePane.operations.editorHistory.paths, forKey: Self.editorHistoryKey)
+        defaults.set(activePane.operations.gitViewHistory.paths, forKey: Self.gitViewHistoryKey)
         if let userPreviewFraction {
             defaults.set(Double(userPreviewFraction), forKey: Self.previewFractionKey)
         }

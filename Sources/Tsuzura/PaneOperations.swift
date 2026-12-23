@@ -5,7 +5,25 @@ import TsuzuraCore
 final class PaneOperations {
     static let shared = PaneOperations()
     var history = FileUndoHistory()
-    var editorHistory = EditorFileHistory()
+    var editorHistory = RecentPaths()
+    var gitViewHistory = RecentPaths()
+    var gitRepositoryParents: [URL] = []
+    var openGitViews: [GitViewReader] {
+        panes.allObjects.compactMap { $0.gitView?.reader }.sorted { $0.root.path < $1.root.path }
+    }
+
+    private var repositoryScan: Task<GitRepositories, Never>?
+
+    func scanRepositories(in folders: VisitedFolders) async -> GitRepositories {
+        // 遅いボリュームで読取中のまま gz を開き直しても、FileIO の処理を増やさない。
+        if let repositoryScan { return await repositoryScan.value }
+        let task = Task { [history = gitViewHistory.paths, parents = gitRepositoryParents] in
+            (try? await GitRepositories.load(history: history, folders: folders, parents: parents)) ?? GitRepositories()
+        }
+        repositoryScan = task
+        defer { repositoryScan = nil }
+        return await task.value
+    }
     private let panes = NSHashTable<PaneController>.weakObjects()
     private var activeRepositories: [String: [GitView]] = [:]
     private var autoFetchFolders: [URL]?

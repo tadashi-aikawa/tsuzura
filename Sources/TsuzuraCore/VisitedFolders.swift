@@ -80,6 +80,10 @@ package struct VisitedFolders: Codable, Sendable {
         entries.firstIndex { $0.path.utf8.elementsEqual(path.utf8) }
     }
 
+    func rankedPaths(at now: Date) -> [String] {
+        ranked(entries, at: now).map(\.path)
+    }
+
     private func ranked(_ entries: [Entry], at now: Date, gitRoots: Set<Data> = []) -> [Entry] {
         // 50件に絞る前に優先する。履歴の間引きにはルートの優先順を使わない。
         entries.map {

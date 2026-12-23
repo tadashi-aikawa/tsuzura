@@ -111,7 +111,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var grepCommand: String?
     private var grepTask: Task<Void, Never>?
     private enum LocationEntryKind {
-        case path, visited, recent, editorHistory, descendants, gitChanges, grep
+        case path, visited, recent, editorHistory, descendants, gitChanges, gitRepositories, grep
 
         var usesDescendantSnapshot: Bool { self == .descendants || self == .gitChanges }
     }
@@ -128,7 +128,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             return (entry, match.offset, false, nil)
         }
         guard let candidate = pathCompletionList.selectedCandidate else { return nil }
-        let folderPicker = kind == .path || kind == .visited
+        let folderPicker = kind == .path || kind == .visited || kind == .gitRepositories
         let isDirectory = folderPicker || candidate.isDirectory == true
         let url = URL(filePath: candidate.path, directoryHint: isDirectory ? .isDirectory : .notDirectory)
         let entry = FileEntry(url: url, isDirectory: isDirectory, values: nil, fallbackModificationDate: candidate.modificationDate)
@@ -151,6 +151,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var listings: [Data: PathListing] = [:]
         var queuedCommands: [PathCompletionCommand] = []
         var recentFiles: [RecentFile]?
+        var repositories: GitRepositories?
+        var queuedRepositorySubmit: String?
+        var choseRepository = false
         var descendantEnumeration: DescendantSearch.Enumeration?
         var descendants: DescendantSearch.Snapshot?
         var changes: GitChangePreview?
@@ -172,6 +175,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     /// `open(path:edit:)` で移ったあと、読み込みを待って編集画面を開く処理。利用者の操作で `externalOpenTask` と一緒に取り消す。
     private var externalEditTask: Task<Void, Never>?
     private var recentFileSearchTask: Task<Void, Never>?
+    private var repositorySearchTask: Task<Void, Never>?
+    private var repositoryDeadline: Task<Void, Never>?
     private var locationGitStatusTask: Task<Void, Never>?
     private(set) var visitedRootTask: Task<Void, Never>?
     var visitedRootRefreshLimit: Duration = .milliseconds(80)
@@ -1091,6 +1096,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
+    func recordGitView() {
+        if fileEditor == nil, let gitView { operations.gitViewHistory.record(gitView.reader.root.path) }
+    }
+
     private func findGitView() {
         gitRootTask = Task { [weak self, directory = state.directory] in
             do {
@@ -1099,7 +1108,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 guard let self, !Task.isCancelled, isActivePane, !isClosed,
                       state.directory.path.utf8.elementsEqual(directory.path.utf8),
                       state.inputMode == .navigation, !state.isSelecting, fileEditor == nil else { return }
-                workspace?.openGitView?(reader)
+                workspace?.openGitView?(reader, false)
             } catch let error as GitViewError {
                 if !Task.isCancelled { self?.setStatus(error.status) }
             } catch { /* 別の操作で探索を取り消した */ }
@@ -1215,7 +1224,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard !lastKeyWasRepeat else { return true }
             quickSwitchPrefix = nil
             updateStatus()
-            if let picker = QuickSwitch(key) { beginQuickSwitch(picker) }
+            if key == KeyStroke("g") { beginQuickSwitch(.gitRepositories) }
+            else if let picker = QuickSwitch(key) { beginQuickSwitch(picker) }
             return true
         }
         if awaitingPrefixKey || key == KeyStroke("w", modifiers: .control) {
@@ -1473,6 +1483,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .gitChanges: findGitChanges()
             case .moveToGitChange(let direction): moveToGitChange(direction)
             case .gitView: findGitView()
+            case .gitRepositories: beginQuickSwitch(.gitRepositories)
             case .enterPath(let start): beginLocationEntry(.path, pathStart: start)
             case .visitFolder: beginLocationEntry(.visited)
             case .recentFiles: beginLocationEntry(.recent)
@@ -1990,6 +2001,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             return
         }
         removeFileEditor(editor)
+        if isActivePane { recordGitView() }
         setStatus("")
         render()
         if isActivePane { view.window?.makeFirstResponder(preferredResponder) }
@@ -2131,6 +2143,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         holdsLastKey = true
         switch picker {
         case .visited: beginLocationEntry(.visited)
+        case .gitRepositories: beginLocationEntry(.gitRepositories)
         case .recent: beginLocationEntry(.recent)
         case .editorHistory: beginLocationEntry(.editorHistory)
         case .descendants: beginLocationEntry(.descendants)
@@ -2164,6 +2177,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         pathField.setEditing(true)
         updateRowColors()
         switch kind {
+        case .gitRepositories:
+            pathField.stringValue = ""
+            pathField.placeholderString = "リポジトリを絞り込む"
         case .visited:
             pathField.stringValue = ""
             pathField.placeholderString = "以前に開いたフォルダを絞り込む"
@@ -2199,6 +2215,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         } else {
             editor.selectAll(nil)
         }
+        if kind == .gitRepositories { startRepositorySearch() }
         updateLocationCandidates(editor.string)
         if kind == .visited { refreshVisitedRoots() }
         if kind == .recent { startRecentFileSearch() }
@@ -2209,6 +2226,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard let kind = locationEntry?.kind else { return }
         cancelLocationSubmit()
         locationEntry?.refusal = nil
+        if kind == .gitRepositories {
+            locationEntry?.queuedCommands.removeAll()
+            locationEntry?.choseRepository = false
+        }
         if kind == .grep { searchContents(text); return }
         if kind.usesDescendantSnapshot {
             descendantFilterTask?.cancel()
@@ -2281,6 +2302,67 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
+    private func startRepositorySearch() {
+        guard let id = locationEntry?.id else { return }
+        let history = operations.gitViewHistory.paths
+        let views = operations.openGitViews
+        let current = fileEditor == nil ? gitView?.reader.worktreeRoot : nil
+        locationEntry?.repositories = GitRepositories().ordered(history: history, views: views, excluding: current)
+        // 遅いボリュームを待たず、1秒後には表示済みの候補だけでも操作できるようにする。
+        repositoryDeadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self, locationEntry?.id == id else { return }
+            repositoryDeadline = nil
+            locationEntry?.queuedCommands.removeAll()
+            locationEntry?.queuedRepositorySubmit = nil
+            setStatus("検索中…　開いているGitビューから選べます")
+        }
+        repositorySearchTask = Task { [weak self, operations, folders = visitedFolders.folders] in
+            guard !Task.isCancelled else { return }
+            let results = await operations.scanRepositories(in: folders)
+            guard let self, !Task.isCancelled, locationEntry?.id == id,
+                  let editor = pathField.currentEditor() as? NSTextView else { return }
+            repositorySearchTask = nil
+            repositoryDeadline?.cancel()
+            repositoryDeadline = nil
+            locationEntry?.repositories = results.ordered(history: history, views: views, excluding: current)
+            let commands = locationEntry?.queuedCommands ?? []
+            let query = locationEntry?.queuedRepositorySubmit
+            locationEntry?.queuedCommands.removeAll()
+            locationEntry?.queuedRepositorySubmit = nil
+            showListedCandidates(matching: editor.string)
+            guard editor === view.window?.firstResponder, !editor.hasMarkedText() else { return }
+            for command in commands { moveCandidateSelection(command, in: editor) }
+            if let query, query.utf8.elementsEqual(editor.string.utf8) { submitRepository(matching: query) }
+        }
+    }
+
+    private func submitRepository(matching query: String) {
+        guard let entry = locationEntry, let repositories = entry.repositories else { return }
+        let path = pathCompletionList.selectedPath
+        // 直前のタブを閉じていたら、開いている別のタブを先頭として確定しない。
+        let previous = operations.gitViewHistory.paths.first { $0 != gitView?.reader.root.path || fileEditor != nil }
+        let isPrevious = query.isEmpty && path?.utf8.elementsEqual((previous ?? "").utf8) == true
+        if repositoryDeadline != nil, !entry.queuedCommands.isEmpty || (!entry.choseRepository && !isPrevious) {
+            locationEntry?.queuedRepositorySubmit = query
+            return
+        }
+        guard let path else { return }
+        locationEntry?.choseRepository = true
+        locationSubmitTask = Task { [weak self] in
+            do {
+                let reader = try await repositories.open(path)
+                guard let self, canApplyLocationSubmit(query) else { return }
+                closeLocationEntry()
+                if gitView == nil { reload() }
+                workspace?.openGitView?(reader, true)
+            } catch {
+                guard let self, canApplyLocationSubmit(query) else { return }
+                setStatus((error as? GitViewError)?.status ?? "Gitビューを開けません")
+            }
+        }
+    }
+
     private func startRecentFileSearch() {
         guard let id = locationEntry?.id else { return }
         let cutoff = RecentFile.cutoff(at: Date())
@@ -2341,6 +2423,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         grepTask = nil
         recentFileSearchTask?.cancel()
         recentFileSearchTask = nil
+        repositorySearchTask?.cancel()
+        repositorySearchTask = nil
+        repositoryDeadline?.cancel()
+        repositoryDeadline = nil
         locationGitStatusTask?.cancel()
         locationGitStatusTask = nil
         descendantSearchTask?.cancel()
@@ -2458,8 +2544,30 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func showListedCandidates(matching query: String) {
         guard let entry = locationEntry else { return }
+        var selectedRow = 0
         switch entry.kind {
         case .path, .descendants, .gitChanges, .grep: return
+        case .gitRepositories:
+            var candidates = entry.repositories?.candidates(matching: query, home: home.path) ?? []
+            // 探索中に選んだ行は、同じ作業ツリーが別名で履歴にあっても残す。
+            if entry.choseRepository, let chosen = pathCompletionList.selectedCandidate, let list = entry.repositories {
+                if let index = candidates.firstIndex(where: { list.sameRoot($0.path, chosen.path) }) {
+                    candidates[index] = chosen
+                    selectedRow = index
+                } else {
+                    if candidates.count == 50 { candidates.removeLast() }
+                    candidates.append(chosen)
+                    selectedRow = candidates.count - 1
+                }
+            }
+            pathCompletionList.show(candidates, fileNameFirst: true)
+            var messages: [String] = []
+            if repositorySearchTask != nil { messages.append("検索中…") }
+            else if candidates.isEmpty { messages.append("一致するリポジトリがありません") }
+            if let parent = entry.repositories?.unreadableParents.first {
+                messages.append("親フォルダを読めません: \(displayPath(parent.path, home: home.path))")
+            }
+            setStatus(messages.joined(separator: "　"))
         case .visited:
             let candidates = visitedFolders.candidates(matching: query, excluding: entry.directory.path, home: home.path)
             pathCompletionList.show(candidates, lineBreakMode: .byTruncatingHead)
@@ -2478,7 +2586,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             pathCompletionList.show(candidates, areDirectories: false, fileNameFirst: true)
             setStatus(files.isEmpty ? "最近更新されたファイルが見つかりません" : "")
         }
-        if pathCompletionList.numberOfCandidates > 0 { pathCompletionList.select(0) }
+        if pathCompletionList.numberOfCandidates > 0 { pathCompletionList.select(selectedRow) }
         cursorDidChange?()
     }
 
@@ -2498,6 +2606,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func submitLocation(_ text: String, inRightPane: Bool) {
         guard let kind = locationEntry?.kind, locationSubmitTask == nil else { return }
+        if kind == .gitRepositories {
+            if inRightPane {
+                cancelLocationSubmit()
+                setStatus("Gitビューは分割できません")
+            } else {
+                submitRepository(matching: text)
+            }
+            return
+        }
         locationEntry?.opensRightPane = inRightPane
         locationEntry?.refusal = nil
         if kind == .path { submitPath(text) } else { submitListedLocation(matching: text) }
@@ -2536,6 +2653,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func moveCandidateSelection(_ command: PathCompletionCommand, in editor: NSTextView) {
         let count = pathCompletionList.numberOfCandidates
+        if locationEntry?.kind == .gitRepositories, repositoryDeadline != nil, locationEntry?.choseRepository == false {
+            cancelLocationSubmit()
+            locationEntry?.queuedCommands.append(command)
+            return
+        }
         guard count > 0 else { return }
         let step = command == .next ? 1 : -1
         let row = pathCompletionList.selectedRow ?? (step > 0 ? -1 : 0)
@@ -2544,6 +2666,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func selectLocationCandidate(_ row: Int, in editor: NSTextView) {
         visitedRootTask?.cancel()
+        if locationEntry?.kind == .gitRepositories {
+            locationEntry?.choseRepository = true
+            locationEntry?.queuedCommands.removeAll()
+        }
         cancelLocationSubmit()
         let wasRefused = locationEntry?.refusal != nil
         locationEntry?.refusal = nil
@@ -2804,6 +2930,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func cancelLocationSubmit() {
+        locationEntry?.queuedRepositorySubmit = nil
         locationSubmitTask?.cancel()
         locationSubmitTask = nil
     }

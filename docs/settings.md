@@ -132,6 +132,19 @@ auto_fetch_folders = ["~/git/github.com/tadashi-aikawa"]
 
 取得のタイミングは[Gitビューの更新](git-view.md#gitビューの更新)にあります。
 
+## Gitビューで探すリポジトリ
+
+[`gz` でリポジトリを選ぶ](git-view.md#リポジトリを選ぶ)ときに、履歴にないリポジトリも探せます。`repository_parents` に親フォルダを指定してください。
+
+```toml
+[git]
+repository_parents = ["~/git/github.com/tadashi-aikawa", "~/work"]
+```
+
+- 絶対パスか `~/` で始まるパスを指定します。設定を省略すると、履歴と開いているGitビューを使います。
+- 各親フォルダの直下だけを調べます。たとえば `~/git/github.com/tadashi-aikawa/tsuzura` を探すには、上の例のように `tadashi-aikawa` まで指定します。
+- すでに `[git]` がある場合は、その中に `repository_parents` を追加してください。`[[git.authors]]` の前に書きます。
+
 ## コミットの作者の画像
 
 [Gitビュー](git-view.md)のコミットグラフで、作者の名前の左に画像を表示します。作者ごとに `[[git.authors]]` を1つ書きます。

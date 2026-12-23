@@ -15,7 +15,7 @@ public enum PaneEffect {
     case open(URL)
     case openInSplit(SplitAxis, FileEntry)
     case read(DirectoryRead)
-    case findGitRoot, gitChanges, gitView, keymap
+    case findGitRoot, gitChanges, gitView, gitRepositories, keymap
     case moveToGitChange(SearchDirection)
     case readHistory(DirectoryHistoryRead), noPreviousDirectory, noNextDirectory
     case copy([FileReference])
@@ -257,6 +257,7 @@ public struct PaneState {
         case .enterEmptyPath: return .enterPath(.empty)
         case .appendPath: return .enterPath(.appendToCurrentPath)
         case .visitFolder: return .visitFolder
+        case .gitRepositories: return isSelecting ? .none : .gitRepositories
         case .recentFiles: return .recentFiles
         case .editorHistory: return .editorHistory
         case .findDescendants: return .findDescendants

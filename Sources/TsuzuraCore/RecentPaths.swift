@@ -1,6 +1,7 @@
 import Foundation
 
-package struct EditorFileHistory {
+/// エディターとGitビューで別々に持つ、最後に開いた順の履歴。
+package struct RecentPaths {
     private static let capacity = 200
     package private(set) var paths: [String] = []
 

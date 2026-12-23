@@ -3,7 +3,7 @@ public enum PathCopyFormat: Equatable, Sendable {
 }
 
 public enum PaneCommand: Equatable, Sendable {
-    case down, up, first, last, parent, gitRoot, gitChanges, gitView, open, back, forward
+    case down, up, first, last, parent, gitRoot, gitChanges, gitView, gitRepositories, open, back, forward
     case openInSplit(SplitAxis)
     case moveToGitChange(SearchDirection)
     case copy, cut, paste, trash, rename, create, undo, redo
@@ -15,7 +15,7 @@ public enum PaneCommand: Equatable, Sendable {
 
     var canRunWhileLoading: Bool {
         switch self {
-        case .parent, .gitRoot, .gitChanges, .gitView, .back, .forward, .undo, .redo, .togglePreview,
+        case .parent, .gitRoot, .gitChanges, .gitView, .gitRepositories, .back, .forward, .undo, .redo, .togglePreview,
              .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .editorHistory, .findDescendants, .grep,
              .closeOrHide, .jump, .keymap, .cancelSelection, .sort, .tab: true
         default: false
@@ -58,9 +58,9 @@ public enum KeyResult: Equatable {
     case unhandled
 }
 
-/// 一覧と同じ4つの入力だけをエディターとGitビューにも通す。
+/// 一覧の候補をエディターとGitビューからも開く。
 package enum QuickSwitch: Equatable {
-    case visited, recent, editorHistory, descendants
+    case visited, recent, editorHistory, descendants, gitRepositories
 
     package init?(_ key: KeyStroke?) {
         switch PaneKeys.interpret(key, after: [], mode: .navigation) {
@@ -87,6 +87,7 @@ public enum PaneKeys {
         [KeyStroke("g"), KeyStroke("r")]: .gitRoot,
         [KeyStroke("g"), KeyStroke("s")]: .gitChanges,
         [KeyStroke("g"), KeyStroke("l")]: .gitView,
+        [KeyStroke("g"), KeyStroke("z")]: .gitRepositories,
         [KeyStroke("g"), KeyStroke("?")]: .keymap,
         [KeyStroke("t")]: .tab(.new),
         [KeyStroke("g"), KeyStroke("t")]: .tab(.next),

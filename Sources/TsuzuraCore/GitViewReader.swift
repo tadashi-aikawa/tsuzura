@@ -25,6 +25,7 @@ package struct GitViewReader: Sendable {
     package var imageBytes: Int { limits.imageBytes }
 
     package let root: URL
+    package var worktreeRoot: URL { worktree.root }
     let worktree: GitWorktree
     let executable: URL
     let configurationHome: URL?

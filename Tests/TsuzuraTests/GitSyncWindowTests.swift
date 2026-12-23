@@ -257,7 +257,7 @@ struct GitSyncWindowTests {
             let opened = try await openGraph(browser, window)
             let repo = try #require(opened.graph?.syncRepository)
             try sendEditorKeys("gT", in: window)
-            browser.activePane.workspace?.openGitView?(opened.reader)
+            browser.activePane.workspace?.openGitView?(opened.reader, false)
             let pane = browser.activePane
             let view = try #require(pane.gitView)
             let first = try #require(view.loading)

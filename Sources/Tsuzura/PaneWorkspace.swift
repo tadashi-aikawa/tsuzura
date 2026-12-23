@@ -77,7 +77,7 @@ final class PaneWorkspace: NSView {
     var closeTab: (() -> Void)?
     var tabCommand: ((TabCommand) -> Void)?
     var openListingTab: (() -> PaneController?)?
-    var openGitView: ((GitViewReader) -> Void)?
+    var openGitView: ((GitViewReader, _ reuse: Bool) -> Void)?
     var closeGitView: (() -> Void)?
     var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
     var findOpenEditor: ((URL, EditorFile?) -> PaneController?)?

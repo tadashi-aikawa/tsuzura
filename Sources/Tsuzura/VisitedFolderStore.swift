@@ -8,7 +8,7 @@ final class VisitedFolderStore {
     private struct ThreadSafeDefaults: @unchecked Sendable {
         let value: UserDefaults
     }
-    private var folders: VisitedFolders
+    private(set) var folders: VisitedFolders
     private let defaults: ThreadSafeDefaults?
     private let saveQueue = DispatchQueue(label: "com.tadashi-aikawa.tsuzura.visited-folders")
     private var pendingSave: Task<Void, Never>?

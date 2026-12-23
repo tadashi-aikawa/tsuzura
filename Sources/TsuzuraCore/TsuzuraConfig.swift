@@ -29,6 +29,7 @@ package struct TsuzuraConfig: Sendable {
     package var fonts: [FontTarget: FontSetting] = [:]
     package var globalHotKey: GlobalHotKey?
     package var grepCommand: String?
+    package var gitRepositoryParents: [URL] = []
     /// Gitビューのコミットグラフの作者の画像(`[[git.authors]]`)。読めない行は飛ばし、残りを使う。
     package var gitAuthors: [GitAuthorFaces.Author] = []
     package var autoFetchFolders: [URL] = []
@@ -205,6 +206,22 @@ package struct TsuzuraConfig: Sendable {
                 }
             } else {
                 config.errors.append(fileError("[fonts] がテーブルではありません"))
+            }
+        }
+        if let parents = root["git"]?.tomlValue.table?["repository_parents"] {
+            if let array = parents.tomlValue.array {
+                for (index, value) in array.enumerated() {
+                    guard let path = value.tomlValue.string, !path.utf8.contains(0),
+                          path.hasPrefix("/") || path.hasPrefix("~/") else {
+                        config.errors.append(fileError("[git] の repository_parents の\(index + 1)件目には / か ~/ で始まるパスを指定してください"))
+                        continue
+                    }
+                    config.gitRepositoryParents.append(path.hasPrefix("~/")
+                        ? home.appending(path: String(path.dropFirst(2)), directoryHint: .isDirectory)
+                        : URL(filePath: path, directoryHint: .isDirectory))
+                }
+            } else {
+                config.errors.append(fileError("[git] の repository_parents は配列で指定してください"))
             }
         }
         do { config.globalHotKey = try globalHotKey() } catch { config.errors.append(error) }

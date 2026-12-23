@@ -16,7 +16,8 @@ final class KeymapView: NSView {
             ("o", "フォルダを新しいタブで開く"),
             copyPaths,
         ]),
-        ("新しいタブで開く", [
+        ("ファイルとリポジトリ", [
+            ("gz", "リポジトリを選んでGitビューを開く"),
             ("z  e", "以前のフォルダ・最近更新されたファイル"),
             ("f", "選んだ行の作業ツリーの配下を検索"),
             ("r", "最近開いたファイル"),
@@ -70,6 +71,7 @@ final class KeymapView: NSView {
             ("r", "最近開いたファイル"),
             ("⌘L  i  a", "パスを全選択・空欄・末尾から入力"),
             ("gr  gs  gl", "Gitルート・変更一覧・Gitビュー"),
+            ("gz", "リポジトリを選んでGitビューを開く"),
         ]),
         ("ファイル操作", [
             ("v  Esc", "範囲選択を切り替え・選択解除"),
@@ -236,7 +238,7 @@ final class KeymapView: NSView {
 
     override func layout() {
         super.layout()
-        let margin: CGFloat = bounds.height < 400 ? 12 : 28
+        let margin: CGFloat = bounds.height < 400 ? 12 : Self.padding
         let padding = Self.padding
         // 末尾のタブ操作と、その手前の2組は両ビューで同じ列に置く。
         let sections = groups.dropLast()

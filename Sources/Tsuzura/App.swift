@@ -108,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 TsuzuraApp.applyAppearance(settings.appearance)
                 for pane in browser.panes { pane.grepCommand = settings.grepCommand }
                 browser.activePane.operations.configureAutoFetch(settings.autoFetchFolders)
+                browser.activePane.operations.gitRepositoryParents = settings.gitRepositoryParents
                 GitAuthorImages.shared.configure(GitAuthorFaces(settings.gitAuthors))
                 let errors = settings.errors.map(\.localizedDescription) + PaneFont.configure(settings.fonts)
                 if !errors.isEmpty {

@@ -4,7 +4,7 @@ import Testing
 import TsuzuraCore
 
 @Test func editorHistoryRanksDistinctPathsAndLimitsTheDisplayedMatches() {
-    var history = EditorFileHistory(paths: ["relative", "/bad\0path", "/tmp/a", "/tmp/a"])
+    var history = RecentPaths(paths: ["relative", "/bad\0path", "/tmp/a", "/tmp/a"])
     #expect(history.paths == ["/tmp/a"])
     for i in 0...200 { history.record("/home/.config/\(i)/config.toml") }
     history.record("/home/.config/1/config.toml")
