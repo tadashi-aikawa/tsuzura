@@ -1233,6 +1233,64 @@ func fileEditorWrapsLongLinesToTheClipWidth(_ scrollerStyle: NSScroller.Style) a
     }
 }
 
+@Test @MainActor func fileEditorControlAEFollowLogicalLineBoundariesInNormalMode() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        let line = "    42 " + String(repeating: "あ", count: 300) + "🐦"
+        try Data("前\n\(line)\n\n次".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let start = editor.model.start(of: 1)
+        let end = start + line.dropLast().utf16.count
+        let first = try #require(editor.textView.lineFragment(at: start))
+        let last = try #require(editor.textView.lineFragment(at: end))
+        try #require(first.minY < last.minY)
+        let controlA = try editorKeyEvent("a", .control, "\u{01}", in: window)
+        let controlE = try editorKeyEvent("e", .control, "\u{05}", in: window)
+
+        try sendEditorKeys("j^", in: window)
+        window.sendEvent(controlA)
+        #expect(editor.model.cursor == start)
+        window.sendEvent(controlE)
+        #expect(editor.model.cursor == end)
+        #expect(editor.textView.selectedRange() == editor.model.selection)
+        try sendEditorKeys("j", in: window)
+        window.sendEvent(controlA)
+        window.sendEvent(controlE)
+        #expect(editor.model.cursor == editor.model.start(of: 2))
+        #expect(editor.model.mode == .normal && !editor.model.dirty)
+    }
+}
+
+@Test @MainActor func fileEditorControlAEDoNotCompletePendingCommandsOrExtendSelections() async throws {
+    try await withBrowser(preview: PreviewController { nil }) { browser, window in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data("abc".utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let model = try #require(pane.fileEditor?.model)
+        try sendEditorKeys("l", in: window)
+        for prefix in ["d", "r", "2", ":", "v"] {
+            try sendEditorKeys(prefix, in: window)
+            let pending = model.pending
+            let selection = model.selection
+            window.sendEvent(try editorKeyEvent("a", .control, "\u{01}", in: window))
+            window.sendEvent(try editorKeyEvent("e", .control, "\u{05}", in: window))
+            #expect(model.pending == pending && model.selection == selection)
+            #expect(model.cursor == 1 && !model.dirty)
+            try sendEditorKeys("\u{1b}", in: window)
+        }
+        try sendEditorKeys("i", in: window)
+        #expect(!pane.handle(key: KeyStroke("a", modifiers: .control)))
+        #expect(!pane.handle(key: KeyStroke("e", modifiers: .control)))
+        #expect(model.mode == .insert && model.cursor == 1 && !model.dirty)
+    }
+}
+
 @Test(arguments: [NSEvent.ModifierFlags.command, .control]) @MainActor
 func fileEditorHalfPageKeysKeepTheCursorAtTheSameViewportHeight(_ modifiers: NSEvent.ModifierFlags) async throws {
     try await withBrowser(preview: PreviewController { nil }, keyWindowCheck: { _ in true }) { browser, window in

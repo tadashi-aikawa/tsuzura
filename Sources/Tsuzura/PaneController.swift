@@ -1226,6 +1226,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if !model.isEnteringText {
             shortcut = key?.editorHalfPageCharacter ?? key?.editorNumberCharacter
             if model.mode == .normal { shortcut = shortcut ?? key?.editorJumpCharacter }
+            // 入力途中の d や r に 0・$ を渡すと、移動のつもりで本文を編集してしまう。
+            if model.mode == .normal, model.pending.isEmpty, let key, key.modifiers == .control {
+                switch key.key {
+                case "a": shortcut = "0"
+                case "e": shortcut = "$"
+                default: break
+                }
+            }
         }
         if model.mode == .normal, !model.isEnteringText, let key, key.key == "j",
            key.modifiers == .command || key.modifiers == .control {
