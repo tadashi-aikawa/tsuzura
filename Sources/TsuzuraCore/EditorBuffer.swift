@@ -431,7 +431,7 @@ struct EditorBuffer {
             }
             return lower..<upper
         }
-        let pairs: [Character: Character] = ["(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'"]
+        let pairs: [Character: Character] = ["(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'", "`": "`"]
         guard let closing = pairs[key] else { return nil }
         if key == closing { return quoteObject(key, around: around, at: cursor, count: count) }
         let open = String(key).utf16.first!, close = String(closing).utf16.first!
