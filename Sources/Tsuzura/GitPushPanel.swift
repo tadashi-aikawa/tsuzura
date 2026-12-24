@@ -196,7 +196,10 @@ final class GitPushPanel: NSView {
             self.answer = nil
             answer.resume(returning: false)
         }
-        if window != nil { window?.makeFirstResponder(previousResponder) }
+        // 送信中に開いた候補の入力を、成功や失敗でパネルが閉じるときに取り消さない。
+        if let window, (window.firstResponder as? NSTextView)?.isFieldEditor != true {
+            window.makeFirstResponder(previousResponder)
+        }
         removeFromSuperview()
         onDismiss?()
     }
@@ -228,18 +231,13 @@ final class GitPushPanel: NSView {
         }
     }
 
+    /// 送信内容の確認中のキー。送信を始めたあとはペインが受け取る。
     func handle(_ event: NSEvent, tab: (TabCommand) -> Void) {
-        if phase == .success && event.isARepeat { return }
         let key = KeyStroke(event: event, editor: true)
         let prefix = sawPrefix
         sawPrefix = key == KeyStroke("g")
         if prefix && key == KeyStroke("t") { tab(.next); return }
         if prefix && key == KeyStroke("T") { tab(.previous); return }
-        if phase == .success {
-            if !sawPrefix { dismiss() }
-            return
-        }
-        guard phase == .confirming else { return }
         switch key {
         case KeyStroke("\u{1b}"), KeyStroke("q"): choose(cancel)
         case KeyStroke("\t"), KeyStroke("\u{19}"):

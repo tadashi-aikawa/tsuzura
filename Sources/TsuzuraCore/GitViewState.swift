@@ -591,6 +591,15 @@ package struct GitViewKeys {
         case staging(GitStaging.Action), toggleStageSide
         case search(SearchDirection), repeatSearch(reverse: Bool)
         case consumed
+
+        /// 今のGitビューを変えずに、別のタブを開くか移る操作。pushの送信中も受け付ける。
+        /// Enterもフォルダなら別のタブを開くが、送信に使ったEnterの打ち過ぎと区別できないので含めない。
+        package var leavesGitView: Bool {
+            switch self {
+            case .openFolder, .quickSwitch, .tab(.new), .tab(.next), .tab(.previous): true
+            default: false
+            }
+        }
     }
 
     private var prefix = PanePrefixKeys()
@@ -603,6 +612,13 @@ package struct GitViewKeys {
     package var awaitingPrefixKey: Bool { prefix.isPending }
     package var isPending: Bool { pending != nil || prefix.isPending }
     package init() {}
+
+    /// pushの送信中に、別のタブを開く操作にならない入力の途中を破棄する。
+    /// 残すと、送信が終わったあとの1打と合わせて ZZ などが成立する。「:」の途中はステータス行に見えているので残す。
+    package mutating func keepLeavingPrefix() {
+        if pending != .g { pending = nil }
+        if prefix.commandLine == nil { prefix = PanePrefixKeys() }
+    }
 
     // 未割り当てのキーもここで消費する。一覧のファイル操作へは渡さない。
     package mutating func interpret(_ key: KeyStroke?, isRepeat: Bool = false) -> Command {

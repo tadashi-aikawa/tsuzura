@@ -170,6 +170,32 @@ import Testing
     }
 }
 
+@Test func gitViewKeysSeparateLeavingFromChangingTheView() {
+    let leaving: [GitViewKeys.Command] = [.openFolder, .quickSwitch(.gitRepositories), .quickSwitch(.descendants),
+                                          .tab(.new), .tab(.next), .tab(.previous)]
+    let staying: [GitViewKeys.Command] = [.open, .close, .tab(.close), .layout(.split(.columns)), .moveRow(1), .reload,
+                                          .push, .staging(.commit), .copyPath(.absolute), .keymap, .consumed]
+    for command in leaving { #expect(command.leavesGitView) }
+    for command in staying { #expect(!command.leavesGitView) }
+
+    // 別のタブを開く操作にならない入力の途中は、次の1打へ持ち越さない。
+    var keys = GitViewKeys()
+    for key in [KeyStroke("z", modifiers: .shift), KeyStroke("y"), KeyStroke("w", modifiers: .control)] {
+        _ = keys.interpret(key)
+        #expect(keys.isPending)
+        keys.keepLeavingPrefix()
+        #expect(!keys.isPending)
+    }
+    _ = keys.interpret(KeyStroke("g"))
+    keys.keepLeavingPrefix()
+    #expect(keys.interpret(KeyStroke("z")) == .quickSwitch(.gitRepositories))
+    for character in ":tabnew" {
+        _ = keys.interpret(KeyStroke(String(character)))
+        keys.keepLeavingPrefix()
+    }
+    #expect(keys.interpret(KeyStroke("\r")) == .tab(.new))
+}
+
 @Test func gitViewPinTogglesAndIsDroppedWhenItLeavesTheGraph() {
     func graph(_ hashes: [String], refs: [(String, String)], tags: [(String, String)] = []) -> GitCommitGraph {
         let commits = hashes.enumerated().map { i, hash in

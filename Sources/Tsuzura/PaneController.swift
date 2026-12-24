@@ -214,6 +214,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     let operations: PaneOperations
     private var pendingOperationReload: (focus: URL?, removed: [FileReference])?
     private(set) var isOperating = false
+    /// fetch・pull・pushの実行中か。準備中は含めない。準備が終わった時点で別のタブにいると操作を取り消すため。
+    private var isSyncing = false
     private(set) var commitPanel: GitCommitPanel?
     private(set) var discardPanel: GitDiscardPanel?
 
@@ -419,6 +421,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 guard reserved else { return }
                 reserved = false
                 isOperating = false
+                isSyncing = false
                 operations.finishSync(repo, pullStarted: pulling, checkout: checkout, refresh: refresh, feedback: feedback)
             }
             defer { finish() }
@@ -437,7 +440,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     let overlay = GitPushPanel(preview, returningTo: gitView)
                     overlay.onDismiss = { [weak self] in self?.pushPanel = nil }
                     overlay.frame = view.bounds
-                    view.addSubview(overlay)
+                    // 送信中に開いた候補の入力欄と一覧は、パネルの上に出す。
+                    view.addSubview(overlay, positioned: .below, relativeTo: pathField.ring)
                     pushPanel = overlay
                     setStatus("")
                     // 確認中はタブを閉じたり終了したりできる。送信ボタンで再び排他を取る。
@@ -450,6 +454,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                             return false
                         }
                         isOperating = true
+                        isSyncing = true
                         return true
                     }
                     guard approved else { return }
@@ -460,6 +465,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     pulling = true
                 }
                 refresh = true
+                isSyncing = true
                 setStatus("\(action.rawValue)中…")
                 if action == .fetch { operations.recordFetchAttempt(repo) }
                 let result = try await executeSync(plan)
@@ -770,7 +776,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         footer.spacing = 2
         footer.edgeInsets = NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         footer.addArrangedSubview(statusLabel)
-        for subview in [pathField.ring, pathField, scroll, errorLabel, footer, positionLabel, separator, pathCompletionList] {
+        for subview in [scroll, errorLabel, footer, positionLabel, separator, pathField.ring, pathField, pathCompletionList] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
@@ -830,7 +836,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let gitView {
             for item in [pathField, pathField.ring, scroll, errorLabel] as [NSView] { item.isHidden = true }
             gitView.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(gitView, positioned: .below, relativeTo: pathField.ring)
+            view.addSubview(gitView, positioned: .below, relativeTo: scroll)
             let top = gitView.topAnchor.constraint(equalTo: view.topAnchor)
             gitViewTop = top
             NSLayoutConstraint.activate([
@@ -1325,6 +1331,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 return false
             }
             let command = gitView.keys.interpret(key, isRepeat: lastKeyWasRepeat)
+            if let pushPanel {
+                gitView.keys.keepLeavingPrefix()
+                // gz の g など、入力の途中では成功の表示を閉じない。
+                if pushPanel.phase == .success, !lastKeyWasRepeat, !gitView.keys.isPending { pushPanel.dismiss() }
+                guard command.leavesGitView else { updateStatus(); return true }
+            }
             if gitView.keys.discardRejected, !lastKeyWasRepeat {
                 gitView.keys.discardRejected = false
                 if command == .open { return true }
@@ -1358,7 +1370,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 fileRead?.cancel()
                 beginQuickSwitch(picker)
             case .open:
-                guard !isOperating else { return true }
+                // フォルダは別のタブで開くので、fetchとpullの実行中も受け付ける。
+                guard !isOperating || isSyncing && gitView.state.activeFolder != nil else { return true }
                 if gitView.state.activeFolder != nil {
                     openGitFolder(in: gitView)
                     break
@@ -2220,7 +2233,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func beginLocationEntry(_ kind: LocationEntryKind, pathStart: PathEntryStart = .selectCurrentPath,
                                     changes: DescendantSearch.Snapshot? = nil) {
         cancelExternalOpen()
-        guard fileEditor == nil || kind != .path, state.inputMode == .navigation, !isOperating, !operations.isReplayingHistory,
+        guard fileEditor == nil || kind != .path, state.inputMode == .navigation, !isOperating || isSyncing, !operations.isReplayingHistory,
               let window = view.window else { return }
         let executable = kind == .grep ? GrepSearch.executable(command: grepCommand, home: home) : nil
         if kind == .grep, executable == nil {

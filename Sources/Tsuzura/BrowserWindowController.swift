@@ -694,7 +694,7 @@ class BrowserWindow: NSWindow {
                 return super.performKeyEquivalent(with: event)
             }
             if handleTabShortcut(event, in: browser) || handleRightPaneKey(event, in: pane) { return true }
-            if pane.discardPanel != nil || pane.pushPanel != nil { return super.performKeyEquivalent(with: event) }
+            if pane.discardPanel != nil || pane.pushPanel?.phase == .confirming { return super.performKeyEquivalent(with: event) }
             if keymap != nil {
                 switch PaneKeys.interpret(KeyStroke(event: event), after: [], mode: .navigation) {
                 case .command(.enterPath), .command(.redo): return true
@@ -763,13 +763,16 @@ class BrowserWindow: NSWindow {
             }
         }
         if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.pushPanel {
+            // 送信を始めたあとのキーと、パネルに重ねて出す候補のクリックは、ふだんと同じ経路でペインへ渡す。
             if event.type == .keyDown {
-                if handleTabShortcut(event, in: browser) { return }
-                if event.modifierFlags.contains(.command) { sendAppKitEvent(event) }
-                else { panel.handle(event) { browser.handleTab($0) } }
-                return
-            }
-            if panel.bounds.contains(panel.convert(event.locationInWindow, from: nil)) {
+                if panel.phase == .confirming {
+                    if handleTabShortcut(event, in: browser) { return }
+                    if event.modifierFlags.contains(.command) { sendAppKitEvent(event) }
+                    else { panel.handle(event) { browser.handleTab($0) } }
+                    return
+                }
+            } else if !browser.activePane.isChoosingLocation,
+                      panel.bounds.contains(panel.convert(event.locationInWindow, from: nil)) {
                 sendAppKitEvent(event)
                 return
             }

@@ -103,6 +103,9 @@ final class PathInputRing: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
         let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5), xRadius: 5.5, yRadius: 5.5)
+        // pushの送信中は、背後を暗くするパネルに重ねて出す。
+        PaneStyle.list.setFill()
+        ring.fill()
         (effectiveAppearance.hasHighContrast ? PaneStyle.mode : PaneStyle.inputRing).setStroke()
         ring.lineWidth = 3
         ring.stroke()

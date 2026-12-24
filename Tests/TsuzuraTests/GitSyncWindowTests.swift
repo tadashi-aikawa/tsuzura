@@ -217,6 +217,206 @@ struct GitSyncWindowTests {
         }
     }
 
+    @Test func syncAcceptsKeysThatOpenOtherTabs() async throws {
+        try await withBrowser(fixtureExtension: "txt", keyWindowCheck: { _ in true }) { browser, window in
+            // 失敗のシートを、ディスプレイの外で開く。
+            let bottom = NSScreen.screens.map { $0.frame.minY }.min() ?? 0
+            window.setFrameOrigin(NSPoint(x: 0, y: bottom - window.frame.height - 100))
+            window.alphaValue = 0
+            defer { window.orderOut(nil) }
+            let root = try repository(browser.activePane)
+            let folder = root.appending(component: "src", directoryHint: .isDirectory)
+            let other = root.appending(component: "repos/other", directoryHint: .isDirectory)
+            let extra = root.appending(component: "repos/extra", directoryHint: .isDirectory)
+            for item in [folder, other, extra] {
+                try FileManager.default.createDirectory(at: item, withIntermediateDirectories: true)
+            }
+            for item in [other, extra] { try git(item, "init", "-q", "-b", "main") }
+            try Data("text".utf8).write(to: folder.appending(component: "note.txt"))
+            try git(root, "remote", "add", "origin", "git@fixture.invalid:repo")
+            try git(root, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+            try git(root, "branch", "-q", "--set-upstream-to=origin/main")
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            pane.operations.gitRepositoryParents = [root.appending(component: "repos")]
+            try await waitFor { view.state.selectedPath != nil }
+            var hold = true
+            var fails = false
+            var failures = 0
+            let present = pane.showSyncFailure
+            pane.showSyncFailure = { alert, window in
+                await present(alert, window)
+                failures += 1
+            }
+            pane.executeSync = { _ in
+                try await waitFor { !hold }
+                if fails { throw GitSync.Failure("拒否") }
+                return GitSync.Outcome(message: "完了", pushed: true)
+            }
+            @MainActor func push() async throws -> GitPushPanel {
+                hold = true
+                await view.loading?.value
+                try sendEditorKeys("P", in: window)
+                try await waitFor { pane.pushPanel?.phase == .confirming && window.firstResponder === pane.pushPanel?.cancel }
+                let overlay = try #require(pane.pushPanel)
+                // 確認中は送信の可否だけを受け付ける。
+                try sendEditorKeys("gz", in: window)
+                #expect(!pane.isChoosingLocation && overlay.phase == .confirming)
+                try sendEditorKeys("\t\r", in: window)
+                try #require(overlay.phase == .sending)
+                return overlay
+            }
+            @MainActor func closeTab() throws {
+                try sendEditorKeys("q", in: window)
+                try #require(browser.activePane === pane || browser.panes.count == 2)
+                if browser.activePane !== pane { try sendEditorKeys("gt", in: window) }
+                try #require(browser.activePane === pane)
+            }
+
+            // 今のGitビューを変えるキーは受け付けない。
+            var overlay = try await push()
+            let index = view.index, path = view.state.selectedPath
+            try sendEditorKeys("jJv /", in: window)
+            try sendEditorKeys("\rRbcdFPq", in: window)
+            try sendEditorKeys(":tabc\r:q\rZZ", in: window)
+            window.sendEvent(try editorKeyEvent("w", .control, "\u{17}", in: window))
+            try sendEditorKeys("v", in: window)
+            #expect(view.index == index && view.state.selectedPath == path && view.state.rangeAnchor == nil)
+            #expect(!view.refsHidden && pane.commitPanel == nil && pane.discardPanel == nil && pane.fileEditor == nil)
+            #expect(browser.panes.count == 2 && pane.pushPanel === overlay && overlay.phase == .sending)
+
+            // 候補はパネルの上に出し、Escでは送信中の表示に戻る。
+            try sendEditorKeys("gz", in: window)
+            try #require(pane.isChoosingLocation)
+            try await waitFor { pane.selectedLocationPreview != nil }
+            window.contentView?.layoutSubtreeIfNeeded()
+            let list = try #require(pane.view.subviews.compactMap { $0 as? PathCompletionList }.first)
+            let point = pane.view.convert(NSPoint(x: list.frame.midX, y: list.frame.midY), to: pane.view.superview)
+            let hit = try #require(pane.view.hitTest(point))
+            #expect(hit.isDescendant(of: list))
+            try capture(window.contentView!, name: "sending-gz")
+            try sendEditorKeys("\u{1b}", in: window)
+            #expect(!pane.isChoosingLocation && window.firstResponder === view && overlay.phase == .sending)
+
+            // ⌘Wは閉じられない理由を出す。候補の入力は、ほかの閉じられないタブと同じく取り消す。
+            try sendEditorKeys("gz", in: window)
+            let close = try editorKeyEvent("w", .command, "w", in: window)
+            let menu = TsuzuraApp.makeMainMenu()
+            let file = try #require(menu.items.compactMap(\.submenu).first { $0.title == "ファイル" })
+            try #require(file.item(withTitle: "閉じる")).target = window
+            #expect(!window.performKeyEquivalent(with: close) && pane.isChoosingLocation)
+            #expect(file.performKeyEquivalent(with: close))
+            #expect(browser.activePane === pane && !pane.isChoosingLocation && overlay.phase == .sending)
+            #expect(try status(pane).contains("閉じられません"))
+            #expect(window.firstResponder === view)
+
+            // ⌘Tはメニューのショートカットの経路でも使える。
+            #expect(window.performKeyEquivalent(with: try editorKeyEvent("t", .command, "t", in: window)))
+            try #require(browser.activePane !== pane && browser.panes.count == 3)
+            try closeTab()
+
+            // 候補の行のクリックはパネルではなく一覧が受け取り、入力を続けられる。
+            try sendEditorKeys("gz", in: window)
+            let clicked = try #require(window.firstResponder as? NSTextView)
+            let table = try #require(list.documentView as? NSTableView)
+            try await waitFor { table.numberOfRows == 2 && table.selectedRow == 0 }
+            window.contentView?.layoutSubtreeIfNeeded()
+            let row = table.rect(ofRow: 1)
+            let target = table.convert(NSPoint(x: row.midX, y: row.midY), to: nil)
+            // 非表示のウィンドウではNSTableViewがクリックで行を選ばないので、配送先と入力の継続を確かめる。
+            #expect(window.contentView?.superview?.hitTest(target) === table)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: target, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+            }
+            #expect(pane.isChoosingLocation && window.firstResponder === clicked)
+            try sendEditorKeys("\u{1b}", in: window)
+
+            // 送信中に別のリポジトリを開いても、送信は元のタブで続く。
+            try sendEditorKeys("gz", in: window)
+            var input = try #require(window.firstResponder as? NSTextView)
+            input.insertText("other", replacementRange: input.selectedRange())
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { browser.activePane.gitView?.reader.root.path == other.path }
+            #expect(pane.isOperating && pane.pushPanel === overlay && overlay.phase == .sending)
+            hold = false
+            try await waitFor { !pane.isOperating }
+            #expect(pane.pushPanel == nil && failures == 0)
+            #expect(try status(pane) == "完了")
+            try sendEditorKeys("qgT", in: window)
+            if browser.activePane !== pane { try sendEditorKeys("gt", in: window) }
+            try #require(browser.activePane === pane)
+
+            // フォルダと新しいタブも開ける。
+            overlay = try await push()
+            try sendEditorKeys("o", in: window)
+            try await waitFor { browser.activePane !== pane }
+            #expect(browser.activePane.directoryPath == folder.path || browser.activePane.directoryPath == root.path)
+            #expect(pane.pushPanel === overlay && overlay.phase == .sending)
+            try closeTab()
+            try sendEditorKeys(":tabnew\r", in: window)
+            try #require(browser.activePane !== pane)
+            try closeTab()
+
+            // 入力中に成功しても、失敗しても、入力を続けられる。
+            overlay.successDuration = .milliseconds(50)
+            try sendEditorKeys("z", in: window)
+            input = try #require(window.firstResponder as? NSTextView)
+            hold = false
+            try await waitFor { overlay.phase == .success }
+            try await waitFor { pane.pushPanel == nil }
+            #expect(pane.isChoosingLocation && window.firstResponder === input)
+            try sendEditorKeys("\u{1b}", in: window)
+
+            // 送信中の Z は、パネルが閉じたあとの Z と合わせて ZZ にしない。
+            overlay = try await push()
+            overlay.successDuration = .milliseconds(50)
+            try sendEditorKeys("Z", in: window)
+            hold = false
+            try await waitFor { pane.pushPanel == nil && !pane.isOperating }
+            try sendEditorKeys("Z", in: window)
+            #expect(browser.activePane === pane && browser.panes.count == 2)
+            try sendEditorKeys("\u{1b}", in: window)
+            fails = true
+            overlay = try await push()
+            try sendEditorKeys("gz", in: window)
+            input = try #require(window.firstResponder as? NSTextView)
+            hold = false
+            try await waitFor { window.attachedSheet != nil }
+            window.endSheet(try #require(window.attachedSheet), returnCode: .alertFirstButtonReturn)
+            try await waitFor { failures == 1 }
+            #expect(pane.pushPanel == nil && pane.isChoosingLocation && window.firstResponder === input)
+            try sendEditorKeys("\u{1b}", in: window)
+            fails = false
+
+            // 成功の表示中は、受け付けないキーなら閉じるだけ。gz は続けて使える。
+            for keys in ["J", "gz"] {
+                overlay = try await push()
+                hold = false
+                try await waitFor { overlay.phase == .success }
+                let row = view.index
+                try sendEditorKeys(String(keys.first!), in: window)
+                #expect((pane.pushPanel == nil) == (keys == "J") && view.index == row)
+                try sendEditorKeys(String(keys.dropFirst()), in: window)
+                #expect(pane.pushPanel == nil && pane.isChoosingLocation == (keys == "gz"))
+                if keys == "gz" { try sendEditorKeys("\u{1b}", in: window) }
+                try await waitFor { !pane.isOperating }
+            }
+
+            // パネルを出さないfetch中も同じ。
+            hold = true
+            await view.loading?.value
+            pane.startSync(.fetch, graph: try #require(view.graph))
+            try await waitFor { try status(pane) == "fetch中…" }
+            try sendEditorKeys("gz", in: window)
+            #expect(pane.isChoosingLocation && pane.isOperating)
+            try sendEditorKeys("\u{1b}", in: window)
+            hold = false
+            try await waitFor { !pane.isOperating }
+        }
+    }
+
     @Test func editorInBackgroundTabPreventsPull() async throws {
         try await withBrowser { browser, window in
             let original = browser.activePane
