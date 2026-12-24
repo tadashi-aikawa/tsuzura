@@ -21,6 +21,7 @@ package final class VimEditor {
         case showGitDiff, moveGitDiff(forward: Bool), revertGitHunk
         case jump(op: String?, count: Int)
         case openFolder
+        case openLink(EditorLink, externally: Bool)
         /// ファイル内のジャンプリストだけでは `count` 回移れない。
         case travelFile(count: Int, forward: Bool)
     }
@@ -784,6 +785,16 @@ package final class VimEditor {
             if keys == " u" || keys == " U" { return .revertGitHunk }
             if keys == " j" || keys == " J" { return .moveGitDiff(forward: true) }
             if keys == " k" || keys == " K" { return .moveGitDiff(forward: false) }
+        }
+        if keys == "gf" || keys == "gx" {
+            guard let range = visualRange else {
+                let line = buffer.starts[row]..<buffer.lineEnd(row)
+                return .openLink(EditorLink(text: buffer.string, row: line, cursor: cursor), externally: keys == "gx")
+            }
+            let link = EditorLink(selection: buffer.slice(range))
+            mode = .normal
+            cursor = buffer.normal(cursor)
+            return .openLink(link, externally: keys == "gx")
         }
         // 選択中に使える編集は選択範囲に適用する。通常モード専用の変更で起点を無効にしない。
         if visual && "IArJ.\u{12}DCZ".contains(motion) { return nil }

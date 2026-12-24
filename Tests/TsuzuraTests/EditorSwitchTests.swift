@@ -101,6 +101,115 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
         }
     }
 
+    @Test func gfOpensThePathUnderTheCursorAndTravelsBack() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let target = try write("one\ntwo", to: root, "lib/my note.md")
+            let sibling = try write("sibling", to: root, "src/sibling.md")
+            let binary = root.appending(path: "lib/image.bin")
+            try Data([0, 1, 2]).write(to: binary)
+            let source = try write("""
+                sibling.md
+                `lib/my note.md` を開く
+                https://example.com
+                missing.md
+                lib/image.bin
+                lib
+                ()
+                """, to: root, "src/source.md")
+            @MainActor func shows(_ file: URL) -> Bool { pane.fileJumpTask == nil && pane.fileEditor?.file.url.path == file.path }
+            try await open(source, from: pane, in: window)
+
+            // 相対パスは、編集中のファイルのフォルダ、作業ツリーのルートの順に探す。
+            try sendEditorKeys("gf", in: window)
+            window.sendEvent(try editorKeyEvent("f", [], "f", isARepeat: true, in: window))
+            try await waitFor { shows(sibling) }
+            window.sendEvent(try editorKeyEvent("f", [], "f", isARepeat: true, in: window))
+            #expect(pane.fileEditor?.model.pending.isEmpty == true && browser.panes.count == 1)
+            try travel(forward: false, in: window)
+            try await waitFor { shows(source) }
+            // 読み込みを待たずに Ctrl+O を入力しても、開いてから戻る。
+            try sendEditorKeys("2Glgf", in: window)
+            try travel(forward: false, in: window)
+            try await waitFor { shows(source) && pane.fileEditor?.model.row == 1 }
+            try travel(forward: true, in: window)
+            try await waitFor { shows(target) }
+            try travel(forward: false, in: window)
+            try await waitFor { shows(source) }
+
+            try sendEditorKeys("3Ggf", in: window)
+            #expect(try status(pane).contains("URLは gx で開けます"))
+            try sendEditorKeys("4Ggf", in: window)
+            try await waitFor { try status(pane).contains("missing.md が見つかりません") }
+            try sendEditorKeys("Ggf", in: window)
+            #expect(try status(pane).contains("カーソルの位置にパスがありません"))
+            // 待つ間に別のキーを入力したら開かない。
+            try sendEditorKeys("gggf", in: window)
+            let task = try #require(pane.fileJumpTask)
+            try sendEditorKeys("j", in: window)
+            await task.value
+            #expect(shows(source) && pane.fileEditor?.model.row == 1)
+
+            // 待つ間に外部の変更を読み直したら、古い本文のパスを開かない。
+            try sendEditorKeys("gggf", in: window)
+            let stale = try #require(pane.fileJumpTask)
+            let editor = try #require(pane.fileEditor)
+            editor.reload(editor.file)
+            await stale.value
+            #expect(shows(source) && pane.fileEditor === editor)
+
+            // 編集できないファイルとフォルダは、新しいタブの一覧で開く。
+            for (row, path) in [("5", binary.path), ("6", nil)] as [(String, String?)] {
+                try sendEditorKeys(row + "Ggf", in: window)
+                try await waitFor { browser.activePane !== pane && !browser.activePane.isLoading }
+                #expect(browser.activePane.directoryPath == root.appending(path: "lib").path && browser.activePane.fileEditor == nil)
+                if let path { #expect(browser.activePane.previewEntry?.path == path) }
+                try sendEditorKeys(":tabc\r", in: window)
+                try #require(browser.activePane === pane)
+            }
+
+            // 未保存の本文は残し、新しいタブのエディターで開く。開いているファイルならそのエディターへ移る。
+            try sendEditorKeys("GiX\u{1b}gggf", in: window)
+            try await waitFor { browser.activePane !== pane && browser.activePane.fileEditor?.file.url.path == sibling.path }
+            let opened = browser.activePane
+            #expect(pane.editorDirty && shows(source))
+            try sendEditorKeys("gTgf", in: window)
+            try await waitFor { browser.activePane === opened }
+            #expect(browser.panes.count == 2)
+            try sendEditorKeys(":q\r", in: window)
+            #expect(browser.panes.count == 1 && browser.activePane === pane)
+        }
+    }
+
+    @Test func gxInTheEditorOpensPathsAndURLsInTheDefaultApplication() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let source = try write("https://example.com/a を見る\n34.txt\nsrc\nmissing.md\na b.txt", to: root, "src/source.md")
+            let spaced = try write("text", to: root, "src/a b.txt")
+            var opened: [URL] = []
+            pane.openExternally = { opened.append($0) }
+            try await open(source, from: pane, in: window)
+            try sendEditorKeys("gx", in: window)
+            window.sendEvent(try editorKeyEvent("x", [], "x", isARepeat: true, in: window))
+            #expect(opened.map(\.absoluteString) == ["https://example.com/a"])
+            try sendEditorKeys("jgx", in: window)
+            try await waitFor { opened.count == 2 }
+            try sendEditorKeys("jgx", in: window)
+            try await waitFor { opened.count == 3 }
+            try sendEditorKeys("jgx", in: window)
+            try await waitFor { try status(pane).contains("missing.md が見つかりません") }
+            // 空白を含む名前は選択して開ける。
+            try sendEditorKeys("jVgx", in: window)
+            try await waitFor { opened.count == 4 }
+            #expect(opened.dropFirst().map(\.path) == [root.appending(component: "34.txt").path,
+                                                       root.appending(component: "src").path, spaced.path])
+            #expect(pane.fileEditor?.file.url.path == source.path && !pane.editorDirty && browser.panes.count == 1)
+            #expect(pane.fileEditor?.model.mode == .normal)
+        }
+    }
+
     @Test func travelSkipsMissingFiles() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let pane = browser.activePane

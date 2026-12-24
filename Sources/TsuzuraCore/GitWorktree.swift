@@ -93,6 +93,13 @@ package struct GitWorktree {
         }
     }
 
+    /// フォルダを含む最も内側の作業ツリーのルート。Gitを起動しないので、無視されたフォルダでも返す。
+    package static func root(containing directory: URL) async -> URL? {
+        try? await GitViewReader.background { cancelled in
+            Self(containing: directory, isCancelled: cancelled)?.rootForNavigation(from: directory, isCancelled: cancelled)
+        }
+    }
+
     // sandbox-exec は最初の Git に exec で置き換わる。子プロセスは Git 自身も含めて作らせない。
     private static let readSandbox = """
         (version 1)

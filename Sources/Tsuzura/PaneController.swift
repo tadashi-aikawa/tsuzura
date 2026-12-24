@@ -1294,6 +1294,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             editor.revertGitHunk()
         case .moveGitDiff(let forward): editor.moveGitDiff(forward: forward)
         case .openFolder: openEditorFolder(of: editor)
+        case .openLink(let link, let externally): openLink(link, externally: externally, from: editor)
         case .travelFile(let count, let forward): travelFile(count: count, forward: forward, from: editor)
         case nil:
             // Z を長押ししただけで保存して閉じない。回数付きの 2Z も含める。
@@ -1802,6 +1803,72 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let file = editor.displayURL
         leaveEditor(force: false)
         showInListing(file)
+    }
+
+    /// エディターの gf・gx。相対パスは編集中のファイルのフォルダ、作業ツリーのルートの順で探す。
+    private func openLink(_ link: EditorLink, externally: Bool, from editor: FileEditorView) {
+        // 開いた先の本文で f を、元の本文で x の文字削除を、長押しの続きで実行しない。
+        holdsLastKey = true
+        let paths: [String]
+        switch link {
+        case .url(let url):
+            if externally { openExternally(url) } else { setStatus("URLは gx で開けます") }
+            return
+        case .paths(let candidates): paths = candidates
+        }
+        guard let name = paths.first else { setStatus("カーソルの位置にパスがありません"); return }
+        guard externally || operations.pulling == nil else { setStatus("pull中は開けません"); return }
+        let model = editor.model
+        let caret = editor.textView.selectedRange()
+        let folder = editor.displayURL.deletingLastPathComponent()
+        fileJumpTask = Task { [weak self, fs = state.fileSystem, home] in
+            let root = await GitWorktree.root(containing: folder)
+            var destination = await EditorLink.destination(of: paths, from: [folder, root].compactMap { $0 }, home: home, in: fs)
+            var file: EditorFile?
+            if !externally, case .file(let url) = destination, !Task.isCancelled {
+                file = await FileIO.run { try? fs.readEditorFile(url) }
+                // 読む間に消えたファイルを、編集できないファイルとして一覧で開かない。
+                if file == nil {
+                    let current = await FileIO.run { fs.destination(forPath: url) }
+                    if case .file = current {} else { destination = nil }
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            let queued = queuedFileJumps
+            cancelFileJump()
+            // 外部の変更で本文を読み直したら、古い本文のパスは開かない。
+            guard !isClosed, isActivePane, fileEditor === editor, editor.model === model, !savingEditor, model.mode == .normal,
+                  state.inputMode == .navigation, editor.textView.selectedRange() == caret else { return }
+            if let destination {
+                switch destination {
+                case .directory(let url) where externally, .file(let url) where externally: openExternally(url)
+                default: openFromEditor(destination, file: file, editor: editor)
+                }
+            } else {
+                setStatus("\(name) が見つかりません")
+            }
+            // 待つ間に入力した Ctrl+O・Ctrl+I は、このペインで開いたあとに1回ずつ適用する。
+            guard isActivePane else { return }
+            queuedFileJumps = queued
+            resumeFileJumps()
+        }
+    }
+
+    /// 保存済みのエディターは同じペインで切り替える。未保存の本文は残し、フォルダと編集できないファイルも新しいタブに開く。
+    private func openFromEditor(_ destination: PathDestination, file: EditorFile?, editor: FileEditorView) {
+        if case .file(let url) = destination, focusOpenEditor?(url, file) != nil { return }
+        if let file, !editorDirty {
+            fileJumps.leave(.init(file: openedFile(in: editor), place: editor.model.departure))
+            replaceEditor(with: file)
+            return
+        }
+        guard let pane = workspace?.openListingTab?() else { return }
+        if let file {
+            pane.replaceEditor(with: file)
+            pane.closesWithEditor = true
+        } else {
+            pane.open(destination, edit: false)
+        }
     }
 
     /// 一覧をファイルのフォルダへ移し、カーソルを合わせる。すでに表示している行なら、履歴を積まずカーソルだけを移す。
