@@ -56,6 +56,12 @@ import Testing
         // `..` の次の名前が結合文字で始まっても、バイトの区切りで `..` を見つける。
         "tsuzura://edit?path=/tmp/link/..%2F%CC%81x.txt",
         "https://edit?path=/tmp/x.txt",
+        "tsuzura://user@edit?path=/tmp/x.txt",
+        "tsuzura://user:password@edit?path=/tmp/x.txt",
+        "tsuzura://:password@edit?path=/tmp/x.txt",
+        "tsuzura://@edit?path=/tmp/x.txt",
+        "tsuzura://edit:123?path=/tmp/x.txt",
+        "tsuzura://edit:123?path=/tmp/x.txt&line=2",
     ] {
         let url = try #require(URL(string: text))
         #expect(ExternalOpenRequest(url: url) == nil, "\(text)")

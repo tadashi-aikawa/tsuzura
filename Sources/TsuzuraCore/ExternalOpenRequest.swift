@@ -12,7 +12,7 @@ public enum ExternalOpenRequest: Equatable, Sendable {
 
     /// 読めないURLは `nil`。
     /// - `tsuzura` のURLは、ホストが `edit` で、問い合わせが `path` だけか `path` と `line` の1つずつのときだけ受ける。
-    ///   `path` は `/` で始まり `.` `..` を含まない値、`line` は先頭に0を付けない1〜9桁の正の整数に限る。
+    ///   ユーザー名・パスワード・ポートの付いたものは受けない。`path` は `/` で始まり `.` `..` を含まない値、`line` は先頭に0を付けない1〜9桁の正の整数に限る。
     ///   ほかのページやアプリからも開けるURLなので、形の外れたものは黙って捨てる。`line` だけを捨てて開くこともしない。
     public init?(url: URL) {
         if url.isFileURL {
@@ -22,6 +22,7 @@ public enum ExternalOpenRequest: Equatable, Sendable {
         guard url.scheme?.lowercased() == Self.scheme,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.host == "edit",
+              components.user == nil, components.password == nil, components.port == nil,
               components.path.isEmpty,
               components.fragment == nil,
               let items = components.queryItems,
