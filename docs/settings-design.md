@@ -3,7 +3,7 @@
 - 起動時はウィンドウを表示してから、バックグラウンドで `~/.config/tsuzura/config.toml` を一度読みます。
   - `[appearance]` の `mode` が `"dark"` ならダークモード、`"light"` ならライトモードにアプリ全体を固定します。`"system"` または省略時はmacOSの外観に合わせます。
     - 無効な指定はステータス行に理由を表示し、macOSの外観に合わせます。ほかの有効な設定は反映します。
-  - `[fonts]` は [フォント設定](docs/settings.md#フォント) の7か所ごとに `family` と `size` を独立に読みます。
+  - `[fonts]` は [フォント設定](settings.md#フォント) の7か所ごとに `family` と `size` を独立に読みます。
     - Coreで書式と数値を検証し、`PaneFont` でファミリー名を解決します。既存のビューは通知で更新します。
     - `WebPreview` はページの準備時と設定の読み込み後に、そのページで使う指定だけをJavaScriptの引数で渡します。
   - `[hotkey]` の `global` があればCarbonへグローバルホットキーを登録します。
