@@ -132,6 +132,8 @@ final class GitCommitPanel: NSView {
         if editor.textView.hasMarkedText() { return false }
         if model.mode == .insert, key?.editorCharacter != "\u{1b}" { return false }
         if event.modifierFlags.contains(.command), key?.editorHalfPageCharacter == nil { return false }
+        // Z の長押しを、確定する ZZ の1打目にも2打目にも数えない。
+        if event.isARepeat, key?.editorCharacter == "Z", !model.isEnteringText { return true }
         guard let character = key?.editorHalfPageCharacter ?? key?.editorCharacter else { return true }
         notice = ""
         defer { updateStatus() }

@@ -295,6 +295,45 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
         }
     }
 
+    @Test(arguments: ["c", "C"]) func holdingShiftZDoesNotCommit(key: String) async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            try git(root, "config", "user.name", "テスト")
+            try git(root, "config", "user.email", "test@example.invalid")
+            try git(root, "config", "core.hooksPath", "/dev/null")
+            try git(root, "config", "commit.gpgSign", "false")
+            try Data("足す".utf8).write(to: root.appending(component: "added.rtf"))
+            try git(root, "add", "added.rtf")
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let pane = browser.activePane
+            let head = view.graph?.head
+            @MainActor func hold() throws {
+                for _ in 0..<3 { window.sendEvent(try editorKeyEvent("z", .shift, "Z", isARepeat: true, in: window)) }
+            }
+            try sendEditorKeys(key, in: window)
+            if key == "C" {
+                // 欄が開く前から離さずにいた場合も、開いた欄へ渡さない。
+                try sendEditorKeys("Z", in: window)
+                try await waitFor { pane.commitPanel != nil }
+                try hold()
+                #expect(pane.commitPanel?.editor.model.pending == "")
+            } else {
+                try sendEditorKeys("message\u{1b}", in: window)
+            }
+            let panel = try #require(pane.commitPanel)
+            try sendEditorKeys("Z", in: window)
+            try hold()
+            // パネルの中身まで展開すると、失敗したときにテストのプロセスが落ちる。
+            let waiting = !pane.isOperating && pane.commitPanel === panel
+            try #require(waiting)
+            try sendEditorKeys("Q", in: window)
+            let closed = !pane.isOperating && pane.commitPanel == nil
+            #expect(closed)
+            #expect(try await view.reader.graph().head == head)
+        }
+    }
+
     @Test func stagingCommitRunsHookWithoutGraftAdviceAndKeepsRejectedDraft() async throws {
         try await withBrowser { browser, window in
             let root = try repository(browser.activePane)
