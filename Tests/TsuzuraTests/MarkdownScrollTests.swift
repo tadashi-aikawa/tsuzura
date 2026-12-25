@@ -53,7 +53,8 @@ import WebKit
             try await waitFor { try await centered() }
         }
 
-        // 保存前に後半を削ったときの末尾は、プレビューでは文書の途中にある。
+        // 後半を削ってから描き直すまでの間、本文の末尾はプレビューでは文書の途中にある。
+        preview.draftDelay = .seconds(60)
         try sendEditorKeys("jdGgg", in: window)
         try #require(editor.model.lineCount == 181)
         try await waitFor {
@@ -87,7 +88,9 @@ import WebKit
                 try Data((prefix + html).utf8).write(to: file, options: .atomic)
                 pane.applicationDidBecomeActive()
                 try await waitFor { !pane.isLoading && !preview.isUpdating }
-                try #require(try await web.evaluateJavaScript("document.body.textContent.includes('追加行')") as? Bool == true)
+                // 未保存の変更がある間は、外で書き換えられてもエディターの本文を表示する。
+                try await waitFor { preview.draftWait == nil && !preview.isUpdating }
+                try #require(try await web.evaluateJavaScript("document.body.textContent.includes('追加行')") as? Bool == false)
             }
             try sendEditorKeys("60Gzz", in: window)
             try await waitFor {

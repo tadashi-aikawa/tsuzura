@@ -10,7 +10,8 @@ final class MarkdownScroll: NSObject {
     private var lastLine: CGFloat?
     private var cached: (text: String, changes: EditorGitDiff)?
     private var pending = false
-    private var running = false
+    private(set) var running = false
+    private var redrawn = false
 
     init(editor: FileEditorView, preview: PreviewController) {
         self.editor = editor
@@ -24,9 +25,14 @@ final class MarkdownScroll: NSObject {
         schedule()
     }
 
-    func didRender(keepingScroll: Bool) {
+    func didRender(keepingScroll: Bool, draft: Bool) {
         cached = nil
         if !keepingScroll { lastBounds = nil }
+        // 書き足した行が表示範囲の外に出ることがあるので、カーソルが動いていなくても行を送る。
+        if draft {
+            redrawn = true
+            lastLine = nil
+        }
         schedule()
     }
 
@@ -61,8 +67,11 @@ final class MarkdownScroll: NSObject {
             // 差分の計算中にページが替わったときは、未送信の位置を次の描画で拾い直す。
             lastBounds = editor.scrollView.contentView.bounds
             lastLine = position.line
-            try? await page.runScript("scrollMarkdown(line, fraction, moved)",
-                                      arguments: ["line": line, "fraction": position.fraction, "moved": position.moved])
+            let redrawn = redrawn
+            self.redrawn = false
+            try? await page.runScript("scrollMarkdown(line, fraction, moved, redrawn)",
+                                      arguments: ["line": line, "fraction": position.fraction, "moved": position.moved,
+                                                  "redrawn": redrawn])
         }
     }
 

@@ -519,14 +519,13 @@ async function drawMermaidBlocks(blocks) {
 }
 
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", async () => {
-    const generation = renderGeneration;
     const figures = [...document.querySelectorAll("div.mermaid")].filter(figure => mermaidFigures.has(figure));
     const drawn = await Promise.all(figures.map(async figure => {
         const pre = mermaidFigures.get(figure);
         try { return await drawMermaidFigure(pre); }
         catch { return pre; }
     }));
-    if (generation !== renderGeneration) return;
+    // 本文の描き直しをまたいで残る図もあるので、描画の世代ではなく図ごとに確かめる。
     figures.forEach((figure, index) => {
         if (figure.isConnected) replaceDiagram(figure, drawn[index], mermaidFigures.get(figure));
     });
@@ -546,10 +545,13 @@ function sourceLines(lines, matchLine) {
     return fragment;
 }
 
-async function colorCode(code, language, matchLine) {
-    if (!code.isConnected) return;
+const coloredCode = new WeakSet();
+
+async function colorCode(code, language, matchLine, isCurrent = () => code.isConnected) {
+    if (coloredCode.has(code) || !isCurrent()) return;
     const lines = await previewSyntax.tokens(code.textContent, language.toLowerCase());
-    if (!lines || !code.isConnected) return;
+    if (!lines || coloredCode.has(code) || !isCurrent()) return;
+    coloredCode.add(code);
     const fragments = lines.map(tokens => {
         const line = document.createDocumentFragment();
         for (const token of tokens) {
@@ -571,12 +573,16 @@ async function colorCode(code, language, matchLine) {
 }
 
 // 本文を先に返し、ブロックの間でイベントループへ戻る。差し替え済みのDOMへは書き込まない。
+// 使い回したブロックが次の描画で上限から外れることがあるので、前の描画の分は続けない。
+let coloringRun = 0;
 function scheduleColors(blocks) {
+    const run = ++coloringRun;
     coloring = (async () => {
         for (const block of blocks) {
-            if (!block.code.isConnected) return;
+            const isCurrent = () => run === coloringRun && block.code.isConnected;
+            if (!isCurrent() || coloredCode.has(block.code)) continue;
             await new Promise(resolve => setTimeout(resolve, 0));
-            try { await colorCode(block.code, block.language, block.matchLine); }
+            try { await colorCode(block.code, block.language, block.matchLine, isCurrent); }
             catch { /* 文法を処理できなかったブロックには色なしの本文が残る。 */ }
         }
     })();
@@ -585,6 +591,7 @@ function scheduleColors(blocks) {
 function renderSource(source, language, matchPosition) {
     renderGeneration++;
     markdownLines = [];
+    markdownBlocks = [];
     const code = document.createElement("code");
     const pre = document.createElement("pre");
     pre.className = "source";
@@ -608,9 +615,14 @@ function renderSource(source, language, matchPosition) {
 
 let markdownLines = [];
 
-function scrollMarkdown(line, fraction, moved) {
-    if (line === 0) { window.scrollTo(0, 0); return; }
-    if (line >= markdownLines.at(-1)?.end) { window.scrollTo(0, document.body.scrollHeight); return; }
+// エディターから最後に届いた行と、描き直す直前にその行が見えていたか。
+let cursorLine = null;
+let cursorWasVisible = true;
+
+function isInView(y) { return y >= 0 && y < innerHeight; }
+
+// 行の表示位置。対応する要素が無いか、配置されていなければ undefined。
+function markdownY(line) {
     // 同じ行から始まるリストや引用は、内側の項目を優先する。
     let low = 0, high = markdownLines.length;
     while (low < high) {
@@ -619,33 +631,221 @@ function scrollMarkdown(line, fraction, moved) {
         else high = mid;
     }
     const block = markdownLines[low - 1];
-    if (!block) { window.scrollTo(0, 0); return; }
+    if (!block) return -window.scrollY;
     const { start, end, element } = block;
     const rect = element.getBoundingClientRect();
     const bottom = block.last ? block.last.getBoundingClientRect().bottom : rect.bottom;
-    let y;
-    if (bottom <= rect.top) {
-        const closed = element.closest("details:not([open])");
-        if (!closed) return;
-        y = closed.getBoundingClientRect().top;
-    } else if (line < end) {
-        y = rect.top + (bottom - rect.top) * (line - start) / (end - start);
-    } else {
-        const next = markdownLines[low];
-        // 空行も段落間の余白に割り振る。
-        y = next ? bottom + (next.element.getBoundingClientRect().top - bottom)
-            * (line - end) / (next.start - end) : bottom;
-    }
+    if (bottom <= rect.top) return element.closest("details:not([open])")?.getBoundingClientRect().top;
+    if (line < end) return rect.top + (bottom - rect.top) * (line - start) / (end - start);
+    const next = markdownLines[low];
+    // 空行も段落間の余白に割り振る。
+    return next ? bottom + (next.element.getBoundingClientRect().top - bottom)
+        * (line - end) / (next.start - end) : bottom;
+}
+
+function scrollMarkdown(line, fraction, moved, redrawn) {
+    cursorLine = line;
+    // 読み手がプレビューだけをほかの場所へ動かしていたら、描き直してもその位置に残す。
+    if (redrawn && !moved && !cursorWasVisible) return;
+    if (line === 0) { window.scrollTo(0, 0); return; }
+    if (line >= markdownLines.at(-1)?.end) { window.scrollTo(0, document.body.scrollHeight); return; }
+    const y = markdownY(line);
     // エディターが動かない間は、プレビューでカーソル行が外れたときだけ追う。
-    if (!moved && y >= 0 && y < innerHeight) return;
+    if (y === undefined || (!moved && isInView(y))) return;
     window.scrollBy(0, y - fraction * innerHeight);
 }
 
-async function renderMarkdown(source, keepsScroll, imageBase) {
+// 表示中のMarkdownの最上位のノードごとの記録。document.body.childNodes と同じ順に並ぶ。
+// 図や画像の差し替えはノードを1対1で置き換えるので、順番は変わらない。
+let markdownBlocks = [];
+// 編集中の描き直しでは、読めなかった画像を読み直さない。
+const failedImages = new Set();
+const defaultOpen = new WeakMap();
+
+function describeBlocks(nodes, lines, mermaidBlocks) {
+    const indexes = new Map(nodes.map((node, index) => [node, index]));
+    const blocks = nodes.map(() => ({ key: "", lines: [] }));
+    const mermaidCounts = nodes.map(() => 0);
+    const indexOf = node => {
+        while (!indexes.has(node)) node = node.parentNode;
+        return indexes.get(node);
+    };
+    for (const line of lines) {
+        blocks[indexOf(line.element)].lines.push(line);
+        if (indexes.has(line.last)) line.lastIndex = indexes.get(line.last);
+    }
+    for (const pre of mermaidBlocks) mermaidCounts[indexOf(pre)]++;
+    for (const [index, node] of nodes.entries()) {
+        const { lines } = blocks[index];
+        blocks[index].images = elementsMatching([node], "img[src]").map(image => image.src);
+        const first = lines[0]?.start;
+        // 同じHTMLでも、行の割り当て・図にするかどうか・DOMに置かないリンク先が違えば使い回さない。
+        blocks[index].key = node.nodeType === Node.ELEMENT_NODE
+            ? [node.outerHTML, mermaidCounts[index], ...lines.map(({ start, end }) => (start - first) + ":" + (end - first)),
+               ...elementsMatching([node], "a").map(link => previewLinks.get(link) ?? "")].join("\0")
+            : node.data;
+    }
+    return blocks;
+}
+
+// 使い回せるノードの、新しい順番から表示中の順番への対応。前後の一致を先に取り、残りは同じ姿のものを探す。
+function retainedBlocks(blocks) {
+    const kept = new Map();
+    const old = markdownBlocks;
+    if (document.body.childNodes.length !== old.length) return kept;
+    let start = 0;
+    while (start < Math.min(blocks.length, old.length) && blocks[start].key === old[start].key) {
+        kept.set(start, start);
+        start++;
+    }
+    let end = blocks.length, oldEnd = old.length;
+    while (end > start && oldEnd > start && blocks[end - 1].key === old[oldEnd - 1].key) kept.set(--end, --oldEnd);
+    const candidates = new Map();
+    for (let index = oldEnd - 1; index >= start; index--) {
+        const { key } = old[index];
+        if (candidates.has(key)) candidates.get(key).push(index);
+        else candidates.set(key, [index]);
+    }
+    for (let index = start; index < end; index++) {
+        const match = candidates.get(blocks[index].key)?.pop();
+        if (match !== undefined) kept.set(index, match);
+    }
+    return kept;
+}
+
+function elementsMatching(nodes, selector) {
+    return nodes.flatMap(node => node.nodeType !== Node.ELEMENT_NODE ? []
+        : [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]);
+}
+
+const languageCode = "pre > code[class^='language-']";
+
+function codeToColor(codes) {
+    const blocks = [];
+    let remaining = 32 * 1024;
+    const encoder = new TextEncoder();
+    for (const code of codes) {
+        const language = code.className.slice("language-".length).toLowerCase();
+        if (!previewSyntax.hasLanguage(language)) continue;
+        const size = encoder.encode(code.textContent).length;
+        if (size > 16 * 1024 || size > remaining) continue;
+        remaining -= size;
+        blocks.push({ code, language });
+        if (blocks.length === 32 || !remaining) break;
+    }
+    return blocks;
+}
+
+// 前にコードブロックが増えると、使い回したブロックが色付けの上限から外れる。全体を描いたときと同じ色なしへ戻す。
+function clearColorsExcept(blocks) {
+    const kept = new Set(blocks.map(block => block.code));
+    for (const code of document.querySelectorAll(languageCode)) {
+        if (kept.has(code) || !coloredCode.delete(code)) continue;
+        code.textContent = code.textContent;
+    }
+}
+
+// 変わったノードだけを差し替える。残すノードは外さず、画像の読み込みと色と選択を保つ。
+function patchBody(fragment, blocks, kept, media) {
+    const old = [...document.body.childNodes];
+    const keptOld = new Set(kept.values());
+    const removed = old.filter((_, index) => !keptOld.has(index));
+    // 表示範囲より上だけが伸び縮みしたときは、いま見えている本文を同じ高さに残す。
+    const top = window.scrollY;
+    const visible = top > 0 ? old.findIndex(node =>
+        node.nodeType === Node.ELEMENT_NODE && node.getBoundingClientRect().bottom > 0) : -1;
+    const anchor = keptOld.has(visible) ? old[visible] : null;
+    const anchorTop = anchor?.getBoundingClientRect().top;
+    if (cursorLine !== null) cursorWasVisible = isInView(markdownY(cursorLine) ?? 0);
+
+    for (const { image, loaded } of media.images) image.replaceWith(loaded.isConnected ? loaded : image.alt);
+    for (const { pre, figure } of media.figures) {
+        if (!figure.isConnected) continue;
+        replaceDiagram(pre, figure, pre);
+        if (codeLines.has(pre)) codeLines.set(mermaidFigures.get(figure), codeLines.get(pre));
+    }
+    const closing = elementsMatching(removed, "details"), opening = [...fragment.querySelectorAll("details")];
+    if (closing.length === opening.length) {
+        opening.forEach((details, index) => {
+            // 読み手が開閉したものだけを引き継ぎ、本文で変えた初期状態は反映する。
+            if (closing[index].open !== defaultOpen.get(closing[index])) details.open = closing[index].open;
+        });
+    }
+
+    // 使い回す図と画像は、もう新しい本文へ移してある。
+    for (const node of removed) {
+        if (node.parentNode === document.body) node.remove();
+    }
+    let next = document.body.firstChild;
+    for (const index of blocks.keys()) {
+        const node = kept.has(index) ? old[kept.get(index)] : fragment.firstChild;
+        if (node === next) next = next.nextSibling;
+        else document.body.insertBefore(node, next);
+    }
+    if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - anchorTop);
+    else if (window.scrollY !== top) window.scrollTo(0, top);
+}
+
+// 残すノードには、前の記録の要素と新しい行番号を組み合わせる。
+function rememberBlocks(blocks, kept) {
+    const old = markdownBlocks;
+    markdownBlocks = blocks.map((block, index) => {
+        if (!kept.has(index)) return block;
+        const previous = old[kept.get(index)];
+        previous.lines.forEach((line, i) => {
+            const { start, end, lastIndex } = block.lines[i];
+            Object.assign(line, { start, end, lastIndex });
+        });
+        return previous;
+    });
+    markdownLines = markdownBlocks.flatMap(block => block.lines);
+    const nodes = document.body.childNodes;
+    for (const line of markdownLines) {
+        if (line.lastIndex !== undefined) line.last = nodes[line.lastIndex];
+    }
+}
+
+// 描き直すノードの中にも、表示中と同じ画像と図があれば移す。新しい要素で読み直すと、読み終えるまで欠ける。
+function reusableMedia(body, kept, mermaidBlocks) {
+    const keptOld = new Set(kept.values());
+    const removed = [...document.body.childNodes].filter((_, index) => !keptOld.has(index));
+    const take = (pool, key) => pool.get(key)?.pop();
+    const collect = (elements, keyOf) => {
+        const pool = new Map();
+        for (const element of elements.reverse()) {
+            const key = keyOf(element);
+            if (pool.has(key)) pool.get(key).push(element);
+            else pool.set(key, [element]);
+        }
+        return pool;
+    };
+    const imageKey = image => ["src", "width", "height", "alt", "title"].map(name => image.getAttribute(name)).join("\0");
+    const loadedImages = collect(elementsMatching(removed, "img").filter(image => !image.closest("div.mermaid")), imageKey);
+    const drawnFigures = collect(elementsMatching(removed, "div.mermaid").filter(figure => mermaidFigures.has(figure)),
+                                 figure => mermaidSource(mermaidFigures.get(figure)));
+    const media = { images: [], figures: [], undrawn: [] };
+    for (const image of body.querySelectorAll("img")) {
+        const loaded = take(loadedImages, imageKey(image));
+        if (!loaded) continue;
+        // 表示用の文書へ移した時点で読み込みが始まるので、先に読み込み先を外す。
+        image.removeAttribute("src");
+        media.images.push({ image, loaded });
+    }
+    for (const pre of mermaidBlocks) {
+        const figure = take(drawnFigures, mermaidSource(pre));
+        if (figure) media.figures.push({ pre, figure });
+        else media.undrawn.push(pre);
+    }
+    return media;
+}
+
+// patches は、編集しているファイルを描き直すとき。変わったところだけを差し替える。
+// retriesImages は、読めなかった画像をもう一度読むとき。patches が偽なら、いつも読み直す。
+async function renderMarkdown(source, keepsScroll, imageBase, patches, retriesImages) {
     const generation = ++renderGeneration;
     const fragment = document.createDocumentFragment();
     const lines = [];
-    let offset = 0;
+    let offset = 0, frontMatter;
     const header = /^---[ \t]*\n(?:[\s\S]*?\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(source);
     // 区切り線で始まる通常の本文と区別するため、最初のデータ行はYAMLのキーを持つものに限る。
     const firstField = header?.[0].split("\n").slice(1).find(line => line.trim() && !line.trimStart().startsWith("#"));
@@ -653,7 +853,7 @@ async function renderMarkdown(source, keepsScroll, imageBase) {
         const pre = document.createElement("pre");
         pre.className = "front-matter";
         pre.textContent = header[0].trimEnd();
-        fragment.append(pre);
+        frontMatter = pre;
         offset = header[0].split("\n").length - 1;
         lines.push({ start: 0, end: offset, element: pre });
         source = source.slice(header[0].length);
@@ -663,10 +863,36 @@ async function renderMarkdown(source, keepsScroll, imageBase) {
     const context = { imageBase, mermaid: mark, mermaidBlocks: [], marker: "data-" + mark, offset, lines };
     template.innerHTML = markdown.render(source, context);
     const body = template.content.ownerDocument.createDocumentFragment();
+    if (frontMatter) body.append(frontMatter);
     for (const node of template.content.childNodes) copyMarkup(node, body, context);
-    for (const image of body.querySelectorAll("img")) {
-        image.addEventListener("error", () => image.replaceWith(image.alt), { once: true });
+    // 図・画像・チェックボックスへ差し替える前の姿で、次の描画と比べる。
+    const nodes = [...body.childNodes];
+    const blocks = describeBlocks(nodes, lines, context.mermaidBlocks);
+    let kept = new Map(), media, mermaidBlocks = context.mermaidBlocks;
+    if (retriesImages && failedImages.size) {
+        // 読めなかった画像を代替テキストで表示しているブロックは、使い回さずに作り直す。
+        for (const block of markdownBlocks) {
+            if (block.images.some(src => failedImages.has(src))) block.key = null;
+        }
+        failedImages.clear();
     }
+    if (patches) {
+        kept = retainedBlocks(blocks);
+        for (const index of kept.keys()) nodes[index].remove();
+        media = reusableMedia(body, kept, mermaidBlocks.filter(pre => body.contains(pre)));
+        mermaidBlocks = media.undrawn;
+    } else { failedImages.clear(); }
+    for (const image of body.querySelectorAll("img[src]")) {
+        if (failedImages.has(image.src)) {
+            image.replaceWith(image.alt);
+            continue;
+        }
+        image.addEventListener("error", () => {
+            failedImages.add(image.src);
+            image.replaceWith(image.alt);
+        }, { once: true });
+    }
+    for (const details of body.querySelectorAll("details")) defaultOpen.set(details, details.open);
     for (const item of body.querySelectorAll("li")) {
         const paragraph = item.firstElementChild;
         const first = paragraph?.tagName === "P" ? paragraph.firstChild : item.firstChild;
@@ -689,24 +915,32 @@ async function renderMarkdown(source, keepsScroll, imageBase) {
             image.style.height = "auto";
         }
     }
-    await drawMermaidBlocks(context.mermaidBlocks);
-    // 描いている間に次の描画が始まっていれば、古い本文を表示しない。
-    if (generation !== renderGeneration) return;
-    const top = keepsScroll ? window.scrollY : 0;
-    markdownLines = lines;
-    document.body.replaceChildren(fragment);
-    window.scrollTo(0, top);
-    const blocks = [];
-    let remaining = 32 * 1024;
-    const encoder = new TextEncoder();
-    for (const code of document.querySelectorAll("pre > code[class^='language-']")) {
-        const language = code.className.slice("language-".length).toLowerCase();
-        if (!previewSyntax.hasLanguage(language)) continue;
-        const size = encoder.encode(code.textContent).length;
-        if (size > 16 * 1024 || size > remaining) continue;
-        remaining -= size;
-        blocks.push({ code, language });
-        if (blocks.length === 32 || !remaining) break;
+    await drawMermaidBlocks(mermaidBlocks);
+    const isCurrent = () => generation === renderGeneration;
+    if (patches && isCurrent() && fragment.querySelector(languageCode)) {
+        // 差し替えたあとに色を付けると、編集中のコードブロックが描き直すたびに色なしへ戻って見える。
+        const old = [...document.body.childNodes], added = [...fragment.childNodes].values();
+        const next = blocks.map((_, index) => kept.has(index) ? old[kept.get(index)] : added.next().value);
+        for (const { code, language } of codeToColor(elementsMatching(next, languageCode))) {
+            if (!fragment.contains(code)) continue;
+            try { await colorCode(code, language, undefined, isCurrent); }
+            catch { /* 文法を処理できなかったブロックには色なしの本文が残る。 */ }
+        }
     }
-    scheduleColors(blocks);
+    // 描いている間に次の描画が始まっていれば、古い本文を表示しない。
+    if (!isCurrent()) return;
+    if (patches) patchBody(fragment, blocks, kept, media);
+    else {
+        const top = keepsScroll ? window.scrollY : 0;
+        if (!keepsScroll) {
+            cursorLine = null;
+            cursorWasVisible = true;
+        }
+        document.body.replaceChildren(fragment);
+        window.scrollTo(0, top);
+    }
+    rememberBlocks(blocks, kept);
+    const colored = codeToColor(document.querySelectorAll(languageCode));
+    clearColorsExcept(colored);
+    scheduleColors(colored);
 }

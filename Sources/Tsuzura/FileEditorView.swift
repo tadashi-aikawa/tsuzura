@@ -48,9 +48,24 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         }
     }
     private(set) var model: VimEditor
+    /// 保存すると書き込まれる本文。改行は `\n` にそろえてあり、ファイルを読んだプレビューの本文と比べられる。
+    /// 日本語の変換中は、未確定の読みを除く。
+    var draftText: String {
+        var text = model.text
+        if let range = composingRange, NSMaxRange(range) <= text.utf16.count {
+            text = (text as NSString).replacingCharacters(in: range, with: "")
+        }
+        return model.hasFinalNewline ? text + "\n" : text
+    }
+    /// 日本語の変換中の範囲。同じ本文を開いているほかのペインでの変換も含む。
+    var composingRange: NSRange? {
+        document.views.allObjects.first { $0.textView.hasMarkedText() }?.textView.markedRange()
+    }
     let textView = EditorTextView(frame: .zero)
     let scrollView = NSScrollView()
     var statusChanged: (() -> Void)?
+    /// このエディターでの編集・取り消し・やり直しで本文が変わった。
+    var textChanged: (() -> Void)?
     var jumpInvalidated: (() -> Void)?
     var jumpScrolled: (() -> Void)?
     let board: NSPasteboard
@@ -486,6 +501,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     func detach() {
         document.views.remove(self)
         statusChanged = nil
+        textChanged = nil
         willReload = nil
         targetChanged = nil
     }
@@ -731,6 +747,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private func refreshOtherViews() {
         guard document.displayedRevision != model.revision else { return }
         document.displayedRevision = model.revision
+        textChanged?()
         for view in document.views.allObjects where view !== self {
             view.resetVerticalColumns()
             view.clearYankHighlight()

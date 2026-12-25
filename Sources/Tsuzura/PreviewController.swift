@@ -16,6 +16,7 @@ final class PreviewController: NSViewController {
 
     typealias ReadFolder = @Sendable (any FileSystem, URL, Bool, Date?) async -> FolderPreviewRead?
     typealias ReadText = @Sendable (any FileSystem, URL) async -> FileTextPreview?
+    typealias ReadLinkTarget = @Sendable (any FileSystem, URL) async -> (entry: FileEntry, isRegularFile: Bool)?
     typealias ReadImageDimensions = @Sendable (any FileSystem, URL) async -> (width: Int, height: Int)?
 
     private struct FolderRequest {
@@ -33,14 +34,18 @@ final class PreviewController: NSViewController {
         }
     }
 
+    // 編集中の本文は持たない。描き始める時にエディターから取り、後回しにしている間に捨てた変更を出さない。
     private struct WebRender {
+        /// ファイルから読んだ本文。
         let preview: FileTextPreview
         let url: URL
         let file: FileEntry?
         let link: DisplayedLink?
         let markdown: Bool
         let grammar: String?
-        let keepsScroll: Bool
+        var keepsScroll: Bool
+        /// 表示中の本文と比べて、変わったところだけを差し替えるか。
+        var patches = false
     }
 
     private(set) var pending: Task<Void, Never>?
@@ -56,7 +61,8 @@ final class PreviewController: NSViewController {
     private var queuedFolderGitRead: FolderRequest?
     private var folderGitRead: Task<Void, Never>?
     private(set) var textRead: Task<Void, Never>?
-    private var queuedTextRead: (entry: FileEntry, source: FolderSource, grepOffset: Int?, resolvesCandidate: Bool)?
+    /// rereads は、表示中のMarkdownを編集に合わせて描き直すための読み込みか。
+    private var queuedTextRead: (entry: FileEntry, source: FolderSource, grepOffset: Int?, resolvesCandidate: Bool, rereads: Bool)?
     private var warmingWeb = false
     private var deferredWebRender: WebRender?
     private var imageRead: Task<Void, Never>?
@@ -67,9 +73,29 @@ final class PreviewController: NSViewController {
     private var textScroll: NSScrollView?
     private var textRevision = 0
     private(set) var webPreview: WebPreview?
-    private var displayedMarkdown: FileEntry?
+    private var displayedMarkdown: WebRender?
     private(set) var markdownSource: String?
     private(set) var markdownScroll: MarkdownScroll?
+    /// 編集中の本文で描き直すまでに、入力が止まるのを待つ時間。テストでは短くする。
+    var draftDelay: Duration = .milliseconds(300)
+    /// すべてのタブとペインで開いているエディター。
+    var openEditors: () -> [FileEditorView] = { [] }
+    /// 編集中の本文を出す対象か。候補を選んでいる間は保存済みの内容を出す。
+    private var showsDraft = false
+    /// 表示しているか描いている途中のMarkdownを読んだファイル。
+    private var markdownFile: EditorFile.Identity?
+    /// 表示中のファイルを開いているエディター。ほかのペインやタブで開いているものも含む。
+    /// リンクの先が替わることがあるので、パスではなく、本文を読んだファイルの実体で照らす。
+    private var draftEditor: FileEditorView? {
+        guard showsDraft, let markdownFile else { return nil }
+        if let editor = markdownScroll?.editor, editor.file.identity.matches(markdownFile) { return editor }
+        return openEditors().first { $0.file.identity.matches(markdownFile) }
+    }
+    private(set) var draftWait: Task<Void, Never>?
+    private var queuedDraft = false
+    /// 保存前の本文を表示しているか、描いている途中か。WebKitで描けず、色なしで表示しているときも含む。
+    private var hasDraftOnPage = false
+    private var drawingDraft = false
     private var consecutiveWebFailures = 0
     private(set) var webRetry: Task<Void, Never>?
     private let waitForWebRetry: @MainActor () async -> Void
@@ -82,6 +108,7 @@ final class PreviewController: NSViewController {
     private let makeQuickLook: () -> QLPreviewView?
     private let readFolder: ReadFolder
     private let readText: ReadText
+    private let readLinkTarget: ReadLinkTarget
     private let readImageDimensions: ReadImageDimensions
     private let resolveContentType: (FileEntry) -> UTType?
     private let heading = NSTextField(labelWithString: "")
@@ -102,6 +129,8 @@ final class PreviewController: NSViewController {
 
     init(readFolder: @escaping ReadFolder, readText: @escaping ReadText = { fs, url in
         await FileIO.run { try? fs.readTextPreview(url) }
+    }, readLinkTarget: @escaping ReadLinkTarget = { fs, url in
+        await FileIO.run { fs.previewTarget(ofSymbolicLink: url) }
     }, readImageDimensions: @escaping ReadImageDimensions = { fs, url in
         await FileIO.run { fs.readImageDimensions(url) }
     }, resolveContentType: @escaping (FileEntry) -> UTType? = { $0.contentType },
@@ -113,6 +142,7 @@ final class PreviewController: NSViewController {
         self.makeQuickLook = makeQuickLook
         self.readFolder = readFolder
         self.readText = readText
+        self.readLinkTarget = readLinkTarget
         self.readImageDimensions = readImageDimensions
         self.resolveContentType = resolveContentType
         super.init(nibName: nil, bundle: nil)
@@ -124,6 +154,7 @@ final class PreviewController: NSViewController {
         webRetry?.cancel()
         changeRead?.cancel()
         pending?.cancel()
+        draftWait?.cancel()
         folderRead?.cancel()
         textRead?.cancel()
         imageRead?.cancel()
@@ -175,15 +206,31 @@ final class PreviewController: NSViewController {
 
     func update(_ entry: FileEntry?, immediately: Bool = false, folderSource: FolderSource? = nil,
                 grepOffset: Int? = nil, resolvesCandidate: Bool = false, changes: GitChangePreview? = nil,
-                editor: FileEditorView? = nil) {
+                editor: FileEditorView? = nil, showsDraft: Bool = false) {
+        self.showsDraft = showsDraft
+        let previousEditor = markdownScroll?.editor
         // 一覧とエディターの切り替えでは、同じファイルのページをそのまま使う。
         if let editor, entry != nil, FileTextPreview.isMarkdown(editor.file.target) {
             if markdownScroll?.editor !== editor {
+                markdownScroll?.editor?.textChanged = nil
                 markdownScroll = MarkdownScroll(editor: editor, preview: self)
+                editor.textChanged = { [weak self] in self?.scheduleDraft() }
             }
         } else {
+            markdownScroll?.editor?.textChanged = nil
             markdownScroll = nil
         }
+        if entry?.url != requested?.url {
+            draftWait?.cancel()
+            draftWait = nil
+            queuedDraft = false
+            markdownFile = nil
+            hasDraftOnPage = false
+        }
+        // 入力が止まるのを待つ間にペインを移っても、最後の本文まで描く。
+        if markdownScroll?.editor !== previousEditor, draftEditor?.model.dirty == true { scheduleDraft() }
+        // 変更を捨ててもファイルの更新日時は変わらない。保存前の本文が残っていたら読み直す。
+        let restoresSaved = hasDraftOnPage && draftEditor?.model.dirty != true
         if let grepOffset, self.grepOffset == grepOffset, let entry, let requested,
            entry.path.utf8.elementsEqual(requested.path.utf8), folderSource?.pane == requestedFolderSource?.pane { return }
         let sameSource = folderSource?.pane == requestedFolderSource?.pane
@@ -208,13 +255,14 @@ final class PreviewController: NSViewController {
                     && entry.modificationDate == requested.modificationDate && entry.itemSize == requested.itemSize
             }
         } else { false }
-        if !resolvesCandidate, sameMode, sameEntry, !isLink || sameSource,
+        if !resolvesCandidate, sameMode, sameEntry, !isLink || sameSource, !restoresSaved,
            !immediately || pending == nil { return }
         // 一覧の読み直しだけではリンク先の変更は分からない。照合が終わるまで表示を保つ。
         textRevision += 1
-        let retainsLink = sameMode && sameEntry && isLink && folderSource != nil && displayedLink != nil
+        let retainsLink = sameMode && sameEntry && isLink && folderSource != nil && displayedLink != nil && !restoresSaved
         // ペインを移っても同じページを再利用する間は、行の同期先を残す。
-        if !retainsLink && (!sameMode || entry?.url != requested?.url || folderSource?.pane != requestedFolderSource?.pane) {
+        if !retainsLink && (!sameMode || entry?.url != requested?.url || entry?.isDirectory == true
+                            || folderSource?.pane != requestedFolderSource?.pane && !restoresSaved) {
             displayedMarkdown = nil
         }
         pending?.cancel()
@@ -235,8 +283,11 @@ final class PreviewController: NSViewController {
             self.changes = changes
         }
         if !retainsLink {
-            markdownSource = nil
-            webPreview?.isHidden = true
+            // 同じMarkdownを読み直す間は、前の本文を消さずに待つ。
+            if markdownPage == nil {
+                markdownSource = nil
+                webPreview?.isHidden = true
+            }
             displayedLink = nil
         }
         requested = entry
@@ -319,7 +370,7 @@ final class PreviewController: NSViewController {
     private func display(_ entry: FileEntry, checkText: Bool, readsImageDimensions: Bool, folderSource: FolderSource?,
                          resolvesCandidate: Bool = false) {
         if resolvesCandidate, let folderSource {
-            queuedTextRead = (entry, folderSource, nil, true)
+            queuedTextRead = (entry, folderSource, nil, true, false)
             startTextRead()
             return
         }
@@ -331,7 +382,7 @@ final class PreviewController: NSViewController {
             return
         }
         if let folderSource, checkText {
-            queuedTextRead = (entry, folderSource, grepOffset, false)
+            queuedTextRead = (entry, folderSource, grepOffset, false, false)
             startTextRead()
         } else {
             showQuickLook(entry)
@@ -371,9 +422,13 @@ final class PreviewController: NSViewController {
             }
             return
         }
-        guard let request = queuedTextRead else { return }
+        guard let request = queuedTextRead else {
+            // WebKitの再試行を待つ間も、色なしの本文を最後の編集に合わせる。
+            if queuedDraft, pending == nil, !warmingWeb { startDraftRender() }
+            return
+        }
         queuedTextRead = nil
-        textRead = Task { [weak self, readText, displayedLink] in
+        textRead = Task { [weak self, readText, readLinkTarget, displayedLink] in
             defer { self?.finishTextRead() }
             let fileSystem = request.source.fileSystem
             if request.resolvesCandidate {
@@ -411,9 +466,14 @@ final class PreviewController: NSViewController {
             }
             let isLink = request.entry.contentType == .symbolicLink
             let target: (entry: FileEntry, isRegularFile: Bool)? = if isLink {
-                await FileIO.run { fileSystem.previewTarget(ofSymbolicLink: request.entry.url) }
+                await readLinkTarget(fileSystem, request.entry.url)
             } else { nil }
-            guard !Task.isCancelled, displayedLink?.matches(target?.entry) != true else { return }
+            guard !Task.isCancelled else { return }
+            if displayedLink?.matches(target?.entry) == true {
+                // 照合のために取り消した描き直しをやり直す。照合の間に未保存の変更が無くなっていたら、ファイルの本文へ戻す。
+                if let self, draftWait == nil, hasDraftOnPage || draftEditor?.model.dirty == true { queuedDraft = true }
+                return
+            }
             let targetType = target.flatMap { self?.resolveContentType($0.entry) }
             let url: URL? = if !isLink {
                 request.entry.url
@@ -432,15 +492,78 @@ final class PreviewController: NSViewController {
             let preview: FileTextPreview? = if let url { await readText(fileSystem, url) } else { nil }
             guard let self, !Task.isCancelled else { return }
             if let preview, let url {
+                // 前の読み直しが失敗していると、Quick Lookが出たままになっている。
+                if request.rereads { clearQuickLook() }
                 await showPreview(preview, at: url, link: isLink ? request.entry.url : nil, file: target?.entry ?? request.entry)
             } else {
+                let file = markdownFile
+                if request.rereads { showMetadata(request.entry, kind: "") }
                 showQuickLook(request.entry, refresh: displayedLink != nil)
+                // 読み直しの失敗は一時的なことがある。次の入力かWebKitの再試行で、もう一度読んで確かめる。
+                if request.rereads { markdownFile = file }
                 if let target, target.isRegularFile, targetType?.supportsImageDimensions == true {
                     requestImageDimensions(at: target.entry.url, fileSystem: fileSystem)
                 }
                 self.displayedLink = isLink ? DisplayedLink(target: target?.entry) : nil
             }
         }
+    }
+
+    private func scheduleDraft() {
+        draftWait?.cancel()
+        queuedDraft = false
+        draftWait = Task { [weak self, draftDelay] in
+            repeat {
+                try? await Task.sleep(for: draftDelay)
+                // 変換中の読みは、確定するまで本文とみなさない。
+            } while !Task.isCancelled && self?.draftEditor?.composingRange != nil
+            guard !Task.isCancelled, let self else { return }
+            draftWait = nil
+            queuedDraft = true
+            startTextRead()
+        }
+    }
+
+    // ファイルの読み込みと同じ枠で描く。描いている間に入力が進んだら、次に止まったときに最後の本文だけを描く。
+    private func startDraftRender() {
+        queuedDraft = false
+        guard let draft = currentDraft() else {
+            // 取り消しで未保存の変更が無くなった。編集中に外で書き換えられていることがあるので、ファイルから読み直す。
+            if hasDraftOnPage { rereadFile() }
+            return
+        }
+        guard var render = displayedMarkdown, markdownPage != nil else {
+            // WebKitで描けず、色なしで表示している。差し替える元のページが無いので、開いたときと同じ手順で描く。
+            rereadFile()
+            return
+        }
+        // 前の描き直しが途中で取り消されていると、ページがどちらの本文か分からない。
+        guard drawingDraft || draft.text != markdownSource else { return }
+        drawingDraft = true
+        // 描き始める前に :q! で捨てられても、読み直しの対象になるようにする。
+        hasDraftOnPage = true
+        render.keepsScroll = true
+        render.patches = true
+        textRead = Task { [weak self, render] in
+            await self?.renderWebPreview(render, draft: draft)
+            self?.finishTextRead()
+        }
+    }
+
+    /// 表示中のファイルの、保存していない本文。無ければ、ファイルから読んだ本文を出す。
+    private func currentDraft() -> FileTextPreview? {
+        guard let editor = draftEditor, editor.model.dirty else { return nil }
+        return FileTextPreview(draft: editor.draftText)
+    }
+
+    private func rereadFile() {
+        guard let requested, let requestedFolderSource else { return }
+        // リンク先の照合だけで済ませない。
+        displayedLink = nil
+        // 読み直している間に再試行の時刻が来ても、前に読んだ本文を描かない。
+        deferredWebRender = nil
+        queuedTextRead = (requested, requestedFolderSource, grepOffset, false, true)
+        startTextRead()
     }
 
     private func showChanges(_ changes: GitChangePreview, for entry: FileEntry) async {
@@ -538,7 +661,7 @@ final class PreviewController: NSViewController {
             if wasVisible, let entry = requested {
                 requested = nil
                 update(entry, immediately: true, folderSource: requestedFolderSource, grepOffset: grepOffset,
-                       resolvesCandidate: isCandidate, editor: markdownScroll?.editor)
+                       resolvesCandidate: isCandidate, editor: markdownScroll?.editor, showsDraft: showsDraft)
             }
         }
         return web
@@ -556,14 +679,21 @@ final class PreviewController: NSViewController {
         let language = PreviewLanguage.file(url) ?? PreviewLanguage.shebang(in: preview.text)
         kindValue.stringValue = language?.kind ?? link.flatMap(PreviewLanguage.file)?.kind ?? "テキスト"
         let markdown = preview.matchPosition == nil && FileTextPreview.isMarkdown(url)
-        let keepsScroll = if let file, let previous = displayedMarkdown {
+        markdownFile = markdown ? preview.file : nil
+        let keepsScroll = if let file, let shown = displayedMarkdown, let previous = shown.file {
             file.path.utf8.elementsEqual(previous.path.utf8)
-                && (file.modificationDate != previous.modificationDate || file.itemSize != previous.itemSize)
+                && (hasDraftOnPage || file.modificationDate != previous.modificationDate || file.itemSize != previous.itemSize)
         } else { false }
         let render = WebRender(preview: preview, url: url, file: file, link: link.map { _ in DisplayedLink(target: file) },
-                               markdown: markdown, grammar: language?.grammar, keepsScroll: keepsScroll)
+                               markdown: markdown, grammar: language?.grammar, keepsScroll: keepsScroll,
+                               // 保存のたびに画像を読み直すと、読み終えるまで欠ける。
+                               patches: markdown && keepsScroll && (hasDraftOnPage || draftEditor != nil))
         if warmingWeb || webRetry != nil {
-            if !markdown || webRetry != nil { showPlainTextFallback(preview) }
+            if !markdown || webRetry != nil {
+                let draft = currentDraft()
+                hasDraftOnPage = draft != nil
+                showPlainTextFallback(draft ?? preview)
+            }
             deferredWebRender = render
         } else {
             await renderWebPreview(render)
@@ -573,25 +703,42 @@ final class PreviewController: NSViewController {
             sizeValue.stringValue = preview.size.map(FileListSize.string) ?? "—"
             modifiedValue.stringValue = preview.modificationDate.map(FileListDate.string) ?? "—"
             if preview.truncated { sizeValue.stringValue += "（一致箇所の前後を表示）" }
-        } else if preview.truncated {
-            let limit = markdown ? "\(FileTextPreview.markdownByteLimit / (1024 * 1024)) MiB" : "\(FileTextPreview.byteLimit / 1024) KiB"
-            sizeValue.stringValue += "（先頭\(limit)を表示）"
+        } else {
+            // 項目情報を出し直さずに読み直すことがあるので、前の注記へ書き足さない。
+            sizeValue.stringValue = requested?.itemSize.map(FileListSize.string) ?? "—"
+            if preview.truncated {
+                let limit = markdown ? "\(FileTextPreview.markdownByteLimit / (1024 * 1024)) MiB" : "\(FileTextPreview.byteLimit / 1024) KiB"
+                sizeValue.stringValue += "（先頭\(limit)を表示）"
+            }
         }
     }
 
-    private func renderWebPreview(_ render: WebRender) async {
+    private func renderWebPreview(_ render: WebRender, draft: FileTextPreview? = nil) async {
         textRevision += 1
         let web = sharedWebPreview()
+        // 保存していない変更があるファイルは、開き直しても外で書き換えられても、エディターの本文を表示する。
+        let draft = draft ?? currentDraft()
+        let preview = draft ?? render.preview
+        if draft != nil { hasDraftOnPage = true }
         do {
-            try await web.render(render.preview, at: render.url, markdown: render.markdown,
-                                 language: render.grammar, keepsScroll: render.keepsScroll)
+            // 描いている間に開いたメニューも、差し替わる前の本文を指している。取り消した描画でもページは差し替わる。
+            defer { textRevision += 1 }
+            try await web.render(preview, at: render.url, markdown: render.markdown,
+                                 language: render.grammar, keepsScroll: render.keepsScroll, patches: render.patches,
+                                 retriesImages: draft == nil)
             guard !Task.isCancelled, webPreview === web else { return }
+            hasDraftOnPage = draft != nil
+            drawingDraft = false
             consecutiveWebFailures = 0
             textScroll?.isHidden = true
             web.isHidden = false
-            displayedMarkdown = render.markdown ? render.file : nil
-            markdownSource = render.markdown ? render.preview.text : nil
-            if render.markdown { markdownScroll?.didRender(keepingScroll: render.keepsScroll) }
+            displayedMarkdown = render.markdown ? render : nil
+            markdownSource = render.markdown ? preview.text : nil
+            if render.markdown {
+                markdownScroll?.didRender(keepingScroll: render.keepsScroll, draft: render.patches)
+                // ファイルを読んでいる間に進んだ編集を取りこぼさない。入力中なら、止まってから描く。
+                if draftWait == nil, draftEditor?.model.dirty == true { queuedDraft = true }
+            }
         } catch is CancellationError { return }
         catch {
             if (error as? WKError)?.code == .javaScriptExceptionOccurred {
@@ -609,12 +756,17 @@ final class PreviewController: NSViewController {
                         guard !Task.isCancelled, let self else { return }
                         consecutiveWebFailures = 0
                         webRetry = nil
-                        startTextRead()
+                        // 待っている間の読み直しが失敗していると、後回しにした描画が無い。
+                        if deferredWebRender == nil, showsDraft, markdownFile != nil, markdownPage == nil,
+                           textRead == nil, pending == nil {
+                            rereadFile()
+                        } else { startTextRead() }
                     }
                 }
             }
             guard !Task.isCancelled else { return }
-            showPlainTextFallback(render.preview)
+            hasDraftOnPage = draft != nil
+            showPlainTextFallback(preview)
         }
         // 一覧の再読み込みでリンク先を再利用できるのは、後回しにした描画まで済んだときだけ。
         if deferredWebRender == nil { displayedLink = render.link }
@@ -698,6 +850,8 @@ final class PreviewController: NSViewController {
 
     private func showPlainTextFallback(_ preview: FileTextPreview) {
         textRevision += 1
+        // ほかの項目を選ぶと隠れる。表示したままなら同じファイルの描き直しなので、見ていた位置を保つ。
+        let keepsScroll = textScroll?.isHidden == false
         let scroll = textScroll ?? NSScrollView()
         let font = PaneFont.preview
         if textScroll == nil {
@@ -724,7 +878,7 @@ final class PreviewController: NSViewController {
         text?.textStorage?.setAttributedString(NSAttributedString(string: preview.text, attributes: [
             .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: NSParagraphStyle.editorTabs(for: font),
         ]))
-        scroll.contentView.scroll(to: .zero)
+        if !keepsScroll { scroll.contentView.scroll(to: .zero) }
         scroll.isHidden = false
         if let line = preview.highlightedLine, let position = preview.matchPosition {
             text?.textStorage?.addAttribute(.backgroundColor, value: PaneStyle.selection, range: line)
@@ -746,6 +900,9 @@ final class PreviewController: NSViewController {
 
     private func showQuickLook(_ entry: FileEntry, refresh: Bool = false) {
         displayedMarkdown = nil
+        markdownFile = nil
+        hasDraftOnPage = false
+        webPreview?.isHidden = true
         textScroll?.isHidden = true
         kindValue.stringValue = (resolveContentType(entry) ?? .data).localizedDescription ?? "ファイル"
         if quickLook == nil, let preview = makeQuickLook() {

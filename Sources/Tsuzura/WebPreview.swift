@@ -83,10 +83,14 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     }
 
     // 読み込みと描画はPreviewControllerで直列化し、最新の要求だけがビューを表示する。
-    func render(_ preview: FileTextPreview, at url: URL, markdown: Bool, language: String?, keepsScroll: Bool) async throws {
+    // patches は、表示中のMarkdownと比べて変わったところだけを差し替える。
+    // retriesImages は、patches でも読めなかった画像だけはもう一度読む。
+    func render(_ preview: FileTextPreview, at url: URL, markdown: Bool, language: String?, keepsScroll: Bool,
+                patches: Bool = false, retriesImages: Bool = false) async throws {
         try await prepareIfNeeded()
         try Task.checkCancellation()
-        mayHaveSelection = false
+        // 一部だけの差し替えでは選択範囲が残ることがある。消えていれば、⌘Cの問い合わせが空を返す。
+        if !patches { mayHaveSelection = false }
         if markdown {
             var base = URLComponents()
             base.scheme = "tsuzura-image"
@@ -94,8 +98,9 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             base.path = url.path
             guard let imageBase = base.string else { throw URLError(.badURL) }
             images.lookup = MarkdownImageLookup(directory: url.deletingLastPathComponent())
-            try await runScript("return renderMarkdown(source, keepsScroll, imageBase)",
-                                arguments: ["source": preview.text, "keepsScroll": keepsScroll, "imageBase": imageBase])
+            try await runScript("return renderMarkdown(source, keepsScroll, imageBase, patches, retriesImages)",
+                                arguments: ["source": preview.text, "keepsScroll": keepsScroll, "imageBase": imageBase,
+                                            "patches": patches, "retriesImages": retriesImages])
         } else {
             try await runScript("return renderSource(source, language, position)",
                                 arguments: ["source": preview.text, "language": language ?? "",

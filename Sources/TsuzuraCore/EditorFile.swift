@@ -50,9 +50,20 @@ public struct EditorFile: Sendable {
         }
     }
 
-    package func sameItem(_ other: Self) -> Bool {
-        target == other.target || (stamp.inode != 0 && stamp.device == other.stamp.device && stamp.inode == other.stamp.inode)
+    /// リンクを解決したファイルの実体。エディターの本文の共有と、プレビューに出す編集中の本文を、同じ条件で照らす。
+    package struct Identity: Sendable {
+        fileprivate let target: URL
+        fileprivate let device: dev_t
+        fileprivate let inode: ino_t
+
+        package func matches(_ other: Self) -> Bool {
+            target == other.target || (inode != 0 && device == other.device && inode == other.inode)
+        }
     }
+
+    package var identity: Identity { Identity(target: target, device: stamp.device, inode: stamp.inode) }
+
+    package func sameItem(_ other: Self) -> Bool { identity.matches(other.identity) }
 
     package func sameVersion(_ other: Self) -> Bool { stamp.matches(other.stamp) }
 
@@ -128,6 +139,21 @@ public struct FileTextPreview: Sendable {
     package var matchPosition: Int?
     package var size: Int?
     package var modificationDate: Date?
+    /// 本文を読んだファイル。全文検索の結果と編集中の本文には無い。
+    package var file: EditorFile.Identity?
+}
+
+package extension FileTextPreview {
+    /// 編集中のMarkdownの本文。保存したファイルを読んだときと同じ大きさで打ち切る。
+    init(draft: String) {
+        guard draft.utf8.count > Self.markdownByteLimit else {
+            self.init(text: draft, truncated: false)
+            return
+        }
+        var end = draft.utf8.index(draft.startIndex, offsetBy: Self.markdownByteLimit)
+        while end.samePosition(in: draft.unicodeScalars) == nil { end = draft.utf8.index(before: end) }
+        self.init(text: String(draft.unicodeScalars[..<end]), truncated: true)
+    }
 }
 
 public extension FileSystem {
@@ -238,7 +264,8 @@ extension LocalFileSystem {
     public func readTextPreview(_ url: URL) throws -> FileTextPreview {
         let limit = FileTextPreview.isMarkdown(url) ? FileTextPreview.markdownByteLimit : FileTextPreview.byteLimit
         let file = try readText(url, previewByteLimit: limit)
-        return FileTextPreview(text: EditorFile.normalizedNewlines(file.raw), truncated: file.truncated)
+        return FileTextPreview(text: EditorFile.normalizedNewlines(file.raw), truncated: file.truncated,
+                               file: .init(target: file.target, device: file.info.st_dev, inode: file.info.st_ino))
     }
 
     public func readGrepPreview(_ url: URL, offset: Int) throws -> FileTextPreview {

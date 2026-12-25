@@ -325,6 +325,8 @@ func fileEditorPreviewsSavedMarkdownAndKeepsScroll(_ ext: String) async throws {
             #expect(focused)
         }
         try #require(try await web.evaluateJavaScript("window.scrollTo(0, 120); window.scrollY") as? Int == 120)
+        // 編集中の本文での描き直しを待たず、保存と再読み込みだけで更新されることを確かめる。
+        preview.draftDelay = .seconds(60)
         try sendEditorKeys("Ax\u{1b}", in: window)
         try #require(pane.editorDirty)
         #expect(!preview.isUpdating)
@@ -339,7 +341,8 @@ func fileEditorPreviewsSavedMarkdownAndKeepsScroll(_ ext: String) async throws {
         try Data("# External".utf8).write(to: target, options: .atomic)
         pane.applicationDidBecomeActive()
         try await waitFor { !pane.isLoading && !preview.isUpdating }
-        #expect(try await web.evaluateJavaScript(heading) as? String == "External")
+        // 保存していない変更がある間は、外部の変更ではなく編集中の本文を表示する。
+        #expect(try await web.evaluateJavaScript(heading) as? String == "Titlexy")
         #expect(pane.editorDirty && editor.model.text == "# Titlexy" + paragraphs)
     }
 }

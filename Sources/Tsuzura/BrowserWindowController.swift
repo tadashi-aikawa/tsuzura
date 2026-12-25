@@ -117,6 +117,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         self.keyWindowCheck = keyWindowCheck
         self.tabs = tabs
         super.init(window: window)
+        preview.openEditors = { [weak self] in self?.panes.compactMap(\.fileEditor) ?? [] }
         tabsStore.knownLayout = tabsLayout
         if warmUpPreviewOnFirstDraw {
             needsWebWarmUp = true
@@ -540,7 +541,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         preview.update(selection?.entry ?? activePane.previewEntry, immediately: immediately || !isVisible,
                        folderSource: activePane.previewFolderSource, grepOffset: selection?.grepOffset,
                        resolvesCandidate: selection?.resolvesCandidate == true, changes: selection?.changes,
-                       editor: selection == nil ? activePane.fileEditor : nil)
+                       editor: selection == nil ? activePane.fileEditor : nil, showsDraft: selection == nil)
     }
 
     private func startWebWarmUpIfNeeded() {

@@ -33,7 +33,7 @@ package struct EditorGitDiff: Sendable, Equatable {
 
     package init() {}
 
-    // プレビューには保存済みの本文しか渡さない。未保存の追加行は挿入位置に寄せる。
+    // プレビューは入力が止まるまで前の本文を表示する。まだ描いていない追加行は挿入位置に寄せる。
     package func originalRow(for row: Int) -> Int {
         guard let hunk = hunks.last(where: { $0.new.lowerBound <= row }) else { return row }
         if row >= hunk.new.upperBound { return row + hunk.old.upperBound - hunk.new.upperBound }
