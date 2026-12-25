@@ -182,6 +182,278 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
         }
     }
 
+    @Test func gfOpensWikiLinksInTheVaultAndTravelsBack() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let note = try write((1...100).map { $0 == 80 ? "## 決めたこと" : "行 \($0)" }.joined(separator: "\n"),
+                                 to: root, "projects/ノート.md")
+            let near = try write("near", to: root, "notes/same.md")
+            let far = try write("# 先頭\n\n# 見出し", to: root, "archive/same.md")
+            let image = root.appending(path: "images/face.webp")
+            try FileManager.default.createDirectory(at: image.deletingLastPathComponent(), withIntermediateDirectories: false)
+            try Data([0, 1, 2]).write(to: image)
+            let source = try write("""
+                詳細は [[ノート|別名]] を参照
+                [[projects/ノート#決めたこと|別名]]
+                [[ノート#無い見出し]]
+                [[same#見出し]]
+                [[無いノート]]
+                [[../../ノート]]
+                ![[face.webp]]
+                [[#末尾]]
+                same.md [[ノート]]
+                # 末尾
+                """, to: root, "notes/source.md")
+            @MainActor func shows(_ file: URL, row: Int) -> Bool {
+                pane.fileJumpTask == nil && pane.fileEditor?.file.url.path == file.path && pane.fileEditor?.model.row == row
+            }
+            @MainActor func back(to row: Int) async throws {
+                try travel(forward: false, in: window)
+                try await waitFor { shows(source, row: row) }
+            }
+            try await open(source, from: pane, in: window)
+
+            // Vaultの外では、これまでと同じく編集中のフォルダと作業ツリーのルートからパスとして探す。
+            try sendEditorKeys("9Gf[lgf", in: window)
+            try await waitFor { try status(pane).contains("ノート が見つかりません") }
+            #expect(shows(source, row: 8))
+            try FileManager.default.createDirectory(at: root.appending(component: ".obsidian"), withIntermediateDirectories: false)
+
+            // 別名の上でも開き、1回の Ctrl+O で戻る。長押しでは続けて実行しない。
+            try sendEditorKeys("ggf|lgf", in: window)
+            window.sendEvent(try editorKeyEvent("f", [], "f", isARepeat: true, in: window))
+            try await waitFor { shows(note, row: 0) }
+            #expect(browser.panes.count == 1 && pane.fileEditor?.model.pending.isEmpty == true)
+            try await back(to: 0)
+            // 見出しの行へ移る。見つからなければ先頭。
+            try sendEditorKeys("2Gllgf", in: window)
+            try await waitFor { shows(note, row: 79) }
+            #expect(try showsCursorWithMargin(pane))
+            try await back(to: 1)
+            try sendEditorKeys("3Gllgf", in: window)
+            try await waitFor { shows(note, row: 0) }
+            try await back(to: 2)
+
+            // 同じ名前のファイルが複数あれば、近い順の候補から選ぶ。Escで元の本文へ戻る。
+            for cancels in [true, false] {
+                try sendEditorKeys("4Gllgf", in: window)
+                try await waitFor { pane.isChoosingLocation }
+                let list = try candidates(pane)
+                #expect(list.numberOfCandidates == 2 && list.selectedPath == near.path)
+                #expect(list.selectedCandidate?.displayPath == "notes/same.md")
+                #expect(try placeholder(pane) == "同じ名前のファイルを絞り込む")
+                #expect(try status(pane).contains("same に当たるファイルが 2 件あります"))
+                if cancels {
+                    try sendEditorKeys("\u{1b}", in: window)
+                    try await waitFor { !pane.isChoosingLocation && !pane.isLoading }
+                    #expect(shows(source, row: 3) && window.firstResponder === pane.fileEditor?.textView)
+                }
+            }
+            try await choose("arch", path: far.path, in: window, pane)
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { shows(far, row: 2) }
+            #expect(browser.panes.count == 1)
+            try await back(to: 3)
+
+            // 見つからないリンクとVaultの外は、開かずに理由を出す。新しいノートも作らない。
+            try sendEditorKeys("5Gllgf", in: window)
+            try await waitFor { try status(pane).contains("無いノート がVaultに見つかりません") }
+            try sendEditorKeys("6Gllgf", in: window)
+            try await waitFor { try status(pane).contains("../../ノート はVaultの外を指しています") }
+            #expect(shows(source, row: 5) && browser.panes.count == 1)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: source.deletingLastPathComponent().path).sorted()
+                == ["same.md", "source.md"])
+
+            // 同じファイルの見出しへは、開き直さずに移る。
+            let editor = pane.fileEditor
+            try sendEditorKeys("8Gllgf", in: window)
+            try await waitFor { shows(source, row: 9) }
+            #expect(pane.fileEditor === editor)
+            try await back(to: 7)
+            // `[[` の外では、同じ行にWikiリンクがあってもパスを開く。
+            try sendEditorKeys("9G0gf", in: window)
+            try await waitFor { shows(near, row: 0) }
+            try await back(to: 8)
+
+            // 編集できないファイルは、パスで開いたときと同じく新しいタブの一覧で示す。
+            try sendEditorKeys("7Glllgf", in: window)
+            try await waitFor { browser.activePane !== pane && !browser.activePane.isLoading }
+            #expect(browser.activePane.fileEditor == nil && browser.activePane.previewEntry?.path == image.path)
+            try sendEditorKeys(":tabc\r", in: window)
+            try #require(browser.activePane === pane)
+
+            // 未保存の本文は残し、新しいタブの見出しの行で開く。開いているエディターでは未保存の本文から見出しを探す。
+            try sendEditorKeys("GoX\u{1b}2Gllgf", in: window)
+            try await waitFor { browser.activePane !== pane && browser.activePane.fileEditor?.model.row == 79 }
+            let opened = browser.activePane
+            #expect(pane.editorDirty && opened.fileEditor?.file.url.path == note.path)
+            try sendEditorKeys("ggOX\u{1b}gTgf", in: window)
+            try await waitFor { browser.activePane === opened && opened.fileEditor?.model.row == 80 }
+            #expect(opened.editorDirty && browser.panes.count == 2)
+        }
+    }
+
+    @Test func wikiLinksNeverOpenFilesOutsideTheVault() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let fm = FileManager.default
+            let vault = root.appending(component: "vault")
+            let outside = try write("外", to: root, "外.md")
+            let near = try write("near", to: root, "vault/a/same.md")
+            _ = try write("far", to: root, "vault/b/same.md")
+            let lines = try write((1...30).map { "行 \($0)" }.joined(separator: "\n"), to: root, "vault/a/lines.md")
+            try fm.createDirectory(at: vault.appending(component: ".obsidian"), withIntermediateDirectories: false)
+            // 同じ名前の通常ファイルでVaultの外とみなすと、`../../外.md` をパスとして開いてしまう。
+            _ = try write("", to: root, "vault/a/.obsidian")
+            _ = try write("秘密", to: root, "vault/.hidden/secret.md")
+            let source = try write("[[../../外.md]]\n[[same]]\n[[lines.md:12]]\n[[.hidden/secret]]", to: root, "vault/a/source.md")
+            @MainActor func shows(_ file: URL, row: Int) -> Bool {
+                pane.fileJumpTask == nil && pane.fileEditor?.file.url.path == file.path && pane.fileEditor?.model.row == row
+            }
+            try await open(source, from: pane, in: window)
+            try sendEditorKeys("llgf", in: window)
+            try await waitFor { try status(pane).contains("../../外.md はVaultの外を指しています") }
+            try sendEditorKeys("4Gllgf", in: window)
+            try await waitFor { try status(pane).contains(".hidden/secret がVaultに見つかりません") }
+            #expect(shows(source, row: 3))
+
+            // 行番号の付いたパスは、gf では先頭、gF ではその行で開く。
+            for (key, row) in [("f", 0), ("F", 11)] {
+                try sendEditorKeys("3G0llg" + key, in: window)
+                try await waitFor { shows(lines, row: row) }
+                try travel(forward: false, in: window)
+                try await waitFor { shows(source, row: 2) }
+            }
+
+            // 候補を出している間に外へのシンボリックリンクへ替わったら、開かずに理由を出し、候補を残す。
+            try sendEditorKeys("2G0llgf", in: window)
+            try await waitFor { pane.isChoosingLocation }
+            #expect(try candidates(pane).selectedPath == near.path)
+            try fm.removeItem(at: near)
+            try fm.createSymbolicLink(at: near, withDestinationURL: outside)
+            for (query, modifiers) in [("", []), ("a/", .control)] as [(String, NSEvent.ModifierFlags)] {
+                if !query.isEmpty { try await choose(query, path: near.path, in: window, pane) }
+                #expect(try status(pane).contains("same に当たるファイルが 2 件あります"))
+                window.sendEvent(try editorKeyEvent("\r", modifiers, "\r", in: window))
+                try await waitFor { try status(pane).contains("same は、探したあとにファイルが変わったため開けません") }
+                #expect(pane.isChoosingLocation && browser.panes.count == 1 && shows(source, row: 1))
+            }
+
+            // Vaultのルートそのものが、外のフォルダへのシンボリックリンクへ替わったとき。
+            try sendEditorKeys("\u{1b}", in: window)
+            try await waitFor { !pane.isChoosingLocation && !pane.isLoading }
+            try fm.removeItem(at: near)
+            _ = try write("near", to: root, "vault/a/same.md")
+            _ = try write("外", to: root, "other/a/same.md")
+            try sendEditorKeys("gf", in: window)
+            try await waitFor { pane.isChoosingLocation }
+            #expect(try candidates(pane).selectedPath == near.path)
+            try fm.moveItem(at: vault, to: root.appending(component: "vault-old"))
+            try fm.createSymbolicLink(at: vault, withDestinationURL: root.appending(component: "other"))
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { try status(pane).contains("same は、探したあとにファイルが変わったため開けません") }
+            #expect(pane.isChoosingLocation && browser.panes.count == 1 && shows(source, row: 1))
+        }
+    }
+
+    /// 見出しを探している間に移動先の本文が変わったら、古い本文の行ではなく、探し直した行へ移る。
+    @Test func wikiHeadingsAreSearchedAgainWhenTheTargetChanges() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            try FileManager.default.createDirectory(at: root.appending(component: ".obsidian"), withIntermediateDirectories: false)
+            @MainActor func body(_ lines: Int) -> String { String(repeating: "行\n", count: lines) + "# 見出し\n後" }
+            let file = try write(body(30), to: root, "a/same.md")
+            _ = try write("別", to: root, "b/same.md")
+            let source = try write("[[./same#見出し]]\n[[same#見出し]]", to: root, "a/source.md")
+            try sendEditorKeys("t", in: window)
+            try await waitFor { browser.activePane !== pane && !browser.activePane.isLoading }
+            let other = browser.activePane
+            try await open(file, from: other, in: window)
+            let target = try #require(other.fileEditor)
+            try sendEditorKeys("gT", in: window)
+            try #require(browser.activePane === pane)
+            try await open(source, from: pane, in: window)
+
+            var searches: [Int?] = [], change: (@MainActor () async throws -> Void)?
+            pane.findHeading = { link, text in
+                let line = link.headingLine(in: text)
+                searches.append(line)
+                let work = change
+                change = nil
+                do { try await work?() } catch { Issue.record(error) }
+                return line
+            }
+            @MainActor func follow(choosing: Bool, from old: Int, to new: Int) async throws {
+                searches = []
+                try sendEditorKeys(choosing ? "2G0llgf" : "gg0llgf", in: window)
+                if choosing {
+                    try await waitFor { pane.isChoosingLocation }
+                    #expect(try candidates(pane).selectedPath == file.path && searches.isEmpty)
+                    try sendEditorKeys("\r", in: window)
+                }
+                try await waitFor { browser.activePane === other }
+                #expect(searches == [old, new] && target.model.row == new - 1, "\(searches) \(target.model.row)")
+                try sendEditorKeys("gT", in: window)
+                try #require(browser.activePane === pane && pane.fileEditor?.file.url.path == source.path)
+            }
+            // 1件に決まったときと、候補を確定したとき。外部の変更を読み直すと、モデルが替わる。
+            for (choosing, lines) in [(false, 30), (true, 40)] {
+                let before = target.model
+                change = {
+                    _ = try write(body(lines + 10), to: root, "a/same.md")
+                    other.applicationDidBecomeActive()
+                    try await waitFor { target.model !== before }
+                }
+                try await follow(choosing: choosing, from: lines + 1, to: lines + 11)
+            }
+            // 同じモデルのまま本文だけが変わったとき。
+            let before = target.model
+            change = { for key in "ggdd" { _ = target.key(key) } }
+            try await follow(choosing: false, from: 51, to: 50)
+            #expect(target.model === before && other.editorDirty)
+        }
+    }
+
+    @Test func wikiHeadingsInTheSameFileWorkWhenTheTextIsSharedUnderAnotherName() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            try FileManager.default.createDirectory(at: root.appending(component: ".obsidian"), withIntermediateDirectories: false)
+            let first = try write("[[#末尾]]\n" + String(repeating: "行\n", count: 20) + "# 末尾", to: root, "a.md")
+            let second = root.appending(component: "b.md")
+            try FileManager.default.linkItem(at: first, to: second)
+            try sendEditorKeys("t", in: window)
+            try await waitFor { browser.activePane !== pane && !browser.activePane.isLoading }
+            let other = browser.activePane
+            try await open(first, from: other, in: window)
+            try sendEditorKeys("gT", in: window)
+            try #require(browser.activePane === pane)
+            try await open(second, from: pane, in: window)
+            let editor = try #require(pane.fileEditor)
+            try #require(editor.document === other.fileEditor?.document && editor.displayURL.path == second.path)
+            try #require(editor.file.url.path == first.path)
+            try sendEditorKeys("llgf", in: window)
+            try await waitFor { pane.fileJumpTask == nil && editor.model.row != 0 }
+            #expect(editor.model.row == 21 && browser.activePane === pane && other.fileEditor?.model.row == 0)
+        }
+    }
+
+    @Test func gfReadsDoubleBracketsAsPathsOutsideMarkdown() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            try FileManager.default.createDirectory(at: root.appending(component: ".obsidian"), withIntermediateDirectories: false)
+            let target = try write("a", to: root, "a.txt")
+            let script = try write("[[ -f a.txt ]]", to: root, "run.sh")
+            try await open(script, from: pane, in: window)
+            try sendEditorKeys("fagf", in: window)
+            try await waitFor { pane.fileJumpTask == nil && pane.fileEditor?.file.url.path == target.path }
+        }
+    }
+
     /// カーソル行が、ペインの上下の端から余裕を残した位置に見えている。
     private func showsCursorWithMargin(_ pane: PaneController) throws -> Bool {
         let editor = try #require(pane.fileEditor)

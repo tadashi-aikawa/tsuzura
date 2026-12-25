@@ -51,7 +51,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 | Markdownのプレビュー(`WebPreview`・`Resources/markdown-preview.js`・`MarkdownImageLookup`) | `docs/preview-markdown-design.md`<br>`docs/preview-design.md` |
 | プレビューと描画差分で共用するmermaid(`scripts/git-view/markdown/mermaid.ts`) | `docs/preview-markdown-design.md`<br>`docs/git-view-markdown-design.md` |
 | エディターのキー・オペレーター・テキストオブジェクト・本文の検索・`s` のジャンプ・ジャンプリスト(`VimEditor`・`EditorBuffer`・`EditorSearch`) | `docs/editor-keys-design.md`<br>`docs/editor-design.md` |
-| エディターの `gf`・`gx`(`EditorLink`) | `docs/editor-keys-design.md`<br>`docs/editor-design.md`<br>開き方は `docs/search-design.md` |
+| エディターの `gf`・`gx`(`EditorLink`・`EditorWikiLink`) | `docs/editor-keys-design.md`<br>`docs/editor-design.md`<br>開き方は `docs/search-design.md` |
 | エディターの開閉・保存・本文の共有・Git差分のガター・シンタックスハイライト・折り返し・スクロール・`Space o`(`FileEditorView`・`EditorFile`・`EditorGitDiff`・`EditorSyntax`) | `docs/editor-view-design.md`<br>`docs/editor-design.md` |
 | Gitビューの `gl`・行の移動・範囲選択・`/` の検索・境目のドラッグ・Enterで開くエディター・読み直し・閉じる(`GitView`・`GitViewState`・`GitViewSplit`) | `docs/git-view-design.md` |
 | コミットグラフの行・作者の画像・読み込み中の雀・ほかのworktreeの行・`F` の絞り込み(`GitCommitGraph`・`GitAuthorImages`・`GitWorktreeIdentity`・`GitCommitFilter`・`CommitHistory.vue`) | `docs/git-view-graph-design.md`<br>`docs/git-view-design.md` |

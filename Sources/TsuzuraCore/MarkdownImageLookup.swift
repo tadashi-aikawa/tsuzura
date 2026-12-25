@@ -3,15 +3,30 @@ import Foundation
 /// Markdownの描画ごとに、ルートの探索と名前の索引をそれぞれ一度だけ共有する。
 package actor MarkdownImageLookup {
     package enum Reference: Sendable { case wiki, site }
-    struct Candidate {
+    struct Folder {
         let url: URL
-        let relativePath: ArraySlice<String>
+        /// ルートからのパス。
+        let path: [String]
+        /// Markdownのフォルダからの、階層の移動の数。
         let distance: Int
+    }
+    /// URLとパスは、名前が一致した項目だけで組み立てる。
+    struct Candidate {
+        let folder: Folder
+        let name: String
+        var url: URL { folder.url.appending(component: name, directoryHint: .notDirectory) }
+        var relativePath: [String] { folder.path + [name] }
+        var distance: Int { folder.distance }
+    }
+    struct Index {
+        let names: [String: [Candidate]]
+        /// 件数と時間の上限で打ち切らず、最後まで列挙した。
+        let isComplete: Bool
     }
     static let searchTimeLimit: Duration = .milliseconds(300)
     private let directory: URL
     private var rootTask: Task<URL?, Never>?
-    private var indexTask: Task<[String: [Candidate]], Never>?
+    private var indexTask: Task<Index, Never>?
 
     package init(directory: URL) { self.directory = directory }
 
@@ -20,11 +35,7 @@ package actor MarkdownImageLookup {
 
         if rootTask == nil {
             rootTask = Task { [directory] in
-                await FileIO.run {
-                    let volume = try? directory.resourceValues(forKeys: [.volumeURLKey, .volumeIsLocalKey])
-                    guard volume?.volumeIsLocal == true, let boundary = volume?.volume else { return nil }
-                    return Self.searchRoot(from: directory, through: boundary)
-                }
+                await FileIO.run { Self.localVolume(of: directory).flatMap { Self.searchRoot(from: directory, through: $0) } }
             }
         }
         guard let root = await rootTask?.value else { return file }
@@ -44,7 +55,7 @@ package actor MarkdownImageLookup {
                 await FileIO.run { Self.index(in: root, near: directory) }
             }
         }
-        guard let candidates = await indexTask?.value[file.lastPathComponent] else { return file }
+        guard let candidates = await indexTask?.value.names[file.lastPathComponent] else { return file }
         var best: Candidate?
         var longest = 0
         for candidate in candidates {
@@ -58,6 +69,12 @@ package actor MarkdownImageLookup {
             longest = length
         }
         return best?.url ?? file
+    }
+
+    /// `directory` のあるローカルボリュームのルート。ルートの探索はここより上へ出ない。
+    static func localVolume(of directory: URL) -> URL? {
+        let volume = try? directory.resourceValues(forKeys: [.volumeURLKey, .volumeIsLocalKey])
+        return volume?.volumeIsLocal == true ? volume?.volume : nil
     }
 
     static func searchRoot(from directory: URL, through boundary: URL,
@@ -77,32 +94,35 @@ package actor MarkdownImageLookup {
     }
 
     static func index(in root: URL, near directory: URL, limit: Int = 5000,
-                      deadline: ContinuousClock.Instant = .now + MarkdownImageLookup.searchTimeLimit) -> [String: [Candidate]] {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isVolumeKey]
-        // 列挙したURLだけに /private が付く場合も、ルートからの階層で距離を比べる。
+                      deadline: ContinuousClock.Instant = .now + MarkdownImageLookup.searchTimeLimit,
+                      isCancelled: () -> Bool = { false }) -> Index {
         let from = directory.pathComponents.dropFirst(root.pathComponents.count)
         var names: [String: [Candidate]] = [:]
         // 深い依存フォルダだけで上限を使い切らないよう、浅い階層から列挙する。
-        var folders = [(url: root, depth: 0)]
+        var folders = [Folder(url: root, path: [], distance: from.count)]
         var next = 0, remaining = limit
-        while next < folders.count, remaining > 0, ContinuousClock.now < deadline {
+        while next < folders.count, remaining > 0, ContinuousClock.now < deadline, !isCancelled() {
             let folder = folders[next]
             next += 1
-            guard let entries = FileManager.default.enumerator(at: folder.url, includingPropertiesForKeys: Array(keys),
-                                                               options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]) else { continue }
-            while remaining > 0, ContinuousClock.now < deadline, let url = entries.nextObject() as? URL {
+            BulkDirectoryListing.visit(folder.url) { entry in
+                guard remaining > 0, ContinuousClock.now < deadline else { return false }
                 remaining -= 1
-                guard let flags = try? url.resourceValues(forKeys: keys), flags.isVolume == false, flags.isSymbolicLink == false else { continue }
-                if flags.isDirectory == true && flags.isPackage == false {
-                    folders.append((url, folder.depth + 1))
-                } else if flags.isRegularFile == true {
-                    let path = url.pathComponents.suffix(folder.depth + 1)
-                    let common = zip(from, path.dropLast()).prefix(while: ==).count
-                    let distance = from.count + folder.depth - 2 * common
-                    names[url.lastPathComponent, default: []].append(Candidate(url: url, relativePath: path, distance: distance))
+                switch entry.kind {
+                case .file: names[entry.name, default: []].append(Candidate(folder: folder, name: entry.name))
+                case .folder:
+                    let url = folder.url.appending(component: entry.name, directoryHint: .isDirectory)
+                    if entry.needsFolderCheck {
+                        let flags = try? url.resourceValues(forKeys: [.isVolumeKey, .isPackageKey])
+                        guard flags?.isVolume == false, flags?.isPackage == false else { return true }
+                    }
+                    let path = folder.path + [entry.name]
+                    folders.append(Folder(url: url, path: path,
+                                          distance: from.count + path.count - 2 * zip(from, path).prefix(while: ==).count))
+                case .other: break
                 }
+                return true
             }
         }
-        return names
+        return Index(names: names, isComplete: next == folders.count && remaining > 0 && ContinuousClock.now < deadline)
     }
 }

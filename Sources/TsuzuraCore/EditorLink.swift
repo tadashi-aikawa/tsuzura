@@ -13,6 +13,8 @@ package enum EditorLink: Equatable, Sendable {
     case url(URL)
     /// 開く候補。先頭から順に探し、最初に実在した項目を使う。
     case paths([Candidate])
+    /// カーソルを囲むWikiリンク。Vaultの外では `otherwise` を使う。
+    indirect case wiki(EditorWikiLink, otherwise: EditorLink)
 
     /// カーソルの両側で読む長さ。改行のない巨大な本文でもキー入力を待たせない。
     private static let reach = 4096
@@ -34,11 +36,18 @@ package enum EditorLink: Equatable, Sendable {
     }
 
     /// `row` はカーソルのある行の範囲。Vimと同じく、カーソルの上かその右にある最初の対象を使う。
-    init(text: NSString, row: Range<Int>, cursor offset: Int, readsLine: Bool = false, underCursorOnly: Bool = false) {
+    /// `readsWiki` なら、カーソルを囲む `[[…]]` も読む。
+    init(text: NSString, row: Range<Int>, cursor offset: Int, readsLine: Bool = false, underCursorOnly: Bool = false,
+         readsWiki: Bool = false) {
         guard !row.isEmpty else { self = .paths([]); return }
         let near = max(row.lowerBound, offset - Self.reach)..<min(row.upperBound, offset + Self.reach)
         let range = text.rangeOfComposedCharacterSequences(for: NSRange(near))
         let line = text.substring(with: range)
+        if readsWiki, let wiki = EditorWikiLink(in: line, at: offset - range.location, readsLine: readsLine) {
+            self = .wiki(wiki, otherwise: EditorLink(text: text, row: row, cursor: offset, readsLine: readsLine,
+                                                     underCursorOnly: underCursorOnly))
+            return
+        }
         let cursor = readsLine ? Self.pathCursor(in: line, at: offset - range.location) : offset - range.location
 
         // リンクの上では行き先だけを使う。行き先が無いときに、文字や後ろの別のパスを開かない。
@@ -94,7 +103,7 @@ package enum EditorLink: Equatable, Sendable {
     }
 
     /// 引用符やリンクの中身。`:12` まで含む名前のファイルもありうるので、そのままの名前を先に試す。
-    private static func candidates(_ text: String, readsLine: Bool) -> [Candidate] {
+    static func candidates(_ text: String, readsLine: Bool) -> [Candidate] {
         let whole = Candidate(text), string = text as NSString
         guard readsLine, string.length <= reach,
               let match = lineSuffix?.firstMatch(in: text, range: NSRange(location: 0, length: string.length)) else { return [whole] }

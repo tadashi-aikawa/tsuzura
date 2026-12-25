@@ -342,11 +342,12 @@ package final class VimEditor {
     }
     package var visual: Bool { mode == .visual || mode == .visualLine }
 
-    package func link(readsLine: Bool = false, underCursorOnly: Bool = false) -> EditorLink {
+    /// 範囲選択では、選択した文字列を使う。`readsWiki` はカーソル位置だけで働く。
+    package func link(readsLine: Bool = false, underCursorOnly: Bool = false, readsWiki: Bool = false) -> EditorLink {
         guard var range = visualRange else {
             let line = buffer.starts[row]..<buffer.lineEnd(row)
             return EditorLink(text: buffer.string, row: line, cursor: cursor, readsLine: readsLine,
-                              underCursorOnly: underCursorOnly)
+                              underCursorOnly: underCursorOnly, readsWiki: readsWiki)
         }
         if readsLine {
             // 選択の直後の `:12` も読む。
@@ -825,7 +826,7 @@ package final class VimEditor {
             if keys == " k" || keys == " K" { return .moveGitDiff(forward: false) }
         }
         if keys == "gf" || keys == "gF" || keys == "gx" {
-            let target = link(readsLine: keys == "gF")
+            let target = link(readsLine: keys == "gF", readsWiki: keys != "gx")
             if visual {
                 mode = .normal
                 cursor = buffer.normal(cursor)

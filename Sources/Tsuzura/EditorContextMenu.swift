@@ -138,15 +138,8 @@ extension FileEditorView {
         add(.paste)
         guard panel == nil else { return menu }
 
-        let canOpenFile: Bool, canOpenLink: Bool
-        switch model.link(underCursorOnly: true) {
-        case .url:
-            canOpenLink = true
-            canOpenFile = false
-        case .paths(let paths):
-            canOpenLink = false
-            canOpenFile = await pane.hasEditorPath(paths, from: self)
-        }
+        let canOpenLink = if case .url = model.link(underCursorOnly: true) { true } else { false }
+        let canOpenFile = await pane.canOpenFile(model.link(underCursorOnly: true, readsWiki: true), from: self)
         guard current() else { return nil }
         menu.addItem(.separator())
         add("リンクを開く", EditorShortcut.link, enabled: canOpenLink)

@@ -215,7 +215,7 @@ final class KeymapView: NSView {
             ("⌘" + EditorShortcut.quickSwitch.uppercased() + " or Ctrl+J", "次のキーで候補を開く"),
             ("e  " + ListShortcut.visited.vim + "  g", "最近の更新・履歴・リポジトリ"),
             (ListShortcut.find.vim + "  " + ListShortcut.history.vim, "配下を検索・最近開いたファイル"),
-            (EditorShortcut.file + "  gF", "パスを開く・行番号も使う"),
+            (EditorShortcut.file + "  gF", "パスかWikiリンクを開く・行番号も使う"),
             (EditorShortcut.link, "パスかURLを既定のアプリで開く"),
             ("Space  o", "ファイルのフォルダを開く"),
         ]),

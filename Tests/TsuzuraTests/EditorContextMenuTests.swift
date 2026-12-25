@@ -374,6 +374,63 @@ extension NSMenu {
         }
     }
 
+    @Test func fileItemFollowsWikiLinksLikeGf() async throws {
+        let host = MenuWindow()
+        try await withBrowser(fixtureExtension: "md", window: host) { browser, window in
+            let pane = browser.activePane
+            let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+            let folder = root.appending(component: "sub")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            for file in ["sub/20.md", "sub/only.md"] { try Data("a\n# 見出し".utf8).write(to: root.appending(path: file)) }
+            let text = "[[only#見出し|別名]]\n[[20#見出し]]\n[[無い]]\n[[ https://example.invalid ]]\n21.md\n[[.hidden/secret]]\n[[only.md:2]]"
+            let editor = try await open(browser, text: text)
+            let source = editor.displayURL.path
+            @MainActor func menu(on word: String) async throws -> NSMenu {
+                try await host.menu(editor, at: (text as NSString).range(of: word).location)
+            }
+            @MainActor func enabled(on word: String) async throws -> [Bool?] {
+                let menu = try await menu(on: word)
+                return ["リンクを開く", "ファイルを開く"].map { menu.item(withTitle: $0)?.isEnabled }
+            }
+            // Vaultの外では、`[[…]]` の中もパスとして探す。
+            #expect(try await enabled(on: "only") == [false, false])
+            try FileManager.default.createDirectory(at: root.appending(component: ".obsidian"), withIntermediateDirectories: false)
+            #expect(try await enabled(on: "別名") == [false, true])
+            #expect(try await enabled(on: "20") == [false, true])
+            #expect(try await enabled(on: "無い") == [false, false])
+            #expect(try await enabled(on: "example") == [true, false])
+            #expect(try await enabled(on: "21.md") == [false, true])
+            let hidden = root.appending(component: ".hidden")
+            try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: false)
+            try Data().write(to: hidden.appending(component: "secret.md"))
+            #expect(try await enabled(on: "secret") == [false, false])
+            #expect(try await enabled(on: "only.md:2") == [false, true])
+
+            try await menu(on: "20").choose("ファイルを開く")
+            try await waitFor { pane.isChoosingLocation }
+            #expect(try status(pane).contains("20 に当たるファイルが 2 件あります"))
+            try sendEditorKeys("\u{1b}", in: window)
+            try await waitFor { !pane.isChoosingLocation && !pane.isLoading }
+            #expect(pane.fileEditor?.displayURL.path == source)
+
+            try await menu(on: "別名").choose("ファイルを開く")
+            try await waitFor { pane.fileJumpTask == nil && pane.fileEditor?.displayURL.lastPathComponent == "only.md" }
+            #expect(pane.fileEditor?.model.row == 1)
+
+            // 候補の Ctrl+Enter は、右の新しいペインで見出しの行を開く。
+            window.sendEvent(try editorKeyEvent("o", .control, "\u{0f}", in: window))
+            try await waitFor { pane.fileJumpTask == nil && pane.fileEditor?.displayURL.path == source }
+            try sendEditorKeys("2Gllgf", in: window)
+            try await waitFor { pane.isChoosingLocation }
+            let input = try #require(window.firstResponder as? NSTextView)
+            input.insertText("sub", replacementRange: input.selectedRange())
+            try await waitFor { pane.selectedLocationPreview?.entry.path == folder.appending(component: "20.md").path }
+            window.sendEvent(try editorKeyEvent("\r", .control, "\r", in: window))
+            try await waitFor { browser.activePane !== pane && browser.activePane.fileEditor?.model.row == 1 }
+            #expect(browser.panes.count == 2 && pane.fileEditor?.displayURL.path == source)
+        }
+    }
+
     @Test func linksSaveAndQuitUseEditorCommands() async throws {
         let host = MenuWindow()
         try await withBrowser(window: host) { browser, window in
