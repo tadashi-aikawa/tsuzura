@@ -666,8 +666,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     /// 外のアプリから渡されたパスへ移る。ファイルなら親フォルダへ移り、そのファイルにカーソルを合わせる。
     /// 確かめている間に利用者がキー・行のクリック・パスの入力で操作したら、渡されたパスへは移らない。
-    /// `edit` なら続けて、編集できるファイルを編集画面で開く。編集できないファイルは既定のアプリで開かず、カーソルを合わせたままにする。
-    func open(path: String, edit: Bool = false) {
+    /// `edit` なら続けて、編集できるファイルを編集画面で開き、`line` があればその行へ移る。
+    /// 編集できないファイルは既定のアプリで開かず、カーソルを合わせたままにする。
+    func open(path: String, edit: Bool = false, line: Int? = nil) {
         guard !isClosed else { return }
         cancelInput()
         cancelExternalOpen()
@@ -688,26 +689,42 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("")
                 // 別名で開いている場合も、一覧のEnterと同じ照合をタブの作成前に行う。
                 if edit, case .file(let url) = destination, operations.hasOpenEditor {
-                    if focusOpenEditor?(url, nil) != nil { return }
+                    if moveToOpenEditor(url, nil, line: line) { return }
                     let file = await FileIO.run { try? fileSystem.readEditorFile(url) }
                     guard !Task.isCancelled, !isClosed, canOpenExternalPath() else { return }
-                    if focusOpenEditor?(url, file) != nil { return }
+                    if moveToOpenEditor(url, file, line: line) { return }
                 }
-                guard let pane = workspace?.openListingTab?() else { return }
-                pane.open(destination, edit: edit, closesWithEditor: true)
+                guard let pane = leavingInsertAsTyped({ workspace?.openListingTab?() }) else { return }
+                pane.open(destination, edit: edit, line: line, closesWithEditor: true)
             } else {
-                open(destination, edit: edit)
+                open(destination, edit: edit, line: line)
             }
         }
     }
 
-    private func open(_ destination: PathDestination, edit: Bool, closesWithEditor: Bool = false) {
+    /// すでに開いているエディターへ移る。`line` があれば、未保存の本文を変えずにカーソルをその行へ移す。
+    private func moveToOpenEditor(_ url: URL, _ file: EditorFile?, line: Int?) -> Bool {
+        guard let existing = leavingInsertAsTyped({ focusOpenEditor?(url, file) }) else { return false }
+        if let line { existing.fileEditor?.go(toLine: line, recordingJump: true) }
+        return true
+    }
+
+    /// 利用者の操作ではなく外からの依頼で離れるので、挿入の途中でも打った分より多く本文を変えない。
+    private func leavingInsertAsTyped(_ leave: () -> PaneController?) -> PaneController? {
+        guard let fileEditor else { return leave() }
+        return fileEditor.keepingInsertAsTyped(leave)
+    }
+
+    private func open(_ destination: PathDestination, edit: Bool, line: Int? = nil, closesWithEditor: Bool = false) {
         let editor = fileEditor
         let closesWithEditor = closesWithEditor || self.closesWithEditor
         // 同じファイルをもう編集画面で開いていれば、未保存でも閉じずにそのまま使う。
         // 正規化の違う別名を同じとみなさないよう、分割ペインの照合と同じくUTF-8のバイトで比べる。
         if edit, case .file(let url) = destination, let editor,
-           editor.displayURL.path.utf8.elementsEqual(url.path.utf8) { return }
+           editor.displayURL.path.utf8.elementsEqual(url.path.utf8) {
+            if let line { editor.go(toLine: line, recordingJump: true) }
+            return
+        }
         if let editor {
             guard !editorDirty, !savingEditor else {
                 setStatus("編集中のファイルを先に保存してください")
@@ -729,7 +746,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("ファイルが見つかりません")
                 return
             }
-            openEditor(url, openingExternally: false, closesWithEditor: closesWithEditor)
+            openEditor(url, line: line, openingExternally: false, closesWithEditor: closesWithEditor)
             // ファイルの読み込みも、利用者の操作で取り消せるようにする。
             externalEditTask = fileRead
         }
@@ -1818,25 +1835,26 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         showInListing(file)
     }
 
-    /// エディターの gf・gx。相対パスは編集中のファイルのフォルダ、作業ツリーのルートの順で探す。
+    /// エディターの gf・gF・gx。相対パスは編集中のファイルのフォルダ、作業ツリーのルートの順で探す。
     private func openLink(_ link: EditorLink, externally: Bool, from editor: FileEditorView) {
         // 開いた先の本文で f を、元の本文で x の文字削除を、長押しの続きで実行しない。
         holdsLastKey = true
-        let paths: [String]
+        let paths: [EditorLink.Candidate]
         switch link {
         case .url(let url):
             if externally { openExternally(url) } else { setStatus("URLは gx で開けます") }
             return
         case .paths(let candidates): paths = candidates
         }
-        guard let name = paths.first else { setStatus("カーソルの位置にパスがありません"); return }
+        guard let name = paths.first?.path else { setStatus("カーソルの位置にパスがありません"); return }
         guard externally || operations.pulling == nil else { setStatus("pull中は開けません"); return }
         let model = editor.model
         let caret = editor.textView.selectedRange()
         let folder = editor.displayURL.deletingLastPathComponent()
         fileJumpTask = Task { [weak self, fs = state.fileSystem, home] in
             let root = await GitWorktree.root(containing: folder)
-            var destination = await EditorLink.destination(of: paths, from: [folder, root].compactMap { $0 }, home: home, in: fs)
+            let found = await EditorLink.destination(of: paths, from: [folder, root].compactMap { $0 }, home: home, in: fs)
+            var destination = found?.destination
             var file: EditorFile?
             if !externally, case .file(let url) = destination, !Task.isCancelled {
                 file = await FileIO.run { try? fs.readEditorFile(url) }
@@ -1855,7 +1873,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if let destination {
                 switch destination {
                 case .directory(let url) where externally, .file(let url) where externally: openExternally(url)
-                default: openFromEditor(destination, file: file, editor: editor)
+                default: openFromEditor(destination, file: file, line: found?.line, editor: editor)
                 }
             } else {
                 setStatus("\(name) が見つかりません")
@@ -1868,16 +1886,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     /// 保存済みのエディターは同じペインで切り替える。未保存の本文は残し、フォルダと編集できないファイルも新しいタブに開く。
-    private func openFromEditor(_ destination: PathDestination, file: EditorFile?, editor: FileEditorView) {
-        if case .file(let url) = destination, focusOpenEditor?(url, file) != nil { return }
+    private func openFromEditor(_ destination: PathDestination, file: EditorFile?, line: Int?, editor: FileEditorView) {
+        if case .file(let url) = destination, moveToOpenEditor(url, file, line: line) { return }
         if let file, !editorDirty {
             fileJumps.leave(.init(file: openedFile(in: editor), place: editor.model.departure))
-            replaceEditor(with: file)
+            let opened = replaceEditor(with: file)
+            if let line { opened.go(toLine: line, recordingJump: false) }
             return
         }
         guard let pane = workspace?.openListingTab?() else { return }
         if let file {
-            pane.replaceEditor(with: file)
+            let opened = pane.replaceEditor(with: file)
+            if let line { opened.go(toLine: line, recordingJump: false) }
             pane.closesWithEditor = true
         } else {
             pane.open(destination, edit: false)
@@ -2000,7 +2020,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private enum EditorTarget { case preferExisting, current, split(SplitAxis) }
 
     /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
-    private func openEditor(_ url: URL, target: EditorTarget = .preferExisting, grepOffset: Int? = nil,
+    private func openEditor(_ url: URL, target: EditorTarget = .preferExisting, grepOffset: Int? = nil, line: Int? = nil,
                             openingExternally: Bool = true, closesWithEditor: Bool = false) {
         guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
         fileRead?.cancel()
@@ -2023,6 +2043,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .preferExisting:
                 guard let existing = focusOpenEditor?(url, file) else { return false }
                 moveCursor(in: existing.fileEditor, toFileOffset: grepOffset)
+                if let line { existing.fileEditor?.go(toLine: line, recordingJump: true) }
             }
             return true
         }
@@ -2041,7 +2062,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 return
             }
             if reuse(file) { return }
-            moveCursor(in: destination()?.showEditor(file), toFileOffset: grepOffset)
+            let editor = destination()?.showEditor(file)
+            moveCursor(in: editor, toFileOffset: grepOffset)
+            if let line { editor?.go(toLine: line, recordingJump: false) }
         }
     }
 

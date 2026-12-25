@@ -2,12 +2,16 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
+extension EditorLink.Candidate: ExpressibleByStringLiteral {
+    public init(stringLiteral path: String) { self.init(path) }
+}
+
 /// `|` の位置をカーソルにして対象を取り出す。
-private func link(_ marked: String) throws -> EditorLink {
+private func link(_ marked: String, readsLine: Bool = false) throws -> EditorLink {
     let cursor = try #require(marked.firstIndex(of: "|"))
     var line = marked
     line.remove(at: cursor)
-    return EditorLink(text: line as NSString, row: 0..<line.utf16.count, cursor: cursor.utf16Offset(in: marked))
+    return EditorLink(text: line as NSString, row: 0..<line.utf16.count, cursor: cursor.utf16Offset(in: marked), readsLine: readsLine)
 }
 
 @Test(arguments: [
@@ -40,7 +44,118 @@ private func link(_ marked: String) throws -> EditorLink {
     ("READ|ME.md", ["README.md"]),
 ] as [(String, [String])])
 func editorFindsPathCandidates(_ marked: String, _ paths: [String]) throws {
-    #expect(try link(marked) == .paths(paths))
+    #expect(try link(marked) == .paths(paths.map { .init($0) }))
+}
+
+@Test(arguments: [
+    ("Sources/App.sw|ift:12", [.init("Sources/App.swift", line: 12)]),
+    ("Sources/App.sw|ift:12:3 を見る", [.init("Sources/App.swift", line: 12)]),
+    ("see |  docs/a.md:12.", [.init("docs/a.md", line: 12)]),
+    // カーソルが `:`・行・桁の上にあっても、前のパスを使う。
+    ("a.md|:12:3", [.init("a.md", line: 12)]),
+    ("a.md:1|2:3", [.init("a.md", line: 12)]),
+    ("a.md:12:|3", [.init("a.md", line: 12)]),
+    ("👩🏽‍💻.md:1|2を直す", [.init("👩🏽‍💻.md", line: 12), .init(".md", line: 12)]),
+    // Neovimと同じく、数字の後ろは読まない。
+    ("a|.md:12-20", [.init("a.md", line: 12)]),
+    ("a.md:12-2|0", [.init("a.md", line: 12)]),
+    ("a|.md:99999999999999999999", [.init("a.md", line: .max)]),
+    // 行の指定が無ければ gf と同じ。
+    ("a|.md", ["a.md"]),
+    ("a|.md:0", ["a.md"]),
+    ("a|.md:x", ["a.md"]),
+    ("a|.md: 12", ["a.md"]),
+    ("key:1|2.md", ["12.md"]),
+    ("|", []),
+    // 引用符の中とリンク先では、`:12` まで含む名前を先に試す。
+    ("`my no|te.md:12` を見る", ["my note.md:12", .init("my note.md", line: 12), .init("note.md", line: 12)]),
+    ("`my note.md:1|2:3`", ["my note.md:12:3", .init("my note.md", line: 12), .init("note.md", line: 12)]),
+    ("[説|明](docs/a.md:12)", ["docs/a.md:12", .init("docs/a.md", line: 12)]),
+    ("[説|明](a%20b.md:12)", ["a%20b.md:12", "a b.md:12", .init("a%20b.md", line: 12), .init("a b.md", line: 12)]),
+    // `#` から後ろを外した名前は、`#` を含む名前をすべて試したあとにする。
+    ("`a#|b:2`", ["a#b:2", .init("a#b", line: 2), .init("a", line: 2)]),
+    ("[説|明](a.md#b:2)", ["a.md#b:2", .init("a.md#b", line: 2), .init("a.md", line: 2)]),
+    ("a#|b:2", [.init("a#b", line: 2), .init("a", line: 2)]),
+    ("|file:///tmp/a.md:12", ["/tmp/a.md:12", .init("/tmp/a.md", line: 12)]),
+    ("詳細はdocs/|a.md:12を参照", [.init("詳細はdocs/a.md", line: 12), .init("docs/a.md", line: 12)]),
+] as [(String, [EditorLink.Candidate])])
+func editorFindsLineNumbers(_ marked: String, _ paths: [EditorLink.Candidate]) throws {
+    #expect(try link(marked, readsLine: true) == .paths(paths))
+}
+
+@Test func editorReadsLineNumbersOnlyWithCapitalF() throws {
+    #expect(try link("http://localhost:30|00/", readsLine: true) == .url(try #require(URL(string: "http://localhost:3000/"))))
+    let editor = VimEditor("a b.md:12:3\n:4")
+    for key in "wg" { _ = editor.key(key) }
+    #expect(editor.key("f") == .openLink(.paths(["b.md"]), externally: false))
+    _ = editor.key("g")
+    #expect(editor.key("F") == .openLink(.paths([.init("b.md", line: 12)]), externally: false))
+    // 選択の直後の行番号も読む。次の行へは続けない。
+    for key in "0vf.eg" { _ = editor.key(key) }
+    #expect(editor.key("F") == .openLink(.paths(["a b.md:12", .init("a b.md", line: 12)]), externally: false))
+    #expect(editor.mode == .normal)
+    for key in "0vf.eg" { _ = editor.key(key) }
+    #expect(editor.key("f") == .openLink(.paths(["a b.md"]), externally: false))
+    for key in "0Vg" { _ = editor.key(key) }
+    #expect(editor.key("F") == .openLink(.paths(["a b.md:12:3", .init("a b.md", line: 12)]), externally: false))
+    for keys in ["2gF", "dgF"] {
+        for key in keys { #expect(editor.key(key) == nil) }
+        #expect(editor.pending.isEmpty && !editor.dirty)
+    }
+}
+
+@Test func editorGoesToALineWithoutChangingTheText() {
+    let editor = VimEditor("one\ntwo\n  three\n")
+    editor.go(toLine: 3, recordingJump: true)
+    #expect(editor.row == 2 && editor.column == 0)
+    _ = editor.key("\u{0f}")
+    #expect(editor.row == 0)
+    editor.go(toLine: .max, recordingJump: false)
+    #expect(editor.row == editor.lineCount - 1)
+
+    // 選択と入力途中のキーは終える。
+    for key in "ggvj" { _ = editor.key(key) }
+    editor.go(toLine: 1, recordingJump: true)
+    #expect(editor.mode == .normal && editor.row == 0)
+    _ = editor.key("d")
+    editor.go(toLine: 2, recordingJump: true)
+    #expect(editor.key("d") == nil && editor.pending == "d" && !editor.dirty)
+    _ = editor.key("\u{1b}")
+
+    // 数付き挿入の途中では、入力した分を繰り返さずにカーソルだけを移す。
+    for key in "gg3iX" { _ = editor.key(key) }
+    editor.go(toLine: 2, recordingJump: true)
+    #expect(editor.mode == .insert && editor.row == 1)
+    _ = editor.key("\u{1b}")
+    #expect(editor.text == "Xone\ntwo\n  three\n")
+}
+
+/// 移る先が今のカーソルの位置と同じでも、数付き挿入の残りの回数を取り消す。
+@Test(arguments: [("3i", 1, "Yone\ntwo\n"), ("3O", 1, "Y\none\ntwo\n"), ("3o", 2, "one\nY\ntwo\n")])
+func editorCancelsTheInsertCountWithoutMoving(_ keys: String, _ line: Int, _ text: String) {
+    let editor = VimEditor("one\ntwo\n")
+    for key in keys { _ = editor.key(key) }
+    let cursor = editor.cursor
+    editor.go(toLine: line, recordingJump: true)
+    #expect(editor.cursor == cursor && editor.mode == .insert)
+    for key in "Y\u{1b}" { _ = editor.key(key) }
+    #expect(editor.text == text)
+    // ドットでの繰り返しにも、取り消した回数を使わない。
+    _ = editor.key("u")
+    #expect(editor.text == "one\ntwo\n")
+    for key in "gg." { _ = editor.key(key) }
+    #expect(editor.text.count(where: { $0 == "Y" }) == 1)
+}
+
+@Test(arguments: [(1, 0), (2, 1), (3, 2)])
+func editorStaysOnTheLineAfterAnAutomaticIndent(_ line: Int, _ row: Int) {
+    let editor = VimEditor("  one\ntwo\n")
+    _ = editor.key("o")
+    editor.go(toLine: line, recordingJump: true)
+    #expect(editor.text == "  one\n  \ntwo\n" && editor.row == row && editor.column == 0)
+    // Escは自動インデントだけを消し、移った行に残る。
+    _ = editor.key("\u{1b}")
+    #expect(editor.text == "  one\n\ntwo\n" && editor.row == row && editor.column == 0)
 }
 
 @Test(arguments: [
@@ -117,7 +232,7 @@ func editorFindsURLs(_ marked: String, _ url: String) throws {
     }
     let fs = LocalFileSystem(recycle: { $0 })
     func find(_ paths: String...) async -> String? {
-        switch await EditorLink.destination(of: paths, from: [folder, other], home: base, in: fs) {
+        switch await EditorLink.destination(of: paths.map { .init($0) }, from: [folder, other], home: base, in: fs)?.destination {
         case .file(let url), .directory(let url): String(url.path.dropFirst(base.path.count))
         case nil: nil
         }

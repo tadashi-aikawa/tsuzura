@@ -182,6 +182,275 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
         }
     }
 
+    /// カーソル行が、ペインの上下の端から余裕を残した位置に見えている。
+    private func showsCursorWithMargin(_ pane: PaneController) throws -> Bool {
+        let editor = try #require(pane.fileEditor)
+        let clip = editor.scrollView.contentView.bounds
+        let line = try #require(editor.textView.lineFragment(at: editor.model.cursor))
+        let margin = CGFloat(VimEditor.scrollContext) * line.height - 1
+        return line.minY - clip.minY >= margin && clip.maxY - line.maxY >= margin
+    }
+
+    @Test func capitalGFOpensThePathAtTheLineAndTravelsBack() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let long = try write((1...400).map { "line \($0)" }.joined(separator: "\n") + "\n", to: root, "lib/long.md")
+            let source = try write("""
+                lib/long.md:200
+                lib/long.md:300:5
+                lib/long.md
+                ../lib/long.md:9999
+                missing.md:3
+                source.md:2
+                """, to: root, "src/source.md")
+            @MainActor func shows(_ file: URL, row: Int) -> Bool {
+                pane.fileJumpTask == nil && pane.fileEditor?.file.url.path == file.path && pane.fileEditor?.model.row == row
+            }
+            try await open(source, from: pane, in: window)
+
+            // 相対パスは gf と同じ順に探す。長押しでは続けて実行しない。
+            try sendEditorKeys("gF", in: window)
+            try await waitFor { shows(long, row: 199) }
+            #expect(try showsCursorWithMargin(pane))
+            #expect(browser.panes.count == 1 && !pane.editorDirty)
+            // 1回の Ctrl+O で元の行へ戻り、Ctrl+I で指定した行へ進む。
+            try travel(forward: false, in: window)
+            try await waitFor { shows(source, row: 0) }
+            try travel(forward: true, in: window)
+            try await waitFor { shows(long, row: 199) }
+            try travel(forward: false, in: window)
+            try await waitFor { shows(source, row: 0) }
+
+            // 桁は読み捨て、行が無ければ gf と同じ、行が多すぎれば最後の行へ移る。
+            for (row, target) in [(1, 299), (2, 0), (3, 399)] {
+                try sendEditorKeys("\(row + 1)GgF", in: window)
+                try await waitFor { shows(long, row: target) }
+                try travel(forward: false, in: window)
+                try await waitFor { shows(source, row: row) }
+            }
+            // gf は行を見ない。
+            try sendEditorKeys("gggf", in: window)
+            try await waitFor { shows(long, row: 0) }
+            try travel(forward: false, in: window)
+            try await waitFor { shows(source, row: 0) }
+
+            try sendEditorKeys("5GgF", in: window)
+            try await waitFor { try status(pane).contains("missing.md が見つかりません") }
+            #expect(shows(source, row: 4))
+
+            // 編集中のファイル自身なら、本文を変えずにその行へ移る。Ctrl+O で戻れる。
+            try sendEditorKeys("6GgF", in: window)
+            try await waitFor { shows(source, row: 1) }
+            try travel(forward: false, in: window)
+            #expect(shows(source, row: 5))
+
+            // 未保存の本文は残し、新しいタブで指定の行を開く。
+            try sendEditorKeys("ggOX\u{1b}jgF", in: window)
+            try await waitFor { browser.activePane !== pane && browser.activePane.fileEditor?.model.row == 199 }
+            let opened = browser.activePane
+            #expect(pane.editorDirty && opened.fileEditor?.file.url.path == long.path)
+            #expect(try showsCursorWithMargin(opened))
+            // 開いているエディターへ移るときは、そこにある未保存の変更も残す。
+            try sendEditorKeys("x", in: window)
+            let edited = opened.fileEditor?.model.text
+            try sendEditorKeys("gTjgF", in: window)
+            try await waitFor { browser.activePane === opened && opened.fileEditor?.model.row == 299 }
+            #expect(opened.editorDirty && opened.fileEditor?.model.text == edited && browser.panes.count == 2)
+            #expect(try showsCursorWithMargin(opened))
+            try travel(forward: false, in: window)
+            #expect(opened.fileEditor?.model.row == 199)
+        }
+    }
+
+    @Test func editURLsOpenTheFileAtTheLine() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let lines = (1...400).map { "line \($0)" }
+            let long = try write(lines.joined(separator: "\n"), to: root, "lib/long.md")
+            let binary = root.appending(path: "lib/image.bin")
+            try Data([0, 1, 2]).write(to: binary)
+
+            browser.open(.edit(long.path, line: 200))
+            try await waitFor { pane.fileEditor?.model.row == 199 }
+            let editor = try #require(pane.fileEditor)
+            #expect(try showsCursorWithMargin(pane))
+
+            // 開いているエディターでは本文を変えずにカーソルだけを移し、Ctrl+O で戻れる。
+            try sendEditorKeys("x", in: window)
+            browser.open(.edit(long.path, line: 9999))
+            await pane.externalOpenTask?.value
+            #expect(pane.fileEditor === editor && editor.model.row == 399 && pane.editorDirty)
+            #expect(editor.model.text.contains("\nine 200\n"))
+            try travel(forward: false, in: window)
+            #expect(editor.model.row == 199)
+            // 行の指定が無ければ、カーソルを動かさない。
+            browser.open(.edit(long.path))
+            await pane.externalOpenTask?.value
+            #expect(editor.model.row == 199 && pane.editorDirty)
+
+            // 別のタブの一覧で受けても、開いているエディターへ移る。
+            try sendEditorKeys(":tabnew\r", in: window)
+            let listing = browser.activePane
+            try #require(listing !== pane)
+            try await waitFor { !listing.isLoading }
+            browser.open(.edit(long.path, line: 300))
+            try await waitFor { browser.activePane === pane && editor.model.row == 299 }
+            #expect(pane.editorDirty && listing.fileEditor == nil)
+            #expect(try showsCursorWithMargin(pane))
+            try sendEditorKeys("gt", in: window)
+
+            // 編集できないファイルは、行を捨ててカーソルを合わせるだけ。
+            browser.open(.edit(binary.path, line: 3))
+            try await waitFor { try status(listing).contains("このファイルはエディターで開けません") }
+            #expect(listing.fileEditor == nil && listing.previewEntry?.path == binary.path)
+        }
+    }
+
+    @Test func editURLsOpenTheLineFromTheGraph() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let long = try write((1...400).map { "line \($0)" }.joined(separator: "\n"), to: root, "lib/long.md")
+            _ = try await openGraph(browser, window)
+            let graph = browser.activePane
+            browser.open(.edit(long.path, line: 200))
+            try await waitFor { browser.activePane.fileEditor?.model.row == 199 }
+            let opened = browser.activePane
+            #expect(opened !== graph)
+            #expect(try showsCursorWithMargin(opened))
+            try sendEditorKeys("gT", in: window)
+            try #require(browser.activePane === graph)
+            browser.open(.edit(long.path, line: 300))
+            try await waitFor { browser.activePane === opened && opened.fileEditor?.model.row == 299 }
+        }
+    }
+
+    /// 入力の途中で行つきのURLが届いても、打っていない文字を本文に足さない。
+    @Test(arguments: [false, true], [false, true])
+    func editURLsKeepTheTextWhileTyping(fromGraph: Bool, shared: Bool) async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let root = try repository(browser.activePane)
+            let file = try write("  one\ntwo\n  three\nfour", to: root, "src/a.txt")
+            if fromGraph {
+                let graph = try await openGraph(browser, window)
+                try await waitFor { graph.state.selectedPath == "src/a.txt" }
+                try sendEditorKeys("\r", in: window)
+                try await waitFor { browser.activePane.fileEditor != nil }
+            } else {
+                try await open(file, from: browser.activePane, in: window)
+            }
+            let pane = browser.activePane
+            let editor = try #require(pane.fileEditor)
+            #expect((pane.gitView != nil) == fromGraph)
+            let other = try write("1\n2\n3", to: root, "lib/b.txt")
+            let another = try write("1\n2\n3", to: root, "lib/c.txt")
+            if shared {
+                try sendEditorKeys(":tabnew\r", in: window)
+                let listing = browser.activePane
+                try await waitFor { !listing.isLoading && listing.previewEntry?.path == file.path }
+                try sendEditorKeys("\r", in: window)
+                try await waitFor { listing.fileEditor != nil }
+                while browser.activePane !== pane { try sendEditorKeys("gT", in: window) }
+                try #require(editor.document.views.count == 2)
+            }
+
+            for keys in ["3iX", "3oX", "3ix\u{7f}", "o", "3o", "vj", "Vj", "2d", "3", "\"", "/tw", ":3"] {
+                try sendEditorKeys("gg" + keys, in: window)
+                let text = editor.model.text, inserting = editor.model.mode == .insert
+                browser.open(.edit(file.path, line: 3))
+                await pane.externalOpenTask?.value
+                #expect(browser.activePane === pane && pane.fileEditor === editor, "\(keys)")
+                #expect(editor.model.text == text && editor.textView.string == text, "\(keys)")
+                #expect(editor.model.row == 2 && editor.model.mode == (inserting ? .insert : .normal), "\(keys)")
+                #expect(window.firstResponder === editor.textView, "\(keys)")
+                // 続けて打った文字は、移った行に1回だけ入る。
+                if inserting {
+                    try sendEditorKeys("Y\u{1b}", in: window)
+                    #expect(editor.model.text.count(where: { $0 == "Y" }) == 1 && editor.model.row == 2, "\(keys)")
+                    try sendEditorKeys("u", in: window)
+                }
+                #expect(!editor.model.dirty, "\(keys)")
+            }
+
+            // シンボリックリンクで届いても同じ。一覧から開いたエディターは別のファイルと同じく移動を止める。
+            let alias = root.appending(path: "lib/alias.txt")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+            try sendEditorKeys("gg3iX", in: window)
+            let typed = editor.model.text
+            browser.open(.edit(alias.path, line: 3))
+            await pane.externalOpenTask?.value
+            #expect(browser.activePane === pane && pane.fileEditor === editor && editor.model.mode == .insert)
+            #expect(editor.model.text == typed && editor.model.row == (fromGraph ? 2 : 0))
+            try sendEditorKeys("\u{1b}u", in: window)
+            #expect(!editor.model.dirty)
+
+            // 別のファイルのURLでは、一覧から開いたエディターは移動を止める。Gitビューのエディターは、打った分だけを残して離れる。
+            var opened: [String: FileEditorView] = [:]
+            for keys in ["3iX", "3oX", "o"] {
+                for request in [ExternalOpenRequest.edit(other.path, line: 2), .edit(other.path, line: 3), .edit(another.path), .reveal(another.path)] {
+                    try sendEditorKeys("gg" + keys, in: window)
+                    let text = editor.model.text
+                    browser.open(request)
+                    await pane.externalOpenTask?.value
+                    #expect((browser.activePane !== pane) == fromGraph)
+                    if fromGraph {
+                        switch request {
+                        case .edit(let path, let line):
+                            // 初めてのファイルはエディターが開くまで待つ。2回目からは、同じエディターへ移る。
+                            try await waitFor { browser.activePane.fileEditor?.file.url.path == path }
+                            let reached = try #require(browser.activePane.fileEditor)
+                            #expect(opened[path] == nil || opened[path] === reached, "\(keys)")
+                            opened[path] = reached
+                            if let line { #expect(reached.model.row == line - 1, "\(keys)") }
+                            #expect(window.firstResponder === reached.textView, "\(keys)")
+                        case .reveal(let path):
+                            try await waitFor { !browser.activePane.isLoading && browser.activePane.previewEntry?.path == path }
+                            #expect(browser.activePane.fileEditor == nil)
+                        }
+                    }
+                    #expect(pane.fileEditor === editor && editor.model.text == text && editor.textView.string == text, "\(keys)")
+                    #expect(editor.model.mode == (fromGraph && shared ? .normal : .insert))
+                    while browser.activePane !== pane { try sendEditorKeys("gT", in: window) }
+                    if editor.model.mode == .insert { try sendEditorKeys("\u{1b}", in: window) }
+                    try sendEditorKeys("u", in: window)
+                    #expect(!editor.model.dirty, "\(keys)")
+                }
+            }
+            #expect(opened.count == (fromGraph ? 2 : 0))
+        }
+    }
+
+    @Test func activationReloadKeepsTheRequestedLine() async throws {
+        try await withBrowser(fixtureExtension: "txt") { browser, window in
+            let pane = browser.activePane
+            let root = try repository(pane)
+            let lines = (1...400).map { "line \($0)" }
+            let long = try write(lines.joined(separator: "\n"), to: root, "lib/long.md")
+            browser.open(.edit(long.path))
+            try await waitFor { pane.fileEditor != nil }
+            let editor = try #require(pane.fileEditor)
+
+            // 開いているファイルを外で書き換えてから行を指定すると、読み直しは後から届く。
+            _ = try write((["added"] + lines + ["last"]).joined(separator: "\n"), to: root, "lib/long.md")
+            browser.open(.edit(long.path, line: 200))
+            await pane.externalOpenTask?.value
+            #expect(editor.model.row == 199)
+            pane.applicationDidBecomeActive()
+            try await waitFor { editor.model.lineCount == 402 }
+            #expect(editor.model.row == 199 && editor.model.text.hasPrefix("added\n"))
+            #expect(try showsCursorWithMargin(pane))
+
+            // カーソルを動かしたあとは、今までどおり文字の位置を保つ。
+            try sendEditorKeys("j", in: window)
+            let offset = editor.model.cursor
+            _ = try write((["added", "more"] + lines).joined(separator: "\n"), to: root, "lib/long.md")
+            pane.applicationDidBecomeActive()
+            try await waitFor { editor.model.text.hasPrefix("added\nmore\n") }
+            #expect(editor.model.cursor == offset)
+        }
+    }
+
     @Test func gxInTheEditorOpensPathsAndURLsInTheDefaultApplication() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let pane = browser.activePane

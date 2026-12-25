@@ -71,6 +71,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private var locationOrigin: ScrollOrigin?
     private var pageColumn: (x: CGFloat, crossedWrap: Bool)?
     private var displayLineX: CGFloat?
+    // 行番号を指定して開いた行と、そのときに置いたカーソル。次のキー入力まで覚える。
+    private var requestedLine: (line: Int, cursor: Int)?
 
     fileprivate func resetVerticalColumns() {
         pageColumn = nil
@@ -317,7 +319,17 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     private func finishSharedInsert() {
         guard model.mode == .insert else { return }
         if textView.hasMarkedText() { textView.unmarkText() }
+        if keepsInsertAsTyped { model.keepInsertAsTyped() }
         _ = key("\u{1b}")
+    }
+
+    private var keepsInsertAsTyped = false
+
+    /// 外からの依頼でペインを離れる間に共有中の挿入を確定しても、本文を打ったときのまま残す。
+    func keepingInsertAsTyped<Result>(_ leave: () -> Result) -> Result {
+        keepsInsertAsTyped = true
+        defer { keepsInsertAsTyped = false }
+        return leave()
     }
 
     init(file: EditorFile, board: NSPasteboard, tracksGit: Bool = true, sharing other: FileEditorView? = nil) {
@@ -488,14 +500,37 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         reloaded.copyJumpList(from: model)
         reloaded.copySearch(from: model)
         model = reloaded
-        model.placeCursor(offset)
+        // 外で書き換えたファイルを行番号で開くと、アクティブになったときの読み直しが後から届く。
+        // 文字の位置ではなく、指定された行を保つ。
+        if let requested = requestedLine, requested.cursor == offset {
+            model.go(toLine: requested.line, recordingJump: false)
+            requestedLine?.cursor = model.cursor
+        } else {
+            model.placeCursor(offset)
+        }
         if inserting { model.key("i") }
         setupRegister()
         render(reloading: true, cursorY: oldY)
         captureViewport()
     }
 
+    /// 行番号を指定して開いたときの移動。検索結果からのジャンプと同じく、遠い行は中央へ寄せる。
+    func go(toLine line: Int, recordingJump: Bool) {
+        if model.mode == .insert {
+            if textView.hasMarkedText() { textView.unmarkText() }
+            model.placeCursor(textView.selectedRange().location, moving: false)
+        }
+        resetVerticalColumns()
+        jumpInvalidated?()
+        clearYankHighlight()
+        model.go(toLine: line, recordingJump: recordingJump)
+        requestedLine = (line, model.cursor)
+        superview?.layoutSubtreeIfNeeded()
+        render()
+    }
+
     func key(_ character: Character) -> VimEditor.Action? {
+        requestedLine = nil
         if model.mode == .insert { model.placeCursor(textView.selectedRange().location, moving: false) }
         let clip = scrollView.contentView
         model.viewportRows = visibleRows

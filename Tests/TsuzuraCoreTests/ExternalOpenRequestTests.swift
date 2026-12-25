@@ -20,6 +20,22 @@ import Testing
     #expect(ExternalOpenRequest(url: raw) == .edit("/tmp/x.txt"))
 }
 
+@Test(arguments: [
+    ("tsuzura://edit?path=/tmp/x.txt&line=1", 1),
+    ("tsuzura://edit?line=12&path=/tmp/x.txt", 12),
+    ("tsuzura://edit?path=%2Ftmp%2Fx.txt&line=999999999", 999_999_999),
+]) func editURLsAcceptALineNumber(_ text: String, _ line: Int) throws {
+    #expect(ExternalOpenRequest(url: try #require(URL(string: text))) == .edit("/tmp/x.txt", line: line))
+}
+
+@Test(arguments: [
+    "line=0", "line=-1", "line=+1", "line=01", "line=1.5", "line=1e3", "line=1:2", "line=%201", "line=1%0A", "line=",
+    "line", "line=abc", "line=%EF%BC%91", "line=1000000000", "line=1&line=2", "line=1&column=2", "column=2", "Line=1",
+]) func malformedLineNumbersDiscardTheWholeURL(_ query: String) throws {
+    let url = try #require(URL(string: "tsuzura://edit?path=/tmp/x.txt&" + query))
+    #expect(ExternalOpenRequest(url: url) == nil)
+}
+
 @Test func malformedEditURLsAreIgnored() throws {
     for text in [
         "tsuzura://reveal?path=/tmp/x.txt",
@@ -29,7 +45,9 @@ import Testing
         "tsuzura://edit?path=",
         "tsuzura://edit",
         "tsuzura://edit?path=/tmp/a&path=/tmp/b",
-        "tsuzura://edit?path=/tmp/a&line=3",
+        "tsuzura://edit?line=3",
+        "tsuzura://edit?path=tmp/a&line=3",
+        "tsuzura://edit?path=/tmp/link/../x.txt&line=3",
         "tsuzura://edit?path=/tmp/a%00b",
         "tsuzura://edit?path=/tmp/a#frag",
         "tsuzura://edit?path=/tmp/link/../x.txt",

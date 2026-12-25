@@ -365,6 +365,12 @@ package final class VimEditor {
         currentChange?.keys = String(keys)
     }
 
+    /// 残りの回数の挿入と自動インデントの取り消しをやめ、続くEscで本文が変わらないようにする。
+    package func keepInsertAsTyped() {
+        cancelCountedInsert()
+        automaticIndent = nil
+    }
+
     // IME が書き換えた範囲も同じ挿入セッションに含める。確定前の文字には Vim のキー解釈を掛けない。
     package func insert(_ text: String, replacing range: NSRange) {
         guard mode == .insert, range.location >= 0, NSMaxRange(range) <= buffer.end else { return }
@@ -473,6 +479,17 @@ package final class VimEditor {
             return
         }
         for key in keys { self.key(key, displayLineTarget: displayLineTarget) }
+    }
+
+    /// 行番号を指定して開いたときの移動。1から数え、本文より後ろの行は最後の行にする。
+    /// 本文は変えない。入力途中のキーと選択を終え、挿入中ならクリックと同じくカーソルだけを移す。
+    package func go(toLine line: Int, recordingJump: Bool) {
+        cancelPending()
+        if visual { mode = .normal; cursor = buffer.normal(cursor) }
+        if recordingJump { jumps.record(jumpPosition) }
+        // 移る先が今の位置と同じでも、数付き挿入の残りの回数を繰り返さない。
+        cancelCountedInsert()
+        placeCursor(buffer.starts[min(max(line, 1), lineCount) - 1])
     }
 
     package func moveGitDiff(_ diff: EditorGitDiff, forward: Bool) {
@@ -629,8 +646,10 @@ package final class VimEditor {
 
     private func finishInsert() {
         if let indent = automaticIndent {
+            // カーソルがほかの行へ移っていれば、その位置に残す。
+            let moved = cursor >= indent.upperBound ? cursor - indent.count : min(cursor, indent.lowerBound)
             replace(indent, with: "")
-            cursor = indent.lowerBound
+            cursor = moved
             automaticIndent = nil
             openIndent = ""
             if currentChange?.edits.isEmpty == true, countedInsert != nil {
@@ -786,12 +805,20 @@ package final class VimEditor {
             if keys == " j" || keys == " J" { return .moveGitDiff(forward: true) }
             if keys == " k" || keys == " K" { return .moveGitDiff(forward: false) }
         }
-        if keys == "gf" || keys == "gx" {
-            guard let range = visualRange else {
+        if keys == "gf" || keys == "gF" || keys == "gx" {
+            let readsLine = keys == "gF"
+            guard var range = visualRange else {
                 let line = buffer.starts[row]..<buffer.lineEnd(row)
-                return .openLink(EditorLink(text: buffer.string, row: line, cursor: cursor), externally: keys == "gx")
+                return .openLink(EditorLink(text: buffer.string, row: line, cursor: cursor, readsLine: readsLine),
+                                 externally: keys == "gx")
             }
-            let link = EditorLink(selection: buffer.slice(range))
+            if readsLine {
+                // 選択の直後の `:12` も読む。
+                let rest = NSRange(range.upperBound..<max(range.upperBound, buffer.lineEnd(buffer.line(max(anchor, cursor)))))
+                let suffix = buffer.string.range(of: "^:[0-9]+", options: .regularExpression, range: rest)
+                if suffix.location != NSNotFound { range = range.lowerBound..<NSMaxRange(suffix) }
+            }
+            let link = EditorLink(selection: buffer.slice(range), readsLine: readsLine)
             mode = .normal
             cursor = buffer.normal(cursor)
             return .openLink(link, externally: keys == "gx")

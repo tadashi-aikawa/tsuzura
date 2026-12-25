@@ -211,7 +211,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         panes.forEach { $0.cancelExternalOpen() }
         switch request {
         case .reveal(let path): activePane.open(path: path)
-        case .edit(let path): activePane.open(path: path, edit: true)
+        case .edit(let path, let line): activePane.open(path: path, edit: true, line: line)
         }
     }
 
