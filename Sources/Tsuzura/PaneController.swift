@@ -73,6 +73,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     var isActivePane = true {
         didSet {
+            // 表示前のペインには、ビューを作るときに反映する。
+            guard isViewLoaded else { return }
             updatePath()
             updateRowColors()
             fileEditor?.active = isActivePane
@@ -578,6 +580,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return copy
     }
 
+    /// 次の起動で戻す状態。エディターを開いているペインは、そのファイルにカーソルを合わせた一覧として戻す。
+    var saved: SavedTabs.Pane {
+        guard let file = fileEditor?.displayURL else { return state.saved }
+        var saved = state.copy(focusing: file).saved
+        if isListing(folderOf: file) { saved.sortOrder = state.saved.sortOrder }
+        return saved
+    }
+
     private func isListing(folderOf file: URL) -> Bool {
         state.directory.path.utf8.elementsEqual(file.deletingLastPathComponent().path.utf8)
     }
@@ -970,7 +980,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func reload() {
-        guard !isClosed else { return }
+        // 起動してから一度も表示していない裏のタブの一覧は、表示するときに読む。
+        guard !isClosed, isViewLoaded else { return }
         if let gitView { gitView.reload(automatically: true); return }
         refreshCutRows()
         guard !isOperating, !state.isLoading, state.inputMode == .navigation else { return }
@@ -1192,6 +1203,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func refreshGitMarks() {
+        guard isViewLoaded else { return }
         gitStatusLoader.invalidatePreviewCache()
         refreshGitStatus(after: .now)
     }

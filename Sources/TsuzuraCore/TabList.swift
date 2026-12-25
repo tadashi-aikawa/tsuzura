@@ -37,6 +37,11 @@ package struct TabList<Content> {
 
     package init(first: Content) { items = [first] }
 
+    package init(_ items: [Content], selectedIndex: Int) {
+        self.items = items
+        self.selectedIndex = selectedIndex
+    }
+
     package mutating func insert(_ tab: Content) {
         selectedIndex += 1
         items.insert(tab, at: selectedIndex)

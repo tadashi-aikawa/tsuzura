@@ -1107,26 +1107,66 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
     }
 }
 
-@Test func restoresLastDirectoryOrFallsBackToHome() throws {
-    try withFolder { home in
-        let folder = home.appending(path: "saved", directoryHint: .isDirectory)
-        let file = home.appending(path: "plain")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+@Test func restoringFallsBackToTheNearestRemainingFolder() throws {
+    try withFolder { root in
+        let home = root.appending(path: "home", directoryHint: .isDirectory)
+        let folder = root.appending(path: "work/saved", directoryHint: .isDirectory)
+        let work = folder.deletingLastPathComponent()
+        let file = work.appending(path: "plain")
+        for url in [home, folder] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
         try Data().write(to: file)
-        for (saved, expected): (String?, URL) in [
-            (nil, home), (folder.path, folder), (home.appending(path: "missing").path, home), (file.path, home),
+        // 最後の2つはルートしか残らない。`..` を含む壊れた保存でも、親をたどる処理が終わる。
+        for (saved, expected) in [
+            (folder.path, folder), (folder.path + "/a/b/c", folder), (work.path + "/missing", work), (file.path, work), ("/", URL(filePath: "/")),
+            ("/tsuzura-missing/a/b", home), ("/tsuzura-missing/../../..", home),
         ] {
-            var pane = PaneState(lastDirectoryPath: saved, home: home, fileSystem: LocalFileSystem())
+            var pane = PaneState(restoring: .init(path: saved, sortOrder: .newestFirst), home: home, fileSystem: LocalFileSystem())
             pane.reload()
-            #expect(pane.directory.path == expected.path)
+            #expect(pane.directory.path == expected.path, "\(saved)")
             #expect(pane.readError == nil)
+            // 代わりに開いた親フォルダへは並び順を引き継がない。
+            #expect(pane.sortOrder == (saved == expected.path ? .newestFirst : .standard), "\(saved)")
+            // 代わりに開いた場所も訪問に数えない。そのあとの移動は数える。
+            #expect(pane.takeVisitedPath() == nil, "\(saved)")
+            pane.reload()
+            #expect(pane.takeVisitedPath() == nil, "\(saved)")
+            let next = home == expected ? work : home
+            let request = pane.navigate(to: .directory(next))
+            pane.apply(request.load())
+            #expect(pane.takeVisitedPath() == next.path, "\(saved)")
         }
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
-        var denied = PaneState(lastDirectoryPath: folder.path, home: home, fileSystem: LocalFileSystem())
+        var denied = PaneState(restoring: .init(path: folder.path), home: home, fileSystem: LocalFileSystem())
         denied.reload()
         #expect(denied.directory.path == folder.path)
         #expect(denied.readError != nil)
+    }
+}
+
+@Test func restoringKeepsTheRowsWithoutCountingAVisit() throws {
+    try withFolder { root in
+        for (index, name) in ["a", "b", ".c"].enumerated() {
+            let file = root.appending(path: name)
+            try Data().write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(index) * 100)], ofItemAtPath: file.path)
+        }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.perform(.toggleHidden)
+        _ = pane.handle(.sort(.newestFirst))
+        _ = pane.perform(.first)
+        let saved = pane.saved
+        #expect(saved == .init(path: root.path, cursorPath: root.appending(path: "b").path,
+                               sortOrder: .newestFirst, showsHiddenFiles: false))
+        var restored = PaneState(restoring: saved, home: root, fileSystem: LocalFileSystem())
+        // 一度も表示しないまま終了しても、前回の状態を残す。
+        #expect(restored.saved == saved)
+        let request = try restored.requireReload()
+        #expect(restored.saved == saved)
+        restored.apply(request.load())
+        #expect(restored.entries.map(\.name) == ["b", "a"] && restored.saved == saved)
+        #expect(restored.takeVisitedPath() == nil)
     }
 }
 

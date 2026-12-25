@@ -88,13 +88,18 @@ public struct PaneState {
         self.fileSystem = fileSystem
     }
 
-    public init(lastDirectoryPath: String?, home: URL, fileSystem: any FileSystem) {
-        if let path = lastDirectoryPath, path.hasPrefix("/") {
-            self.init(directory: URL(filePath: path, directoryHint: .isDirectory), fileSystem: fileSystem)
-            startupFallback = home
-        } else {
-            self.init(directory: home, fileSystem: fileSystem)
-        }
+    /// 前回の終了時の状態から始める。フォルダが無くなっていたら、読み込むときに一番近い親フォルダへ移す。
+    package init(restoring saved: SavedTabs.Pane, home: URL, fileSystem: any FileSystem) {
+        self.init(directory: URL(filePath: saved.path, directoryHint: .isDirectory), fileSystem: fileSystem)
+        cursorPath = saved.cursorPath
+        sortOrder = saved.sortOrder
+        showsHiddenFiles = saved.showsHiddenFiles
+        startupFallback = home
+    }
+
+    package var saved: SavedTabs.Pane {
+        SavedTabs.Pane(path: directory.path, cursorPath: cursorPath ?? pendingRead?.preferredPath,
+                       sortOrder: sortOrder, showsHiddenFiles: showsHiddenFiles)
     }
 
     public var cursorIndex: Int? {
@@ -522,7 +527,10 @@ public struct PaneState {
         guard let request = pendingRead, request.id == snapshot.requestID else { return false }
         pendingRead = nil
         startupFallback = nil
-        if snapshot.error == nil {
+        if request.startupFallback != nil {
+            // 起動時に戻しただけのフォルダを、z の順位を決める移動の回数に数えない。代わりに開いた親フォルダも同じ。
+            lastReadPath = snapshot.directory.path
+        } else if snapshot.error == nil {
             let path = snapshot.directory.path
             if lastReadPath?.utf8.elementsEqual(path.utf8) != true { visitedPath = path }
             lastReadPath = path
@@ -541,6 +549,8 @@ public struct PaneState {
                 lostSelection = names.isEmpty ? nil : (names, true)
             }
         }
+        // 起動時に無くなっていたフォルダの代わりに開いた親フォルダへ、前回の並び順を引き継がない。
+        if !directory.path.utf8.elementsEqual(snapshot.directory.path.utf8) { sortOrder = .standard }
         directory = snapshot.directory
         listing = snapshot.listing
         entries = listing.rows(in: sortOrder)

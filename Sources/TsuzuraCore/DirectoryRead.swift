@@ -103,7 +103,14 @@ public struct DirectoryRead: Sendable {
 
     public func load() -> Snapshot {
         var location = directory
-        if let startupFallback, fileSystem.isMissingDirectory(location) { location = startupFallback }
+        if let startupFallback {
+            // 残っている一番近い親フォルダを開く。ルートしか残っていなければホームを開く。
+            while location.path != "/", fileSystem.isMissingDirectory(location) {
+                let parent = (location.path as NSString).deletingLastPathComponent
+                location = parent == "/" ? startupFallback : URL(filePath: parent, directoryHint: .isDirectory)
+                if parent == "/" { break }
+            }
+        }
         do {
             let rows = try fileSystem.contents(of: location, showsHiddenFiles: showsHiddenFiles)
             var focusedFile: FileEntry?

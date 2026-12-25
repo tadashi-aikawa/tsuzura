@@ -84,10 +84,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let destination = moved.values.first else { throw CocoaError(.fileWriteUnknown) }
                 return destination
             }
-            let pane = PaneController(state: PaneState(lastDirectoryPath: defaults.string(forKey: BrowserWindowController.lastDirectoryKey),
-                                                       home: home, fileSystem: fileSystem),
-                                      home: home, visitedFolders: visits)
-            let browser = BrowserWindowController(pane: pane, warmUpPreviewOnFirstDraw: true)
+            let recentFileSearch = SpotlightRecentFiles(), descendantSearch = DescendantSearch()
+            let browser = BrowserWindowController(defaults: defaults, home: home, warmUpPreviewOnFirstDraw: true) { saved in
+                PaneController(state: PaneState(restoring: saved, home: home, fileSystem: fileSystem),
+                               home: home, visitedFolders: visits, recentFileSearch: recentFileSearch,
+                               descendantSearch: descendantSearch)
+            }
             self.browser = browser
             let globalHotKey = GlobalHotKeyController(browser: browser)
             self.globalHotKey = globalHotKey

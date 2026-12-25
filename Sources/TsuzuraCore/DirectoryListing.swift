@@ -90,7 +90,8 @@ private func directoryItemListedBefore(_ lhs: String, _ lhsIsDirectory: Bool, _ 
     return lhs.localizedStandardCompare(rhs) == .orderedAscending
 }
 
-public enum PaneSortOrder: Sendable {
+/// 生の値はタブと分割の保存にそのまま使う。
+public enum PaneSortOrder: String, Codable, Sendable {
     case standard, oldestFirst, newestFirst
 }
 

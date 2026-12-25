@@ -179,7 +179,7 @@ image = "~/Pictures/faces/jinrai.webp"
 open -a TSUZURA ~/Downloads
 ```
 
-TSUZURAが起動していなければ起動してから開きます。ファイル操作中は移動しません。
+TSUZURAが起動していなければ、起動して[前回のタブと分割](files.md#起動し直したあとに続ける)を戻してから開きます。ファイル操作中は移動しません。
 
 ### ファイルをエディターで開く
 

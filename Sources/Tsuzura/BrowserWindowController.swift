@@ -14,6 +14,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     let preview: PreviewController
     fileprivate let keyWindowCheck: ((NSWindow) -> Bool)?
     fileprivate let defaults: UserDefaults
+    private let tabsStore: SavedTabsStore
+    /// タブと分割を変えてから保存するまで待つ時間。強制終了で失うのは、最大でこの間の変更になる。
+    static let tabsSaveDelay: Duration = .seconds(1)
+    private var tabsSaveTask: Task<Void, Never>?
+    private var exceedsTabsLimit = false
+    private var tabsLayout: SavedTabsStore.Layout { tabs.items.map(\.arrangement.tree) }
     static let lastDirectoryKey = "lastDirectoryPath"
     static let editorHistoryKey = "editorFileHistory"
     static let gitViewHistoryKey = "gitViewHistory"
@@ -60,13 +66,37 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private var userWindowSize: NSSize?
     private var liveResizeStartSize: NSSize?
 
-    init(pane: PaneController, defaults: UserDefaults = .standard, preview: PreviewController = PreviewController(),
-         keyWindowCheck: ((NSWindow) -> Bool)? = nil, window: BrowserWindow = BrowserWindow(),
-         startupVisibleFrame: NSRect? = nil, warmUpPreviewOnFirstDraw: Bool = false) {
+    /// 前回の終了時のタブと分割で始める。
+    convenience init(defaults: UserDefaults = .standard, home: URL, preview: PreviewController = PreviewController(),
+                     keyWindowCheck: ((NSWindow) -> Bool)? = nil, window: BrowserWindow = BrowserWindow(),
+                     startupVisibleFrame: NSRect? = nil, warmUpPreviewOnFirstDraw: Bool = false,
+                     makePane: (SavedTabs.Pane) -> PaneController) {
+        let store = SavedTabsStore(defaults: defaults)
+        let saved = store.load(lastDirectoryPath: defaults.string(forKey: Self.lastDirectoryKey), home: home)
+        self.init(tabs: TabList(saved.tabs.map { PaneWorkspace(restoring: $0, makePane: makePane) },
+                                selectedIndex: saved.selectedTab),
+                  tabsStore: store, defaults: defaults, preview: preview, keyWindowCheck: keyWindowCheck, window: window,
+                  startupVisibleFrame: startupVisibleFrame, warmUpPreviewOnFirstDraw: warmUpPreviewOnFirstDraw)
+    }
+
+    convenience init(pane: PaneController, defaults: UserDefaults = .standard, preview: PreviewController = PreviewController(),
+                     keyWindowCheck: ((NSWindow) -> Bool)? = nil, window: BrowserWindow = BrowserWindow(),
+                     startupVisibleFrame: NSRect? = nil, warmUpPreviewOnFirstDraw: Bool = false) {
+        self.init(tabs: TabList(first: PaneWorkspace(pane: pane)), tabsStore: SavedTabsStore(defaults: defaults),
+                  defaults: defaults, preview: preview,
+                  keyWindowCheck: keyWindowCheck, window: window, startupVisibleFrame: startupVisibleFrame,
+                  warmUpPreviewOnFirstDraw: warmUpPreviewOnFirstDraw)
+    }
+
+    private init(tabs: TabList<PaneWorkspace>, tabsStore: SavedTabsStore, defaults: UserDefaults, preview: PreviewController,
+                 keyWindowCheck: ((NSWindow) -> Bool)?, window: BrowserWindow,
+                 startupVisibleFrame: NSRect?, warmUpPreviewOnFirstDraw: Bool) {
+        self.tabsStore = tabsStore
         self.preview = preview
         self.defaults = defaults
-        pane.operations.editorHistory = RecentPaths(paths: defaults.object(forKey: Self.editorHistoryKey) as? [String] ?? [])
-        pane.operations.gitViewHistory = RecentPaths(paths: defaults.object(forKey: Self.gitViewHistoryKey) as? [String] ?? [])
+        let operations = tabs.active.activePane.operations
+        operations.editorHistory = RecentPaths(paths: defaults.object(forKey: Self.editorHistoryKey) as? [String] ?? [])
+        operations.gitViewHistory = RecentPaths(paths: defaults.object(forKey: Self.gitViewHistoryKey) as? [String] ?? [])
         if let saved = defaults.object(forKey: Self.previewFractionKey) as? Double,
            saved.isFinite, saved > 0, saved < 1 {
             savedPreviewFraction = CGFloat(saved)
@@ -79,8 +109,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         gitDiffLayout = defaults.string(forKey: Self.gitDiffLayoutKey).flatMap(GitDiffLayout.init(rawValue:)) ?? .split
         gitImageMode = defaults.string(forKey: Self.gitImageModeKey).flatMap(GitImageMode.init(rawValue:)) ?? .pair
         self.keyWindowCheck = keyWindowCheck
-        tabs = TabList(first: PaneWorkspace(pane: pane))
+        self.tabs = tabs
         super.init(window: window)
+        tabsStore.knownLayout = tabsLayout
         if warmUpPreviewOnFirstDraw {
             needsWebWarmUp = true
             titleBar.afterFirstDraw = { [weak self] in self?.updatePreview() }
@@ -112,13 +143,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         tabBar.moveSelected = { [weak self] index in
             self?.tabs.moveSelected(to: index)
             self?.updateTitle()
+            self?.saveTabsSoon()
         }
         content.addSubview(tabBar)
-        configure(workspace)
+        // 前回のサイズが壊れていないかは、1ペインの最小サイズで調べる。戻した分割が入らない分は、配置するときに広げる。
+        let minimum = minimumFrameSize(of: window)
+        for pane in panes { pane.isActivePane = pane === activePane }
+        // ペインのビューを作るとプレビューも現れる。先にタブの行を除いた高さを決め、一覧とプレビューの高さをそろえる。
+        updateTitle()
+        updateTabBarHeight()
         workspace.frame = split.bounds
         split.addArrangedSubview(workspace)
-        if shouldShowPreview { showPreview() }
-        let minimum = minimumFrameSize(of: window)
+        for tab in tabs.items { configure(tab) }
+        workspace.showPanes()
+        if shouldShowPreview && !isPreviewVisible { showPreview() }
         if let data = defaults.data(forKey: Self.windowSizeKey),
            let saved = try? JSONDecoder().decode(NSSize.self, from: data),
            saved.width.isFinite, saved.height.isFinite,
@@ -126,9 +164,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             userWindowSize = saved
         }
         positionWindow(in: startupVisibleFrame ?? (NSScreen.main ?? window.screen)?.visibleFrame)
-        window.initialFirstResponder = pane.table
-        _ = window.makeFirstResponder(pane.table)
-        updateTitle()
+        window.initialFirstResponder = activePane.table
+        _ = window.makeFirstResponder(activePane.table)
         updatePreview()
     }
 
@@ -142,7 +179,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         tab.didChangeLayout = { [weak self] in
             self?.updateMinimumSize()
             self?.updateTitle()
+            self?.saveTabsSoon()
         }
+        tab.didMoveDivider = { [weak self] in self?.saveTabsSoon() }
         tab.widthForSplitting = { [weak self] width in
             guard let self, isPreviewEnabled, !isPreviewVisible else { return width }
             return workspaceWidthWithPreview
@@ -231,6 +270,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             let tab = PaneWorkspace(pane: activePane.splitCopy(gitReader: gitReader))
             configure(tab)
             tabs.insert(tab)
+            saveTabsSoon()
         case .next: tabs.next()
         case .previous: tabs.previous()
         case .close:
@@ -266,6 +306,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         }
         closing.panes.forEach { $0.prepareForClose() }
         tabs.close(at: index)
+        saveTabsSoon()
         if isActive {
             showTab(replacing: closing)
         } else {
@@ -288,6 +329,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         // ペインの入れ替え中に届くリサイズ通知で、ドラッグして決めた比率を上書きしない。
         isRestoringPreview = true
         previous.removeFromSuperview()
+        workspace.showPanes()
         split.insertArrangedSubview(workspace, at: 0)
         workspace.activePane.isActivePane = true
         activePane.recordGitView()
@@ -303,6 +345,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         // プレビューの表示・非表示で本文の折り返しが変わる。最終の幅で位置を戻す。
         workspace.layoutSubtreeIfNeeded()
         for pane in workspace.panes { pane.fileEditor?.restoreViewport() }
+        saveTabsSoon()
     }
 
     private func updateTabBarHeight() {
@@ -374,9 +417,29 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         window?.makeFirstResponder(activePane.preferredResponder)
     }
 
-    func saveWindowState() {
-        // 隠したまま強制終了しても、アクティブなペインのフォルダを次回の起動で開けるようにする。
+    /// 隠すときと終了するときのほか、強制終了に備えて、タブと分割が変わったあとにも保存する。フォルダの移動だけでは保存しない。
+    /// 続けて変えた分は1回で書く。分割や新しいタブで開くフォルダも、待つ間に決まる。
+    private func saveTabsSoon() {
+        guard tabsSaveTask == nil else { return }
+        tabsSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.tabsSaveDelay)
+            guard !Task.isCancelled else { return }
+            self?.saveTabs()
+        }
+    }
+
+    private func saveTabs() {
+        tabsSaveTask?.cancel()
+        tabsSaveTask = nil
+        let isSaved = tabsStore.save(SavedTabs(tabs: tabs.items.map(\.saved), selectedTab: tabs.selectedIndex), layout: tabsLayout)
+        if !isSaved && !exceedsTabsLimit { activePane.setStatus("タブか分割が多すぎるため、いまの並びは次の起動で戻せません") }
+        exceedsTabsLimit = !isSaved
+        // タブの保存を読めないときに開くフォルダ。
         defaults.set(activePane.directoryPath, forKey: Self.lastDirectoryKey)
+    }
+
+    func saveWindowState() {
+        saveTabs()
         defaults.set(activePane.operations.editorHistory.paths, forKey: Self.editorHistoryKey)
         defaults.set(activePane.operations.gitViewHistory.paths, forKey: Self.gitViewHistoryKey)
         if let userPreviewFraction {

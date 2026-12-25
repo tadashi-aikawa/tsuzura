@@ -72,6 +72,7 @@ final class PaneWorkspace: NSView {
     var titleDidChange: (() -> Void)?
     var togglePreview: (() -> Void)?
     var didChangeLayout: (() -> Void)?
+    var didMoveDivider: (() -> Void)?
     var widthForSplitting: ((CGFloat) -> CGFloat)?
     var closeTabOrHide: (() -> Void)?
     var closeTab: (() -> Void)?
@@ -93,12 +94,39 @@ final class PaneWorkspace: NSView {
         arrangement = PaneLayout(first: id)
         controllers = [id: pane]
         super.init(frame: .zero)
-        install(pane)
+        connect(pane)
+        addSubview(pane.view)
+    }
+
+    /// 前回の終了時のタブを戻す。`showPanes()` を呼ぶまで、ペインのビューを作らず一覧も読まない。
+    init(restoring tab: SavedTabs.Tab, makePane: (SavedTabs.Pane) -> PaneController) {
+        var controllers: [UUID: PaneController] = [:]
+        let tree = tab.layout.map { saved in
+            let id = UUID()
+            controllers[id] = makePane(saved)
+            return id
+        }
+        arrangement = PaneLayout(tree: tree, active: tree.panes[tab.activePane])
+        self.controllers = controllers
+        super.init(frame: .zero)
+        panes.forEach(connect)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    private func install(_ pane: PaneController) {
+    /// 次の起動で戻すタブ。
+    var saved: SavedTabs.Tab {
+        SavedTabs.Tab(layout: arrangement.tree.map { controllers[$0]!.saved },
+                      activePane: arrangement.panes.firstIndex(of: arrangement.active)!)
+    }
+
+    func showPanes() {
+        for pane in panes where pane.viewIfLoaded?.superview !== self { addSubview(pane.view) }
+        // 操作中のペインからはみ出す候補一覧に、ほかのペインを重ねない。
+        if subviews.last !== activePane.view { addSubview(activePane.view, positioned: .above, relativeTo: nil) }
+    }
+
+    private func connect(_ pane: PaneController) {
         pane.workspace = self
         pane.focusOpenEditor = { [weak self] url, file in self?.focusOpenEditor?(url, file) }
         pane.cursorDidChange = { [weak self, weak pane] in
@@ -109,7 +137,6 @@ final class PaneWorkspace: NSView {
         pane.titleDidChange = { [weak self] in self?.titleDidChange?() }
         pane.togglePreview = { [weak self] in self?.togglePreview?() }
         pane.layoutCommand = { [weak self] command in self?.handle(command) }
-        addSubview(pane.view)
     }
 
     private func refuse(_ pane: PaneController, _ reason: String) {
@@ -148,7 +175,8 @@ final class PaneWorkspace: NSView {
             guard arrangement.split(axis, new: id, in: splitBounds) else { return }
             let pane = original.splitCopy()
             controllers[id] = pane
-            install(pane)
+            connect(pane)
+            addSubview(pane.view)
         case .move(let direction):
             arrangement.move(direction, in: bounds)
             return
@@ -388,7 +416,9 @@ final class PaneWorkspace: NSView {
             if let existing = dividers[id] { view = existing }
             else {
                 view = PaneDividerView()
-                addSubview(view)
+                view.didMove = { [weak self] in self?.didMoveDivider?() }
+                // 操作中のペインからはみ出す候補一覧に、境目の線を重ねない。
+                addSubview(view, positioned: .below, relativeTo: nil)
                 dividers[id] = view
             }
             view.handle = handle
@@ -399,6 +429,7 @@ final class PaneWorkspace: NSView {
 
 private final class PaneDividerView: NSView {
     var handle: PaneLayout.DividerFrame?
+    var didMove: (() -> Void)?
     private var dragOffset: CGFloat = 0
 
     override func resetCursorRects() {
@@ -424,5 +455,6 @@ private final class PaneDividerView: NSView {
         handle.move(to: (handle.axis == .columns ? point.x : point.y) - dragOffset)
         superview.needsLayout = true
         superview.layoutSubtreeIfNeeded()
+        didMove?()
     }
 }
