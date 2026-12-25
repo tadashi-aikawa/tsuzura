@@ -167,6 +167,7 @@ final class GitView: NSView {
     var headingSearchInvalidated: (() -> Void)?
     var rowClicked: (() -> Void)?
     var syncRequested: ((GitSync.Action, GitCommitGraph) -> Void)?
+    var switchRequested: ((String, GitCommitGraph) -> Void)?
 
     func showSync(_ value: String?, feedback: String = "") {
         web.callAsyncJavaScript("gitGraph.running(action, feedback)",
@@ -801,6 +802,44 @@ final class GitView: NSView {
             statusMessage = "pushするコミットがありません"
         } else {
             syncRequested?(.push, graph)
+        }
+    }
+
+    /// B。一覧かグラフのラベルで固定したブランチへ切り替える。一覧を隠していても使える。
+    func requestSwitch() {
+        keys.discardRejected = true
+        guard let graph, loading == nil else {
+            statusMessage = "グラフの更新後にもう一度Shift+Bを入力してください"
+            return
+        }
+        guard case .branch(let ref) = state.pin, !ref.hasPrefix("refs/tags/") else {
+            statusMessage = "切り替えるブランチを、一覧かグラフのラベルのクリックで選んでください"
+            return
+        }
+        switchRequested?(ref, graph)
+    }
+
+    /// C。直前のコミットを修正する作業ツリーと、グラフで見えている直前のコミット。
+    /// 変更の無い作業ツリーには未コミット変更の行が無いので、このGitビューのHEADの行からも始められる。
+    /// `shown` は一覧に出しているステージ。読み直したものと照らし、見ていない変更を取り込まない。
+    /// HEADの行では一覧に出していないので nil。欄に並べるファイルで確かめる。
+    func amendTarget() throws -> (reader: GitViewReader, head: String?, shown: GitStaging?) {
+        guard let graph, loading == nil else {
+            throw GitViewError.failed("グラフの更新後にもう一度Shift+Cを入力してください")
+        }
+        guard let row = state.selection, state.visibleRows.contains(row) else {
+            throw GitViewError.failed("直前のコミットの行を選んでください")
+        }
+        switch row {
+        case .uncommitted, .worktree:
+            guard let reader = reader(for: row) else { throw GitViewError.noWorktree }
+            guard treeRevision != nil, !isReadingFileList, let staging, reader.sameWorktree(as: staging.reader),
+                  staging.repository == graph.syncRepository else {
+                throw GitViewError.failed("一覧の更新後にもう一度Shift+Cを入力してください")
+            }
+            return (reader, graph.worktrees.first { $0.selection == row }?.head, staging)
+        case .commit(let hash) where hash == graph.head: return (reader, hash, nil)
+        case .commit, .range: throw GitViewError.failed("修正できるのは直前のコミットだけです")
         }
     }
 
@@ -1515,6 +1554,18 @@ final class GitView: NSView {
                     return
                 }
                 view.syncRequested?(action, graph)
+                return
+            }
+            if let ref = body["switchTo"] as? String {
+                guard message.webView === view.web, message.name == "selectCommit",
+                      version == view.displayedRevision, view.refsAvailable, let graph = view.graph,
+                      graph.refs.contains(where: { $0.ref.utf8.elementsEqual(ref.utf8) }) else { return }
+                view.rowClicked?()
+                guard !view.readingGraph else {
+                    view.statusMessage = "グラフの更新後にもう一度切り替えてください"
+                    return
+                }
+                view.switchRequested?(ref, graph)
                 return
             }
             // 押したラベル・丸・一覧の行が指すもの。選ぶのと一緒に固定を付け外しする。

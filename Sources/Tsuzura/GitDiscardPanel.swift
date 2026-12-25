@@ -1,7 +1,43 @@
 import AppKit
 import TsuzuraCore
 
-final class GitDiscardPanel: NSView {
+/// Enterで実行し、Escで取り消す確認パネル。ウィンドウは開いている間のキーをすべて渡す。
+protocol GitConfirmPanel: NSView {
+    var finish: ((Bool) -> Void)? { get set }
+}
+
+extension GitConfirmPanel {
+    func handle(_ event: NSEvent) {
+        guard !event.isARepeat else { return }
+        switch KeyStroke(event: event) {
+        case KeyStroke("\r"): finish?(true)
+        case KeyStroke("\u{1b}"): finish?(false)
+        default: break
+        }
+    }
+}
+
+extension GitDiffFile {
+    /// パネルに並べる1行。ファイルツリーと同じ状態の印と、中央を省くパス。
+    @MainActor func panelRow() -> (mark: NSTextField, path: NSTextField) {
+        let (letter, color): (String, NSColor) = switch status {
+        case .added: ("A", PaneStyle.gitAdded)
+        case .modified: ("M", PaneStyle.gitModified)
+        case .deleted: ("D", PaneStyle.gitConflict)
+        case .renamed: ("R", PaneStyle.gitUntracked)
+        }
+        let mark = NSTextField(labelWithString: letter)
+        mark.font = PaneFont.gitStatus
+        mark.textColor = color
+        let name = NSTextField(labelWithString: path)
+        name.font = .systemFont(ofSize: 12)
+        name.toolTip = path
+        name.lineBreakMode = .byTruncatingMiddle
+        return (mark, name)
+    }
+}
+
+final class GitDiscardPanel: NSView, GitConfirmPanel {
     let title: NSTextField
     private let root: NSTextField
     let target: NSTextField
@@ -69,22 +105,10 @@ final class GitDiscardPanel: NSView {
         for label in [root, target] { label.lineBreakMode = .byTruncatingMiddle }
         if multiple {
             for file in plan.discardPreview(in: files, limit: 5) {
-                let (mark, color): (String, NSColor) = switch file.status {
-                case .added: ("A", PaneStyle.gitAdded)
-                case .modified: ("M", PaneStyle.gitModified)
-                case .deleted: ("D", PaneStyle.gitConflict)
-                case .renamed: ("R", PaneStyle.gitUntracked)
-                }
-                let badge = NSTextField(labelWithString: mark)
-                badge.font = PaneFont.gitStatus
-                badge.textColor = color
-                let name = NSTextField(labelWithString: file.path)
-                name.font = .systemFont(ofSize: 12)
-                name.toolTip = file.path
-                name.lineBreakMode = .byTruncatingMiddle
-                rows.append((badge, name))
-                addSubview(badge)
-                addSubview(name)
+                let row = file.panelRow()
+                rows.append(row)
+                addSubview(row.mark)
+                addSubview(row.path)
             }
             if plan.count > rows.count { more.stringValue = "ほか\(plan.count - rows.count)件" }
         }
@@ -122,15 +146,6 @@ final class GitDiscardPanel: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     @objc private func choose(_ sender: NSButton) { finish?(sender === restore) }
-
-    func handle(_ event: NSEvent) {
-        guard !event.isARepeat else { return }
-        switch KeyStroke(event: event) {
-        case KeyStroke("\r"): finish?(true)
-        case KeyStroke("\u{1b}"): finish?(false)
-        default: break
-        }
-    }
 
     override func mouseDown(with event: NSEvent) {
         if !panel.contains(convert(event.locationInWindow, from: nil)) { finish?(false) }

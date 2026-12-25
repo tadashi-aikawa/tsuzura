@@ -4,8 +4,13 @@ import TsuzuraCore
 /// ファイル用の入力・変換・描画を共用する。保存した下書きはパネルを閉じるまでメモリに置く。
 final class GitCommitPanel: NSView {
     let editor: FileEditorView
-    private let title = NSTextField(labelWithString: "コミットメッセージ")
-    private let target = NSTextField(labelWithString: "")
+    let title = NSTextField(labelWithString: "コミットメッセージ")
+    let target = NSTextField(labelWithString: "")
+    /// 修正する直前のコミットのhashと件名。新しいコミットでは nil。
+    let amended: NSTextField?
+    /// 修正で足すステージ済みの変更。HEADの行から始めると一覧に出ていないので、ここで確かめる。
+    private var rows: [(mark: NSTextField, path: NSTextField)] = []
+    private let more = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "")
     private let position = NSTextField(labelWithString: "")
     private var panel = NSRect.zero
@@ -14,13 +19,34 @@ final class GitCommitPanel: NSView {
     private var notice = ""
     var finish: ((String?) -> Void)?
 
-    init(_ changes: GitStaging, board: NSPasteboard) {
-        editor = FileEditorView(file: .commitMessage, board: board, tracksGit: false)
+    init(_ plan: GitStaging.Plan, board: NSPasteboard) {
+        let changes = plan.snapshot
+        editor = FileEditorView(file: .commitMessage(plan.amending?.message ?? ""), board: board, tracksGit: false)
+        amended = plan.amending.map { NSTextField(labelWithString: "\($0.hash.prefix(7))  \($0.subject)") }
         super.init(frame: .zero)
         autoresizingMask = [.width, .height]
         wantsLayer = true
         title.font = .boldSystemFont(ofSize: 13)
         target.stringValue = "\(changes.branch)　ステージ済み \(changes.count)件"
+        if let amended {
+            title.stringValue = "直前のコミットを修正"
+            if changes.count == 0 { target.stringValue = "\(changes.branch)　メッセージだけ" }
+            amended.font = .systemFont(ofSize: 12)
+            amended.textColor = .secondaryLabelColor
+            amended.lineBreakMode = .byTruncatingTail
+            amended.toolTip = plan.amending?.hash
+            addSubview(amended)
+            let files = changes.stagedFiles
+            rows = files.prefix(3).map { $0.panelRow() }
+            for row in rows { for label in [row.mark, row.path] { addSubview(label) } }
+            if files.count > rows.count {
+                more.stringValue = "ほか\(files.count - rows.count)件"
+                more.toolTip = files.dropFirst(rows.count).prefix(50).map(\.path).joined(separator: "\n")
+                more.font = .systemFont(ofSize: 12)
+                more.textColor = .secondaryLabelColor
+                addSubview(more)
+            }
+        }
         target.toolTip = changes.root.path
         target.alignment = .right
         target.lineBreakMode = .byTruncatingMiddle
@@ -29,7 +55,9 @@ final class GitCommitPanel: NSView {
         for label in [status, position] { label.font = PaneFont.monospaced(ofSize: 12, weight: .regular) }
         for view in [editor, title, target, status, position] as [NSView] { addSubview(view) }
         editor.statusChanged = { [weak self] in self?.updateStatus() }
-        _ = editor.key("i")
+        // 修正は既にある文を直すので、ファイルと同じくノーマルモードで始める。
+        // ステージした変更を足すだけなら、文を変えずに ZZ で確定できる。
+        if amended == nil { _ = editor.key("i") } else { editor.model.savesUnchanged = true }
         updateStatus()
     }
 
@@ -38,12 +66,27 @@ final class GitCommitPanel: NSView {
     override func layout() {
         super.layout()
         let width = max(0, min(510, bounds.width - 28))
-        let height = max(0, min(210, bounds.height - 24))
+        let line: CGFloat = amended == nil ? 0 : 20
+        // 高さが足りないときはファイルの行を省く。件数と本文は残す。
+        let labels = rows.map(\.path) + (more.stringValue.isEmpty ? [] : [more])
+        let full = labels.isEmpty ? 0 : 18 * CGFloat(labels.count) + 6
+        let list = 210 + line + full <= bounds.height - 24 ? full : 0
+        let height = max(0, min(210 + line + list, bounds.height - 24))
         panel = NSRect(x: floor(bounds.midX - width / 2), y: floor(bounds.midY - height / 2),
                        width: width, height: height)
         title.frame = NSRect(x: panel.minX + 12, y: panel.maxY - 25, width: 142, height: 19)
         target.frame = NSRect(x: title.frame.maxX, y: title.frame.minY, width: max(0, width - 166), height: 19)
-        editor.frame = NSRect(x: panel.minX + 1, y: panel.minY + 27, width: max(0, width - 2), height: max(0, height - 58))
+        amended?.frame = NSRect(x: panel.minX + 12, y: panel.maxY - 45, width: max(0, width - 24), height: 17)
+        editor.frame = NSRect(x: panel.minX + 1, y: panel.minY + 27, width: max(0, width - 2),
+                              height: max(0, height - 58 - line - list))
+        for (index, label) in labels.enumerated() {
+            label.isHidden = list == 0
+            label.frame = NSRect(x: panel.minX + 32, y: panel.maxY - 49 - 18 * CGFloat(index + 1),
+                                 width: max(0, width - 44), height: 17)
+            guard index < rows.count else { continue }
+            rows[index].mark.isHidden = label.isHidden
+            rows[index].mark.frame = NSRect(x: panel.minX + 12, y: label.frame.minY, width: 16, height: 16)
+        }
         status.frame = NSRect(x: panel.minX + 12, y: panel.minY + 4, width: max(0, width - 100), height: 18)
         position.frame = NSRect(x: panel.maxX - 88, y: status.frame.minY, width: 76, height: 18)
         needsDisplay = true
@@ -107,7 +150,7 @@ final class GitCommitPanel: NSView {
             return true
         }
         busy = true
-        notice = "コミット中…"
+        notice = amended == nil ? "コミット中…" : "修正中…"
         finish?(model.text)
         return true
     }

@@ -199,6 +199,15 @@ section[data-v-historyrefs] { flex: 1; min-height: 0; overflow: auto; padding-bl
 }
 .pull[data-v-historyrefs] { color: var(--behind);
 }
+/* TSUZURA: 切り替えは、指した行と固定した行だけに出す。件数は左へ寄せて残す。 */
+.switch[data-v-historyrefs] { position: absolute; top: 4px; right: 10px; color: var(--fg-mid); opacity: 0;
+}
+.branch-line:is(:hover, :focus-within, :has(.pinned)) .switch[data-v-historyrefs] { opacity: 1;
+}
+.branch-line:is(:hover, :focus-within, :has(.pinned)) .switch[data-v-historyrefs]:disabled { opacity: .4;
+}
+.branch-line[data-v-historyrefs]:has(.switch):is(:hover, :focus-within, :has(.pinned)) :is(.branch-row, .topline) { padding-right: 78px;
+}
 .sync[data-v-historyrefs]:enabled:hover { background: var(--fg); border-color: var(--fg); color: var(--bg);
 }
 .sync[data-v-historyrefs]:disabled { opacity: .4; cursor: wait;

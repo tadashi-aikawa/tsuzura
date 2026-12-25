@@ -5,7 +5,10 @@ import Foundation
 /// 互いに打ち消す場合もツリーに残す。gs の HEAD→作業ツリーの一覧は変えない。
 package struct GitStaging: Sendable {
     package enum Action: Equatable, Sendable {
-        case toggle, toggleAll, discard, discardAll, commit
+        case toggle, toggleAll, discard, discardAll, commit, amend
+
+        /// メッセージの欄を開く操作か。
+        package var writesCommit: Bool { self == .commit || self == .amend }
     }
 
     package let reader: GitViewReader
@@ -66,7 +69,7 @@ package struct GitStaging: Sendable {
 
     // porcelain v2 の X、インデックスのモード、blob、パスを照合する。
     // 作業ツリーだけの追記や未追跡の追加はコミットの対象を変えない。
-    private func indexEntries() throws -> [Data: [Data]] {
+    private static func indexEntries(_ status: Data) throws -> [Data: [Data]] {
         var entries: [Data: [Data]] = [:]
         for record in try GitViewRead.records(status) where record.starts(with: "1 ".utf8) {
             let fields = record.split(separator: 32, maxSplits: 8, omittingEmptySubsequences: false)
@@ -75,6 +78,15 @@ package struct GitStaging: Sendable {
         }
         return entries
     }
+
+    /// 同じ作業ツリーで、ブランチ・HEAD・ステージ済みの変更が同じか。
+    package func hasSameIndex(as other: GitStaging) throws -> Bool {
+        try location == other.location && branchHeaders == other.branchHeaders && staged == other.staged
+            && Self.indexEntries(status) == Self.indexEntries(other.status)
+    }
+
+    /// ステージ済みの変更。閉じたフォルダの分もツリー順に並べる。
+    package var stagedFiles: [GitDiffFile] { GitDiffFile.treeOrder(Array(staged.values)) }
 
     func entry(for key: Data) -> GitDiffFile? {
         guard var file = unstaged[key] ?? staged[key] else { return nil }
@@ -90,10 +102,15 @@ package struct GitStaging: Sendable {
         return GitDiffFile.treeOrder(Array(merged.values))
     }
 
+    /// 最初のコミットの前は nil。
+    var head: String? {
+        let oid = branchHeaders.first.map { String(decoding: $0.dropFirst("# branch.oid ".utf8.count), as: UTF8.self) }
+        return oid == "(initial)" ? nil : oid
+    }
+
     package func base(for file: GitDiffFile) -> GitDiffBase {
-        let head = branchHeaders.first.map { String(decoding: $0.dropFirst("# branch.oid ".utf8.count), as: UTF8.self) }
-        return file.showsStaged
-            ? GitDiffBase(old: head == "(initial)" ? nil : head, new: GitDiffBase.index)
+        file.showsStaged
+            ? GitDiffBase(old: head, new: GitDiffBase.index)
             : GitDiffBase(old: GitDiffBase.index, new: nil)
     }
 
@@ -113,6 +130,9 @@ package struct GitStaging: Sendable {
         case .commit:
             guard !staged.isEmpty else { throw GitViewError.failed("ステージ済みの変更がありません") }
             return Plan(snapshot: self, operation: .commit, paths: [])
+        case .amend:
+            // 直前のコミットとpush済みかを読む必要があるので、`GitViewReader.amendment()` だけが計画を作る。
+            throw GitViewError.failed("直前のコミットを読み込めませんでした")
         case .toggle, .toggleAll:
             let additions = targets(in: unstaged)
             let remove = action == .toggle && scope == nil ? file?.showsStaged == true : additions.isEmpty
@@ -134,6 +154,9 @@ package struct GitStaging: Sendable {
     package struct Plan: Sendable {
         package enum Operation: String, Sendable {
             case stage = "ステージ", unstage = "アンステージ", discard = "変更の取り消し", commit = "コミット"
+            case amend = "直前のコミットの修正"
+
+            package var writesCommit: Bool { self == .commit || self == .amend }
         }
         package let snapshot: GitStaging
         package let operation: Operation
@@ -141,6 +164,8 @@ package struct GitStaging: Sendable {
         package private(set) var folder: GitViewState.Folder? = nil
         package private(set) var entireWorktree = false
         package private(set) var skipped = 0
+        /// 修正する直前のコミット。`operation` が `.amend` のときだけある。
+        package var amending: Amendment? = nil
         package var count: Int { paths.count }
         package var trashCount: Int { paths.filter(snapshot.untracked.contains).count }
         package var singlePath: String? { count == 1 ? String(data: paths[0], encoding: .utf8) : nil }
@@ -251,13 +276,13 @@ package struct GitStaging: Sendable {
             }
         }
 
-        func execute(message: String = "", trash: @escaping @Sendable (URL) throws -> Void) async throws {
+        /// `checked` は、変更を照らし終えてから書き込むまでの間の割り込みを、テストで起こすために使う。
+        func execute(message: String = "", trash: @escaping @Sendable (URL) throws -> Void,
+                     checked: @escaping @Sendable () throws -> Void = {}) async throws {
             let reader = snapshot.reader
             let current = try await reader.staging()
-            guard let location = snapshot.location, current.location == location, !current.blocked,
-                  current.branchHeaders == snapshot.branchHeaders, current.staged == snapshot.staged,
-                  try current.indexEntries() == snapshot.indexEntries() else {
-                throw GitViewError.failed("ブランチまたはステージが変わりました。変更を確認してください")
+            guard let location = snapshot.location, !current.blocked, try current.hasSameIndex(as: snapshot) else {
+                throw Self.indexChanged
             }
             if operation == .stage || operation == .discard {
                 guard paths.allSatisfy({ key in
@@ -272,14 +297,51 @@ package struct GitStaging: Sendable {
                 }
             }
             try await FileIO.run {
-                Result { try run(location, message: message, trash: trash) }
+                Result {
+                    try checked()
+                    try run(location, message: message, trash: trash)
+                }
             }.get()
+        }
+
+        private static let indexChanged = GitViewError.failed("ブランチまたはステージが変わりました。変更を確認してください")
+
+        /// 直前のコミットを書き換える。照合は書き込みの直前に行い、ステージの照合を最後に置く。
+        private func amend(_ location: GitSync.Location, message: String, read: GitViewRead,
+                           deadline: ContinuousClock.Instant) throws {
+            guard let amending else { throw GitViewError.invalidOutput }
+            let reader = snapshot.reader
+            let transport = GitTransport()
+            try transport.requireWorktree(location, operation: operation.rawValue, reader: reader, deadline: deadline)
+            // 欄を開いている間にpushされたコミットを書き換えない。
+            try read.requireUnpushed(amending.hash, in: location)
+            guard try read.headBranch() == amending.branch,
+                  try read.line(["rev-parse", "--verify", "HEAD"]) == amending.hash else {
+                throw GitViewError.failed("直前のコミットかブランチが変わりました。履歴を確認してください")
+            }
+            // 編集していない文は、空白の整理もせずそのまま書き戻す。
+            let unedited = amending.isUnedited(message)
+            var args = ["commit", "--amend", unedited ? "--cleanup=verbatim" : "--cleanup=whitespace", "-F", "-"]
+            if snapshot.staged.isEmpty {
+                // メッセージだけを直す。確かめた後にステージされた変更は入れず、ステージに残す。
+                args += ["--only", "--allow-empty"]
+            } else {
+                // 結果が空になるときは --allow-empty を付けず、Gitが断る知らせを見せる。
+                let status = try read.stageStatus()
+                let headers = try GitViewRead.records(status).filter { $0.starts(with: "# branch.".utf8) }
+                guard headers == snapshot.branchHeaders,
+                      try GitStaging.indexEntries(status) == GitStaging.indexEntries(snapshot.status) else {
+                    throw Self.indexChanged
+                }
+            }
+            _ = try transport.run(args, pushing: false, reader: reader, deadline: deadline,
+                                  input: Data((unedited ? amending.original : message).utf8))
         }
 
         private func run(_ location: GitSync.Location, message: String, trash: (URL) throws -> Void) throws {
             let reader = snapshot.reader
             let root = snapshot.root
-            let deadline = ContinuousClock.now + .seconds(operation == .commit ? 300 : 60)
+            let deadline = ContinuousClock.now + .seconds(operation.writesCommit ? 300 : 60)
             let read = GitViewRead(reader, deadline: deadline, bytes: reader.limits.diffBytes, cancelled: { false })
             func validate() throws {
                 try reader.checkIdentity()
@@ -288,15 +350,20 @@ package struct GitStaging: Sendable {
             }
             func write(_ args: [String], input: Data) throws {
                 try validate()
-                let options = operation == .commit ? [] : ["--literal-pathspecs"]
+                let options = operation.writesCommit ? [] : ["--literal-pathspecs"]
                 _ = try GitTransport().run(options + args, pushing: false, reader: reader,
                                            deadline: deadline, input: input)
             }
-            if operation == .commit {
+            if operation.writesCommit {
                 guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !message.utf8.contains(0) else {
                     throw GitViewError.failed("コミットメッセージが空か無効です")
                 }
-                try write(["commit", "--cleanup=whitespace", "-F", "-"], input: Data(message.utf8))
+                if operation == .amend {
+                    try validate()
+                    try amend(location, message: message, read: read, deadline: deadline)
+                } else {
+                    try write(["commit", "--cleanup=whitespace", "-F", "-"], input: Data(message.utf8))
+                }
                 return
             }
 
@@ -327,7 +394,7 @@ package struct GitStaging: Sendable {
                 case .stage: try write(["add", "-A"] + options, input: input)
                 case .unstage: try write(["reset", "-q"] + options, input: input)
                 case .discard: try write(["restore", "--worktree"] + options, input: input)
-                case .commit: break
+                case .commit, .amend: break
                 }
             }
             for (key, path) in trashItems {

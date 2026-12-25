@@ -24,9 +24,15 @@ const PINNED_TITLE = "固定中: もう一度押すかEscで外す";
  * 行を押したら、そのコミットを選び、そのrefを履歴で固定する。TSUZURA: 選択と固定を1つの知らせで送る。
  * `extend` はShift+クリック。履歴と同じく範囲の端を動かすだけで、固定を替えない
  */
-const emit = defineEmits<{ select: [hash: string, ref: string, extend: boolean]; tab: []; sync: [action: string] }>();
+const emit = defineEmits<{
+  select: [hash: string, ref: string, extend: boolean]; tab: []; sync: [action: string]; switch: [ref: string];
+}>();
 function sync(event: MouseEvent, action: string) {
   if (event.isTrusted && !props.running) emit("sync", action);
+}
+/** TSUZURA: 行のブランチへ切り替える。確認はSwiftが出す */
+function switchTo(event: MouseEvent, ref: string) {
+  if (event.isTrusted && !props.running) emit("switch", ref);
 }
 // TSUZURA: 結果を表示している間も次の操作は始められる。
 const fetchResult = computed(() => props.feedback?.action === "fetch" ? props.feedback.label : "");
@@ -112,6 +118,8 @@ defineExpose({ first });
             <span v-for="tree in row.worktrees.filter(tree => tree.root)" :key="tree.root" :title="(tree.primary ? '主のworktree · ' : '') + tree.root">{{ tree.root.replace(/\/+$/, '').split('/').pop() }}<template v-if="dirtyCounts.get(tree.root) ?? tree.dirtyCount"> · 変更{{ dirtyCounts.get(tree.root) ?? tree.dirtyCount }}件</template></span>
           </span>
         </button>
+        <button v-if="row.ref !== graph.branch" class="sync switch" :disabled="!!running"
+          :aria-label="`${shortRef(row.ref)} へ切り替える`" @click.stop="switchTo($event, row.ref)">切り替え</button>
         <div v-if="canSync(row)" class="actions">
           <button v-if="row.status.ahead" class="sync push" :disabled="!!running" :aria-busy="running === 'push'"
             @click.stop="sync($event, 'push')">↑{{ row.status.ahead }} push</button>
@@ -142,10 +150,14 @@ defineExpose({ first });
       <p v-if="filtering && !hits['ブランチ']" class="no-hit">「{{ query.trim() }}」に当たるブランチはありません</p>
       <p v-else-if="!graph.refs.some(r => r.ref.startsWith('refs/heads/'))">ローカルブランチはありません</p>
       <h3 v-if="list.remote.length">リモートのみ{{ filtering ? ` ${list.remote.length}` : "" }}</h3>
-      <button v-for="row in list.remote" :key="row.ref" class="ref-choice" :class="{ pinned: pinned === row.ref }" :data-hash="row.hash" :data-ref="row.ref"
-        :aria-current="selected === row.hash" :aria-pressed="pinned === row.ref">
-        <span class="topline"><strong :title="pinned === row.ref ? `${row.ref}\n${PINNED_TITLE}` : row.ref"><GraphRefIcon kind="remote" /><span>{{ shortRef(row.ref) }}</span><PinMark v-if="pinned === row.ref" /></strong></span>
-      </button>
+      <div v-for="row in list.remote" :key="row.ref" class="branch-line">
+        <button class="ref-choice" :class="{ pinned: pinned === row.ref }" :data-hash="row.hash" :data-ref="row.ref"
+          :aria-current="selected === row.hash" :aria-pressed="pinned === row.ref">
+          <span class="topline"><strong :title="pinned === row.ref ? `${row.ref}\n${PINNED_TITLE}` : row.ref"><GraphRefIcon kind="remote" /><span>{{ shortRef(row.ref) }}</span><PinMark v-if="pinned === row.ref" /></strong></span>
+        </button>
+        <button class="sync switch" :disabled="!!running"
+          :aria-label="`${shortRef(row.ref)} へ切り替える`" @click.stop="switchTo($event, row.ref)">切り替え</button>
+      </div>
       <p v-if="graph.remoteRefsTruncated">リモートのみは新しい512件を表示</p>
     </template>
     <template v-else>
@@ -183,6 +195,11 @@ section { flex: 1; min-height: 0; overflow: auto; padding-block: 3px; }
 .fetch { margin-left: auto; align-self: center; }
 .push, .fetch { color: var(--ahead); }
 .pull { color: var(--behind); }
+/* TSUZURA: 切り替えは、指した行と固定した行だけに出す。件数は左へ寄せて残す。 */
+.switch { position: absolute; top: 4px; right: 10px; color: var(--fg-mid); opacity: 0; }
+.branch-line:is(:hover, :focus-within, :has(.pinned)) .switch { opacity: 1; }
+.branch-line:is(:hover, :focus-within, :has(.pinned)) .switch:disabled { opacity: .4; }
+.branch-line:has(.switch):is(:hover, :focus-within, :has(.pinned)) :is(.branch-row, .topline) { padding-right: 78px; }
 .sync:enabled:hover { background: var(--fg); border-color: var(--fg); color: var(--bg); }
 .sync:disabled { opacity: .4; cursor: wait; }
 .sync[aria-busy=true] { opacity: 1; border-style: dashed; }

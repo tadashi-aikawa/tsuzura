@@ -1475,7 +1475,9 @@ package final class VimEditor {
         }
     }
 
-    private var closeSavingChanges: Action { dirty ? .save(force: false, close: true) : .close(force: false) }
+    /// ZZ と :x を、本文を変えていなくても保存として返す。直前のコミットの修正の欄が、中止と区別するために使う。
+    package var savesUnchanged = false
+    private var closeSavingChanges: Action { dirty || savesUnchanged ? .save(force: false, close: true) : .close(force: false) }
 
     private func command(_ prompt: Prompt) -> Action? {
         let value = prompt.argument

@@ -220,6 +220,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var isSyncing = false
     private(set) var commitPanel: GitCommitPanel?
     private(set) var discardPanel: GitDiscardPanel?
+    private(set) var switchPanel: GitSwitchPanel?
+    var confirmPanel: (any GitConfirmPanel)? { discardPanel ?? switchPanel }
+    /// 直前のコミットか移る先を読み込んでいる間。続けて打った ZZ や Enter を、欄を開く前のGitビューへ渡さない。
+    private var preparingPanel = false
 
     private struct StageInput {
         let action: GitStaging.Action
@@ -242,16 +246,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if stagingQueue != nil {
             guard isActivePane, let tree = git.treeRevision, !git.isReadingFileList,
                   git.state.outline != .shown, git.state.selection?.isWorkingTree == true,
-                  stagingQueue?.last?.action != .commit,
-                  action == .toggleAll || action == .commit || action == .toggle else {
+                  stagingQueue?.last?.action.writesCommit != true,
+                  action == .toggleAll || action.writesCommit || action == .toggle else {
                 setStatus("ステージ操作中のため、この操作は受け付けません")
                 return
             }
             stagingQueue?.append(StageInput(action: action, index: git.state.fileIndex, folder: git.state.activeFolder, tree: tree))
             return
         }
-        guard isActivePane, !isOperating, pushPanel == nil, commitPanel == nil, discardPanel == nil,
+        guard isActivePane, !isOperating, pushPanel == nil, commitPanel == nil, confirmPanel == nil,
               let window = git.window, window.attachedSheet == nil else { return }
+        if action == .amend {
+            startAmend(in: git, window: window)
+            return
+        }
         do {
             guard let plan = try git.plan(action) else { return }
             fileRead?.cancel()
@@ -274,22 +282,206 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             guard action == .commit else { execute(plan, in: git); return }
             holdsLastKey = true
-            let panel = GitCommitPanel(plan.snapshot, board: clipboard.board)
-            panel.frame = view.bounds
-            panel.finish = { [weak self, weak git] message in
-                guard let self, let git else { return }
-                if let message { execute(plan, in: git, message: message) }
-                else {
-                    dismissCommit()
-                    setStatus("コミットを中止しました")
-                }
-            }
-            commitPanel = panel
-            view.addSubview(panel)
-            window.makeFirstResponder(panel.editor.textView)
+            showCommitPanel(plan, in: git, window: window)
         } catch {
-            setStatus((error as? GitViewError)?.status ?? error.localizedDescription)
+            setStatus(Self.detail(of: error))
         }
+    }
+
+    private static func detail(of error: Error) -> String {
+        (error as? GitSync.Failure)?.message ?? (error as? GitViewError)?.status ?? error.localizedDescription
+    }
+
+    private func showCommitPanel(_ plan: GitStaging.Plan, in git: GitView, window: NSWindow) {
+        let panel = GitCommitPanel(plan, board: clipboard.board)
+        panel.frame = view.bounds
+        panel.finish = { [weak self, weak git] message in
+            guard let self, let git else { return }
+            guard let message else {
+                dismissCommit()
+                setStatus("\(plan.operation.rawValue)を中止しました")
+                return
+            }
+            if plan.leavesCommitUnchanged(message) {
+                dismissCommit()
+                setStatus("変更がないため、直前のコミットはそのままです")
+            } else {
+                execute(plan, in: git, message: message)
+            }
+        }
+        commitPanel = panel
+        view.addSubview(panel)
+        window.makeFirstResponder(panel.editor.textView)
+    }
+
+    /// 直前のコミットとpush済みかを読んでから欄を開く。書き換える直前にも同じ条件を照らす。
+    private func startAmend(in git: GitView, window: NSWindow) {
+        let target: (reader: GitViewReader, head: String?, shown: GitStaging?)
+        do { target = try git.amendTarget() } catch {
+            setStatus(Self.detail(of: error))
+            return
+        }
+        let row = git.state.current
+        beginPreparing("直前のコミットを読み込み中…")
+        Task {
+            let result: Result<GitStaging.Plan, Error>
+            do { result = .success(try await target.reader.amendment()) } catch { result = .failure(error) }
+            endPreparing()
+            guard canShowPanel(in: git, window: window), git.state.current == row else {
+                setStatus("\(GitStaging.Plan.Operation.amend.rawValue)を取り消しました")
+                return
+            }
+            do {
+                let plan = try result.get()
+                guard target.head == nil || target.head == plan.amending?.hash,
+                      plan.snapshot.repository == git.graph?.syncRepository else {
+                    throw GitViewError.failed("直前のコミットが変わりました。R でグラフを読み直してください")
+                }
+                guard try target.shown?.hasSameIndex(as: plan.snapshot) ?? true else {
+                    throw GitViewError.failed("ステージが表示中の内容から変わりました。R で読み直してください")
+                }
+                (window as? BrowserWindow)?.dismissKeymap()
+                cancelInput()
+                setStatus("")
+                showCommitPanel(plan, in: git, window: window)
+            } catch {
+                setStatus(Self.detail(of: error))
+            }
+        }
+    }
+
+    private func beginPreparing(_ message: String) {
+        fileRead?.cancel()
+        // C に続く ZZ や B に続く Enter を、長押しの分も含めて欄が開くまで捨てる。
+        holdsLastKey = true
+        preparingPanel = true
+        isOperating = true
+        setStatus(message)
+    }
+
+    private func endPreparing() {
+        preparingPanel = false
+        isOperating = false
+    }
+
+    /// 読み込みを待つ間に、別のタブへ移ったりエディターを開いたりしていないか。
+    private func canShowPanel(in git: GitView, window: NSWindow) -> Bool {
+        isActivePane && !isClosed && gitView === git && git.window === window && fileEditor == nil
+            && window.attachedSheet == nil
+    }
+
+    var executeSwitch: (GitSwitch) async throws -> String = { try await $0.execute() }
+
+    func startSwitch(to ref: String, graph: GitCommitGraph) {
+        guard let git = gitView else { return }
+        // 断ったあとに続けて打った Enter で、ファイルを開かない。
+        git.keys.discardRejected = true
+        if stagingQueue != nil {
+            setStatus("ステージ操作中のため、\(GitSwitch.operation)を実行できません")
+            return
+        }
+        guard !isOperating, pushPanel == nil, commitPanel == nil, confirmPanel == nil,
+              isActivePane, fileEditor == nil, let window = git.window,
+              window.attachedSheet == nil, git.graph == graph else { return }
+        guard let repo = graph.syncRepository else {
+            setStatus("作業ツリーの所属を確認できません")
+            return
+        }
+        do { try operations.checkTree(git.reader.worktreeRoot, operation: GitSwitch.operation) } catch {
+            setStatus(Self.detail(of: error))
+            return
+        }
+        guard operations.reserve(repo, showActivity: false) else {
+            setStatus("このリポジトリでGitの操作中です")
+            return
+        }
+        beginPreparing("\(GitSwitch.operation)の準備中…")
+        Task {
+            let result: Result<GitSwitch, Error>
+            do { result = .success(try await GitSwitch.prepare(ref, reader: git.reader, graph: graph)) }
+            catch { result = .failure(error) }
+            endPreparing()
+            // 確認中はタブを閉じたり終了したりできる。切り替えるときに再び排他を取る。
+            operations.finishSync(repo, pullStarted: false, checkout: false, refresh: false)
+            guard canShowPanel(in: git, window: window), git.graph == graph else {
+                setStatus("\(GitSwitch.operation)を取り消しました")
+                return
+            }
+            let plan: GitSwitch
+            do { plan = try result.get() } catch {
+                setStatus(Self.detail(of: error))
+                return
+            }
+            (window as? BrowserWindow)?.dismissKeymap()
+            cancelInput()
+            setStatus("")
+            showSwitchPanel(plan, in: git, repo: repo, window: window)
+        }
+    }
+
+    private func showSwitchPanel(_ plan: GitSwitch, changed: Bool = false, in git: GitView, repo: String, window: NSWindow) {
+        let panel = GitSwitchPanel(plan, changed: changed)
+        panel.frame = view.bounds
+        panel.finish = { [weak self, weak git, weak window] approved in
+            guard let self else { return }
+            dismissSwitch()
+            guard approved, let git, let window, canShowPanel(in: git, window: window) else { return }
+            execute(plan, in: git, repo: repo, window: window)
+        }
+        switchPanel = panel
+        view.addSubview(panel)
+        window.makeFirstResponder(panel)
+    }
+
+    private func execute(_ plan: GitSwitch, in git: GitView, repo: String, window: NSWindow) {
+        guard !isOperating, operations.reserve(repo) else {
+            setStatus("このリポジトリでGitの操作中です")
+            return
+        }
+        isOperating = true
+        Task {
+            var writingTree = false, checkout = false
+            @MainActor func finish(refresh: Bool = true) {
+                isOperating = false
+                isSyncing = false
+                operations.finishSync(repo, pullStarted: writingTree, checkout: checkout, refresh: refresh && writingTree)
+            }
+            do {
+                try operations.beginPull(plan.root, operation: GitSwitch.operation)
+                writingTree = true
+                isSyncing = true
+                setStatus("\(plan.destination) へ切り替え中…")
+                let message = try await executeSwitch(plan)
+                checkout = true
+                setStatus(message)
+                finish()
+            } catch let changed as GitSwitch.Changed {
+                // まだ何も書き換えていない。今の内容でもう一度確かめてもらう。
+                finish(refresh: false)
+                guard canShowPanel(in: git, window: window) else {
+                    setStatus("\(GitSwitch.operation)を取り消しました")
+                    return
+                }
+                cancelInput()
+                setStatus("")
+                showSwitchPanel(changed.plan, changed: true, in: git, repo: repo, window: window)
+            } catch {
+                let failure = error as? GitSync.Failure
+                checkout = failure?.checkoutStarted == true
+                let title = failure?.uncertain == true ? "ブランチの切り替えの結果が不明です" : "ブランチを切り替えられませんでした"
+                setStatus(title)
+                finish()
+                await showSyncFailure(GitSyncAlert.failure(title, detail: Self.detail(of: error)), window)
+            }
+        }
+    }
+
+    private func dismissSwitch() {
+        guard let panel = switchPanel else { return }
+        panel.finish = nil
+        panel.removeFromSuperview()
+        switchPanel = nil
+        if isActivePane { view.window?.makeFirstResponder(gitView) }
     }
 
     private func dismissDiscard() {
@@ -326,7 +518,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 isOperating = false
                 operations.finishSync(repo, pullStarted: writingTree, checkout: writingTree, refresh: started,
                                       refreshMarks: started && !writingTree,
-                                      committedTree: started && plan.operation == .commit ? plan.snapshot.root : nil)
+                                      committedTree: started && plan.operation.writesCommit ? plan.snapshot.root : nil)
             }
             do {
                 if plan.operation == .discard {
@@ -335,8 +527,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 }
                 started = true
                 try await plan.execute(message: message)
-                if plan.operation == .commit { dismissCommit() }
-                if plan.operation == .discard {
+                if plan.operation.writesCommit { dismissCommit() }
+                if plan.operation == .amend {
+                    setStatus("直前のコミットを修正しました")
+                } else if plan.operation == .discard {
                     setStatus(plan.trashCount == plan.count
                         ? "新規ファイル\(plan.count)件をゴミ箱へ移しました" : "未ステージの変更を戻しました")
                 } else {
@@ -352,13 +546,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func changeIndex(_ first: GitStaging.Plan, in git: GitView, repo: String) async {
         var plan = first
         var updated: GitStaging?
-        var commit = false
+        var following: GitStaging.Action?
         defer {
             stagingQueue = nil
             isOperating = false
             operations.finishSync(repo, pullStarted: false, checkout: false, refresh: true,
                                   refreshMarks: true, updatedView: updated == nil ? nil : git)
-            if commit && updated != nil { startStaging(.commit, in: git) }
+            if let following, updated != nil { startStaging(following, in: git) }
         }
         do {
             while true {
@@ -376,7 +570,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     setStatus("操作先が変わったため続きの操作を中止しました")
                     return
                 }
-                if input.action == .commit { commit = true; return }
+                if input.action.writesCommit { following = input.action; return }
                 guard let next = try git.plan(input.action, at: input.index, folder: input.folder) else {
                     setStatus("操作先が変わったため続きの操作を中止しました")
                     return
@@ -402,7 +596,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             setStatus("ステージ操作中のため、\(action.rawValue)を実行できません")
             return
         }
-        guard !isOperating, pushPanel == nil, commitPanel == nil, discardPanel == nil,
+        guard !isOperating, pushPanel == nil, commitPanel == nil, confirmPanel == nil,
               isActivePane, let gitView, fileEditor == nil, let window = gitView.window,
               window.attachedSheet == nil, gitView.graph == graph else { return }
         guard let repo = graph.syncRepository else {
@@ -594,6 +788,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func cancelPendingKeys() {
         dismissDiscard()
+        dismissSwitch()
         cancelFileJump()
         fileEditor?.dismissGitPreview()
         invalidateFeedback()
@@ -631,6 +826,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func prepareForClose() {
         dismissDiscard()
+        dismissSwitch()
         pushPanel?.dismiss()
         fileRead?.cancel()
         cancelFileJump()
@@ -877,6 +1073,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             gitView.syncRequested = { [weak self] action, graph in
                 self?.startSync(action, graph: graph)
             }
+            gitView.switchRequested = { [weak self] ref, graph in self?.startSwitch(to: ref, graph: graph) }
             gitView.graphDisplayed = { [weak gitView, weak operations] in
                 if let gitView { operations?.autoFetchIfNeeded(in: gitView) }
             }
@@ -1359,6 +1556,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if !awaitingPrefixKey, key == KeyStroke("w", modifiers: .command) || key == KeyStroke("q", modifiers: .command) {
                 return false
             }
+            if preparingPanel { return true }
             let command = gitView.keys.interpret(key, isRepeat: lastKeyWasRepeat)
             if let pushPanel {
                 gitView.keys.keepLeavingPrefix()
@@ -1432,6 +1630,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .filter: beginGitFilter()
             case .toggleRefs:
                 if !gitView.toggleRefs() { setStatus(Self.narrowRefsMessage) }
+            case .switchBranch:
+                fileRead?.cancel()
+                gitView.requestSwitch()
             case .push:
                 fileRead?.cancel()
                 gitView.requestPush()
@@ -1497,7 +1698,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if operations.pulling != nil {
                 switch command {
                 case .paste, .copy, .cut, .trash, .rename, .create, .undo, .redo:
-                    setStatus("pull中はファイル操作ができません")
+                    setStatus("\(operations.treeOperation)中はファイル操作ができません")
                     return true
                 default: break
                 }
@@ -1790,7 +1991,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 // 他のブランチのファイルを既定のアプリで実行しない。既存のエディターも検査後に探す。
                 switch result {
                 case .success(let file):
-                    guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
+                    guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
                     if let existing = focusOpenEditor?(file.url, file) {
                         existing.refreshGitEditor(file, path: path)
                         return
@@ -1859,7 +2060,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .paths(let candidates): paths = candidates
         }
         guard let name = paths.first?.path else { setStatus("カーソルの位置にパスがありません"); return }
-        guard externally || operations.pulling == nil else { setStatus("pull中は開けません"); return }
+        guard externally || operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
         let model = editor.model
         let caret = editor.textView.selectedRange()
         let folder = editor.displayURL.deletingLastPathComponent()
@@ -1952,7 +2153,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             setStatus("編集中のファイルを先に保存してください")
             return
         }
-        guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
+        guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
         let caret = editor.textView.selectedRange()
         fileJumpTask = Task { [weak self, fs = state.fileSystem] in
             var checked = 0
@@ -1982,7 +2183,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                       target.distance == checked else { checked += 1; continue }
                 let queued = queuedFileJumps
                 cancelFileJump()
-                guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
+                guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
                 let existing = workspace?.findOpenEditor?(file.url, file)?.fileEditor
                 let shared = existing.flatMap { $0.document !== editor.document || $0.document.views.count > 1 ? $0 : nil }
                 // 履歴で戻っても共有中の保存先を緩めない。Gitの条件を追加できるのは同じ版のときだけ。
@@ -2034,7 +2235,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
     private func openEditor(_ url: URL, target: EditorTarget = .preferExisting, grepOffset: Int? = nil, line: Int? = nil,
                             openingExternally: Bool = true, closesWithEditor: Bool = false) {
-        guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
+        guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
         fileRead?.cancel()
         // 既定のアプリで開く場合に空のペインが残らないよう、本文が確定してから分割する。
         func destination() -> PaneController? {
@@ -2146,7 +2347,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func writeEditor(_ editor: FileEditorView, force: Bool) async -> Bool {
-        guard operations.pulling == nil else { setStatus("pull中は保存できません"); return false }
+        guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は保存できません"); return false }
         let body = editor.model.text, previous = editor.file.applyingFormat(of: editor.model)
         // ほかのworktreeから開いたファイルは、同じパスが別のリポジトリかworktreeに替わっていたら :w! でも書かない。
         let result = await FileIO.run { [fs = state.fileSystem] in
@@ -2821,7 +3022,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let readsFile = opensEditor || entry.opensRightPane && operations.hasOpenEditor
         let pull = (generation: operations.pullGeneration, running: operations.pulling != nil)
         if edit, let selectedPath {
-            guard operations.pulling == nil else { setStatus("pull中は開けません"); return }
+            guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
             // ディスクから消えていても、開いたままの未保存の本文に戻れるようにする。
             if focusOpenEditor?(URL(filePath: selectedPath, directoryHint: .notDirectory), nil) != nil { return }
         }
@@ -2879,7 +3080,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             // pullをまたいで読んだ本文は、作業ツリーの今の内容と違うことがある。
             if file != nil, pull.running || operations.pulling != nil || pull.generation != operations.pullGeneration {
-                reportLocationRefusal(operations.pulling != nil ? "pull中は開けません" : "pullと重なったため開けません")
+                reportLocationRefusal(operations.pulling != nil ? "\(operations.treeOperation)中は開けません"
+                    : "\(operations.treeOperation)と重なったため開けません")
                 return
             }
             if findsEditor, case .file(let url) = destination, let existing = focusOpenEditor?(url, found) {
@@ -3375,7 +3577,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             reload()
         case #selector(NSResponder.insertNewline(_:)):
             guard !operations.isReplayingHistory else { return true }
-            guard operations.pulling == nil else { setStatus("pull中はファイル操作ができません"); return true }
+            guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中はファイル操作ができません"); return true }
             let name = textView.string
             closeEditor()
             switch edit.kind {
@@ -3520,7 +3722,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func operate(_ progress: String, marksPaste: Bool = false,
                          _ work: @escaping @MainActor () async -> OperationResult) {
-        guard operations.pulling == nil else { setStatus("pull中はファイル操作ができません"); return }
+        guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中はファイル操作ができません"); return }
         // 書き込み中のペインに次の操作や再読込を重ねず、完了時に1回だけ結果の行を復元する。
         isOperating = true
         setStatus(progress)

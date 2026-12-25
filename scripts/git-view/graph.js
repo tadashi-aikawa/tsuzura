@@ -38,6 +38,7 @@ const selectRef = (hash, ref, extend) => window.webkit.messageHandlers.selectCom
   extend ? { version, hash, extend } : { version, hash, pin: { kind: "branch", ref } });
 const pickRefsTab = () => window.webkit.messageHandlers.selectCommit.postMessage({ version, refsTab: true });
 const sync = action => window.webkit.messageHandlers.selectCommit.postMessage({ version, sync: action });
+const switchTo = ref => window.webkit.messageHandlers.selectCommit.postMessage({ version, switchTo: ref });
 
 createApp({
   render: () => graph.value && h("div", { class: ["history-columns", { divided: refsShown.value }] }, [
@@ -46,7 +47,7 @@ createApp({
     withDirectives(h("aside", { id: "history-refs", "aria-label": "ブランチとタグ" }, [
       h(HistoryRefs, {
         ref: refsList, graph: graph.value, dirtyCounts: dirtyCounts.value, selected: selectedHash.value, query: refsQuery.value,
-        running: running.value, feedback: feedback.value, pullBranch: pullBranch.value, onSync: sync,
+        running: running.value, feedback: feedback.value, pullBranch: pullBranch.value, onSync: sync, onSwitch: switchTo,
         pinned: pin.value?.kind === "branch" ? pin.value.ref : null, onSelect: selectRef, onTab: pickRefsTab,
       }),
     ]), [[vShow, refsShown.value]]),

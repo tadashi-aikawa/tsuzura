@@ -41,7 +41,9 @@ package enum GitRootDestination: Sendable, Equatable {
 
 package struct GitWorktree {
     enum End: Equatable {
-        case finished, failed, unavailable, timedOut, outputLimit, stopped
+        case finished, unavailable, timedOut, outputLimit, stopped
+        /// 0以外の終了コードで終わった。
+        case failed(Int32)
     }
 
     enum ReadMode {
@@ -301,7 +303,7 @@ package struct GitWorktree {
         guard !isCancelled() else { return .stopped }
         guard openPipes == 0, !process.isRunning else { return .timedOut }
         guard process.terminationReason == .exit else { return .unavailable }
-        if process.terminationStatus != 0 { return receiveError == nil ? .unavailable : .failed }
+        if process.terminationStatus != 0 { return receiveError == nil ? .unavailable : .failed(process.terminationStatus) }
         return .finished
     }
 

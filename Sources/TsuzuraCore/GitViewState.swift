@@ -587,7 +587,7 @@ package struct GitViewKeys {
         case moveRow(Int), moveSidebar(GitSidebarMove), moveHunk(Int), halfPage(Int), reload, open, close
         case toggleSidebar
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
-        case cycleImageMode, flipImage, toggleRefs, push, keymap
+        case cycleImageMode, flipImage, toggleRefs, switchBranch, push, keymap
         case staging(GitStaging.Action), toggleStageSide
         case search(SearchDirection), repeatSearch(reverse: Bool)
         case consumed
@@ -679,6 +679,7 @@ package struct GitViewKeys {
         case KeyStroke("d"): return .staging(.discard)
         case KeyStroke("d", modifiers: .shift): return .staging(.discardAll)
         case KeyStroke("c"): return .staging(.commit)
+        case KeyStroke("c", modifiers: .shift): return .staging(.amend)
         // 一覧の v と同じく、今いる行を起点にして J・K で範囲を広げる。
         case KeyStroke("v"): return .toggleRange
         case KeyStroke("\u{1b}"): return .cancelRange
@@ -687,6 +688,7 @@ package struct GitViewKeys {
         case KeyStroke("f", modifiers: .shift): return .filter
         case KeyStroke("p", modifiers: .shift): return .push
         case KeyStroke("b"): return .toggleRefs
+        case KeyStroke("b", modifiers: .shift): return .switchBranch
         case KeyStroke("\r"): return .open
         case KeyStroke("q"): return .close
         default: return .consumed

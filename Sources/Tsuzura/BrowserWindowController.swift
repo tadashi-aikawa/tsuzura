@@ -757,7 +757,7 @@ class BrowserWindow: NSWindow {
                 return super.performKeyEquivalent(with: event)
             }
             if handleTabShortcut(event, in: browser) || handleRightPaneKey(event, in: pane) { return true }
-            if pane.discardPanel != nil || pane.pushPanel?.phase == .confirming { return super.performKeyEquivalent(with: event) }
+            if pane.confirmPanel != nil || pane.pushPanel?.phase == .confirming { return super.performKeyEquivalent(with: event) }
             if keymap != nil {
                 switch PaneKeys.interpret(KeyStroke(event: event), after: [], mode: .navigation) {
                 case .command(.enterPath), .command(.redo): return true
@@ -813,7 +813,7 @@ class BrowserWindow: NSWindow {
             sendAppKitEvent(event)
             return
         }
-        if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.discardPanel {
+        if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.confirmPanel {
             if event.type == .keyDown {
                 if handleTabShortcut(event, in: browser) { return }
                 heldJumpKeys.insert(event.keyCode)

@@ -139,6 +139,19 @@ struct GitTransport: Sendable {
     /// 時間切れでSIGTERMを送ってからSIGKILLを送るまでの猶予。テストでは短くする。
     var terminationGrace: TimeInterval = 2
 
+    /// 書き込みと同じ探し方でGitが見つける場所が、確かめた作業ツリーと同じかを照らす。
+    /// `commit` と `switch` にはフックのために場所を渡さないので、`core.worktree` が別のフォルダを指すとそちらを書き換える。
+    func requireWorktree(_ location: GitSync.Location, operation: String, reader: GitViewReader,
+                         deadline: ContinuousClock.Instant) throws {
+        let found = try ["--git-common-dir", "--absolute-git-dir", "--show-toplevel"].map { option in
+            let path = try run(["rev-parse", "--path-format=absolute", option], pushing: false, reader: reader, deadline: deadline)
+            return GitSync.Location.DirectoryID(path.hasSuffix("\n") ? String(path.dropLast()) : path)
+        }
+        guard found == location.ids else {
+            throw GitSync.Failure("Gitの設定(core.worktree)が別のフォルダを指しているため、\(operation)を実行できません")
+        }
+    }
+
     func run(_ args: [String], pushing: Bool, reader: GitViewReader, deadline: ContinuousClock.Instant,
              input: Data? = nil, cancelled: @Sendable () -> Bool = { false }) throws -> String {
         guard ContinuousClock.now < deadline else { throw GitSync.Failure("実行時間の上限に達しました") }
@@ -151,8 +164,9 @@ struct GitTransport: Sendable {
             env["GIT_CONFIG_GLOBAL"] = "/dev/null"
         }
         let root = reader.worktree.root
-        if pushing || args.first == "commit" {
+        if pushing || ["commit", "switch", "rev-parse"].contains(args.first) {
             // フックの git -C が別のリポジトリを扱えるよう、親への探索だけを止める。
+            // rev-parse は、commit と switch が見つける場所を先に調べるために使う。
             let parent = root.deletingLastPathComponent().path
             guard !parent.contains(":") else { throw GitSync.Failure("親フォルダのパスに : が含まれています") }
             env["GIT_CEILING_DIRECTORIES"] = parent

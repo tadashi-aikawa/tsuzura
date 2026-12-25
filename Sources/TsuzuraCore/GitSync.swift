@@ -152,7 +152,7 @@ extension GitCommitGraph {
 }
 
 extension GitViewRead {
-    private func values(_ args: [String], separator: UInt8 = 10) throws -> [String] {
+    func values(_ args: [String], separator: UInt8 = 10) throws -> [String] {
         try Self.records(git(args), separator: separator).map {
             guard let text = String(data: $0, encoding: .utf8), !text.isEmpty,
                   !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
@@ -162,8 +162,20 @@ extension GitViewRead {
         }
     }
 
-    private func config(_ key: String) throws -> [String] {
+    func config(_ key: String) throws -> [String] {
         try values(["config", "--null", "--get-all", key], separator: 0)
+    }
+
+    func configKeys() throws -> [String] {
+        try values(["config", "--name-only", "--list", "-z"], separator: 0)
+    }
+
+    /// 通信を止めて作業ツリーを替えるので、手元に無いファイルがあると途中で止まる。
+    static func requireFullClone(_ keys: [String], operation: String) throws {
+        guard keys.contains(where: {
+            $0 == "extensions.partialclone" || $0.hasPrefix("remote.") && $0.hasSuffix(".promisor")
+        }) else { return }
+        throw GitSync.Failure("partial cloneではファイルを展開できないことがあるため\(operation)できません")
     }
 
     static func ssh(_ url: String) -> Bool {
@@ -175,12 +187,8 @@ extension GitViewRead {
         let names = try values(["remote"]).filter { action == .fetch || $0 == selected }
         guard !names.isEmpty else { throw GitSync.Failure("リモートがありません") }
         var result: [GitSync.Remote] = []
-        let keys = try values(["config", "--name-only", "--list", "-z"], separator: 0)
-        if action == .pull, keys.contains(where: {
-            $0 == "extensions.partialclone" || $0.hasPrefix("remote.") && $0.hasSuffix(".promisor")
-        }) {
-            throw GitSync.Failure("partial cloneではファイルを展開できないことがあるためpullできません")
-        }
+        let keys = try configKeys()
+        if action == .pull { try Self.requireFullClone(keys, operation: "pull") }
         if action == .push, keys.contains("core.sshcommand") {
             throw GitSync.Failure("core.sshCommandで指定した鍵を使うため、ターミナルからpushしてください")
         }
@@ -237,7 +245,7 @@ extension GitViewRead {
               graph.head == local.hash else { throw GitSync.Failure("今のブランチの追跡先が見つかりません") }
         let key = "branch.\(branch.dropFirst(11))"
         let merge = try config("\(key).merge")
-        guard try !values(["config", "--name-only", "--list", "-z"], separator: 0).contains("\(key).mergeoptions") else {
+        guard try !configKeys().contains("\(key).mergeoptions") else {
             throw GitSync.Failure("ブランチ固有のmergeOptionsがあります")
         }
         guard merge.count == 1, let destination = merge.first, destination.hasPrefix("refs/heads/"),

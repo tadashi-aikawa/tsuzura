@@ -402,7 +402,7 @@ package struct GitStatusReader: Sendable {
                 let root = wholeWorktree ? worktree.rootForNavigation(from: directory, isCancelled: isCancelled) : worktree.root
                 return .success((output, root, relativeDirectory, end))
             }
-            guard end == .failed, filters.retry() else { return .failure(.unavailable) }
+            guard case .failed = end, filters.retry() else { return .failure(.unavailable) }
         } while true
     }
 

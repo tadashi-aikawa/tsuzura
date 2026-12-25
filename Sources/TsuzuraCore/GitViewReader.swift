@@ -130,6 +130,8 @@ final class GitViewRead {
     private let deadline: ContinuousClock.Instant
     private var remaining: Int
     private let cancelled: @Sendable () -> Bool
+    /// 最後に `GitViewError.failed` を投げたGitの終了コード。「無い」と「調べられない」を分けるために使う。
+    private(set) var failedStatus: Int32?
 
     init(_ reader: GitViewReader, deadline: ContinuousClock.Instant, bytes: Int,
          cancelled: @escaping @Sendable () -> Bool) {
@@ -228,8 +230,9 @@ final class GitViewRead {
             case .timedOut: throw GitViewError.timedOut
             case .stopped: throw GitViewError.cancelled
             case .unavailable: throw GitViewError.unavailable
-            case .failed:
+            case .failed(let code):
                 guard filters.retry() else {
+                    failedStatus = code
                     let text = String(decoding: diagnostic, as: UTF8.self)
                     throw GitViewError.failed(String(text.prefix { !$0.isNewline }))
                 }

@@ -36,7 +36,10 @@ final class PaneOperations {
     var blocksHistory: Bool {
         pulling != nil || panes.allObjects.contains { $0.isOperating && $0.gitView == nil }
     }
+    /// pull・変更の取り消し・ブランチの切り替えで、作業ツリーのファイルを替えている間のルート。
     private(set) var pulling: URL?
+    /// 直前に作業ツリーを替えた操作の名前。断るときの文言に使うので、終わっても残す。
+    private(set) var treeOperation = "pull"
     /// 候補の確定中に読んだ本文が、pullをまたいでいないかを確かめる。
     private(set) var pullGeneration: UInt64 = 0
 
@@ -58,6 +61,19 @@ final class PaneOperations {
     }
 
     func beginPull(_ root: URL, operation: String = "pull") throws {
+        try checkTree(root, operation: operation)
+        pulling = root
+        treeOperation = operation
+        pullGeneration += 1
+        // 読み込み開始後にpullをまたいだ古い本文をエディターに渡さない。
+        for pane in panes.allObjects {
+            pane.cancelFileJump()
+            if pane.fileEditor == nil { pane.fileRead?.cancel() }
+        }
+    }
+
+    /// 作業ツリーのファイルを替えられるか。確認パネルを出す前にも照らす。
+    func checkTree(_ root: URL, operation: String) throws {
         guard !blocksHistory, !isReplayingHistory, !panes.allObjects.contains(where: \.savingEditor) else {
             throw GitViewError.failed("ファイル操作中は\(operation)を実行できません")
         }
@@ -66,13 +82,6 @@ final class PaneOperations {
                 FileUndoHistory.overlaps(file.target, tree: root) {
                 throw GitViewError.failed("\(operation)の前に、対象の作業ツリーのエディターを閉じてください")
             }
-        }
-        pulling = root
-        pullGeneration += 1
-        // 読み込み開始後にpullをまたいだ古い本文をエディターに渡さない。
-        for pane in panes.allObjects {
-            pane.cancelFileJump()
-            if pane.fileEditor == nil { pane.fileRead?.cancel() }
         }
     }
 
