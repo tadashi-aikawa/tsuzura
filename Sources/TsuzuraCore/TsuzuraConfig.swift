@@ -36,6 +36,8 @@ package struct TsuzuraConfig: Sendable {
 
     package var errors: [LoadError] = []
 
+    package init() {}
+
     package enum LoadError: LocalizedError, Equatable {
         case file(path: String, reason: String)
         case invalidGlobalHotKey
@@ -53,6 +55,11 @@ package struct TsuzuraConfig: Sendable {
     }
 
     package static func load(from url: URL, home: URL) throws(LoadError) -> Self {
+        try loadIfPresent(from: url, home: home) ?? Self()
+    }
+
+    /// 設定ファイルが無ければ `nil`。上書きの保存は途中で空になるので、空のファイルも無いものとして扱う。
+    package static func loadIfPresent(from url: URL, home: URL) throws(LoadError) -> Self? {
         func fileError(_ reason: String) -> LoadError {
             .file(path: displayPath(url.path, home: home.path), reason: reason)
         }
@@ -62,7 +69,7 @@ package struct TsuzuraConfig: Sendable {
             text = try String(contentsOf: url, encoding: .utf8)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             if isBrokenSymlink(url) { throw fileError("シンボリックリンクのリンク先がありません") }
-            return Self()
+            return nil
         } catch let error as CocoaError where error.code == .fileReadNoPermission {
             throw fileError("読み取り権限がありません")
         } catch {
@@ -74,6 +81,7 @@ package struct TsuzuraConfig: Sendable {
             throw fileError(failure.localizedFailureReason ?? failure.localizedDescription)
         }
 
+        guard !text.allSatisfy(\.isWhitespace) else { return nil }
         let root: TOMLTable
         do {
             root = try TOMLTable(string: text)

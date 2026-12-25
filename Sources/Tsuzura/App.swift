@@ -14,11 +14,14 @@ enum TsuzuraApp {
     }
 
     static func applyAppearance(_ mode: TsuzuraConfig.Appearance) {
-        NSApp.appearance = switch mode {
+        let appearance: NSAppearance? = switch mode {
         case .system: nil
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
         }
+        // 外観の変わらない保存で、エディターの色を解析し直さない。
+        guard NSApp.appearance?.name != appearance?.name else { return }
+        NSApp.appearance = appearance
     }
 
     static func makeMainMenu(windowMenu: NSMenu = NSMenu(title: "ウィンドウ")) -> NSMenu {
@@ -57,6 +60,7 @@ enum TsuzuraApp {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var browser: BrowserWindowController?
     private var globalHotKey: GlobalHotKeyController?
+    private var configReloader: ConfigReloader?
     private var visitedFolders: VisitedFolderStore?
     /// ウィンドウを作る前に届いたパス。作ったあとに操作中のペインで開く。
     private var pendingOpen: ExternalOpenRequest?
@@ -100,26 +104,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 browser.open(request)
             }
 
-            let config = await FileIO.run {
-                Result { () throws(TsuzuraConfig.LoadError) in
-                    try TsuzuraConfig.load(from: TsuzuraConfig.fileURL(in: home), home: home)
-                }
-            }
-            switch config {
-            case .success(let settings):
-                TsuzuraApp.applyAppearance(settings.appearance)
-                for pane in browser.panes { pane.grepCommand = settings.grepCommand }
-                browser.activePane.operations.configureAutoFetch(settings.autoFetchFolders)
-                browser.activePane.operations.gitRepositoryParents = settings.gitRepositoryParents
-                GitAuthorImages.shared.configure(GitAuthorFaces(settings.gitAuthors))
-                let errors = settings.errors.map(\.localizedDescription) + PaneFont.configure(settings.fonts)
-                if !errors.isEmpty {
-                    browser.activePane.setStatus(errors.joined(separator: "　"))
-                }
-                globalHotKey.configure(.success(settings.globalHotKey))
-            case .failure(let error):
-                browser.activePane.setStatus(error.localizedDescription)
-            }
+            configReloader = ConfigReloader(url: TsuzuraConfig.fileURL(in: home), home: home,
+                                            browser: browser, globalHotKey: globalHotKey)
         }
     }
 
@@ -209,6 +195,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // 設定の読み直しが保持しているので、先に外す。
+        configReloader = nil
         globalHotKey = nil
         browser?.saveWindowState()
     }

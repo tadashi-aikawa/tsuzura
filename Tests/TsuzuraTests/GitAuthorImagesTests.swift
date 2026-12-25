@@ -128,7 +128,7 @@ private func pixelSize(_ data: Data) throws -> (Int, Int) {
         let file = GitAuthorFaces.Source.file("/faces/jinrai.png")
         let web = GitAuthorFaces.Source.url(URL(string: "https://example.com/neo.png")!)
         let broken = GitAuthorFaces.Source.url(URL(string: "https://example.com/broken.png")!)
-        images.configure(Self.faces([file, web, broken]))
+        images.launch(with: Self.faces([file, web, broken]))
         // 始める前のアクティブ化では読まない
         images.refresh()
         try await Task.sleep(for: .milliseconds(30))

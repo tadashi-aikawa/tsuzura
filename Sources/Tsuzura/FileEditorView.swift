@@ -417,11 +417,34 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     @objc private func refreshFonts() {
         guard textView.font != PaneFont.editor else { return }
         resetVerticalColumns()
+        // 文字の大きさが変わっても、カーソルのある表示行を同じ高さに残す。見えていなければ表示範囲の先頭の行を残す。
+        // 範囲選択では、選択の先頭ではなくカーソルの側を基準にする。
+        let cursor = model.mode == .insert ? textView.selectedRange().location : model.cursor
+        let top = scrollView.contentView.bounds.minY
+        var startsAtTop = false
+        if pendingViewportY == nil, !textView.hasMarkedText() {
+            let line = textView.lineFragment(at: cursor)
+            let visible = line?.intersects(textView.visibleRect) == true
+            if let kept = visible ? line : topFragment() {
+                model.viewportAnchor = visible ? cursor : textView.characterIndex(atY: top + 0.5)
+                pendingViewportY = kept.minY - top
+                startsAtTop = visible && top <= 0.5
+            }
+        }
         textView.applyTextFont(PaneFont.editor)
+        // 本文の先頭が見えていれば、カーソルのある行が収まる限り先頭のまま動かさない。
+        if startsAtTop {
+            // 非連続レイアウトの推定座標を使わないよう、カーソルまでの行を先に組む。
+            textView.layoutManager?.ensureLayout(forCharacterRange: NSRange(location: 0, length: cursor))
+            if let line = textView.lineFragment(at: cursor) { pendingViewportY = line.minY }
+        }
+        if let y = pendingViewportY {
+            pendingViewportY = min(y, max(0, scrollView.contentView.bounds.height - textView.lineHeight))
+        }
         updateLineNumbers()
-        if !textView.hasMarkedText() { textView.scrollRangeToVisible(textView.selectedRange()) }
-        layoutSubtreeIfNeeded()
-        captureViewport()
+        // 裏のタブのエディターは、表示したときに並べて位置を戻す。
+        if window != nil { layoutSubtreeIfNeeded() }
+        restoreViewport()
         jumpScrolled?()
     }
 

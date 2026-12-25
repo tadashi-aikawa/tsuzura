@@ -34,16 +34,32 @@ final class GitAuthorImages {
         self.fetch = fetch
     }
 
-    /// 設定を読んだ。同じ設定なら何もしない。替われば読み直し、グラフに作者の番号を付け直させる。
+    // 起動時の設定にあったURL。保存しただけで新しい通信を始めないよう、ほかのURLは次の起動まで読まない。
+    private var allowed: Set<GitAuthorFaces.Source> = []
+
+    /// 起動時の設定。ここにあるURLだけを、終了するまで読んでよい。
+    func launch(with faces: GitAuthorFaces) {
+        allowed = Set(faces.sources)
+        configure(faces)
+    }
+
+    /// 設定が替わった。同じ設定なら何もしない。読めている画像は使い回し、グラフに作者の番号を付け直させる。
     func configure(_ faces: GitAuthorFaces) {
         guard faces != self.faces else { return }
         tasks.values.forEach { $0.cancel() }
         tasks = [:]
         queue = []
         configuration += 1
+        let known = Dictionary(uniqueKeysWithValues: zip(self.faces.sources, states))
         self.faces = faces
-        states = Array(repeating: .idle, count: faces.sources.count)
-        if started { states.indices.forEach(enqueue) }
+        // 読みかけは取り消したので、読む前へ戻す。
+        states = faces.sources.map { known[$0].flatMap { $0 == .loading ? nil : $0 } ?? .idle }
+        // 読めたURLと読めなかったURLは、保存しただけでは読み直さない。
+        if started {
+            for (i, source) in faces.sources.enumerated() {
+                if case .file = source { enqueue(i) } else if states[i] == .idle { enqueue(i) }
+            }
+        }
         for view in views.allObjects { view.authorFacesConfigured() }
     }
 
@@ -87,6 +103,7 @@ final class GitAuthorImages {
     }
 
     private func enqueue(_ i: Int) {
+        if case .url = faces.sources[i], !allowed.contains(faces.sources[i]) { return }
         if states[i] == .idle { states[i] = .loading }
         queue.append(i)
         pump()

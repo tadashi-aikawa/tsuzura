@@ -230,13 +230,22 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             pageLoad = finish
             pageNavigation = loadHTMLString(html, baseURL: nil)
         }
-        if fontTargets.contains(where: { PaneFont.settings[$0] != nil }) { try await applyFonts() }
+        let fonts = PaneFont.settings
+        if fontTargets.contains(where: { fonts[$0] != nil }) { try await applyFonts() }
         ready = true
+        // ページへ渡している間に設定が替わっていたら、替わったあとの値を渡し直す。
+        if fonts != PaneFont.settings { refreshFonts() }
     }
 
+    // 1回の設定の変更で、箇所ごとに通知が届く。まとめて1回だけページへ渡す。
+    private var fontsPending = false
     @objc private func refreshFonts() {
-        guard ready else { return }
-        Task { try? await applyFonts() }
+        guard ready, !fontsPending else { return }
+        fontsPending = true
+        Task {
+            fontsPending = false
+            try? await applyFonts()
+        }
     }
 
     private var fontTargets: [TsuzuraConfig.FontTarget] {
@@ -244,6 +253,15 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
         case .preview: [.preview, .markdown]
         case .gitDiff: [.gitDiff, .gitSidebar, .markdown]
         case .gitGraph: [.gitGraph]
+        }
+    }
+
+    /// フォントを変えたときに位置を保つ、縦にスクロールする要素。
+    private var scrollPanels: String {
+        switch content {
+        case .preview: "html"
+        case .gitDiff: ".body, .side-scroll"
+        case .gitGraph: ".history-list"
         }
     }
 
@@ -258,13 +276,48 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             fonts[target.rawValue] = values
         }
         try await runScript("""
+            // 文字の大きさが変わると、同じスクロール量でも見えている行がずれる。
+            // 選んだ行が見えていればその行を、見えていなければ表示範囲の先頭の要素を、同じ高さに残す。
+            const kept = Array.from(document.querySelectorAll(panels)).map(panel => {
+                const bounds = () => {
+                    if (panel === document.scrollingElement) return { top: 0, bottom: innerHeight, scale: 1 };
+                    const { top, bottom, height } = panel.getBoundingClientRect();
+                    return { top, bottom, scale: height / panel.offsetHeight || 1 };
+                };
+                const { top, bottom } = bounds();
+                const visible = rect => rect.height > 0 && rect.bottom > top && rect.top < bottom;
+                const chosen = panel.querySelector(".history-row[aria-current=true], .file.on, .dir.on");
+                const selected = chosen && visible(chosen.getBoundingClientRect()) ? chosen : null;
+                const scrolled = panel.scrollTop > 0;
+                let row = selected;
+                if (!row && scrolled) {
+                    for (let next = panel; next;) {
+                        row = next;
+                        next = Array.from(row.children).find(child => visible(child.getBoundingClientRect()));
+                    }
+                }
+                if (!row || row === panel) return () => {};
+                const before = row.getBoundingClientRect();
+                const above = Math.max(0, top - before.top) / before.height;
+                const offset = Math.max(0, before.top - top);
+                return () => {
+                    if (!row.isConnected) return;
+                    const now = bounds();
+                    const after = row.getBoundingClientRect();
+                    let move = scrolled ? after.top + after.height * above - offset - now.top : 0;
+                    if (selected) move = Math.max(move, after.bottom - now.bottom);
+                    panel.scrollTop += move / now.scale;
+                };
+            });
             const style = document.documentElement.style;
             for (const [name, {families, size}] of Object.entries(fonts)) {
                 style.setProperty("--" + name + "-family", families.map(f => JSON.stringify(f)).join(", "));
                 style.setProperty("--" + name + "-size", size ? size + "px" : "");
             }
             if (fonts.git_diff) gitDiff.fontSize(fonts.git_diff.size);
-            """, arguments: ["fonts": fonts])
+            await null; // ソース差分のVueの描き直しを待つ。
+            for (const restore of kept) restore();
+            """, arguments: ["fonts": fonts, "panels": scrollPanels])
     }
 
     private func palette(_ name: NSAppearance.Name) -> String {

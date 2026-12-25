@@ -21,31 +21,63 @@ enum PaneFont {
         Notification.Name("TsuzuraPaneFontDidChange.\(target.rawValue)")
     }
 
-    // 設定は起動後に一度届く。既存のビューは通知で更新し、新しいビューも同じ解決済みの値を使う。
-    @discardableResult
-    static func configure(_ requested: [TsuzuraConfig.FontTarget: TsuzuraConfig.FontSetting]) -> [String] {
-        var errors: [String] = []
-        var resolved = requested
-        var fonts: [TsuzuraConfig.FontTarget: [NSFont]] = [:]
+    /// テストは、探した回数と見つからない場合をここで見る。
+    static var findFont: (_ family: String, _ size: CGFloat) -> NSFont? = {
+        NSFontManager.shared.font(withFamily: $0, traits: [], weight: 5, size: $1)
+    }
+
+    /// 設定の `family` を、使えるフォントへ解決した結果。
+    struct Resolved {
+        fileprivate let requested: [TsuzuraConfig.FontTarget: TsuzuraConfig.FontSetting]
+        fileprivate var settings: [TsuzuraConfig.FontTarget: TsuzuraConfig.FontSetting]
+        fileprivate var fonts: [TsuzuraConfig.FontTarget: [NSFont]] = [:]
+        /// 見つからない `family` の理由。
+        fileprivate(set) var errors: [String] = []
+        /// そのうち、使えるフォントが1つも無い箇所の理由。
+        fileprivate(set) var unusable: [String] = []
+    }
+
+    /// 反映している設定。見つからない `family` があれば、あとから入れたフォントに気づけるよう `nil` にする。
+    private static var applied: [TsuzuraConfig.FontTarget: TsuzuraConfig.FontSetting]? = [:]
+
+    /// 反映している設定と同じなら、フォントを探さずに `nil` を返す。
+    static func resolve(_ requested: [TsuzuraConfig.FontTarget: TsuzuraConfig.FontSetting]) -> Resolved? {
+        guard requested != applied else { return nil }
+        var resolved = Resolved(requested: requested, settings: requested)
         for target in TsuzuraConfig.FontTarget.allCases {
             guard let setting = requested[target], !setting.families.isEmpty else { continue }
             let size = CGFloat(setting.size ?? (target == .preview ? 12 : 13))
-            var names: [String] = []
+            var fonts: [NSFont] = [], names: [String] = [], errors: [String] = []
             for family in setting.families {
-                guard let font = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: size),
-                      let name = font.familyName else {
+                if let font = findFont(family, size), let name = font.familyName {
+                    fonts.append(font)
+                    names.append(name)
+                } else {
                     errors.append("[fonts] の \(target.rawValue).family が見つかりません: \(family)")
-                    continue
                 }
-                names.append(name)
-                fonts[target, default: []].append(font)
             }
-            resolved[target]?.families = names
-            if names.isEmpty && setting.size == nil { resolved[target] = nil }
+            resolved.errors += errors
+            if fonts.isEmpty { resolved.unusable += errors } else { resolved.fonts[target] = fonts }
+            resolved.settings[target]?.families = names
+            if names.isEmpty && setting.size == nil { resolved.settings[target] = nil }
         }
-        let changed = TsuzuraConfig.FontTarget.allCases.filter { settings[$0] != resolved[$0] }
-        guard !changed.isEmpty else { return errors }
-        settings = resolved
+        return resolved
+    }
+
+    @discardableResult
+    static func configure(_ requested: [TsuzuraConfig.FontTarget: TsuzuraConfig.FontSetting]) -> [String] {
+        guard let resolved = resolve(requested) else { return [] }
+        apply(resolved)
+        return resolved.errors
+    }
+
+    // 設定は起動後と、設定ファイルが変わるたびに届く。既存のビューは通知で更新し、新しいビューも同じ解決済みの値を使う。
+    static func apply(_ resolved: Resolved) {
+        applied = resolved.errors.isEmpty ? resolved.requested : nil
+        let fonts = resolved.fonts
+        let changed = TsuzuraConfig.FontTarget.allCases.filter { settings[$0] != resolved.settings[$0] }
+        guard !changed.isEmpty else { return }
+        settings = resolved.settings
         let editorSize = CGFloat(settings[.editor]?.size ?? 13)
         editor = cascade(fonts[.editor] ?? []) ?? monospaced(ofSize: editorSize)
         editorJumpLabel = monospaced(ofSize: editorSize, weight: .bold)
@@ -66,7 +98,6 @@ enum PaneFont {
         for target in changed {
             NotificationCenter.default.post(name: didChange(target), object: nil)
         }
-        return errors
     }
 
     // 文字ごとのフォント選択はCore Textに任せ、本文や入力中の文字列を分割しない。

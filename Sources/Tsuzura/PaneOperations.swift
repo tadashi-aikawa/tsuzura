@@ -12,21 +12,26 @@ final class PaneOperations {
         panes.allObjects.compactMap { $0.gitView?.reader }.sorted { $0.root.path < $1.root.path }
     }
 
-    private var repositoryScan: Task<GitRepositories, Never>?
+    private var repositoryScan: (parents: [URL], task: Task<GitRepositories, Never>)?
+    var loadRepositories: ([String], VisitedFolders, [URL]) async throws -> GitRepositories = {
+        try await GitRepositories.load(history: $0, folders: $1, parents: $2)
+    }
 
     func scanRepositories(in folders: VisitedFolders) async -> GitRepositories {
         // 遅いボリュームで読取中のまま gz を開き直しても、FileIO の処理を増やさない。
-        if let repositoryScan { return await repositoryScan.value }
-        let task = Task { [history = gitViewHistory.paths, parents = gitRepositoryParents] in
-            (try? await GitRepositories.load(history: history, folders: folders, parents: parents)) ?? GitRepositories()
+        // 設定の親フォルダが替わっていたら、前の探索の結果は使わない。
+        let parents = gitRepositoryParents
+        if let repositoryScan, repositoryScan.parents == parents { return await repositoryScan.task.value }
+        let task = Task { [history = gitViewHistory.paths, loadRepositories] in
+            (try? await loadRepositories(history, folders, parents)) ?? GitRepositories()
         }
-        repositoryScan = task
-        defer { repositoryScan = nil }
+        repositoryScan = (parents, task)
+        defer { if repositoryScan?.task == task { repositoryScan = nil } }
         return await task.value
     }
     private let panes = NSHashTable<PaneController>.weakObjects()
     private var activeRepositories: [String: [GitView]] = [:]
-    private var autoFetchFolders: [URL]?
+    private(set) var autoFetchFolders: [URL]?
     private var autoFetchTasks: [String: Task<Void, Never>] = [:]
     private var lastFetchAttempt: [String: ContinuousClock.Instant] = [:]
     private var pendingGraphReload: Set<String> = []

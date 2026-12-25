@@ -1453,7 +1453,7 @@ private func isolatedHistory(_ browser: BrowserWindowController, _ window: NSWin
     guard let faces = environment["TSUZURA_GRAPH_FACES"] else { return }
     let config = try TsuzuraConfig.load(from: URL(filePath: faces), home: FileManager.default.homeDirectoryForCurrentUser)
     try #require(config.errors.isEmpty && !config.gitAuthors.isEmpty)
-    GitAuthorImages.shared.configure(GitAuthorFaces(config.gitAuthors))
+    GitAuthorImages.shared.launch(with: GitAuthorFaces(config.gitAuthors))
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["TSUZURA_GRAPH_BENCHMARK"] != nil))

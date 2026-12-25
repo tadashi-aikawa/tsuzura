@@ -468,3 +468,32 @@ private final class CountingDefaults: UserDefaults, @unchecked Sendable {
         #expect(try JSONDecoder().decode(NSSize.self, from: data) == size)
     }
 }
+
+@Test @MainActor func savedConfigReachesTabsNotShownSinceLaunch() async throws {
+    let home = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+    let url = TsuzuraConfig.fileURL(in: home)
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    defer {
+        PaneFont.configure([:])
+        try? FileManager.default.removeItem(at: home)
+    }
+    try Data("[fonts]\nlist = { size = 14 }\n".utf8).write(to: url)
+    let defaults = MemoryDefaults()
+    let tab = SavedTabs.Tab(layout: .pane(.init(path: home.path)), activePane: 0)
+    defaults.set(try JSONEncoder().encode(SavedTabs(tabs: [tab, tab], selectedTab: 0)), forKey: SavedTabsStore.key)
+    try await relaunch(defaults, home: home) { browser, window in
+        let controller = GlobalHotKeyController(browser: browser, register: { _, _ in {} })
+        let reloader = ConfigReloader(url: url, home: home, browser: browser, globalHotKey: controller,
+                                      authors: GitAuthorImages(fetch: { _ in nil }), delay: .milliseconds(50))
+        try await waitFor { PaneFont.list.pointSize == 14 }
+        try Data("[fonts]\nlist = { size = 32 }\n[grep]\ncommand = '/bin/rg'\n".utf8).write(to: url, options: .atomic)
+        try await waitFor { PaneFont.list.pointSize == 32 }
+        // 反映のために、裏のタブのビューを作らない。表示したときは、保存した設定で作る。
+        let background = browser.panes[1]
+        #expect(!background.isViewLoaded && background.grepCommand == "/bin/rg")
+        try sendEditorKeys("gt", in: window)
+        #expect(browser.activePane === background && background.table.rowHeight == PaneFont.listRowHeight)
+        #expect(PaneFont.listRowHeight > 32)
+        withExtendedLifetime(reloader) {}
+    }
+}

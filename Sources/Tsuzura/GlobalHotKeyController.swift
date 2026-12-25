@@ -40,40 +40,45 @@ final class GlobalHotKeyController {
 
     private weak var browser: BrowserWindowController?
     private let environment: Environment
-    private var unregister: (() -> Void)?
+    private let register: Register
+    private var registered: (binding: GlobalHotKey, unregister: () -> Void)?
     private var previousApplication: Application?
     private var activationWatchdog: Task<Void, Never>?
     private var originalPresentation: (behavior: NSWindow.CollectionBehavior, level: NSWindow.Level)?
 
     init(browser: BrowserWindowController, configuration: Result<GlobalHotKey?, TsuzuraConfig.LoadError> = .success(nil),
          environment: Environment = Environment(),
-         register: Register = GlobalHotKeyController.registerWithCarbon) {
+         register: @escaping Register = GlobalHotKeyController.registerWithCarbon) {
         self.browser = browser
         self.environment = environment
+        self.register = register
         browser.hideApplication = { [weak self] in self?.hide() }
-        configure(configuration, register: register)
+        let error: String? = switch configuration {
+        case .success(let binding): configure(binding)
+        case .failure(let error): error.localizedDescription
+        }
+        if let error { browser.activePane.setStatus(error) }
     }
 
-    func configure(_ configuration: Result<GlobalHotKey?, TsuzuraConfig.LoadError>,
-                   register: Register = GlobalHotKeyController.registerWithCarbon) {
-        unregister?()
-        unregister = nil
-        let binding: GlobalHotKey?
-        switch configuration {
-        case .success(let value):
-            binding = value
-        case .failure(let error):
-            browser?.activePane.setStatus(error.localizedDescription)
-            return
+    /// 登録するキーを替える。登録できなければ前のキーに触れず、理由を返す。
+    func configure(_ binding: GlobalHotKey?) -> String? {
+        guard binding != registered?.binding else { return nil }
+        var next: (binding: GlobalHotKey, unregister: () -> Void)?
+        if let binding {
+            // 新しいキーを確保してから前のキーを外す。先に外すと、登録し直しも失敗して両方を失うことがある。
+            guard let unregister = register(binding, { [weak self] in self?.toggle() }) else {
+                return "グローバルホットキーを登録できません"
+            }
+            next = (binding, unregister)
         }
-        guard let binding else { return }
-        unregister = register(binding) { [weak self] in self?.toggle() }
-        if unregister == nil { browser?.activePane.setStatus("グローバルホットキーを登録できません") }
+        registered?.unregister()
+        registered = next
+        return nil
     }
 
     isolated deinit {
         activationWatchdog?.cancel()
-        unregister?()
+        registered?.unregister()
     }
 
     func applicationDidBecomeActive() {
@@ -166,25 +171,7 @@ final class GlobalHotKeyController {
     }
 
     private static func registerWithCarbon(_ binding: GlobalHotKey, action: @escaping @MainActor () -> Void) -> (() -> Void)? {
-        guard let code = keyCode(for: binding.key) else { return nil }
-        let target = GetApplicationEventTarget()
-        let context = EventContext(action: action)
-        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        var handler: EventHandlerRef?
-        let installed = InstallEventHandler(target, { _, event, data in
-            guard let event, let data else { return OSStatus(eventNotHandledErr) }
-            var id = EventHotKeyID()
-            let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                                           nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
-            guard status == noErr, id.signature == EventContext.signature, id.id == EventContext.id else {
-                return OSStatus(eventNotHandledErr)
-            }
-            let context = Unmanaged<EventContext>.fromOpaque(data).takeUnretainedValue()
-            MainActor.assumeIsolated { context.action() }
-            return noErr
-        }, 1, &type, Unmanaged.passUnretained(context).toOpaque(), &handler)
-        guard installed == noErr, let handler else { return nil }
-
+        guard let code = keyCode(for: binding.key), CarbonHotKeys.installHandler() else { return nil }
         var modifiers: UInt32 = 0
         if binding.modifiers.contains(.command) { modifiers |= UInt32(cmdKey) }
         if binding.modifiers.contains(.control) { modifiers |= UInt32(controlKey) }
@@ -192,17 +179,16 @@ final class GlobalHotKeyController {
         if binding.modifiers.contains(.shift) { modifiers |= UInt32(shiftKey) }
 
         var reference: EventHotKeyRef?
-        let id = EventHotKeyID(signature: EventContext.signature, id: EventContext.id)
-        let registered = RegisterEventHotKey(code, modifiers, id, target, OptionBits(kEventHotKeyExclusive), &reference)
+        let id = CarbonHotKeys.add(action)
+        let registered = RegisterEventHotKey(code, modifiers, EventHotKeyID(signature: CarbonHotKeys.signature, id: id),
+                                             GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &reference)
         guard registered == noErr, let reference else {
-            RemoveEventHandler(handler)
+            CarbonHotKeys.actions[id] = nil
             return nil
         }
         return {
-            withExtendedLifetime(context) {
-                UnregisterEventHotKey(reference)
-                RemoveEventHandler(handler)
-            }
+            UnregisterEventHotKey(reference)
+            CarbonHotKeys.actions[id] = nil
         }
     }
 
@@ -228,12 +214,37 @@ final class GlobalHotKeyController {
         }
     }
 
+    /// 登録したキーと操作の対応。Carbonは同じハンドラーを重ねて置けないので、1つを終了まで使い、番号でキーを見分ける。
+    /// 番号が別なら、前のキーを外す前に次のキーを登録できる。
     @MainActor
-    private final class EventContext {
+    private enum CarbonHotKeys {
         nonisolated static let signature: OSType = 0x54535A52
-        nonisolated static let id: UInt32 = 1
-        let action: @MainActor () -> Void
+        static var actions: [UInt32: @MainActor () -> Void] = [:]
+        private static var lastID: UInt32 = 0
+        private static var handler: EventHandlerRef?
 
-        init(action: @escaping @MainActor () -> Void) { self.action = action }
+        static func add(_ action: @escaping @MainActor () -> Void) -> UInt32 {
+            lastID += 1
+            actions[lastID] = action
+            return lastID
+        }
+
+        static func installHandler() -> Bool {
+            if handler != nil { return true }
+            var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            return InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+                guard let event else { return OSStatus(eventNotHandledErr) }
+                var id = EventHotKeyID()
+                let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                               nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+                guard status == noErr, id.signature == CarbonHotKeys.signature else { return OSStatus(eventNotHandledErr) }
+                let number = id.id
+                return MainActor.assumeIsolated {
+                    guard let action = CarbonHotKeys.actions[number] else { return OSStatus(eventNotHandledErr) }
+                    action()
+                    return noErr
+                }
+            }, 1, &type, nil, &handler) == noErr
+        }
     }
 }
