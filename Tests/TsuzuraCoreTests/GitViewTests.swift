@@ -343,6 +343,55 @@ struct GitViewTests {
         }
     }
 
+    /// 照合が済んでから書き込むまでの間に、ほかのプロセスがインデックスかブランチを替える。
+    @Test(arguments: ["replace", "add", "branch"]) func commitRefusesChangesMadeAfterTheCheck(change: String) async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("a", "最初")
+            try repo.commit("最初")
+            try repo.run("branch", "other")
+            try repo.write("a", "確かめた内容")
+            try repo.run("add", "a")
+            let plan = try await repo.reader.staging().plan(.commit, file: nil)
+            var refusal = ""
+            do {
+                try await plan.execute(message: "二版", trash: { _ in }, checked: {
+                    switch change {
+                    case "replace":
+                        try repo.write("a", "差し替え")
+                        try repo.run("add", "a")
+                    case "add":
+                        try repo.write("late", "割り込み")
+                        try repo.run("add", "late")
+                    default: try repo.run("symbolic-ref", "HEAD", "refs/heads/other")
+                    }
+                })
+            } catch GitViewError.failed(let message) { refusal = message }
+            #expect(refusal == "ブランチまたはステージが変わりました。変更を確認してください")
+            #expect(try await repo.reader.graph().commits.count == 1)
+        }
+    }
+
+    @Test func commitRefusesARedirectedWorktree() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root.resolvingSymlinksInPath(), home: home)
+            let other = home.appending(component: "elsewhere", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+            try repo.write("a", "最初")
+            try repo.run("add", "a")
+            try repo.run("config", "core.worktree", other.path)
+            let plan = try await repo.reader.staging().plan(.commit, file: nil)
+            var refusal = ""
+            do { try await plan.execute(message: "最初") } catch let error as GitSync.Failure { refusal = error.message }
+            #expect(refusal.contains("core.worktree"))
+            #expect(try await repo.reader.graph().commits.isEmpty)
+            // 同じ作業ツリーを指す設定では、最初のコミットもできる。
+            try repo.run("config", "core.worktree", repo.root.path)
+            try await plan.execute(message: "最初")
+            #expect(try await repo.reader.graph().commits.map(\.subject) == ["最初"])
+        }
+    }
+
     @Test func symlinkBlobContainsItsTargetButWorkingCopyDoesNotFollowIt() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)

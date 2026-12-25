@@ -306,27 +306,31 @@ package struct GitStaging: Sendable {
 
         private static let indexChanged = GitViewError.failed("ブランチまたはステージが変わりました。変更を確認してください")
 
-        /// 直前のコミットを書き換える。照合は書き込みの直前に行い、ステージの照合を最後に置く。
-        private func amend(_ location: GitSync.Location, message: String, read: GitViewRead,
-                           deadline: ContinuousClock.Instant) throws {
-            guard let amending else { throw GitViewError.invalidOutput }
+        /// コミットするか、直前のコミットを書き換える。照合は書き込みの直前に行い、ステージの照合を最後に置く。
+        private func commit(_ location: GitSync.Location, message: String, read: GitViewRead,
+                            deadline: ContinuousClock.Instant) throws {
             let reader = snapshot.reader
             let transport = GitTransport()
             try transport.requireWorktree(location, operation: operation.rawValue, reader: reader, deadline: deadline)
-            // 欄を開いている間にpushされたコミットを書き換えない。
-            try read.requireUnpushed(amending.hash, in: location)
-            guard try read.headBranch() == amending.branch,
-                  try read.line(["rev-parse", "--verify", "HEAD"]) == amending.hash else {
-                throw GitViewError.failed("直前のコミットかブランチが変わりました。履歴を確認してください")
+            var text = message, cleanup = "whitespace"
+            var options: [String] = []
+            if operation == .amend {
+                guard let amending else { throw GitViewError.invalidOutput }
+                // 欄を開いている間にpushされたコミットを書き換えない。
+                try read.requireUnpushed(amending.hash, in: location)
+                guard try read.headBranch() == amending.branch,
+                      try read.line(["rev-parse", "--verify", "HEAD"]) == amending.hash else {
+                    throw GitViewError.failed("直前のコミットかブランチが変わりました。履歴を確認してください")
+                }
+                options = ["--amend"]
+                // 編集していない文は、空白の整理もせずそのまま書き戻す。
+                if amending.isUnedited(message) { (text, cleanup) = (amending.original, "verbatim") }
             }
-            // 編集していない文は、空白の整理もせずそのまま書き戻す。
-            let unedited = amending.isUnedited(message)
-            var args = ["commit", "--amend", unedited ? "--cleanup=verbatim" : "--cleanup=whitespace", "-F", "-"]
-            if snapshot.staged.isEmpty {
+            if operation == .amend, snapshot.staged.isEmpty {
                 // メッセージだけを直す。確かめた後にステージされた変更は入れず、ステージに残す。
-                args += ["--only", "--allow-empty"]
+                options += ["--only", "--allow-empty"]
             } else {
-                // 結果が空になるときは --allow-empty を付けず、Gitが断る知らせを見せる。
+                // 修正の結果が空になるときは --allow-empty を付けず、Gitが断る知らせを見せる。
                 let status = try read.stageStatus()
                 let headers = try GitViewRead.records(status).filter { $0.starts(with: "# branch.".utf8) }
                 guard headers == snapshot.branchHeaders,
@@ -334,8 +338,8 @@ package struct GitStaging: Sendable {
                     throw Self.indexChanged
                 }
             }
-            _ = try transport.run(args, pushing: false, reader: reader, deadline: deadline,
-                                  input: Data((unedited ? amending.original : message).utf8))
+            _ = try transport.run(["commit"] + options + ["--cleanup=\(cleanup)", "-F", "-"], pushing: false,
+                                  reader: reader, deadline: deadline, input: Data(text.utf8))
         }
 
         private func run(_ location: GitSync.Location, message: String, trash: (URL) throws -> Void) throws {
@@ -350,20 +354,15 @@ package struct GitStaging: Sendable {
             }
             func write(_ args: [String], input: Data) throws {
                 try validate()
-                let options = operation.writesCommit ? [] : ["--literal-pathspecs"]
-                _ = try GitTransport().run(options + args, pushing: false, reader: reader,
+                _ = try GitTransport().run(["--literal-pathspecs"] + args, pushing: false, reader: reader,
                                            deadline: deadline, input: input)
             }
             if operation.writesCommit {
                 guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !message.utf8.contains(0) else {
                     throw GitViewError.failed("コミットメッセージが空か無効です")
                 }
-                if operation == .amend {
-                    try validate()
-                    try amend(location, message: message, read: read, deadline: deadline)
-                } else {
-                    try write(["commit", "--cleanup=whitespace", "-F", "-"], input: Data(message.utf8))
-                }
+                try validate()
+                try commit(location, message: message, read: read, deadline: deadline)
                 return
             }
 
