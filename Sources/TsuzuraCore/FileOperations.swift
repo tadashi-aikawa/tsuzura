@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 enum FileOperationError: LocalizedError {
-    case changed, invalidName, nameInUse, insideSource, moveInsideSource, trashUnavailable
+    case changed, invalidName, nameInUse, insideSource, moveInsideSource, destinationChanged, trashUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -11,6 +11,7 @@ enum FileOperationError: LocalizedError {
         case .nameInUse: "同じ名前の項目があります。"
         case .insideSource: "フォルダをその中にコピーできません。"
         case .moveInsideSource: "フォルダをその中に移動できません。"
+        case .destinationChanged: "移動先のフォルダが、重ねたときから変わっています。"
         case .trashUnavailable: "このボリュームのゴミ箱を利用できません。"
         }
     }
@@ -168,7 +169,7 @@ extension LocalFileSystem {
                             kind: URLResourceValues, keepName: Bool) throws -> FileReference {
         try withStagedItem(in: directory) { temporary in
             try verify(source)
-            try FileManager.default.copyItem(at: URL(filePath: source.url.path, directoryHint: .notDirectory), to: temporary)
+            try copyContents(URL(filePath: source.url.path, directoryHint: .notDirectory), temporary)
             try verify(source)
             // 完成名を公開した後にIDを取ると、その間に置き換わった別の項目を取り消しうる。
             let item = try reference(at: temporary)

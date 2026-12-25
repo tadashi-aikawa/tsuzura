@@ -806,6 +806,27 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var lastKeyWasRepeat = false
     /// 演出の時間の倍率。テストで演出を長くして途中の状態を確かめる。
     var feedbackTimeScale = 1.0
+    /// ドラッグ中の修飾キー。ほかのアプリからのドラッグではキーのイベントが届かないため、今の状態を読む。テストで差し替える。
+    var dropModifiers: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
+    /// 最後に重ねたときに示した内容。離したときの状態がこれと食い違えば、ドロップを取り消す。
+    private struct DropPlan {
+        /// 判定に使ったドラッグとペーストボードの内容。
+        let files: PaneOperations.DraggedFiles.Key
+        let operation: NSDragOperation
+        let target: PaneOperations.DropTarget
+    }
+    private var dropPlan: DropPlan?
+    /// ドラッグ中のマウスの位置と、そこへ来たときに指していた入れ先。
+    private struct DropPoint {
+        let session: Int
+        let location: NSPoint
+        let folder: FileEntry?
+        let directory: URL
+    }
+    private var dropPoint: DropPoint?
+    /// 指す行も送り側の許可も替わらずに消えることのある、断った理由。
+    private enum DropRefusal { case mouseStayed, recordingFiles }
+    private var dropRefusal: DropRefusal?
     private static let shakeKey = "tsuzura.refused"
 
     init(state: PaneState, pasteboard: NSPasteboard = .general, operations: PaneOperations = .shared,
@@ -1247,7 +1268,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         table.target = self
         table.action = #selector(chooseClickedRow)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
-        table.setDraggingSourceOperationMask(.copy, forLocal: true)
+        // ⌘を押している間、AppKitは送り側の操作を .generic だけに絞る。外のアプリへはコピーだけを許す。
+        table.setDraggingSourceOperationMask([.copy, .generic], forLocal: true)
         table.registerForDraggedTypes(FileDrop.types)
         scroll.configureList(table: table)
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -2179,15 +2201,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     return true
                 }
                 operate(direction == .undo ? "取り消し中…" : "やり直し中…") {
-                    let result = await self.actions.applyHistory(items, direction: direction)
-                    let focus = self.operations.finishHistory(direction, startedIn: self, result: result)
+                    let applied = await self.actions.applyHistory(items, direction: direction)
+                    self.operations.finishHistory(direction, startedIn: self, result: applied)
+                    let directory = self.state.directory
+                    let result = await applied.listed(in: directory)
+                    let restored = result.restored.filter {
+                        $0.deletingLastPathComponent().path.utf8.elementsEqual(directory.path.utf8)
+                    }
                     // 成功して、今のフォルダへ実際に戻った項目だけを光らせる。ゴミ箱に残して照合しただけの項目は除く。
                     let kept = Set(result.keptInTrash)
-                    let returned = result.restored.filter {
-                        !kept.contains($0) && $0.deletingLastPathComponent().path.utf8.elementsEqual(self.directoryPath.utf8)
-                    }
-                    return OperationResult(message: result.message(in: self.state.directory, direction: direction),
-                                           focus: focus, removed: result.removed,
+                    let returned = restored.filter { !kept.contains($0) }
+                    return OperationResult(message: result.message(in: directory, direction: direction),
+                                           focus: restored.first, removed: result.removed,
                                            revealed: Self.arrivals(of: result.report.undoItems, at: returned))
                 }
             case .targetsChanged(let names):
@@ -4395,40 +4420,149 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-        guard canDrop(from: info.draggingSource, mask: info.draggingSourceOperationMask),
-              FileDrop.accepts(info.draggingPasteboard) else { return [] }
-        tableView.setDropRow(-1, dropOperation: .on)
-        return .copy
+        let files = operations.draggedFiles(for: info, actions: actions)
+        dropPlan = nil
+        // 行の上下の端ではAppKitが行の間を提案する。重ねている行はマウスカーソルの位置から決める。
+        let (target, folder) = pointedFolder(info)
+        let operation = requestedOperation(for: info, files: files)
+        // 止まったマウスの下で、一覧の読み直しなどで入れ先が替わったら、マウスを動かすまで受けない。
+        let isChosen = dropPoint.map { isSameDropPlace($0.folder, $0.directory, as: folder) } ?? true
+        dropRefusal = !isChosen ? .mouseStayed
+            : operation.isEmpty && files.isMovable && files.references == nil ? .recordingFiles : nil
+        guard isChosen, files.isAccepted, !operation.isEmpty, canDrop(from: info.draggingSource, into: folder) else { return [] }
+        let shown = operations.dropTarget(for: folder, in: state.directory, session: info.draggingSequenceNumber, actions: actions)
+        guard isPointing(at: shown, info) else { return [] }
+        tableView.setDropRow(folder == nil ? -1 : target, dropOperation: .on)
+        dropPlan = DropPlan(files: files.key, operation: operation, target: shown)
+        return operation
+    }
+
+    /// 今のマウスの位置が、このドラッグで最初に示したものと同じ実体の入れ先を指しているか。
+    /// 行の番号や前の答えには頼らない。示すときも離したときも、入れ先はこの判定だけで決める。
+    private func isPointing(at target: PaneOperations.DropTarget, _ info: NSDraggingInfo) -> Bool {
+        isSameDropPlace(target.folder, target.url, as: pointedFolder(info).folder)
+    }
+
+    private func pointedFolder(_ info: NSDraggingInfo) -> (row: Int, folder: FileEntry?) {
+        let row = table.row(at: table.convert(info.draggingLocation, from: nil))
+        return (row, entry(atRow: row).flatMap { $0.isDirectory ? $0 : nil })
+    }
+
+    private func isSameDropPlace(_ shown: FileEntry?, _ directory: URL, as folder: FileEntry?) -> Bool {
+        if let shown { return folder.map(shown.isSameDropFolder) ?? false }
+        return folder == nil && directory.path.utf8.elementsEqual(state.directory.path.utf8)
+    }
+
+    /// ドラッグ中のマウスの位置と、そこへ動かしたときの入れ先を覚える。断った理由が消えていて、受けられるかを問い直すならtrueを返す。
+    func followDrag(_ info: NSDraggingInfo) -> Bool {
+        let moved = dropPoint?.session != info.draggingSequenceNumber || dropPoint?.location != info.draggingLocation
+        if moved {
+            dropPoint = DropPoint(session: info.draggingSequenceNumber, location: info.draggingLocation,
+                                  folder: pointedFolder(info).folder, directory: state.directory)
+        }
+        // 送り側がペーストボードを書き替えたら、前の答えは使えない。
+        if let dropPlan, dropPlan.files != .init(info) { return true }
+        return switch dropRefusal {
+        case .mouseStayed: moved
+        case .recordingFiles: operations.draggedFiles(for: info, actions: actions).references != nil
+        case nil: false
+        }
+    }
+
+    /// ⌘を押していて送り側も許すなら `.generic` で移動、それ以外は許されていれば `.copy` を返す。
+    private func requestedOperation(for info: NSDraggingInfo, files: PaneOperations.DraggedFiles) -> NSDragOperation {
+        let mask = info.draggingSourceOperationMask
+        guard files.isMovable, mask.contains(.generic), dropModifiers().contains(.command) else { return mask.intersection(.copy) }
+        return files.references == nil ? [] : .generic
+    }
+
+    /// 重ねたときに始めた記録が終わるまで待つ。テストが、記録の後にファイルを入れ替えるために使う。
+    func finishDropCapture() async {
+        await operations.finishDragCapture()
+        await dropPlan?.target.capture?.value
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
-        acceptDrop(info.draggingPasteboard, from: info.draggingSource, mask: info.draggingSourceOperationMask)
+        guard let plan = dropPlan else { return false }
+        dropPlan = nil
+        // 別のドラッグか、書き替わったペーストボードの内容なら、判定していないファイルなので受けない。
+        let files = operations.draggedFiles(for: info, actions: actions)
+        guard files.key == plan.files else {
+            setStatus("ドラッグしている項目が変わったため、ドロップを取り消しました")
+            return false
+        }
+        // 送り側へは最後に重ねたときの操作が伝わっている。離す直前に変わったら、印と違う操作はせずに止める。
+        guard requestedOperation(for: info, files: files) == plan.operation else {
+            setStatus("コピーと移動が切り替わったため、ドロップを取り消しました")
+            return false
+        }
+        // 引数の `row` は最後に示した行の番号で、スクロールや読み直しのあとはマウスの下の行と違うことがある。
+        let target = plan.target
+        guard isPointing(at: target, info) else {
+            setStatus("ドロップ先が変わったため、ドロップを取り消しました")
+            return false
+        }
+        if plan.operation == .copy {
+            return acceptDrop(info.draggingPasteboard, from: info.draggingSource, mask: .copy, into: target.folder)
+        }
+        guard canDrop(from: info.draggingSource, into: target.folder), let references = files.references else { return false }
+        move(references, to: target)
+        return true
     }
 
-    private func canDrop(from source: Any?, mask: NSDragOperation) -> Bool {
-        mask.contains(.copy) && (source as? NSTableView) !== table && !isClosed &&
+    private func canDrop(from source: Any?, into folder: FileEntry?) -> Bool {
+        (folder != nil || (source as? NSTableView) !== table) && !isClosed &&
             !isOperating && !operations.isReplayingHistory && operations.pulling == nil && !state.isLoading && state.readError == nil &&
             state.inputMode == .navigation && openFile == nil && gitView == nil
     }
 
-    func acceptDrop(_ board: NSPasteboard, from source: Any?, mask: NSDragOperation) -> Bool {
-        guard canDrop(from: source, mask: mask) else { return false }
+    private func prepareForDrop() {
+        cancelPendingKeys()
+        cancelExternalOpen()
+        cancelFileRead()
+    }
+
+    /// 別のフォルダへ入れた項目は今の一覧に現れない。入れた先をステータス行に出す。
+    private static func dropMessage(_ verb: String, into folder: FileEntry?) -> String {
+        (folder.map { "「\($0.name)」へ" } ?? "") + verb
+    }
+
+    private func move(_ files: [FileReference], to target: PaneOperations.DropTarget) {
+        prepareForDrop()
+        let folder = target.folder
+        operate("移動中…", marksPaste: true) {
+            do {
+                let destination = try await target.confirmedDestination()
+                let report = await self.actions.move(files, into: destination)
+                return OperationResult(message: report.message(verb: Self.dropMessage("移動しました", into: folder)),
+                                       focus: folder == nil ? report.movedDestinations.first : nil,
+                                       removed: report.movedSources, undoItems: report.undoItems,
+                                       destinations: destination.changedFolders,
+                                       revealed: folder == nil ? report.arrivals : [])
+            } catch {
+                return OperationResult(message: error.localizedDescription)
+            }
+        }
+    }
+
+    /// コピーで受ける。`folder` を渡すとその中へ、渡さなければ開いているフォルダへ入れる。
+    func acceptDrop(_ board: NSPasteboard, from source: Any?, mask: NSDragOperation, into folder: FileEntry? = nil) -> Bool {
+        guard mask.contains(.copy), canDrop(from: source, into: folder) else { return false }
         guard let drop = FileDrop(board) else {
             setStatus("ドロップできるファイルがありません")
             return false
         }
-        cancelPendingKeys()
-        cancelExternalOpen()
-        cancelFileRead()
-        let directory = state.directory
+        prepareForDrop()
+        let directory = folder?.url ?? state.directory
         let progress = if case .promised = drop { "画像ファイルを受け取り中…" } else { "コピー中…" }
         operate(progress, marksPaste: true) {
             do {
                 let report = try await drop.copy(using: self.actions, into: directory)
-                return OperationResult(message: report.message(verb: "コピーしました"),
-                                       focus: report.destinations.first, undoItems: report.undoItems,
-                                       revealed: Self.arrivals(of: report.undoItems, at: report.destinations))
+                return OperationResult(message: report.message(verb: Self.dropMessage("コピーしました", into: folder)),
+                                       focus: folder == nil ? report.destinations.first : nil,
+                                       undoItems: report.undoItems, destinations: [directory],
+                                       revealed: folder == nil ? Self.arrivals(of: report.undoItems, at: report.destinations) : [])
             } catch {
                 return OperationResult(message: error.localizedDescription)
             }
@@ -4460,6 +4594,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var focus: URL?
         var removed: [FileReference] = []
         var undoItems: [FileUndoItem] = []
+        /// 入れた先のフォルダ。表示しているほかのペインも読み直す。
+        var destinations: [URL] = []
         /// 今のフォルダに現れた項目。再読み込みで行が届いてから色を引かせる。
         var revealed: [FileReference] = []
         /// 1件も実行できず、断ったキーとして示す。
@@ -4485,7 +4621,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 pastedItems = FeedbackTargets(result.revealed)
             }
             if !result.undoItems.isEmpty {
-                let folders = [state.directory] + result.removed.map { $0.url.deletingLastPathComponent() }
+                let folders = [state.directory] + result.destinations + result.removed.map { $0.url.deletingLastPathComponent() }
                 operations.reloadPeers(of: self, in: folders)
             }
             // 操作の途中で次のキーやクリックがあれば、演出を始めない。
@@ -5289,6 +5425,14 @@ private final class PaneStatusField: NSTextField {
         title.origin.x += inset
         title.size.width = max(0, title.width - inset)
         cell.draw(withFrame: title, in: self)
+    }
+}
+
+private extension FileEntry {
+    /// 強調した行と同じフォルダか。中身が増えただけで取り消さないよう、更新日時は比べない。
+    func isSameDropFolder(as other: FileEntry) -> Bool {
+        path.utf8.elementsEqual(other.path.utf8) && reference.matchesFileIdentity(of: other.reference) != false
+            && isDirectory == other.isDirectory && isSymbolicLink == other.isSymbolicLink
     }
 }
 

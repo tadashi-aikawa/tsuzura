@@ -92,6 +92,31 @@ public struct FileUndoResult: Sendable {
         (restored + removed.map(\.url) + recycled).map { $0.deletingLastPathComponent() }
     }
 
+    /// 一覧に示すための写し。ドロップで移動した項目の履歴はリンクを解いたパスを持つので、`directory` をリンクのパスで
+    /// 開いている一覧の行と対応しない。同じフォルダの項目を `directory` からのパスに直す。履歴には積まない。
+    package func listed(in directory: URL) async -> Self {
+        let parents = Set((restored + removed.map(\.url)).map { $0.deletingLastPathComponent() })
+        let aliases = await FileIO.run {
+            let folder = directory.resolvingSymlinksInPath().path
+            return parents.filter {
+                !$0.path.utf8.elementsEqual(directory.path.utf8)
+                    && $0.resolvingSymlinksInPath().path.utf8.elementsEqual(folder.utf8)
+            }
+        }
+        guard !aliases.isEmpty else { return self }
+        func listed(_ url: URL) -> URL {
+            guard aliases.contains(url.deletingLastPathComponent()) else { return url }
+            return directory.appending(component: url.lastPathComponent, directoryHint: .notDirectory)
+        }
+        var result = self
+        result.report = report.relocated(listed)
+        result.restored = restored.map(listed)
+        result.removed = removed.map { $0.relocated(to: listed($0.url)) }
+        result.keptInTrash = keptInTrash.map(listed)
+        result.restoredFromTrash = Set(restoredFromTrash.map(listed))
+        return result
+    }
+
     public func message(in directory: URL, direction: FileHistoryDirection = .undo) -> String {
         let undoing = direction == .undo
         let successes = report.destinations

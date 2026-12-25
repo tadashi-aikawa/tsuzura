@@ -27,6 +27,11 @@ public struct FileReference: Codable, Sendable {
     /// ファイルIDを取得できているか。ボリュームのUUIDの有無は問わない。
     package var hasFileID: Bool { inode != nil }
 
+    /// 入れる先のフォルダの照合に使う。ボリュームのUUIDを返さない共有フォルダも、互いに無ければ同じとみなす。
+    func hasSameFileID(as other: Self) -> Bool {
+        inode != nil && inode == other.inode && volume == other.volume
+    }
+
     package func matchesFileIdentity(of other: Self) -> Bool? {
         guard let inode, let otherInode = other.inode else { return nil }
         guard inode == otherInode else { return false }
@@ -193,6 +198,7 @@ public struct LocalFileSystem: FileSystem {
     let trashDirectory: @Sendable (URL) throws -> URL
     let recycle: @Sendable (URL) async throws -> URL
     let renameForMove: @Sendable (URL, URL) throws -> Void
+    let copyContents: @Sendable (URL, URL) throws -> Void
 
     public init(recycle: @escaping @Sendable (URL) async throws -> URL) {
         self.init(trashDirectory: Self.systemTrashDirectory, recycle: recycle)
@@ -205,10 +211,12 @@ public struct LocalFileSystem: FileSystem {
 
     init(trashDirectory: @escaping @Sendable (URL) throws -> URL,
          recycle: @escaping @Sendable (URL) async throws -> URL,
-         renameForMove: @escaping @Sendable (URL, URL) throws -> Void) {
+         renameForMove: @escaping @Sendable (URL, URL) throws -> Void,
+         copyContents: @escaping @Sendable (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }) {
         self.trashDirectory = trashDirectory
         self.recycle = recycle
         self.renameForMove = renameForMove
+        self.copyContents = copyContents
     }
 
     public func isMissingDirectory(_ url: URL) -> Bool {

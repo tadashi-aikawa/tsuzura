@@ -128,6 +128,108 @@ final class PaneOperations {
             }
         }
     }
+    /// ドラッグ中のファイル。`validateDrop` は繰り返し届くので、ペーストボードは最初に一覧へ重ねたときに1回だけ読む。
+    @MainActor final class DraggedFiles {
+        struct Key: Equatable {
+            let session: Int
+            let changeCount: Int
+
+            @MainActor init(_ info: NSDraggingInfo) {
+                session = info.draggingSequenceNumber
+                changeCount = info.draggingPasteboard.changeCount
+            }
+        }
+        let key: Key
+        let isAccepted: Bool
+        let isMovable: Bool
+        /// 最初に重ねたときの参照。離すまでに同じパスの別のファイルへ替わっても移さない。
+        /// 記録し終えるまではnil。その間に替わったファイルは見分けられないので、移動を受けない。
+        private(set) var references: [FileReference]?
+        private(set) var capture: Task<Void, Never>?
+
+        init(_ info: NSDraggingInfo, actions: FileActions) {
+            key = Key(info)
+            let files = FileDrop.movableFiles(info.draggingPasteboard)
+            isMovable = files != nil
+            isAccepted = isMovable || FileDrop.accepts(info.draggingPasteboard)
+            guard let files else { return }
+            // TSUZURAの一覧からのドラッグは、始めたときに照合した参照を持っている。
+            let listed = files.compactMap { if case .listed(let file) = $0 { file } else { nil } }
+            if listed.count == files.count {
+                references = listed
+                return
+            }
+            capture = Task.detached(priority: .userInitiated) { [weak self] in
+                await self?.finish(actions.references(of: files))
+            }
+        }
+
+        private func finish(_ references: [FileReference]) { self.references = references }
+    }
+    private var lastDraggedFiles: DraggedFiles?
+
+    /// 別のペインや行へ重ね直しても、同じドラッグの間は取り直さない。
+    func draggedFiles(for info: NSDraggingInfo, actions: FileActions) -> DraggedFiles {
+        if let lastDraggedFiles, lastDraggedFiles.key == DraggedFiles.Key(info) { return lastDraggedFiles }
+        let files = DraggedFiles(info, actions: actions)
+        lastDraggedFiles = files
+        return files
+    }
+
+    /// ドラッグ中に示した入れ先の、最初の記録。
+    @MainActor final class DropTarget {
+        /// 強調した行。開いているフォルダへ入れるときはnil。
+        let folder: FileEntry?
+        let url: URL
+        /// 同じドラッグで先に示した入れ先。
+        private let earlier: [DropTarget]
+        private let actions: FileActions
+        /// 示したときのフォルダの実体。遅いボリュームで一覧を止めないよう、バックグラウンドで読む。
+        private let read: Task<MoveDestination, any Error>
+        private var recorded: Result<MoveDestination, any Error>?
+        private(set) var capture: Task<Void, Never>?
+
+        init(folder: FileEntry?, url: URL, earlier: [DropTarget], actions: FileActions) {
+            self.folder = folder
+            self.url = url
+            self.earlier = earlier
+            self.actions = actions
+            let read = Task.detached(priority: .userInitiated) {
+                try await actions.moveDestination(at: url, listed: folder?.reference)
+            }
+            self.read = read
+            capture = Task { recorded = await read.result }
+        }
+
+        /// 離したあとに、移動する先を返す。先に示した入れ先が別の実体に替わったものなら、エラーを投げる。
+        func confirmedDestination() async throws -> MoveDestination {
+            let destination = try await read.value
+            for first in earlier {
+                // 行と開いているフォルダは、同じパスでも別に記録するので、先の記録を待って照らす。
+                // 別のパスで示したものは、遅いボリュームで待たされないよう、記録が終わっているものだけを照らす。
+                let isSamePath = first.url.path.utf8.elementsEqual(url.path.utf8)
+                guard let recorded = await isSamePath ? first.read.result : first.recorded else { continue }
+                try await actions.checkUnreplaced(destination, shownBeforeAt: first.url, as: try? recorded.get())
+            }
+            return destination
+        }
+    }
+    private var dropTargets: (session: Int, shown: [DropTarget]) = (0, [])
+
+    /// 入れ先の、同じドラッグでの最初の記録。別のペインへ移っても、一覧を読み直しても取り直さない。
+    func dropTarget(for folder: FileEntry?, in directory: URL, session: Int, actions: FileActions) -> DropTarget {
+        if dropTargets.session != session { dropTargets = (session, []) }
+        let url = folder?.url ?? directory
+        if let target = dropTargets.shown.first(where: {
+            ($0.folder == nil) == (folder == nil) && $0.url.path.utf8.elementsEqual(url.path.utf8)
+        }) { return target }
+        let target = DropTarget(folder: folder, url: url, earlier: dropTargets.shown, actions: actions)
+        dropTargets.shown.append(target)
+        return target
+    }
+
+    /// 重ねたときに始めた記録が終わるまで待つ。テストで使う。
+    func finishDragCapture() async { await lastDraggedFiles?.capture?.value }
     // クリップボードを共有する別のペインでのコピーも、先に始めたGitルートの探索より優先する。
     var pathCopyTask: Task<Void, Never>?
     private(set) var copyGeneration: UInt64 = 0
@@ -291,16 +393,38 @@ final class PaneOperations {
 
     func reloadPeers(of initiator: PaneController, in folders: [URL]) {
         let paths = Set(folders.map { Data($0.path.utf8) })
+        var others: [PaneController] = []
         for pane in panes.allObjects where pane !== initiator {
             // グラフは下位フォルダの変更も含む。別名のパスからの操作もあるため、全タブで読み直す。
             if pane.gitView != nil {
                 pane.reload()
-            } else if paths.contains(Data(pane.directoryPath.utf8)) {
-                pane.reloadAfterOperation(focus: nil, removed: [])
-            } else if let entry = pane.previewEntry, entry.isDirectory, paths.contains(Data(entry.path.utf8)) {
-                pane.refreshFolderPreview()
+            } else if !reload(pane, ifShowing: paths) {
+                others.append(pane)
             }
         }
+        guard !others.isEmpty else { return }
+        // リンクとその先は、どちらのパスで操作しても両方を読み直す。遅いボリュームで止まらないよう、バックグラウンドで照らす。
+        let shown = others.flatMap { [$0.directoryPath] + [$0.previewEntry].compactMap { $0?.isDirectory == true ? $0?.path : nil } }
+        Task {
+            let aliases = await FileIO.run {
+                func resolved(_ path: String) -> Data { Data(URL(filePath: path).resolvingSymlinksInPath().path.utf8) }
+                let changed = Set(folders.map { resolved($0.path) })
+                return Set(shown.filter { changed.contains(resolved($0)) }.map { Data($0.utf8) })
+            }
+            for pane in others where panes.contains(pane) && pane.gitView == nil { reload(pane, ifShowing: aliases) }
+        }
+    }
+
+    @discardableResult
+    private func reload(_ pane: PaneController, ifShowing paths: Set<Data>) -> Bool {
+        if paths.contains(Data(pane.directoryPath.utf8)) {
+            pane.reloadAfterOperation(focus: nil, removed: [])
+        } else if let entry = pane.previewEntry, entry.isDirectory, paths.contains(Data(entry.path.utf8)) {
+            pane.refreshFolderPreview()
+        } else {
+            return false
+        }
+        return true
     }
 
     func beginHistory(_ direction: FileHistoryDirection) -> [FileUndoItem]? {
@@ -309,10 +433,9 @@ final class PaneOperations {
         return items
     }
 
-    func finishHistory(_ direction: FileHistoryDirection, startedIn initiator: PaneController, result: FileUndoResult) -> URL? {
+    func finishHistory(_ direction: FileHistoryDirection, startedIn initiator: PaneController, result: FileUndoResult) {
         history.recordInverse(of: direction, result)
         isReplayingHistory = false
         reloadPeers(of: initiator, in: result.changedFolders)
-        return result.restored.first { $0.deletingLastPathComponent().path.utf8.elementsEqual(initiator.directoryPath.utf8) }
     }
 }

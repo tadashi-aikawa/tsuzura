@@ -41,12 +41,16 @@ import TsuzuraCore
 private final class PaneDrag: NSObject, @MainActor NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     let draggingSource: Any?
-    let draggingSourceOperationMask: NSDragOperation
+    var draggingSourceOperationMask: NSDragOperation
     let draggingDestinationWindow: NSWindow?
-    let draggingLocation: NSPoint
+    var draggingLocation: NSPoint
     let draggedImageLocation = NSPoint.zero
     var draggedImage: NSImage? { nil }
-    let draggingSequenceNumber = 1
+    private static var lastSequenceNumber = 0
+    let draggingSequenceNumber = {
+        lastSequenceNumber += 1
+        return lastSequenceNumber
+    }()
     var draggingFormation = NSDraggingFormation.default
     var animatesToDestination = false
     var numberOfValidItemsForDrop: Int
@@ -59,6 +63,32 @@ private final class PaneDrag: NSObject, @MainActor NSDraggingInfo {
         draggingDestinationWindow = destination.window
         draggingLocation = destination.convert(NSPoint(x: 50, y: destination.visibleRect.midY), to: nil)
         numberOfValidItemsForDrop = board.pasteboardItems?.count ?? 0
+    }
+
+    /// Finderからのドラッグ。⌘を押している間は、AppKitが送り側の操作を .generic だけに絞る。
+    init(fromFinderTo pane: PaneController, board: NSPasteboard, command: Bool) {
+        draggingSource = nil
+        draggingPasteboard = board
+        draggingSourceOperationMask = command ? .generic : [.copy, .link, .generic, .move]
+        draggingDestinationWindow = pane.table.window
+        draggingLocation = .zero
+        numberOfValidItemsForDrop = board.pasteboardItems?.count ?? 0
+        pane.dropModifiers = { command ? .command : [] }
+    }
+
+    func hover(_ row: Int, of table: NSTableView, edge: CGFloat = 0.5) {
+        let rect = table.rect(ofRow: row)
+        draggingLocation = table.convert(NSPoint(x: 50, y: rect.minY + rect.height * edge), to: nil)
+    }
+
+    /// 行の下の空いた所。
+    func hoverBlank(of table: NSTableView) {
+        draggingLocation = table.convert(NSPoint(x: 50, y: table.visibleRect.maxY - 2), to: nil)
+    }
+
+    func drop(on table: NSTableView) -> Bool {
+        defer { table.concludeDragOperation(self) }
+        return table.prepareForDragOperation(self) && table.performDragOperation(self)
     }
 
     func resetSpringLoading() {}
@@ -206,6 +236,922 @@ private final class PaneDrag: NSObject, @MainActor NSDraggingInfo {
         try await waitFor { !pane.isOperating && !pane.isLoading }
         #expect(try Data(contentsOf: copy) == pixel)
         #expect(try Data(contentsOf: image) == pixel)
+    }
+}
+
+/// 開いているフォルダに docs/ を、一覧の外に渡すファイルを作り、docs/ の行を返す。
+@MainActor
+private func prepareDrop(_ names: [String], in pane: PaneController, board: NSPasteboard) async throws
+    -> (root: URL, docs: URL, files: [URL], row: Int) {
+    let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+    let docs = root.appending(component: "docs", directoryHint: .isDirectory)
+    let outside = root.appending(component: ".outside", directoryHint: .isDirectory)
+    for folder in [docs, outside] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+    let files = names.map { outside.appending(component: $0) }
+    for file in files { try Data("source".utf8).write(to: file) }
+    board.clearContents()
+    try #require(board.writeObjects(files as [NSURL]))
+    pane.reload()
+    try await waitFor { !pane.isLoading && pane.table.numberOfRows == 37 }
+    pane.view.layoutSubtreeIfNeeded()
+    let row = try #require((0..<37).first { row in
+        (pane.table.view(atColumn: pane.table.indexOfColumn("name"), row: row, makeIfNecessary: true) as? NSTextField)?
+            .stringValue == "docs"
+    })
+    return (root, docs, files, row)
+}
+
+private func names(in folder: URL) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+}
+
+/// 外のアプリからのドラッグを重ねる。移動は、ファイルの参照を記録し終えたあとの問い合わせから受ける。
+@MainActor private func enter(_ info: PaneDrag, _ pane: PaneController) async -> NSDragOperation {
+    let operation = pane.table.draggingEntered(info)
+    guard pane.dropModifiers().contains(.command) else { return operation }
+    await pane.finishDropCapture()
+    return pane.table.draggingUpdated(info)
+}
+
+@Test(arguments: [false, true]) @MainActor func dropOnAFolderRowPutsFilesInsideAndCommandMovesThem(command: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        let (root, docs, files, row) = try await prepareDrop(["a.txt", "b.txt"], in: pane, board: board)
+        // 入れた先を表示しているほかのペインも読み直す。
+        try TsuzuraTests.command("v", code: 9, in: window)
+        let peer = browser.activePane
+        try #require(peer !== pane)
+        peer.open(path: docs.path)
+        try await waitFor { !peer.isLoading && !pane.isLoading && peer.directoryPath == docs.path }
+        let before = try names(in: root)
+
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: command)
+        let operation: NSDragOperation = command ? .generic : .copy
+        let rowView = try #require(pane.table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == operation)
+        #expect(rowView.isTargetForDropOperation)
+        // 行の端でも、間へ入れる提案に流されずその行を指す。
+        for edge in [0.03, 0.97] {
+            info.hover(row, of: pane.table, edge: edge)
+            #expect(pane.table.draggingUpdated(info) == operation)
+            #expect(rowView.isTargetForDropOperation, "行の端 \(edge)")
+        }
+        try #require(info.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading && peer.table.numberOfRows == 2 }
+        #expect(try status(pane) == "2件を「docs」へ\(command ? "移動" : "コピー")しました")
+        #expect(try names(in: root) == before)
+        #expect(try names(in: docs) == ["a.txt", "b.txt"])
+        for file in files { #expect(FileManager.default.fileExists(atPath: file.path) == !command) }
+
+        try send("u", code: 32, to: window)
+        try await waitFor { !peer.isOperating && !peer.isLoading && !pane.isLoading && peer.table.numberOfRows == 0 }
+        #expect(try names(in: docs).isEmpty)
+        for file in files { #expect(try Data(contentsOf: file) == Data("source".utf8)) }
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor func dropOutsideFolderRowsUsesTheOpenFolder(command: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (root, docs, files, row) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: command)
+        let operation: NSDragOperation = command ? .generic : .copy
+        let folderRow = try #require(pane.table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == operation)
+        #expect(folderRow.isTargetForDropOperation)
+        info.hover(row + 1, of: pane.table)
+        #expect(pane.table.draggingUpdated(info) == operation)
+        #expect(!folderRow.isTargetForDropOperation)
+        try #require(info.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(try status(pane) == "1件を\(command ? "移動" : "コピー")しました")
+        #expect(try Data(contentsOf: root.appending(component: "a.txt")) == Data("source".utf8))
+        #expect(try names(in: docs).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: files[0].path) == !command)
+
+        // 行の無い所。
+        pane.open(path: docs.path)
+        try await waitFor { !pane.isLoading && pane.directoryPath == docs.path }
+        let next = root.appending(component: "1.txt")
+        board.clearContents()
+        try #require(board.writeObjects([next as NSURL]))
+        let blank = PaneDrag(fromFinderTo: pane, board: board, command: command)
+        blank.hoverBlank(of: pane.table)
+        #expect(await enter(blank, pane) == operation)
+        try #require(blank.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(try names(in: docs) == ["1.txt"])
+        #expect(FileManager.default.fileExists(atPath: next.path) == !command)
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor func dropFromTheSameListReportsTheFolderItselfAndKeepsIt(command: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        let (root, docs, _, row) = try await prepareDrop([], in: pane, board: board)
+        try sendEditorKeys("gg", in: window)
+        while pane.cursorIndex != row { try send("j", code: 38, to: window) }
+        // docs/ とその次の行をまとめて、docs/ へ重ねる。
+        try sendEditorKeys("vj", in: window)
+        try #require(pane.tableView(pane.table, writeRowsWith: IndexSet(integer: row), to: board))
+        try #require(board.pasteboardItems?.count == 2)
+        let file = try #require(board.pasteboardItems?.last?.string(forType: .fileURL).flatMap(URL.init(string:)))
+
+        let info = PaneDrag(from: pane.table, to: pane.table, board: board)
+        #expect(info.draggingSourceOperationMask == [.copy, .generic])
+        #expect(pane.table.draggingSession(NSDraggingSession(), sourceOperationMaskFor: .outsideApplication) == .copy)
+        if command { info.draggingSourceOperationMask = .generic }
+        pane.dropModifiers = { command ? .command : [] }
+        // 同じ一覧のフォルダでない行では、今までどおり受けない。
+        info.hover(row + 1, of: pane.table)
+        #expect(pane.table.draggingEntered(info) == [])
+        info.hover(row, of: pane.table)
+        #expect(pane.table.draggingUpdated(info) == (command ? .generic : .copy))
+        try #require(info.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        let message = try status(pane)
+        #expect(message.contains("1件を「docs」へ\(command ? "移動" : "コピー")しました"))
+        #expect(message.contains("1件失敗　「docs」フォルダをその中に\(command ? "移動" : "コピー")できません。"))
+        #expect(try names(in: docs) == [file.lastPathComponent])
+        #expect(try names(in: root).contains(file.lastPathComponent) == !command)
+    }
+}
+
+@Test @MainActor func movingDropNeverOverwritesAndReportsEachFile() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (_, docs, files, row) = try await prepareDrop(["a.txt", "b.txt", "c.txt"], in: pane, board: board)
+        try Data("existing".utf8).write(to: docs.appending(component: "a.txt"))
+        try FileManager.default.removeItem(at: files[1])
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == .generic)
+        try #require(info.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        let message = try status(pane)
+        #expect(message.contains("1件を「docs」へ移動しました"))
+        #expect(message.contains("2件失敗　「a.txt」同じ名前の項目があります。"))
+        #expect(message.contains("「b.txt」"))
+        #expect(try names(in: docs) == ["a.txt", "c.txt"])
+        #expect(try Data(contentsOf: docs.appending(component: "a.txt")) == Data("existing".utf8))
+        #expect(try Data(contentsOf: files[0]) == Data("source".utf8))
+
+        // コピーでは今までどおり連番を付ける。
+        board.clearContents()
+        try #require(board.writeObjects([files[0] as NSURL]))
+        let copy = PaneDrag(fromFinderTo: pane, board: board, command: false)
+        copy.hover(row, of: pane.table)
+        #expect(pane.table.draggingEntered(copy) == .copy)
+        try #require(copy.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(try names(in: docs) == ["a.txt", "a_2.txt", "c.txt"])
+    }
+}
+
+@Test @MainActor func dropIsCancelledIfTheHighlightedFolderChangedAndCommandNeverCopies() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (root, docs, files, row) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == .generic)
+        // 重ねている間に、同じ行へ別のフォルダが来る。
+        let other = root.appending(component: "a-other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        pane.reload()
+        try await waitFor { !pane.isLoading && pane.table.numberOfRows == 38 }
+        #expect(!info.drop(on: pane.table))
+        #expect(!pane.isOperating)
+        #expect(try status(pane) == "ドロップ先が変わったため、ドロップを取り消しました")
+        #expect(try names(in: docs).isEmpty && names(in: other).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: files[0].path))
+
+        // ブラウザの画像は元の項目がないので、⌘では受けない。
+        let image = NSPasteboardItem()
+        try #require(image.setString("https://example.invalid/photo.png", forType: .URL))
+        try #require(image.setString(root.appending(component: "photo.png").absoluteString, forType: .fileURL))
+        board.clearContents()
+        try #require(board.writeObjects([image]))
+        #expect(FileDrop.accepts(board) && FileDrop.movableFiles(board) == nil)
+        #expect(pane.table.draggingEntered(info) == [])
+    }
+}
+
+/// 重ねたときに始めた、フォルダとファイルの記録が終わるまで待つ。
+@MainActor private func waitForDropCapture(in pane: PaneController) async throws {
+    await pane.finishDropCapture()
+}
+
+/// 開いているフォルダに `name` という名前のリンクを足し、その行を返す。
+@MainActor private func addLink(_ name: String, to target: URL, in pane: PaneController) async throws -> (url: URL, row: Int) {
+    let link = URL(filePath: pane.directoryPath).appending(component: name, directoryHint: .notDirectory)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+    let column = pane.table.indexOfColumn("name")
+    pane.reload()
+    var row: Int?
+    try await waitFor {
+        guard !pane.isLoading else { return false }
+        pane.view.layoutSubtreeIfNeeded()
+        row = (0..<pane.table.numberOfRows).first {
+            (pane.table.view(atColumn: column, row: $0, makeIfNecessary: true) as? NSTextField)?.stringValue == name
+        }
+        return row != nil
+    }
+    return (link, try #require(row))
+}
+
+@Test(arguments: [false, true]) @MainActor
+func dropStopsIfTheFolderWasReplacedAndListedAgainDuringTheDrag(command: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (root, docs, files, row) = try await prepareDrop(["a.txt", "b.txt"], in: pane, board: board)
+        let operation: NSDragOperation = command ? .generic : .copy
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: command)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == operation)
+        try await waitForDropCapture(in: pane)
+        let old = root.appending(component: ".old", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: docs, to: old)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: false)
+        pane.reload()
+        // 読み込み中は受けず、一覧が届いたあとに、同じ名前の行へもう一度重なる。
+        info.hover(row, of: pane.table, edge: 0.97)
+        #expect(pane.table.draggingUpdated(info) == [])
+        try await waitFor { !pane.isLoading && pane.table.numberOfRows == 38 }
+        // 最初に示したフォルダではないので、マウスを動かしても強調しない。
+        for edge in [0.4, 0.6] {
+            info.hover(row + 1, of: pane.table, edge: edge)
+            #expect(pane.table.draggingUpdated(info) == [])
+            #expect((pane.table.rowView(atRow: row + 1, makeIfNecessary: true) as? FileRowView)?.isTargetForDropOperation == false)
+        }
+        #expect(!info.drop(on: pane.table))
+        #expect(!pane.isOperating)
+        #expect(try names(in: docs).isEmpty && names(in: old).isEmpty)
+        for file in files { #expect(FileManager.default.fileExists(atPath: file.path)) }
+
+        // 中身が変わっただけの同じフォルダには、そのまま入れられる。
+        let next = PaneDrag(fromFinderTo: pane, board: board, command: command)
+        next.hover(row + 1, of: pane.table)
+        #expect(await enter(next, pane) == operation)
+        try Data().write(to: docs.appending(component: "new.txt"))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: docs.path)
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        // 一覧が替わると、マウスが動かなくてもAppKitが問い直す。
+        #expect(pane.table.draggingUpdated(next) == operation)
+        try #require(next.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(try names(in: docs) == ["a.txt", "b.txt", "new.txt"])
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func droppingCommandClickedRowsOnAFolderUpdatesBackgroundTabs(command: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        let (_, docs, _, row) = try await prepareDrop([], in: pane, board: board)
+        // 裏のタブで、移動元のフォルダと入れる先のフォルダを開いておく。
+        try sendEditorKeys("t", in: window)
+        let source = browser.activePane
+        try await waitFor { !source.isLoading && source.table.numberOfRows == 37 }
+        try sendEditorKeys("t", in: window)
+        let receiver = browser.activePane
+        receiver.open(path: docs.path)
+        try await waitFor { !receiver.isLoading && receiver.directoryPath == docs.path }
+        window.sendEvent(try editorKeyEvent("1", .command, "1", in: window))
+        try #require(browser.activePane === pane)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        for clicked in [row + 1, row + 3] {
+            let rect = pane.table.rect(ofRow: clicked)
+            pane.table.mouseDown(with: try #require(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: pane.table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil),
+                modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+        try #require(try status(pane).contains("選択モード　2件"))
+        try #require(pane.tableView(pane.table, writeRowsWith: IndexSet(integer: row + 1), to: board))
+        let dragged = try #require(board.pasteboardItems).compactMap { $0.string(forType: .fileURL).flatMap(URL.init(string:)) }
+        try #require(dragged.count == 2)
+
+        let info = PaneDrag(from: pane.table, to: pane.table, board: board)
+        if command { info.draggingSourceOperationMask = .generic }
+        pane.dropModifiers = { command ? .command : [] }
+        info.hover(row, of: pane.table)
+        #expect(pane.table.draggingEntered(info) == (command ? .generic : .copy))
+        try #require(info.drop(on: pane.table))
+        let rows = command ? 35 : 37
+        try await waitFor {
+            !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == rows
+                && source.table.numberOfRows == rows && receiver.table.numberOfRows == 2
+        }
+        #expect(try names(in: docs) == dragged.map(\.lastPathComponent).sorted())
+        for file in dragged { #expect(FileManager.default.fileExists(atPath: file.path) == !command) }
+    }
+}
+
+@Test @MainActor func dropIsRefusedWhileMediaCoversTheList() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        let (root, docs, files, row) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        try Data([0, 1]).write(to: root.appending(component: "x.wav"))
+        pane.reload()
+        try await waitFor { !pane.isLoading && pane.table.numberOfRows == 38 }
+        try sendEditorKeys("G\r", in: window)
+        try await waitFor { pane.mediaView != nil }
+        for command in [false, true] {
+            let info = PaneDrag(fromFinderTo: pane, board: board, command: command)
+            info.hover(row, of: pane.table)
+            #expect(pane.table.draggingEntered(info) == [])
+        }
+        #expect(try names(in: docs).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: files[0].path))
+    }
+}
+
+private enum FolderReplacement: CaseIterable { case link, directory, retargetedLink }
+
+@Test(arguments: FolderReplacement.allCases) @MainActor
+private func movingDropStopsIfTheHighlightedFolderWasReplacedOnDisk(_ replacement: FolderReplacement) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        var (root, docs, files, row) = try await prepareDrop(["a.txt", "b.txt"], in: pane, board: board)
+        let other = root.appending(component: ".other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        var shown = docs
+        if replacement == .retargetedLink { (shown, row) = try await addLink("link", to: docs, in: pane) }
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == .generic)
+        try await waitForDropCapture(in: pane)
+        // 一覧を読み直す前に、ほかのプロセスが同じ名前で別のフォルダへ替える。
+        let old = root.appending(component: ".old", directoryHint: .notDirectory)
+        try FileManager.default.moveItem(at: shown, to: old)
+        switch replacement {
+        case .link, .retargetedLink: try FileManager.default.createSymbolicLink(at: shown, withDestinationURL: other)
+        case .directory: try FileManager.default.createDirectory(at: shown, withIntermediateDirectories: false)
+        }
+        _ = info.drop(on: pane.table)
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(try status(pane).contains("変わっています"))
+        for folder in [shown, other, old] { #expect(try names(in: folder).isEmpty) }
+        for file in files { #expect(FileManager.default.fileExists(atPath: file.path)) }
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func dropStopsIfTheOperationDiffersFromTheOneLastShown(command: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (_, docs, files, row) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        let finder: NSDragOperation = [.copy, .link, .generic, .move]
+        // 送り側の許可は、AppKitがまだ絞り直していない場合と、絞り直した場合の両方がある。
+        for mask in [finder, command ? .generic : [.copy, .generic]] {
+            let info = PaneDrag(fromFinderTo: pane, board: board, command: command)
+            info.hover(row, of: pane.table)
+            #expect(await enter(info, pane) == (command ? .generic : .copy))
+            if !command { await pane.finishDropCapture() }
+            pane.dropModifiers = { command ? [] : .command }
+            info.draggingSourceOperationMask = mask
+            #expect(!info.drop(on: pane.table))
+            #expect(!pane.isOperating)
+            #expect(try status(pane) == "コピーと移動が切り替わったため、ドロップを取り消しました")
+        }
+        if command {
+            // ⌘を押したままでも、送り側が移動を許さなくなったら移動しない。
+            let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+            info.hover(row, of: pane.table)
+            #expect(await enter(info, pane) == .generic)
+            info.draggingSourceOperationMask = .copy
+            #expect(!info.drop(on: pane.table))
+        }
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(try names(in: docs).isEmpty)
+        #expect(try Data(contentsOf: files[0]) == Data("source".utf8))
+    }
+}
+
+@Test @MainActor func movingDropStopsIfTheDraggedFileWasReplacedDuringTheDrag() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (_, docs, files, row) = try await prepareDrop(["a.txt", "b.txt"], in: pane, board: board)
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        info.hover(row + 1, of: pane.table)
+        #expect(await enter(info, pane) == .generic)
+        try await waitForDropCapture(in: pane)
+        let old = files[0].deletingLastPathComponent().appending(component: "old.txt")
+        try FileManager.default.moveItem(at: files[0], to: old)
+        try Data("other".utf8).write(to: files[0])
+        // 別の行へ重ね直しても、ファイルの記録は取り直さない。
+        info.hover(row, of: pane.table)
+        #expect(pane.table.draggingUpdated(info) == .generic)
+        try await waitForDropCapture(in: pane)
+        try #require(info.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        let message = try status(pane)
+        #expect(message.contains("1件を「docs」へ移動しました") && message.contains("1件失敗　「a.txt」"))
+        #expect(try names(in: docs) == ["b.txt"])
+        #expect(try Data(contentsOf: files[0]) == Data("other".utf8))
+        #expect(try Data(contentsOf: old) == Data("source".utf8))
+    }
+}
+
+@Test @MainActor func movingAFolderLinkOntoItselfIsRefusedAndOthersCanBeUndone() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        let (_, docs, files, _) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        let (link, row) = try await addLink("link", to: docs, in: pane)
+        board.clearContents()
+        try #require(board.writeObjects([files[0], link] as [NSURL]))
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == .generic)
+        try #require(info.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        let message = try status(pane)
+        #expect(message.contains("1件を「link」へ移動しました"))
+        #expect(message.contains("1件失敗　「link」フォルダをその中に移動できません。"))
+        #expect(try names(in: docs) == ["a.txt"])
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil)
+        // 履歴はリンクを解いたパスを持つので、リンクが無くなっても取り消せる。
+        try? FileManager.default.removeItem(at: link)
+        try send("u", code: 32, to: window)
+        try await waitFor { !pane.operations.isReplayingHistory && !pane.isLoading }
+        #expect(try names(in: docs).isEmpty)
+        #expect(try Data(contentsOf: files[0]) == Data("source".utf8))
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func dropOnAFolderLinkAndItsUndoReloadThePanesShowingTheLinkAndItsTarget(command: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        let (_, docs, _, _) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        let (link, row) = try await addLink("link", to: docs, in: pane)
+        // 一時フォルダのパス自体にもリンクがあるので、リンクの先は解いたパスで開く。
+        var peers: [PaneController] = []
+        for path in [link.path, docs.resolvingSymlinksInPath().path] {
+            try TsuzuraTests.command("v", code: 9, in: window)
+            let peer = browser.activePane
+            peer.open(path: path)
+            try await waitFor { !peer.isLoading && !pane.isLoading && peer.directoryPath == path }
+            peers.append(peer)
+        }
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: command)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == (command ? .generic : .copy))
+        try #require(info.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading && peers.allSatisfy { $0.table.numberOfRows == 1 } }
+        #expect(try names(in: docs) == ["a.txt"])
+        // 取り消しとやり直しでも、両方のペインを読み直す。
+        for (key, count) in [(KeyStroke("u"), 0), (KeyStroke("r", modifiers: .control), 1)] {
+            try #require(pane.handle(key: key))
+            try await waitFor { !pane.isOperating && !pane.isLoading && peers.allSatisfy { $0.table.numberOfRows == count } }
+            #expect(try names(in: docs).count == count)
+        }
+    }
+}
+
+@Test @MainActor func undoingAMoveIntoAListOpenedThroughALinkFollowsTheRows() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, window, trash in
+        let pane = browser.activePane
+        let (_, docs, _, _) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        try Data().write(to: docs.appending(component: "b.txt"))
+        let (link, _) = try await addLink("link", to: docs, in: pane)
+        pane.open(path: link.path)
+        try await waitFor { !pane.isLoading && pane.directoryPath == link.path && pane.table.numberOfRows == 1 }
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        info.hoverBlank(of: pane.table)
+        #expect(await enter(info, pane) == .generic)
+        try #require(info.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 2 }
+        #expect(pane.previewEntry?.name == "a.txt")
+        #expect((pane.table.rowView(atRow: 0, makeIfNecessary: true) as? FileRowView)?.showsPasteMark == true)
+
+        try send("u", code: 32, to: window)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 1 }
+        try #require(pane.handle(key: KeyStroke("r", modifiers: .control)))
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 2 }
+        // 履歴のパスはリンクを解いてあるが、開いているフォルダへ戻ったものとして扱う。
+        #expect(try status(pane) == "1件をやり直しました")
+        #expect(pane.previewEntry?.name == "a.txt")
+        try send("u", code: 32, to: window)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 1 }
+        // 自分の操作で消えた行なので、選び直さずに隣の行を操作できる。
+        try sendEditorKeys("dd", in: window)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 0 }
+        #expect(try names(in: trash) == ["b.txt"])
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func dropIsRefusedUntilTheMouseMovesIfAnotherItemComesUnderIt(command: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (root, docs, files, row) = try await prepareDrop(["a.txt", "b.txt"], in: pane, board: board)
+        let operation: NSDragOperation = command ? .generic : .copy
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: command)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == operation)
+        // 同じ行の中の移動ではNSTableViewは問い直さない。そのときの位置も、止まった位置として覚える。
+        info.hover(row, of: pane.table, edge: 0.55)
+        #expect(pane.table.draggingUpdated(info) == operation)
+        // 止まったマウスの下へ、別の名前のフォルダが来る。
+        let other = root.appending(component: "a-other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        pane.reload()
+        try await waitFor { !pane.isLoading && pane.table.numberOfRows == 38 }
+        for _ in 0..<2 { #expect(pane.table.draggingUpdated(info) == []) }
+        #expect((pane.table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)?.isTargetForDropOperation == false)
+        #expect(!info.drop(on: pane.table))
+        #expect(!pane.isOperating)
+        #expect(try names(in: docs).isEmpty && names(in: other).isEmpty)
+        for file in files { #expect(FileManager.default.fileExists(atPath: file.path)) }
+
+        // マウスを動かして重ねたら受ける。同じ行の中で少し動かすだけでもよい。
+        info.hover(row, of: pane.table, edge: 0.6)
+        #expect(pane.table.draggingUpdated(info) == operation)
+
+        // フォルダの行がファイルの行に替わったときも、開いているフォルダへは入れない。
+        info.hover(row + 1, of: pane.table)
+        #expect(pane.table.draggingUpdated(info) == operation)
+        try FileManager.default.removeItem(at: docs)
+        pane.reload()
+        try await waitFor { !pane.isLoading && pane.table.numberOfRows == 37 }
+        #expect(pane.table.draggingUpdated(info) == [])
+
+        info.hover(row, of: pane.table)
+        #expect(pane.table.draggingUpdated(info) == operation)
+        try #require(info.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(try names(in: other) == ["a.txt", "b.txt"])
+        for file in files { #expect(FileManager.default.fileExists(atPath: file.path) == !command) }
+    }
+}
+
+enum ScrollThen: CaseIterable, Sendable {
+    /// 問い直しより先に離す。/ 問い直しのあとに離す。/ 離さずにマウスを動かす。
+    case release, askAndRelease, move
+}
+
+@Test(arguments: [false, true], ScrollThen.allCases) @MainActor
+func dropIsRefusedIfScrollingBringsAnotherItemUnderTheMouse(command: Bool, next: ScrollThen) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (root, docs, files, row) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        let operation: NSDragOperation = command ? .generic : .copy
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: command)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == operation)
+        // マウスを止めたまま1行スクロールすると、下の行がファイルに替わる。
+        let table = pane.table
+        table.scroll(NSPoint(x: table.visibleRect.minX, y: table.visibleRect.minY + table.rect(ofRow: row).height + table.intercellSpacing.height))
+        try #require(table.row(at: table.convert(info.draggingLocation, from: nil)) == row + 1)
+        if next != .release {
+            #expect(table.draggingUpdated(info) == [])
+            #expect((table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)?.isTargetForDropOperation == false)
+        }
+        guard next == .move else {
+            #expect(!info.drop(on: table))
+            #expect(!pane.isOperating)
+            if next == .release { #expect(try status(pane) == "ドロップ先が変わったため、ドロップを取り消しました") }
+            #expect(try names(in: docs).isEmpty)
+            #expect(FileManager.default.fileExists(atPath: files[0].path))
+            return
+        }
+
+        // マウスを動かせば、今の位置の入れ先で受ける。ファイルの行なので、開いているフォルダへ入れる。
+        info.hover(row + 1, of: table, edge: 0.6)
+        #expect(table.draggingUpdated(info) == operation)
+        try #require(info.drop(on: table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(FileManager.default.fileExists(atPath: root.appending(component: "a.txt").path))
+        #expect(try names(in: docs).isEmpty)
+    }
+}
+
+@Test(arguments: [false, true], [false, true]) @MainActor
+func dropTakesOnlyTheFilesItWasAskedAbout(command: Bool, asksAgain: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (_, docs, files, row) = try await prepareDrop(["a.txt", "b.txt"], in: pane, board: board)
+        let system = LocalFileSystem(recycle: { _ in throw CocoaError(.featureUnsupported) })
+        // TSUZURAの参照が付いた項目は、記録を待たずに移動できる。
+        @MainActor func offer(_ file: URL) throws {
+            let report = FilePasteboard(board: board).write(FileActions(fileSystem: system).transferable([try system.reference(at: file)]))
+            try #require(report.destinations.count == 1)
+        }
+        let operation: NSDragOperation = command ? .generic : .copy
+        try offer(files[0])
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: command)
+        info.hover(row, of: pane.table)
+        #expect(pane.table.draggingEntered(info) == operation)
+        for _ in 0..<3 { #expect(pane.table.draggingUpdated(info) == operation) }
+        // 同じドラッグの間に、ペーストボードの内容だけが替わる。
+        try offer(files[1])
+        if asksAgain {
+            #expect(pane.table.draggingUpdated(info) == operation)
+            try #require(info.drop(on: pane.table))
+            try await waitFor { !pane.isOperating && !pane.isLoading }
+            #expect(try names(in: docs) == ["b.txt"])
+        } else {
+            #expect(!info.drop(on: pane.table))
+            #expect(!pane.isOperating)
+            #expect(try status(pane) == "ドラッグしている項目が変わったため、ドロップを取り消しました")
+            #expect(try names(in: docs).isEmpty)
+            #expect(FileManager.default.fileExists(atPath: files[1].path))
+        }
+        #expect(FileManager.default.fileExists(atPath: files[0].path))
+    }
+}
+
+@Test @MainActor func dropIsRefusedIfTheMouseLeavesTheShownRowJustBeforeRelease() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (root, docs, files, row) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == .generic)
+        info.hover(row + 1, of: pane.table)
+        #expect(!info.drop(on: pane.table))
+        #expect(try names(in: docs).isEmpty)
+
+        // 前のドラッグで示した入れ先は、次のドラッグでは使わない。
+        // 記録を待たずに受けるコピーで確かめる。
+        let copy = PaneDrag(fromFinderTo: pane, board: board, command: false)
+        copy.hover(row, of: pane.table)
+        #expect(pane.table.draggingEntered(copy) == .copy)
+        let next = PaneDrag(fromFinderTo: pane, board: board, command: false)
+        next.hover(row, of: pane.table)
+        #expect(!pane.tableView(pane.table, acceptDrop: next, row: row, dropOperation: .on))
+        #expect(!pane.isOperating)
+        #expect(try names(in: docs).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: root.appending(component: "a.txt").path))
+        #expect(FileManager.default.fileExists(atPath: files[0].path))
+    }
+}
+
+/// 左のペインの docs/ に重ねたあと、隣のペインへ移って離す。入れ替えるときは、隣のペインへ重ねる前に替える。
+@Test(arguments: [false, true], [false, true]) @MainActor
+func dropInAnotherPaneIsAcceptedOnlyIfTheFolderIsTheOneShownFirst(command: Bool, replaced: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        let (_, docs, files, row) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        try TsuzuraTests.command("v", code: 9, in: window)
+        let peer = browser.activePane
+        try #require(peer !== pane)
+        try await waitFor { !peer.isLoading && !pane.isLoading && peer.table.numberOfRows == 37 }
+        let operation: NSDragOperation = command ? .generic : .copy
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: command)
+        peer.dropModifiers = pane.dropModifiers
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == operation)
+        try await waitForDropCapture(in: pane)
+        pane.table.draggingExited(info)
+        guard replaced else {
+            peer.table.scrollRowToVisible(0)
+            info.hover(row, of: peer.table)
+            #expect(peer.table.draggingEntered(info) == operation)
+            try #require(info.drop(on: peer.table))
+            try await waitFor { !peer.isOperating && !peer.isLoading }
+            #expect(try names(in: docs) == ["a.txt"])
+            return
+        }
+
+        // 同じ名前の別のフォルダに替わった行は、隣のペインで初めて重ねても受けない。
+        try FileManager.default.moveItem(at: docs, to: files[0].deletingLastPathComponent().appending(component: "old"))
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: false)
+        peer.reload()
+        try await waitFor { !peer.isLoading }
+        peer.table.scrollRowToVisible(0)
+        let rowView = try #require(peer.table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)
+        info.hover(row, of: peer.table, edge: 0.4)
+        #expect(peer.table.draggingEntered(info) == [])
+        info.hover(row, of: peer.table, edge: 0.6)
+        #expect(peer.table.draggingUpdated(info) == [])
+        #expect(!rowView.isTargetForDropOperation)
+        #expect(!info.drop(on: peer.table))
+        #expect(!peer.isOperating && !pane.isOperating)
+        #expect(try names(in: docs).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: files[0].path))
+
+        // ドラッグをやり直せば受ける。
+        let next = PaneDrag(fromFinderTo: peer, board: board, command: command)
+        next.hover(row, of: peer.table)
+        #expect(await enter(next, peer) == operation)
+        try #require(next.drop(on: peer.table))
+        try await waitFor { !peer.isOperating && !peer.isLoading }
+        #expect(try names(in: docs) == ["a.txt"])
+    }
+}
+
+/// 行で示したフォルダを、隣のペインで直接開くか、リンクのパスで開いて入れる。
+@Test(arguments: [false, true]) @MainActor
+func movingDropStopsIfAFolderShownAsARowWasReplacedAndOpenedInAnotherPane(throughLink: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        let (_, docs, files, _) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        let (link, linkRow) = try await addLink("link", to: docs, in: pane)
+        try TsuzuraTests.command("v", code: 9, in: window)
+        let peer = browser.activePane
+        try await waitFor { !peer.isLoading && !pane.isLoading }
+        pane.view.layoutSubtreeIfNeeded()
+        let row = try #require((0..<linkRow).last { index in
+            (pane.table.view(atColumn: pane.table.indexOfColumn("name"), row: index, makeIfNecessary: true) as? NSTextField)?
+                .stringValue == "docs"
+        })
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        peer.dropModifiers = pane.dropModifiers
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == .generic)
+        try await waitForDropCapture(in: pane)
+        pane.table.draggingExited(info)
+
+        try FileManager.default.moveItem(at: docs, to: files[0].deletingLastPathComponent().appending(component: "old"))
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: false)
+        let opened = throughLink ? link.path : docs.path
+        peer.open(path: opened)
+        try await waitFor { !peer.isLoading && peer.directoryPath == opened }
+        info.hoverBlank(of: peer.table)
+        #expect(peer.table.draggingEntered(info) == .generic)
+        try #require(info.drop(on: peer.table))
+        try await waitFor { !peer.isOperating && !peer.isLoading }
+        #expect(try status(peer) == "移動先のフォルダが、重ねたときから変わっています。")
+        #expect(try names(in: docs).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: files[0].path))
+    }
+}
+
+/// link → docs の docs を、別のフォルダへのリンクに替える。link 自身と、その中を開いている隣のペインは変わらない。
+@Test(arguments: ["link", "docs"], [false, true]) @MainActor
+func movingDropStopsIfOnlyTheFolderBehindALinkWasReplaced(shown: String, replaced: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, window, _ in
+        let pane = browser.activePane
+        let (_, docs, files, _) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        let outside = files[0].deletingLastPathComponent()
+        let other = outside.appending(component: "other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        let (link, _) = try await addLink("link", to: docs, in: pane)
+        try TsuzuraTests.command("v", code: 9, in: window)
+        let peer = browser.activePane
+        peer.open(path: link.path)
+        try await waitFor { !peer.isLoading && !pane.isLoading && peer.directoryPath == link.path }
+        pane.view.layoutSubtreeIfNeeded()
+        let column = pane.table.indexOfColumn("name")
+        let row = try #require((0..<pane.table.numberOfRows).first {
+            (pane.table.view(atColumn: column, row: $0, makeIfNecessary: true) as? NSTextField)?.stringValue == shown
+        })
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        peer.dropModifiers = pane.dropModifiers
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == .generic)
+        try await waitForDropCapture(in: pane)
+        pane.table.draggingExited(info)
+
+        if replaced {
+            try FileManager.default.moveItem(at: docs, to: outside.appending(component: "old"))
+            try FileManager.default.createSymbolicLink(at: URL(filePath: docs.path, directoryHint: .notDirectory),
+                                                       withDestinationURL: other)
+        }
+        info.hoverBlank(of: peer.table)
+        #expect(peer.table.draggingEntered(info) == .generic)
+        try #require(info.drop(on: peer.table))
+        try await waitFor { !peer.isOperating && !peer.isLoading }
+        if replaced { #expect(try status(peer) == "移動先のフォルダが、重ねたときから変わっています。") }
+        #expect(try names(in: other).isEmpty)
+        #expect(try names(in: docs.resolvingSymlinksInPath()) == (replaced ? [] : ["a.txt"]))
+        #expect(FileManager.default.fileExists(atPath: files[0].path) == replaced)
+    }
+}
+
+@Test @MainActor func movingDropIsRefusedUntilTheDraggedFilesAreRecorded() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (_, docs, files, row) = try await prepareDrop(["a.txt"], in: pane, board: board)
+        let rowView = try #require(pane.table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)
+        // 記録の完了はメインスレッドへ届くので、ここで待つまでは記録中のまま。
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        info.hover(row, of: pane.table)
+        for mask: NSDragOperation in [.generic, [.copy, .link, .generic, .move]] {
+            info.draggingSourceOperationMask = mask
+            #expect(pane.table.draggingUpdated(info) == [])
+            #expect(!rowView.isTargetForDropOperation)
+            #expect(!info.drop(on: pane.table))
+        }
+        #expect(!pane.isOperating)
+        // コピーは記録を待たない。
+        let copy = PaneDrag(fromFinderTo: pane, board: board, command: false)
+        copy.hover(row, of: pane.table)
+        #expect(pane.table.draggingEntered(copy) == .copy)
+        await pane.finishDropCapture()
+
+        // ⌘を押したまま、マウスも動かさずに待っていても、記録し終えたら移動できる。
+        let next = PaneDrag(fromFinderTo: pane, board: board, command: true)
+        next.hover(row, of: pane.table)
+        #expect(pane.table.draggingEntered(next) == [])
+        for _ in 0..<3 { #expect(pane.table.draggingUpdated(next) == []) }
+        await pane.finishDropCapture()
+        #expect(pane.table.draggingUpdated(next) == .generic)
+        #expect(rowView.isTargetForDropOperation)
+        try #require(next.drop(on: pane.table))
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(try names(in: docs) == ["a.txt"])
+        #expect(!FileManager.default.fileExists(atPath: files[0].path))
+    }
+}
+
+@Test @MainActor func draggedFileReferenceURLsAreNotResolvedBeforeTheyAreRecorded() throws {
+    let file = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+    try Data().write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let url = try #require((file as NSURL).perform(#selector(NSURL.fileReferenceURL))?.takeUnretainedValue() as? NSURL)
+    try #require(board.writeObjects([url]))
+    guard case .url(let string)? = FileDrop.movableFiles(board)?.first else { Issue.record("URLの文字列がない"); return }
+    #expect(string == url.absoluteString && string.contains("/.file/id="))
+}
+
+private final class CountingPasteboard: NSPasteboard {
+    nonisolated(unsafe) static var reads = 0
+
+    override var pasteboardItems: [NSPasteboardItem]? {
+        Self.reads += 1
+        return super.pasteboardItems
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor func dragReadsThePasteboardOnlyOnce(movable: Bool) async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withTrashBrowser { browser, _, _ in
+        let pane = browser.activePane
+        let (_, _, _, row) = try await prepareDrop(["a.txt", "b.txt"], in: pane, board: board)
+        if !movable {
+            // 受けられないドラッグでも、読み直さない。
+            board.clearContents()
+            try #require(board.setString("https://example.invalid/", forType: .URL))
+        }
+        object_setClass(board, CountingPasteboard.self)
+        let info = PaneDrag(fromFinderTo: pane, board: board, command: movable)
+        info.hover(row, of: pane.table)
+        #expect(await enter(info, pane) == (movable ? .generic : []))
+        let reads = CountingPasteboard.reads
+        try #require(reads > 0)
+        for offset in 0..<20 {
+            info.hover(row + offset % 3, of: pane.table)
+            pane.dropModifiers = { offset % 2 == 0 && movable ? .command : [] }
+            info.draggingSourceOperationMask = offset % 2 == 0 ? .generic : .copy
+            let operation: NSDragOperation = offset % 2 == 0 ? .generic : .copy
+            #expect(pane.table.draggingUpdated(info) == (movable ? operation : []))
+        }
+        #expect(CountingPasteboard.reads == reads)
     }
 }
 

@@ -77,6 +77,18 @@ final class PaneFileTableView: FileTableView {
         return pane
     }
 
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        _ = (dataSource as? PaneController)?.followDrag(sender)
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        // NSTableViewは、指す行と送り側の許可が同じ間はvalidateDropを呼ばず、前の答えを返す。
+        // 断った理由が消えたときは、重ね始めたときと同じ問い合わせで問い直す。
+        let asksAgain = (dataSource as? PaneController)?.followDrag(sender) == true
+        return asksAgain ? super.draggingEntered(sender) : super.draggingUpdated(sender)
+    }
+
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         let command: PaneCommand
         switch item.action {
@@ -908,6 +920,20 @@ class FileRowView: NSTableRowView {
             NSColor.labelColor.setStroke()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6).stroke()
         }
+    }
+
+    /// ドロップするとこのフォルダの中へ入ることを示す。
+    override func drawDraggingDestinationFeedback(in dirtyRect: NSRect) {
+        if !isSelected {
+            PaneStyle.selection.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        }
+        // カーソル行の緑の上では白い輪郭にする。一覧の白い背景に溶けないよう、外側に緑を残す。
+        let inset: CGFloat = usesWhiteText ? 3 : 1
+        (usesWhiteText ? NSColor.white : PaneStyle.mode).setStroke()
+        let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: 6 - inset, yRadius: 6 - inset)
+        ring.lineWidth = 2
+        ring.stroke()
     }
 
     private func updateEmphasis() { super.isEmphasized = paneActive && (searching || tableEmphasis) }

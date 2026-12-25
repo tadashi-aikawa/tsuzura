@@ -33,6 +33,23 @@ public struct FileReport: Sendable {
         return report
     }
 
+    /// 成功した項目の、操作後のパスを替えた写し。
+    func relocated(_ path: (URL) -> URL) -> Self {
+        func relocated(_ file: FileReference) -> FileReference { file.relocated(to: path(file.url)) }
+        var report = self
+        report.items = items.map { if case .success(let url) = $0 { .success(path(url)) } else { $0 } }
+        report.undoItems = undoItems.map {
+            switch $0 {
+            case .trash(let file): .trash(relocated(file))
+            case .restore(let file, let origin): .restore(relocated(file), to: origin)
+            case .crossVolume(let active, let trashed, let origin, let originalTrashURL):
+                .crossVolume(active: relocated(active), trashed: trashed, destination: origin, originalTrashURL: originalTrashURL)
+            case .restoreFromTrash: $0
+            }
+        }
+        return report
+    }
+
     public func message(verb: String, empty: String = "対象のファイルがありません") -> String {
         guard !items.isEmpty else { return empty }
         let failures = items.compactMap { item -> String? in

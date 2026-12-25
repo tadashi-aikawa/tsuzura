@@ -149,6 +149,164 @@ func movingDirectoryLinkIntoItsTargetMovesOnlyTheLink(acrossVolumes: Bool) async
     }
 }
 
+@Test(arguments: [false, true])
+func movingPathsWithoutReferencesReportsEachItemAndCanBeUndone(acrossVolumes: Bool) async throws {
+    try await withWorkspace { root, local, _ in
+        let fs = acrossVolumes ? crossVolume(local) : local
+        let destination = try fs.create(named: "dest/", in: root)
+        let file = try fs.create(named: "a", in: root)
+        try Data([7]).write(to: file)
+        let missing = root.appending(component: "missing")
+        let actions = FileActions(fileSystem: fs)
+        let files = await actions.references(of: [file, missing, destination].map { .url($0.absoluteString) })
+        let result = await actions.move(files, into: try await actions.moveDestination(at: destination))
+        #expect(result.movedDestinations.map(\.lastPathComponent) == ["a"])
+        #expect(result.message(verb: "「dest」へ移動しました").hasPrefix("1件を「dest」へ移動しました　2件失敗　「missing」"))
+        #expect(result.message.contains("「dest」フォルダをその中に移動できません。"))
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path) == ["a"])
+        let undo = await actions.undo(result.undoItems)
+        #expect(undo.restored.map(\.path) == [file.path])
+        #expect(try Data(contentsOf: file) == Data([7]))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+    }
+}
+
+@Test func movingAFileReferenceURLFollowsTheFileReplacedBeforeItIsRecorded() async throws {
+    try await withWorkspace { root, fs, _ in
+        let destination = try fs.create(named: "dest/", in: root)
+        let file = try fs.create(named: "a", in: root)
+        try Data([7]).write(to: file)
+        let url = try #require((file as NSURL).perform(#selector(NSURL.fileReferenceURL))?.takeUnretainedValue() as? NSURL)
+        let dragged = DraggedFile.url(try #require(url.absoluteString))
+        // 参照を記録する前に、同じパスが別のファイルへ替わる。
+        try FileManager.default.moveItem(at: file, to: root.appending(component: "old"))
+        try Data([8]).write(to: file)
+        let actions = FileActions(fileSystem: fs)
+        let result = await actions.move(await actions.references(of: [dragged]),
+                                        into: try await actions.moveDestination(at: destination))
+        #expect(result.movedDestinations.map(\.lastPathComponent) == ["old"])
+        #expect(try Data(contentsOf: destination.appending(component: "old")) == Data([7]))
+        #expect(try Data(contentsOf: file) == Data([8]))
+    }
+}
+
+private final class HookedMove: @unchecked Sendable {
+    var beforeSecondMove: (() throws -> Void)?
+    private var count = 0
+
+    func rename(_ source: URL, _ destination: URL) throws {
+        try LocalFileSystem.moveExclusively(source, destination)
+        count += 1
+        if count == 1 { try beforeSecondMove?() }
+    }
+}
+
+@Test func moveChecksTheDestinationBeforeEachItem() async throws {
+    try await withWorkspace { root, local, _ in
+        let hook = HookedMove()
+        let fs = LocalFileSystem(trashDirectory: local.trashDirectory, recycle: local.recycle, renameForMove: hook.rename)
+        let destination = try fs.create(named: "dest/", in: root)
+        let other = try fs.create(named: "other/", in: root)
+        let files = try ["a", "b"].map { try fs.reference(at: fs.create(named: $0, in: root)) }
+        let actions = FileActions(fileSystem: fs)
+        let listed = try fs.reference(at: destination)
+        let target = try await actions.moveDestination(at: destination, listed: listed)
+        // 1件目を移した直後に、同じパスを別のフォルダへのリンクへ替える。
+        let old = root.appending(component: "old")
+        hook.beforeSecondMove = {
+            try FileManager.default.moveItem(atPath: destination.path, toPath: old.path)
+            try FileManager.default.createSymbolicLink(atPath: destination.path, withDestinationPath: other.path)
+        }
+        let result = await actions.move(files, into: target)
+        #expect(result.message == "1件を移動しました　1件失敗　「b」移動先のフォルダが、重ねたときから変わっています。")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: old.path) == ["a"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: files[1].url.path))
+        // 一覧を読んだ後に替わっていたフォルダは、重ねた時点で断る。
+        await #expect(throws: FileOperationError.destinationChanged) {
+            _ = try await actions.moveDestination(at: destination, listed: listed)
+        }
+    }
+}
+
+@Test(arguments: [false, true])
+func movingALinkAndAFileIntoAFolderOpenedThroughTheLinkCanBeFullyUndone(acrossVolumes: Bool) async throws {
+    try await withWorkspace { root, local, _ in
+        let fs = acrossVolumes ? crossVolume(local) : local
+        let target = try fs.create(named: "target/", in: root)
+        _ = try fs.create(named: "sub/", in: target)
+        let link = root.appending(component: "link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let file = try fs.reference(at: fs.create(named: "a", in: root))
+        let actions = FileActions(fileSystem: fs)
+        // リンクを通って開いたフォルダへ、ふつうのファイルとそのリンク自身を移す。
+        let opened = link.appending(component: "sub", directoryHint: .isDirectory)
+        let result = await actions.move([file, try fs.reference(at: link)],
+                                        into: try await actions.moveDestination(at: opened))
+        let folder = target.resolvingSymlinksInPath().appending(component: "sub", directoryHint: .isDirectory)
+        #expect(result.movedDestinations.map(\.path) == [opened.appending(component: "a").path, folder.appending(component: "link").path])
+        #expect(result.arrivals.map(\.url.path) == result.movedDestinations.map(\.path))
+        // `u` と同じく全件を渡す。先に戻すファイルの履歴も、まだ戻っていないリンクに頼らない。
+        var history = FileUndoHistory()
+        history.record(result.undoItems)
+        for _ in 0..<2 {
+            let undoItems = history.takeLast()
+            let undo = await actions.undo(try #require(undoItems))
+            history.recordInverse(of: .undo, undo)
+            #expect(undo.restored.map(\.path) == [file.url.path, link.path])
+            #expect(undo.message(in: root) == "2件を元に戻しました")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == ["a", "link", "target"])
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == target.path)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+            let redoItems = history.takeLast(.redo)
+            let redo = await actions.applyHistory(try #require(redoItems), direction: .redo)
+            history.recordInverse(of: .redo, redo)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["a", "link"])
+        }
+    }
+}
+
+private final class InterruptedCopy: @unchecked Sendable {
+    private(set) var staging: URL?
+    private(set) var written: [String] = []
+
+    /// フォルダの1件目だけを写してから失敗する。
+    func copy(_ source: URL, _ destination: URL) throws {
+        let manager = FileManager.default
+        staging = destination.deletingLastPathComponent()
+        try manager.createDirectory(at: destination, withIntermediateDirectories: false)
+        let first = try manager.contentsOfDirectory(atPath: source.path).sorted()[0]
+        try manager.copyItem(at: source.appending(component: first), to: destination.appending(component: first))
+        written = try manager.contentsOfDirectory(atPath: destination.path)
+        throw POSIXError(.EIO)
+    }
+}
+
+@Test func failedCopyDuringCrossVolumeMoveKeepsTheOriginalAndLeavesNothingBehind() async throws {
+    try await withWorkspace { root, local, trash in
+        let interrupted = InterruptedCopy()
+        let fs = LocalFileSystem(trashDirectory: local.trashDirectory, recycle: local.recycle,
+                                 renameForMove: { _, _ in throw POSIXError(.EXDEV) }, copyContents: interrupted.copy)
+        let destination = try fs.create(named: "dest/", in: root)
+        let folder = try fs.create(named: "folder/", in: root)
+        let names = ["a", "b", "c", "d"]
+        for name in names { try Data([1]).write(to: folder.appending(component: name)) }
+        let result = await FileActions(fileSystem: fs).move([try fs.reference(at: folder)], into: destination)
+        // この移動の写しが、1件を書いたあとで失敗している。
+        #expect(interrupted.written == ["a"])
+        let staging = try #require(interrupted.staging)
+        #expect(staging.deletingLastPathComponent().path == destination.path)
+        #expect(!FileManager.default.fileExists(atPath: staging.path))
+        #expect(result.movedDestinations.isEmpty && result.undoItems.isEmpty)
+        #expect(result.message.contains("1件失敗　「folder」"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == names)
+        for name in names { #expect(try Data(contentsOf: folder.appending(component: name)) == Data([1])) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
+    }
+}
+
 @Test func operationsChooseSelectionCursorOrDraggedRow() async throws {
     try await withWorkspace { root, fs, _ in
         for name in ["a", "b", "c"] { _ = try fs.create(named: name, in: root) }

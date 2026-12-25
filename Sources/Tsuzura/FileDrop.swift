@@ -27,6 +27,16 @@ enum FileDrop {
         return imagePromises(board) != nil
     }
 
+    /// 移動できる項目。ブラウザの画像と約束は、移す元の項目がないのでnilを返し、コピーだけを受ける。
+    /// 外部のファイル参照URLはパスへ変換せずに返す。
+    static func movableFiles(_ board: NSPasteboard) -> [DraggedFile]? {
+        guard let items = board.pasteboardItems, !items.isEmpty, let input = fileURLs(items), !input.web else { return nil }
+        let pasteboard = FilePasteboard(board: board)
+        return zip(items, input.urls).map { item, url in
+            pasteboard.reference(in: item).map(DraggedFile.listed) ?? .url(item.string(forType: .fileURL) ?? url.absoluteString)
+        }
+    }
+
     private static func fileURLs(_ items: [NSPasteboardItem]) -> (urls: [URL], web: Bool)? {
         var urls: [URL] = []
         var web = false
