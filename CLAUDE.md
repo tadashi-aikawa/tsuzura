@@ -94,6 +94,9 @@ open .build/TSUZURA.app
     - 組の番号の指定と `swift test --filter` は待ちません。
   - 1つのプロセスの中では `--no-parallel` で直列に実行します。並行にすると、AppKitのテストが時間切れになります。一部だけを実行するときは `swift test --no-parallel --filter <名前>` を使います。
   - 失敗した組はログを残し、そのパスを表示します。
+  - `swift build` と `swift test` が一時フォルダに残すファイルを溜めないよう、`TMPDIR` を使い捨ての `/tmp/tsuzura-test-tmp.*` に替えて実行します。終わったときも途中で止めたときも、スクリプトがこのフォルダを消します。
+    - SwiftPMの `.build` のロックも `TMPDIR` にあるので、スクリプトの外の `swift build` や `swift test` とは待ち合いません。同じworktreeでは同時に実行しないでください。
+    - `FileManager.temporaryDirectory` は `TMPDIR` を見ません。テストが作るフォルダは元の一時フォルダにできるので、テストの中で消します。途中で止めたテストの分は残ります。
   - 途中でMacがスリープすると、待っていたテストが時間切れで失敗します。`pmset -g log` でスリープの時刻を確かめてから再実行します。
   - 非表示ウィンドウでQuick LookのHTML描画時のHTTP要求を計測するには `TSUZURA_QUICK_LOOK_HTTP_TEST=1 swift test --no-parallel --filter quickLookHTMLDrawsWithoutRemoteRequests` を実行します。サムネイル生成は `python3 scripts/check-quick-look-html.py` で計測します。
   - 色付け時間の計測は `TSUZURA_PREVIEW_BENCHMARK=1 swift test --no-parallel --filter syntaxPreviewMeasures16KiBInWebKit` で実行します。
