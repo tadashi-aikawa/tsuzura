@@ -3,6 +3,15 @@ import Testing
 @testable import Tsuzura
 @testable import TsuzuraCore
 
+/// 使い捨てのフォルダを作る。実際の一時フォルダは、溜まった項目が多いと一覧を読む間に時間切れになるので、親としても開かない。
+private func makeFolder(containing paths: [String] = []) throws -> URL {
+    let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+    for folder in [root] + paths.map({ root.appending(path: $0, directoryHint: .isDirectory) }) {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    return root
+}
+
 /// 保存した状態から、起動し直したときと同じ手順でウィンドウを作る。
 @MainActor
 private func relaunch(_ defaults: UserDefaults, home: URL, operations: PaneOperations = PaneOperations(),
@@ -160,7 +169,8 @@ private func singlePaneTabs(_ paths: [String]) -> SavedTabs {
 }
 
 @Test @MainActor func newerSavesAreNotOverwritten() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
     let defaults = MemoryDefaults()
     try store(singlePaneTabs([root.path, "/", "/usr"]), in: defaults)
     let text = String(decoding: try #require(defaults.data(forKey: SavedTabsStore.key)), as: UTF8.self)
@@ -184,7 +194,8 @@ private func singlePaneTabs(_ paths: [String]) -> SavedTabs {
 }
 
 @Test @MainActor func savesTooLargeToTellTheirVersionAreLeftInPlace() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
     let defaults = MemoryDefaults()
     let huge = Data(("{\"version\":2," + String(repeating: " ", count: 4 << 20) + "\"tabs\":[]}").utf8)
     defaults.set(huge, forKey: SavedTabsStore.key)
@@ -198,7 +209,8 @@ private func singlePaneTabs(_ paths: [String]) -> SavedTabs {
 }
 
 @Test @MainActor func splitsThatFitNoWindowAreSetAside() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
     let defaults = MemoryDefaults()
     var columns = PaneTree.pane(SavedTabs.Pane(path: "/"))
     for _ in 0..<6 { columns = .split(axis: .columns, fraction: 0.5, first: columns, second: columns) }
@@ -210,7 +222,8 @@ private func singlePaneTabs(_ paths: [String]) -> SavedTabs {
 }
 
 @Test @MainActor func tooManyTabsAreReportedInTheStatusLine() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
     let defaults = MemoryDefaults()
     try store(singlePaneTabs(Array(repeating: "/", count: 500)), in: defaults)
     let before = try savedTabs(defaults)
@@ -229,7 +242,8 @@ private func singlePaneTabs(_ paths: [String]) -> SavedTabs {
 }
 
 @Test @MainActor func oversizedSavesAreSetAside() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
     let defaults = MemoryDefaults()
     try store(singlePaneTabs(Array(repeating: "/", count: 1001)), in: defaults)
     let oversized = try #require(defaults.data(forKey: SavedTabsStore.key))
@@ -243,12 +257,14 @@ private func singlePaneTabs(_ paths: [String]) -> SavedTabs {
 }
 
 @Test @MainActor func anUntouchedSecondProcessKeepsTheTabsOfTheFirst() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder(containing: ["home/1", "home/2"])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let home = root.appending(component: "home", directoryHint: .isDirectory)
     for hasSave in [true, false] {
         let defaults = MemoryDefaults()
-        if hasSave { try store(singlePaneTabs([root.path]), in: defaults) }
-        try await relaunch(defaults, home: root) { second, secondWindow in
-            try await relaunch(defaults, home: root) { first, firstWindow in
+        if hasSave { try store(singlePaneTabs([home.path]), in: defaults) }
+        try await relaunch(defaults, home: home) { second, secondWindow in
+            try await relaunch(defaults, home: home) { first, firstWindow in
                 try sendEditorKeys("t", in: firstWindow)
                 quit(first)
             }
@@ -269,7 +285,8 @@ private func singlePaneTabs(_ paths: [String]) -> SavedTabs {
 }
 
 @Test @MainActor func anEarlierLayoutChangeDoesNotOverwriteLaterTabsOfAnotherProcess() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder(containing: ["1", "2"])
+    defer { try? FileManager.default.removeItem(at: root) }
     let defaults = MemoryDefaults()
     try store(singlePaneTabs([root.path, "/usr"]), in: defaults)
     try await relaunch(defaults, home: root) { a, aWindow in
@@ -304,7 +321,8 @@ private func singlePaneTabs(_ paths: [String]) -> SavedTabs {
 }
 
 @Test @MainActor func movingFoldersAloneIsSavedOnQuit() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
     let defaults = MemoryDefaults()
     try store(singlePaneTabs(["/usr/bin"]), in: defaults)
     try await relaunch(defaults, home: root) { browser, window in
@@ -345,7 +363,8 @@ private final class CountingDefaults: UserDefaults, @unchecked Sendable {
 }
 
 @Test @MainActor func rapidTabChangesAreWrittenOnce() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
     let defaults = CountingDefaults()
     try await relaunch(defaults, home: root) { browser, window in
         for _ in 0..<5 { try sendEditorKeys("t", in: window) }
@@ -366,14 +385,14 @@ private final class CountingDefaults: UserDefaults, @unchecked Sendable {
 }
 
 @Test @MainActor func continuousChangesDoNotPostponeSaving() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
     let defaults = CountingDefaults()
-    try store(singlePaneTabs([root.path, "/usr"]), in: defaults)
-    try await relaunch(defaults, home: root) { browser, _ in
+    try await relaunch(defaults, home: root) { _, window in
         let before = defaults.tabWrites
-        // 待ち時間より短い間隔で操作し続ける。
-        for index in 0..<30 where defaults.tabWrites == before {
-            browser.tabBar.moveSelected?((index + 1) % 2)
+        // 待ち時間より短い間隔で操作し続ける。期限の瞬間に元の並びへ戻っていると書かれないので、毎回違う並びにする。
+        for _ in 0..<30 where defaults.tabWrites == before {
+            try sendEditorKeys("t", in: window)
             try await Task.sleep(for: BrowserWindowController.tabsSaveDelay / 10)
         }
         #expect(defaults.tabWrites > before)
@@ -381,7 +400,8 @@ private final class CountingDefaults: UserDefaults, @unchecked Sendable {
 }
 
 @Test @MainActor func theActivePaneStaysInFrontWithoutMovingFocus() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
     let defaults = MemoryDefaults()
     let rows = PaneTree.split(axis: .rows, fraction: 0.1, first: .pane(SavedTabs.Pane(path: root.path)), second: .pane(.init(path: root.path)))
     try store(SavedTabs(tabs: [.init(layout: rows, activePane: 0), .init(layout: rows, activePane: 0)], selectedTab: 0), in: defaults)
@@ -431,7 +451,8 @@ private final class CountingDefaults: UserDefaults, @unchecked Sendable {
 }
 
 @Test @MainActor func restoredSplitsKeepAWindowSizeSmallerThanTheirMinimum() async throws {
-    let root = FileManager.default.temporaryDirectory
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
     let columns = PaneTree.split(axis: .columns, fraction: 0.5, first: .pane(SavedTabs.Pane(path: root.path)),
         second: .split(axis: .columns, fraction: 0.5, first: .pane(.init(path: root.path)), second: .pane(.init(path: root.path))))
     let defaults = MemoryDefaults()
