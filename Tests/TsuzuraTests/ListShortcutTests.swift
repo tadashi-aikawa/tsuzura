@@ -470,6 +470,62 @@ func listSelectionClickActivatesPeerAndCancelsNameEditing(_ flags: NSEvent.Modif
     }
 }
 
+@Test(.enabled(if: GitWorktree.executable() != nil)) @MainActor
+func listCreateFolderLeavesGitViewAlone() async throws {
+    try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+        _ = try repository(browser.activePane)
+        let view = try await openGraph(browser, window)
+        let create = try editorKeyEvent("n", [.command, .shift], "N", in: window)
+        _ = window.performKeyEquivalent(with: create)
+        #expect(window.firstResponder === view && browser.activePane.inputMode == .navigation)
+    }
+}
+
+@Test(arguments: ["原稿", "原稿/"]) @MainActor
+func listCreateFolderAcceptsEitherSpellingAndUndo(_ name: String) async throws {
+    try await withTrashBrowser(keyWindowCheck: { _ in true }) { browser, window, trash in
+        let pane = browser.activePane
+        let create = try editorKeyEvent("n", [.command, .shift], "N", in: window)
+        try #require(window.performKeyEquivalent(with: create))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText(name, replacementRange: editor.selectedRange())
+        _ = window.performKeyEquivalent(with: create)
+        #expect(window.firstResponder === editor && editor.string == name)
+        try send("\r", code: 36, to: window)
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        let folder = try #require(pane.previewEntry)
+        try #require(folder.name == "原稿" && folder.isDirectory)
+        try sendEditorKeys("u", in: window)
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path) == ["原稿"])
+    }
+}
+
+@Test @MainActor func listCreateFolderRejectsNestedNameAndRequiresListFocus() async throws {
+    try await withTrashBrowser(keyWindowCheck: { _ in true }) { browser, window, _ in
+        let pane = browser.activePane
+        let create = try editorKeyEvent("n", [.command, .shift], "N", in: window)
+        try #require(window.performKeyEquivalent(with: create))
+        let field = try #require(window.firstResponder as? NSTextView)
+        field.insertText("子/孫", replacementRange: field.selectedRange())
+        try send("\r", code: 36, to: window)
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        #expect(try status(pane).contains("この名前は使えません"))
+        #expect(pane.table.numberOfRows == 35)
+        try sendEditorKeys("i", in: window)
+        let path = try #require(window.firstResponder as? NSTextView)
+        _ = window.performKeyEquivalent(with: create)
+        #expect(window.firstResponder === path && pane.isChoosingLocation)
+        try send("\u{1b}", code: 53, to: window)
+        try await waitFor { !pane.isLoading }
+        try send("\r", code: 36, to: window)
+        try await waitFor { pane.fileEditor != nil }
+        _ = window.performKeyEquivalent(with: create)
+        #expect(window.firstResponder === pane.fileEditor?.textView && pane.inputMode == .navigation)
+    }
+}
+
 @Test @MainActor func listFileShortcutsCopyPasteCutAndTrashOnce() async throws {
     let board = NSPasteboard.withUniqueName()
     try await withTrashBrowser(pasteboard: board, keyWindowCheck: { _ in true }) { browser, window, trash in

@@ -873,7 +873,7 @@ class BrowserWindow: NSWindow {
                     return handlePaneKey(event, in: browser)
                 }
             case .command(.selectAll), .command(.copy), .command(.cut), .command(.paste),
-                 .command(.trash), .command(.rename):
+                 .command(.trash), .command(.rename), .command(.createFolder):
                 if firstResponder === pane.table, pane.inputMode == .navigation,
                    event.modifierFlags.contains(.command) || Int(event.keyCode) == kVK_F2 {
                     return handlePaneKey(event, in: browser)
@@ -1210,6 +1210,9 @@ class BrowserWindow: NSWindow {
         }
         if listHistoryPane != nil, event.modifierFlags.contains(.command) {
             switch PaneKeys.interpret(key, after: [], mode: pane.inputMode) {
+            case .command(.createFolder):
+                guard firstResponder === pane.table || pane.mediaView != nil else { return false }
+                heldJumpKeys.insert(event.keyCode)
             case .command(.selectAll), .command(.copy), .command(.cut), .command(.paste), .command(.trash):
                 heldJumpKeys.insert(event.keyCode)
             case .command(.undo), .command(.redo):

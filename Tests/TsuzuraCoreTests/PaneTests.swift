@@ -555,6 +555,7 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
         (KeyStroke("c", modifiers: .command), .copy), (KeyStroke("x", modifiers: .command), .cut),
         (KeyStroke("v", modifiers: .command), .paste), (KeyStroke("z", modifiers: .command), .undo),
         (KeyStroke("z", modifiers: [.command, .shift]), .redo),
+        (KeyStroke("n", modifiers: [.command, .shift]), .createFolder),
         (KeyStroke("\u{7f}", modifiers: .command), .trash), (KeyStroke("\u{f705}"), .rename),
     ] {
         for selecting in [false, true] {
@@ -563,7 +564,8 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
         }
     }
     #expect(PaneKeys.interpret(KeyStroke("\u{7f}"), after: [], mode: .navigation) == .unhandled)
-    #expect(PaneKeys.interpret(KeyStroke("n", modifiers: [.command, .shift]), after: [], mode: .navigation) == .unhandled)
+    #expect(PaneKeys.interpret(KeyStroke("n", modifiers: .command), after: [], mode: .navigation) == .unhandled)
+    #expect(PaneKeys.interpret(KeyStroke("o"), after: [], mode: .navigation) == .command(.create))
 }
 
 @Test func listSelectionKeysShareRangesWithVisualMode() throws {

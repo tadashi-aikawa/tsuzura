@@ -725,6 +725,29 @@ func splitMediaClosesWithEscapeAndShowsItsFolderWithH(key: String) async throws 
     }
 }
 
+@Test @MainActor func createFolderFromMediaReturnsToListBeforeEditingName() async throws {
+    try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+        let files = try await addMedia(["a.wav"], in: browser)
+        browser.open(.view(files[0].path))
+        try await waitFor { browser.activePane.mediaView != nil && !browser.activePane.isLoading }
+        let pane = browser.activePane
+        let create = try editorKeyEvent("n", [.command, .shift], "N", in: window)
+        try sendEditorKeys("g?", in: window)
+        let browserWindow = try #require(window as? BrowserWindow)
+        try #require(browserWindow.keymap != nil)
+        _ = window.performKeyEquivalent(with: create)
+        #expect(browserWindow.keymap != nil && pane.mediaView != nil && pane.inputMode == .navigation)
+        try send("\u{1b}", code: 53, to: window)
+        try #require(window.performKeyEquivalent(with: create))
+        try #require(pane.mediaView == nil && pane.inputMode == .textEntry && browser.activePane === pane)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("新規", replacementRange: editor.selectedRange())
+        try send("\r", code: 36, to: window)
+        try await waitFor { !pane.isLoading && !pane.isOperating }
+        #expect(pane.previewEntry?.name == "新規" && pane.previewEntry?.isDirectory == true)
+    }
+}
+
 @Test(arguments: ["dd", "c", "o", "v", "/", "s", ".", ",m"]) @MainActor
 func commandsThatNeedRowsReturnToTheListFirst(keys: String) async throws {
     try await withBrowser { browser, window in

@@ -728,7 +728,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
     private enum EditKind {
-        case rename(FileEntry), create
+        case rename(FileEntry), create(folder: Bool)
     }
     private struct NameEdit {
         let kind: EditKind
@@ -1793,7 +1793,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         // 開いた入力欄や戻った一覧に、長押しの続きを渡さない。
         holdsLastKey = true
         let showsList = switch command {
-        case .trash, .rename, .create, .paste, .toggleSelection, .selectAll, .search, .reverseSearch, .nextMatch,
+        case .trash, .rename, .create, .createFolder, .paste, .toggleSelection, .selectAll, .search, .reverseSearch, .nextMatch,
              .previousMatch, .jump, .toggleHidden, .sort: true
         case .undo: operations.history.canUndo
         case .redo: operations.history.canRedo
@@ -1985,7 +1985,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 (!isOperating && !operations.isReplayingHistory) else { return true }
             if operations.pulling != nil {
                 switch command {
-                case .paste, .copy, .cut, .trash, .rename, .create, .undo, .redo:
+                case .paste, .copy, .cut, .trash, .rename, .create, .createFolder, .undo, .redo:
                     setStatus("\(operations.treeOperation)中はファイル操作ができません")
                     return true
                 default: break
@@ -2109,7 +2109,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                                            refused: !targets.isEmpty && removed.isEmpty)
                 }
             case .rename(let entry): beginEditing(.rename(entry))
-            case .create: beginEditing(.create)
+            case .create: beginEditing(.create(folder: command == .createFolder))
             case .openInSplit(let axis, let entry):
                 if entry.isDirectory {
                     workspace?.openSplitPane(axis)?.open(.directory(entry.url), edit: false)
@@ -4051,10 +4051,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                                            undoItems: result.undoItems,
                                            revealed: Self.arrivals(of: result.undoItems, at: result.destinations))
                 }
-            case .create:
+            case .create(let folder):
                 let directory = state.directory
+                let input = folder && !name.hasSuffix("/") ? name + "/" : name
                 operate("作成中…") {
-                    let result = await self.actions.create(name, in: directory)
+                    let result = await self.actions.create(input, in: directory)
                     return OperationResult(message: result.message(verb: "作成しました"), focus: result.destinations.first,
                                            undoItems: result.undoItems,
                                            revealed: Self.arrivals(of: result.undoItems, at: result.destinations))

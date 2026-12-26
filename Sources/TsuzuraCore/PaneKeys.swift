@@ -8,7 +8,7 @@ public enum PaneCommand: Equatable, Sendable {
     case enterFolder, pageUp, pageDown
     case extendUp, extendDown, selectAll
     case moveToGitChange(SearchDirection)
-    case copy, cut, paste, trash, rename, create, undo, redo
+    case copy, cut, paste, trash, rename, create, createFolder, undo, redo
     case copyPath(PathCopyFormat)
     case toggleSelection, cancelSelection, search, reverseSearch, nextMatch, previousMatch, toggleHidden, togglePreview
     case enterPath, enterEmptyPath, appendPath, visitFolder, recentFiles, editorHistory, findDescendants
@@ -122,6 +122,7 @@ public enum PaneKeys {
         [KeyStroke("y"), KeyStroke("p")]: .copyPath(.absolute),
         [KeyStroke("y"), KeyStroke("r")]: .copyPath(.gitRelative),
         [KeyStroke("d"), KeyStroke("d")]: .trash, [KeyStroke("c")]: .rename, [KeyStroke("o")]: .create,
+        [KeyStroke("n", modifiers: [.command, .shift])]: .createFolder,
         [KeyStroke("u")]: .undo,
         [KeyStroke("r", modifiers: .command)]: .redo, [KeyStroke("r", modifiers: .control)]: .redo,
         [KeyStroke("v")]: .toggleSelection, [KeyStroke("\u{1b}")]: .cancelSelection,

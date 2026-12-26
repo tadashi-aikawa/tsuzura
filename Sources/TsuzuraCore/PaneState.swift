@@ -361,7 +361,7 @@ public struct PaneState {
             if let changedCursorName { return .targetsChanged([changedCursorName]) }
             guard let index = cursorIndex else { return .none }
             return .rename(entries[index])
-        case .create: return .create
+        case .create, .createFolder: return .create
         case .back, .forward:
             let direction: HistoryDirection = command == .back ? .back : .forward
             if pendingHistoryRead != nil {
