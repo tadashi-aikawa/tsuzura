@@ -99,6 +99,8 @@ package final class VimEditor {
     var buffer: EditorBuffer { document.buffer }
     package var revision: Int { document.revision }
     package var dirty: Bool { document.dirty }
+    package var canUndo: Bool { !document.past.isEmpty }
+    package var canRedo: Bool { !document.future.isEmpty }
     package private(set) var cursor = 0
     package private(set) var mode = Mode.normal
     package private(set) var pending = ""
@@ -338,7 +340,23 @@ package final class VimEditor {
         }
         return item
     }
-    private var visual: Bool { mode == .visual || mode == .visualLine }
+    package var visual: Bool { mode == .visual || mode == .visualLine }
+
+    package func link(readsLine: Bool = false, underCursorOnly: Bool = false) -> EditorLink {
+        guard var range = visualRange else {
+            let line = buffer.starts[row]..<buffer.lineEnd(row)
+            return EditorLink(text: buffer.string, row: line, cursor: cursor, readsLine: readsLine,
+                              underCursorOnly: underCursorOnly)
+        }
+        if readsLine {
+            // 選択の直後の `:12` も読む。
+            let rest = NSRange(range.upperBound..<max(range.upperBound, buffer.lineEnd(buffer.line(max(anchor, cursor)))))
+            let suffix = buffer.string.range(of: "^:[0-9]+", options: .regularExpression, range: rest)
+            if suffix.location != NSNotFound { range = range.lowerBound..<NSMaxRange(suffix) }
+        }
+        return EditorLink(selection: buffer.slice(range), readsLine: readsLine)
+    }
+
     private var visualRange: Range<Int>? {
         guard visual else { return nil }
         let first = min(anchor, cursor), last = max(anchor, cursor)
@@ -807,22 +825,12 @@ package final class VimEditor {
             if keys == " k" || keys == " K" { return .moveGitDiff(forward: false) }
         }
         if keys == "gf" || keys == "gF" || keys == "gx" {
-            let readsLine = keys == "gF"
-            guard var range = visualRange else {
-                let line = buffer.starts[row]..<buffer.lineEnd(row)
-                return .openLink(EditorLink(text: buffer.string, row: line, cursor: cursor, readsLine: readsLine),
-                                 externally: keys == "gx")
+            let target = link(readsLine: keys == "gF")
+            if visual {
+                mode = .normal
+                cursor = buffer.normal(cursor)
             }
-            if readsLine {
-                // 選択の直後の `:12` も読む。
-                let rest = NSRange(range.upperBound..<max(range.upperBound, buffer.lineEnd(buffer.line(max(anchor, cursor)))))
-                let suffix = buffer.string.range(of: "^:[0-9]+", options: .regularExpression, range: rest)
-                if suffix.location != NSNotFound { range = range.lowerBound..<NSMaxRange(suffix) }
-            }
-            let link = EditorLink(selection: buffer.slice(range), readsLine: readsLine)
-            mode = .normal
-            cursor = buffer.normal(cursor)
-            return .openLink(link, externally: keys == "gx")
+            return .openLink(target, externally: keys == "gx")
         }
         // 選択中に使える編集は選択範囲に適用する。通常モード専用の変更で起点を無効にしない。
         if visual && "IArJ.\u{12}DCZ".contains(motion) { return nil }

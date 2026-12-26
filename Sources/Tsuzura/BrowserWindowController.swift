@@ -799,7 +799,10 @@ class BrowserWindow: NSWindow {
     private var mousePress: MousePress?
     private var heldJumpKeys: Set<UInt16> = []
     private var heldHistoryKeys: [UInt16: NSEvent.ModifierFlags] = [:]
-    private var gitMenuRequest = 0
+    private(set) var menuPreparation: Task<Void, Never>?
+    private var menuRequest = 0 {
+        didSet { menuPreparation?.cancel(); menuPreparation = nil }
+    }
     private var trackingContextMenu = false
 
     convenience init() {
@@ -827,7 +830,7 @@ class BrowserWindow: NSWindow {
     }
 
     override func resignKey() {
-        gitMenuRequest += 1
+        menuRequest += 1
         dismissKeymap()
         mousePress = nil
         super.resignKey()
@@ -896,7 +899,7 @@ class BrowserWindow: NSWindow {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if trackingContextMenu { return true }
-        if event.type == .keyDown { gitMenuRequest += 1 }
+        if event.type == .keyDown { menuRequest += 1 }
         endFeedback(for: event)
         if consumesKeyRepeat(event) { return true }
         if event.type == .keyDown { mousePress = nil }
@@ -972,7 +975,7 @@ class BrowserWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if trackingContextMenu && event.type == .keyDown { return }
-        if [.keyDown, .leftMouseDown, .rightMouseDown].contains(event.type) { gitMenuRequest += 1 }
+        if [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) { menuRequest += 1 }
         // キーマップや候補一覧が1回目を受けても、2回目を以前のクリックと組にしない。
         if event.type == .leftMouseDown, event.clickCount == 1, let browser = windowController as? BrowserWindowController {
             for pane in browser.panes { pane.cancelRowClick() }
@@ -1010,6 +1013,10 @@ class BrowserWindow: NSWindow {
             }
         }
         if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.commitPanel {
+            if menuClick {
+                if panel.acceptsEditorMenu { requestEditorMenu(event, in: panel.editor, browser: browser) }
+                return
+            }
             if event.type == .keyDown {
                 if panel.discardMessage != nil { heldJumpKeys.insert(event.keyCode) }
                 if panel.handle(event.editorEscapeEquivalent) { return }
@@ -1090,6 +1097,16 @@ class BrowserWindow: NSWindow {
                 if event.type != .rightMouseUp { requestGitMenu(at: event.locationInWindow, in: git) }
             } else if event.type == .leftMouseDown { browser.focusActivePane() }
             return
+        }
+        if menuClick, let browser = windowController as? BrowserWindowController {
+            let pane = browser.activePane
+            // フィールドエディターへ配送すると、検索欄や候補の上に標準メニューが出る。
+            if let editor = pane.fileEditor, pane.isChoosingLocation || editor.model.searchInput != nil { return }
+            if let text = contentView?.superview?.hitTest(event.locationInWindow) as? EditorTextView,
+               let editor = text.owner {
+                requestEditorMenu(event, in: editor, browser: browser)
+                return
+            }
         }
         if event.type == .otherMouseDown, event.buttonNumber == 2,
            let bar = (windowController as? BrowserWindowController)?.tabBar,
@@ -1203,6 +1220,41 @@ class BrowserWindow: NSWindow {
                    source: source, slideBack: slideBack)
     }
 
+    // popUpは閉じるまで戻らない。メインキューを空けてからメニューのイベントループへ入る。
+    private func scheduleMenu(_ show: @escaping @MainActor @Sendable () -> Void) {
+        RunLoop.main.perform { MainActor.assumeIsolated { show() } }
+    }
+
+    private func requestEditorMenu(_ event: NSEvent, in editor: FileEditorView, browser: BrowserWindowController) {
+        let text = editor.textView
+        let location = event.locationInWindow
+        let point = text.convert(location, from: nil)
+        guard event.type != .rightMouseUp, text.visibleRect.contains(point), attachedSheet == nil,
+              !editor.document.saving, !editor.model.isEnteringText || editor.model.mode == .insert,
+              !text.hasMarkedText(), (firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+        mousePress = nil
+        browser.dispatchPaneClick {
+            if browser.activePane.commitPanel == nil { browser.workspace.focusPane(at: location) }
+            let pane = browser.activePane
+            guard pane.preferredResponder === text, makeFirstResponder(text) else { return }
+            if pane.commitPanel == nil { pane.cancelEditorMenuPrefixes() }
+            editor.prepareMenu(at: point)
+            let request = menuRequest
+            menuPreparation = Task { [weak self, weak pane, weak editor] in
+                guard let self, let pane, let editor, request == menuRequest,
+                      let menu = await editor.editorMenu(in: pane), !Task.isCancelled else { return }
+                scheduleMenu { [self] in
+                    guard request == menuRequest, pane.isActivePane, editor.window === self,
+                          firstResponder === editor.textView, keymap == nil, attachedSheet == nil else { return }
+                    trackContextMenu(menu, at: editor.textView.convert(location, from: nil), in: editor.textView)
+                    if pane.isActivePane, pane.preferredResponder === editor.textView, editor.window === self {
+                        _ = makeFirstResponder(editor.textView)
+                    }
+                }
+            }
+        }
+    }
+
     private func requestGitMenu(at location: NSPoint, in git: GitView) {
         // WebKitにはマウスイベントを渡さず、選択を残したまま表示中の要素を聞く。
         guard let page = [git.diff, git.web].first(where: {
@@ -1210,23 +1262,27 @@ class BrowserWindow: NSWindow {
         }) else { return }
         let point = page.convert(location, from: nil)
         let y = page.isFlipped ? point.y : page.bounds.height - point.y
-        let request = gitMenuRequest
+        let request = menuRequest
         let script = page === git.diff ? "return gitDiff.context(x, y)" : "return gitGraph.context(x, y)"
         page.callAsyncJavaScript(script, arguments: ["x": point.x, "y": y], in: nil, in: .defaultClient) {
             [weak self, weak git, weak page] result in
-            guard let self, let git, let page, request == gitMenuRequest, git.window === self,
+            guard let self, let git, let page, request == menuRequest, git.window === self,
                   git.acceptsMenu, !page.isHiddenOrHasHiddenAncestor,
                   case .success(let value) = result, let hit = value as? [String: Any],
                   let menu = git.contextMenu(for: hit, in: page) else { return }
             makeFirstResponder(git)
-            trackingContextMenu = true
-            presentGitMenu(menu, at: point, in: page)
-            trackingContextMenu = false
+            trackContextMenu(menu, at: point, in: page)
             if git.acceptsMenu, git.window === self { makeFirstResponder(git) }
         }
     }
 
-    func presentGitMenu(_ menu: NSMenu, at point: NSPoint, in page: NSView) {
+    private func trackContextMenu(_ menu: NSMenu, at point: NSPoint, in page: NSView) {
+        trackingContextMenu = true
+        defer { trackingContextMenu = false }
+        presentContextMenu(menu, at: point, in: page)
+    }
+
+    func presentContextMenu(_ menu: NSMenu, at point: NSPoint, in page: NSView) {
         menu.popUp(positioning: nil, at: point, in: page)
     }
 

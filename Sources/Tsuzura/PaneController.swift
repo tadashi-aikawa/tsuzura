@@ -1624,6 +1624,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return await gitStatusLoader.loadPreview(in: entry.url)
     }
 
+    func cancelEditorMenuPrefixes() {
+        cancelFileJump()
+        workspace?.cancelJump()
+        prefixKeys = PanePrefixKeys()
+        quickSwitchPrefix = nil
+        updateStatus()
+    }
+
     private func handle(_ key: KeyStroke?, in editor: FileEditorView) -> Bool {
         if fileJumpTask != nil {
             // 続けて入力した Ctrl+O・Ctrl+I は、ファイルを開いてから1回ずつ移る。別の操作は読み込みより優先する。
@@ -2356,6 +2364,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let file = editor.displayURL
         leaveEditor(force: false)
         showInListing(file)
+    }
+
+    func hasEditorPath(_ candidates: [EditorLink.Candidate], from editor: FileEditorView) async -> Bool {
+        guard !candidates.isEmpty else { return false }
+        let folder = editor.displayURL.deletingLastPathComponent()
+        let root = await GitWorktree.root(containing: folder)
+        return await EditorLink.destination(of: candidates, from: [folder, root].compactMap { $0 },
+                                            home: home, in: state.fileSystem) != nil
     }
 
     /// エディターの gf・gF・gx。相対パスは編集中のファイルのフォルダ、作業ツリーのルートの順で探す。

@@ -53,7 +53,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     var statusChanged: (() -> Void)?
     var jumpInvalidated: (() -> Void)?
     var jumpScrolled: (() -> Void)?
-    private let board: NSPasteboard
+    let board: NSPasteboard
     private let lineNumbers = EditorLineNumbers(frame: .zero)
     private lazy var lineNumberWidth = lineNumbers.widthAnchor.constraint(equalToConstant: 0)
     private static var linewiseWrites: [NSPasteboard.Name: Int] = [:]
@@ -74,7 +74,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
     // 行番号を指定して開いた行と、そのときに置いたカーソル。次のキー入力まで覚える。
     private var requestedLine: (line: Int, cursor: Int)?
 
-    fileprivate func resetVerticalColumns() {
+    func resetVerticalColumns() {
         pageColumn = nil
         displayLineX = nil
     }
@@ -862,6 +862,9 @@ private final class EditorClipView: NSClipView {
 }
 
 final class EditorTextView: NSTextView {
+    // 右クリックはBrowserWindowで扱う。入力中などメニューを出さない場合も標準項目は使わない。
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
+
     weak var owner: FileEditorView?
     var jumpMatches: [EditorJump.Match]? {
         didSet { if oldValue != nil || jumpMatches != nil { needsDisplay = true } }
@@ -884,6 +887,14 @@ final class EditorTextView: NSTextView {
             fragment = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: index), effectiveRange: nil)
         }
         return fragment.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    }
+
+    // TextKitの空の最終行にはグリフがなく、characterIndexは前の行を指す。
+    func emptyLastLineStart(atY y: CGFloat) -> Int? {
+        guard let model = owner?.model else { return nil }
+        let start = model.start(of: model.lineCount - 1)
+        guard start == (string as NSString).length, let extra = lineFragment(at: start), y >= extra.minY else { return nil }
+        return start
     }
 
     func characterIndex(atY y: CGFloat) -> Int? {
@@ -1227,12 +1238,8 @@ final class EditorLineNumbers: NSView {
         guard let editor, !editor.model.isEnteringText, editor.model.pending.isEmpty else { return }
         let view = editor.textView
         let y = view.convert(event.locationInWindow, from: nil).y
-        guard let offset = view.characterIndex(atY: y) else { return }
-        var row = editor.model.line(at: offset)
-        // TextKitの空の最終行にはグリフがなく、characterIndexは前の行を指す。
-        let last = editor.model.lineCount - 1
-        if editor.model.start(of: last) == (view.string as NSString).length,
-           let extra = view.lineFragment(at: editor.model.start(of: last)), y >= extra.minY { row = last }
+        guard let offset = view.emptyLastLineStart(atY: y) ?? view.characterIndex(atY: y) else { return }
+        let row = editor.model.line(at: offset)
         let anchor = max(offset, editor.model.start(of: row))
         guard let line = view.lineBounds(for: row, in: editor.model) else { return }
         // 三角の上半分はひとつ前の行にかかる。最終行の下端も同じ判定にする。

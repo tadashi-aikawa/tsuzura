@@ -34,7 +34,7 @@ package enum EditorLink: Equatable, Sendable {
     }
 
     /// `row` はカーソルのある行の範囲。Vimと同じく、カーソルの上かその右にある最初の対象を使う。
-    init(text: NSString, row: Range<Int>, cursor offset: Int, readsLine: Bool = false) {
+    init(text: NSString, row: Range<Int>, cursor offset: Int, readsLine: Bool = false, underCursorOnly: Bool = false) {
         guard !row.isEmpty else { self = .paths([]); return }
         let near = max(row.lowerBound, offset - Self.reach)..<min(row.upperBound, offset + Self.reach)
         let range = text.rangeOfComposedCharacterSequences(for: NSRange(near))
@@ -58,11 +58,13 @@ package enum EditorLink: Equatable, Sendable {
         if let url = Self.detectedURL(in: line, at: cursor),
            ascii.map({ url.range.location < NSMaxRange(NSRange($0, in: line)) }) ?? true,
            let link = Self.explicitURL(url.text, readsLine: readsLine) {
-            self = link
+            self = !underCursorOnly || NSLocationInRange(cursor, url.range) ? link : .paths([])
             return
         }
         let quoted = Self.quoted(in: line, at: cursor).map { Self.candidates($0, readsLine: readsLine) }
-        let names = [whole, unpunctuated, ascii].compactMap { $0 }.map {
+        let names = [whole, unpunctuated, ascii].compactMap { $0 }.filter {
+            !underCursorOnly || NSLocationInRange(cursor, NSRange($0, in: line))
+        }.map {
             [Candidate(Self.trimmingPunctuation(line[$0]), line: readsLine ? Self.lineNumber(line[$0.upperBound...]) : nil)]
         }
         self = .paths(Self.expanded(quoted + names))

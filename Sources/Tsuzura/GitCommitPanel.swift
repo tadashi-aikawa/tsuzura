@@ -20,6 +20,7 @@ final class GitCommitPanel: NSView {
     private var panel = NSRect.zero
     private var saved = false
     private var busy = false
+    var acceptsEditorMenu: Bool { !busy && discardMessage == nil }
     private var notice = ""
     var finish: ((String?) -> Void)?
 
@@ -160,6 +161,11 @@ final class GitCommitPanel: NSView {
         // Z の長押しを、確定する ZZ の1打目にも2打目にも数えない。
         if event.isARepeat, key?.editorCharacter == "Z", !model.isEnteringText { return true }
         guard let character = key?.editorHalfPageCharacter ?? key?.editorCharacter else { return true }
+        return handleEditorCharacter(character)
+    }
+
+    @discardableResult func handleEditorCharacter(_ character: Character) -> Bool {
+        let model = editor.model
         notice = ""
         defer { updateStatus() }
         switch editor.key(character) {

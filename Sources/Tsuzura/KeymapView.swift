@@ -1,6 +1,12 @@
 import AppKit
 import TsuzuraCore
 
+enum EditorShortcut {
+    static let undo = "u", redo = "r", cut = "d", copy = "y", paste = "p"
+    static let link = "gx", file = "gf", save = ":w", saveAndClose = "ZZ", close = ":q", keymap = "g?"
+    static let escape = "Esc"
+}
+
 enum GitShortcut {
     static let open = "Enter", folder = "o", stage = "Space", discard = "d"
     static let name = "yf", absolute = "yp", relative = "yr"
@@ -130,15 +136,15 @@ final class KeymapView: NSView {
     private static let editorSections: [Section] = [
         ("入力と保存", [
             ("i  a  o", "手前・後ろ・下の新しい行で入力"),
-            ("Esc", "ノーマルモードに戻る"),
-            (":w  Enter", "保存"),
-            (":q  Enter", "閉じる"),
+            (EditorShortcut.escape, "ノーマルモードに戻る"),
+            (EditorShortcut.save + "  Enter", "保存"),
+            (EditorShortcut.close + "  Enter", "閉じる"),
             (":wq  Enter", "保存して閉じる"),
-            ("ZZ or :x", "変更があれば保存して閉じる"),
+            (EditorShortcut.saveAndClose + " or :x", "変更があれば保存して閉じる"),
             ("ZQ or :q!", "保存せずに閉じる"),
-            ("u", "取り消し"),
-            ("Ctrl+R or ⌘R", "やり直し"),
-            ("g?", "キーマップを表示"),
+            (EditorShortcut.undo, "取り消し"),
+            ("Ctrl+\(EditorShortcut.redo.uppercased()) or ⌘\(EditorShortcut.redo.uppercased())", "やり直し"),
+            (EditorShortcut.keymap, "キーマップを表示"),
         ]),
         ("ガターのGit差分", [
             ("Space  j  k", "次・前の差分へ"),
@@ -156,8 +162,8 @@ final class KeymapView: NSView {
             ("⌘J or Ctrl+J", "次のキーで候補を開く"),
             ("e  z  g", "最近の更新・履歴・リポジトリ"),
             ("f  r", "配下を検索・最近開いたファイル"),
-            ("gf  gF", "パスを開く・行番号も使う"),
-            ("gx", "パスかURLを既定のアプリで開く"),
+            (EditorShortcut.file + "  gF", "パスを開く・行番号も使う"),
+            (EditorShortcut.link, "パスかURLを既定のアプリで開く"),
             ("Space  o", "ファイルのフォルダを開く"),
         ]),
         ("カーソル移動", [
@@ -176,10 +182,10 @@ final class KeymapView: NSView {
         ("編集と範囲選択", [
             ("I  A  O", "行頭・行末・上の新しい行で入力"),
             ("x  r  J", "1文字削除・置換・行を連結"),
-            ("d  c  y", "範囲を削除・変更・コピー"),
+            ("\(EditorShortcut.cut)  c  \(EditorShortcut.copy)", "範囲を削除・変更・コピー"),
             ("dd  cc  yy", "行を削除・変更・コピー"),
             ("iw  aw  ip  ap", "単語・段落の範囲を指定"),
-            ("p  P", "後ろ・手前に貼り付け"),
+            (EditorShortcut.paste + "  P", "後ろ・手前に貼り付け"),
             ("v  V", "文字・行単位で選択"),
             ("gu  gU  g~", "小文字・大文字に変換・反転"),
             (">>  <<", "インデントを右・左へ"),

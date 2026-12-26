@@ -4,11 +4,20 @@ import WebKit
 @testable import Tsuzura
 @testable import TsuzuraCore
 
-@MainActor private final class MenuWindow: BrowserWindow {
+@MainActor final class MenuWindow: BrowserWindow {
     var lastMenu: NSMenu?
     var duringMenu: (() -> Void)?
+    var standardMenuEvents = 0
 
-    override func presentGitMenu(_ menu: NSMenu, at point: NSPoint, in page: NSView) {
+    override func sendAppKitEvent(_ event: NSEvent) {
+        if event.type == .rightMouseDown || event.type == .leftMouseDown && event.modifierFlags.contains(.control) {
+            standardMenuEvents += 1
+            return
+        }
+        super.sendAppKitEvent(event)
+    }
+
+    override func presentContextMenu(_ menu: NSMenu, at point: NSPoint, in page: NSView) {
         menu.update()
         _ = menu.size
         duringMenu?()
