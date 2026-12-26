@@ -109,7 +109,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private(set) var gitStatusTask: Task<Void, Never>?
     private var gitStatusWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     var hasGitStatusWaiters: Bool { !gitStatusWaiters.isEmpty }
-    let table = FileTableView()
+    let table = PaneFileTableView()
     private let pathField = PathField(labelWithString: "")
     private var displayedDirectory: String?
     private let fileIcons: FileIconCache
@@ -4283,6 +4283,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             state.placeCursor(at: table.selectedRow)
             cursorChanged()
         }
+    }
+
+    func selectClickedRow(_ index: Int, extending: Bool) -> Bool {
+        guard state.inputMode == .navigation, !isOperating, !state.isLoading,
+              state.entries.indices.contains(index) else { return false }
+        cancelExternalOpen()
+        cancelGitNavigation()
+        if extending { state.extendSelection(to: index) }
+        else { state.toggleRow(at: index) }
+        showCursor()
+        return true
     }
 
     @objc private func chooseClickedRow() {

@@ -550,6 +550,95 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     }
 }
 
+@Test func listSelectionKeysShareRangesWithVisualMode() throws {
+    for (key, command): (KeyStroke, PaneCommand) in [
+        (KeyStroke("\u{f700}", modifiers: .shift), .extendUp),
+        (KeyStroke("\u{f701}", modifiers: .shift), .extendDown),
+        (KeyStroke("a", modifiers: .command), .selectAll),
+    ] {
+        #expect(PaneKeys.interpret(key, after: [], mode: .navigation) == .command(command))
+        #expect(PaneKeys.interpret(key, after: [], mode: .textEntry) == .unhandled)
+    }
+    try withFolder { root in
+        for i in 0..<9 { try Data().write(to: root.appending(component: "\(i)")) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        let paths = pane.entries.map(\.path)
+        for _ in 0..<3 { _ = pane.handle(.extendDown) }
+        _ = pane.handle(.down)
+        #expect(pane.cursorIndex == 4 && pane.selectedPaths == Set(paths[0...3]))
+        pane.placeCursor(at: 6)
+        _ = pane.handle(.extendUp)
+        pane.reload()
+        pane.extendSelection(to: 8)
+        #expect(pane.selectedPaths == Set(paths[0...3] + paths[6...8]))
+        pane.jump(to: 4)
+        _ = pane.handle(.extendDown)
+        #expect(pane.selectedPaths == Set(paths))
+        pane.toggleRow(at: 2)
+        _ = pane.handle(.first)
+        #expect(pane.selectedPaths == Set(paths).subtracting([paths[2]]))
+        _ = pane.handle(.cancelSelection)
+        _ = pane.handle(.toggleSelection)
+        pane.extendSelection(to: 4)
+        _ = pane.handle(.extendUp)
+        _ = pane.handle(.up)
+        #expect(pane.selectedPaths == Set(paths[0...2]))
+        _ = pane.handle(.selectAll)
+        #expect(pane.cursorIndex == 2)
+        _ = pane.handle(.first)
+        #expect(pane.selectedPaths == Set(paths))
+        let read = try pane.requireReload()
+        pane.toggleRow(at: 0)
+        _ = pane.handle(.extendDown)
+        #expect(pane.cursorIndex == 0 && pane.selectedPaths == Set(paths))
+        pane.apply(read.load())
+    }
+}
+
+@Test func listSelectionReloadEndsShiftOnlyWhenCursorChangesItem() throws {
+    try withFolder { root in
+        for i in 1...7 { try Data().write(to: root.appending(component: "\(i)")) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        pane.extendSelection(to: 3)
+        try Data().write(to: root.appending(component: "0"))
+        pane.reload()
+        _ = pane.handle(.extendUp)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["1", "2", "3"])
+        try FileManager.default.removeItem(at: root.appending(component: "3"))
+        pane.reload()
+        _ = pane.handle(.extendUp)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["1", "2", "4"])
+        _ = pane.handle(.cancelSelection)
+        _ = pane.handle(.toggleSelection)
+        let reload = pane.beginReload(preferredPath: root.appending(component: "6").path)
+        let request = try #require(reload)
+        pane.apply(request.load())
+        _ = pane.handle(.extendDown)
+        #expect(pane.targets().map(\.url.lastPathComponent) == ["2", "4", "5", "6", "7"])
+    }
+}
+
+@Test func listSelectionSearchCommitsOnlyTheShiftOriginThatMoved() throws {
+    try withFolder { root in
+        for i in 0..<6 { try Data().write(to: root.appending(component: "\(i)")) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        _ = pane.handle(.extendDown)
+        _ = pane.handle(.search)
+        _ = pane.updateSearch("4")
+        pane.finishSearch(committing: nil)
+        _ = pane.handle(.extendDown)
+        #expect(pane.selectedPaths.count == 3)
+        _ = pane.handle(.search)
+        _ = pane.updateSearch("4")
+        pane.finishSearch(committing: "4")
+        _ = pane.handle(.extendDown)
+        #expect(pane.selectedPaths == Set(pane.entries.map(\.path)).subtracting([pane.entries[3].path]))
+    }
+}
+
 @Test func visualSelectionFollowsAnchorAndEndsBeforeOperations() throws {
     try withFolder { root in
         for name in ["a", "b", "c", "d"] { try Data().write(to: root.appending(path: name)) }
@@ -1135,6 +1224,13 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
         #expect(pane.selectedPaths.isEmpty)
         pane.setSelected(true, path: other.path)
         #expect(pane.selectedPaths.isEmpty)
+        let plain = FileEntry(url: root.appending(component: "z"), isDirectory: false, values: nil)
+        let next = try pane.requireReload()
+        pane.apply(.init(requestID: next.id, directory: root, rows: [entry, other, plain], error: nil))
+        let index = try #require(pane.entries.firstIndex { $0.path == plain.path })
+        pane.placeCursor(at: index == 0 ? 1 : 0)
+        pane.extendSelection(to: index)
+        #expect(pane.cursorIndex == index && !pane.isSelecting)
     }
 }
 

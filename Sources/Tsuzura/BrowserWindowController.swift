@@ -821,6 +821,10 @@ class BrowserWindow: NSWindow {
             if key == KeyStroke("c", modifiers: .command), firstResponder === pane.table,
                pane.copySelection(using: browser.preview.readSelection) { return true }
             switch PaneKeys.interpret(key, after: [], mode: .navigation) {
+            case .command(.selectAll):
+                if firstResponder === pane.table, pane.inputMode == .navigation {
+                    return handlePaneKey(event, in: browser)
+                }
             case .command(.openInSplit):
                 if pane.fileEditor == nil, pane.gitView == nil, pane.inputMode == .navigation,
                    (firstResponder as? NSTextView)?.isFieldEditor != true {

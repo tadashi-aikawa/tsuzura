@@ -42,6 +42,7 @@ public struct PaneState {
     public private(set) var selectedPaths: Set<String> = []
     private struct SelectionRange {
         let anchor: String
+        let startedWithShift: Bool
         var retainedPaths: Set<String>
     }
     private var selectionRange: SelectionRange?
@@ -152,10 +153,37 @@ public struct PaneState {
         selectRow(at: index)
     }
 
-    private mutating func selectRow(at index: Int) {
+    package mutating func toggleRow(at index: Int) {
+        guard !isLoading, inputMode == .navigation, entries.indices.contains(index) else { return }
+        selectionRange = nil
+        selectRow(at: index)
+        let path = entries[index].path
+        setSelected(!selectedPaths.contains(path), path: path)
+    }
+
+    package mutating func extendSelection(to index: Int) {
+        guard !isLoading, inputMode == .navigation, let current = cursorIndex else { return }
+        if selectionRange == nil { startRange(at: current, withShift: true) }
+        selectRow(at: min(max(index, 0), entries.count - 1), extending: true)
+    }
+
+    private mutating func startRange(at index: Int, withShift: Bool) {
+        let path = entries[index].path
+        guard !ambiguousPaths.contains(path) else { return }
+        selectionRange = SelectionRange(anchor: path, startedWithShift: withShift, retainedPaths: selectedPaths)
+    }
+
+    private mutating func selectRow(at index: Int, extending: Bool = false) {
+        // 通常の移動で伸びるのは v から始めた範囲だけ。Shift の範囲は選択を残して確定する。
+        let finishShift = !extending && selectionRange?.startedWithShift == true
+        let moved = cursorPath?.utf8.elementsEqual(entries[index].path.utf8) != true
         cursorPath = entries[index].path
         changedCursorName = nil
         lostSelection = nil
+        if finishShift {
+            if moved { selectionRange = nil }
+            return
+        }
         if let selectionRange, let anchor = entries.firstIndex(where: { $0.path == selectionRange.anchor }) {
             let range = min(anchor, index)...max(anchor, index)
             let rangePaths = Set(entries[range].map(\.path)).subtracting(ambiguousPaths)
@@ -272,11 +300,17 @@ public struct PaneState {
             showsHiddenFiles.toggle()
             let hidden = showsHiddenFiles ? [] : entries.filter { $0.name.hasPrefix(".") }.map(\.url)
             return .read(startRead(preferredPath: cursorPath, fallbackIndex: cursorIndex ?? 0, removed: hidden))
+        case .extendUp, .extendDown:
+            if let index = cursorIndex { extendSelection(to: index + (command == .extendUp ? -1 : 1)) }
+        case .selectAll:
+            selectionRange = nil
+            selectedPaths = Set(entries.map(\.path)).subtracting(ambiguousPaths)
+            if !selectedPaths.isEmpty { lostSelection = nil }
         case .toggleSelection:
             if selectionRange != nil {
                 selectionRange = nil
             } else if let index = cursorIndex, !ambiguousPaths.contains(entries[index].path) {
-                selectionRange = SelectionRange(anchor: entries[index].path, retainedPaths: selectedPaths)
+                startRange(at: index, withShift: false)
                 placeCursor(at: index)
             }
         case .cancelSelection:
@@ -372,6 +406,7 @@ public struct PaneState {
             lastSearch = (query, searchInput.direction)
             // 検索前と同じ行での確定は、外部変更後の対象の選び直しには数えない。
             if let cursorPath, searchInput.origin?.utf8.elementsEqual(cursorPath.utf8) != true, let index = cursorIndex {
+                self.cursorPath = searchInput.origin
                 placeCursor(at: index)
             }
         } else {
@@ -565,7 +600,7 @@ public struct PaneState {
             // 起点が消えても、前に残した選択を編集中の範囲の起点にはしない。
             let remainingRange = selectedPaths.subtracting(range.retainedPaths)
             selectionRange = entries.first(where: { remainingRange.contains($0.path) })
-                .map { SelectionRange(anchor: $0.path, retainedPaths: range.retainedPaths) }
+                .map { SelectionRange(anchor: $0.path, startedWithShift: range.startedWithShift, retainedPaths: range.retainedPaths) }
         }
         readError = snapshot.error
         cursorPath = snapshot.focusedFilePath ?? request.preferredPath
@@ -575,6 +610,11 @@ public struct PaneState {
         let index = preferredIndex ?? cursorIndex ?? min(request.fallbackIndex, entries.count - 1)
         let newCursor = entries.indices.contains(index) ? entries[index] : nil
         cursorPath = newCursor?.path
+        // 貼り付け先への移動や外部での削除でも、別の項目まで次の Shift 選択を伸ばさない。
+        if selectionRange?.startedWithShift == true, let oldCursor,
+           newCursor.map({ oldCursor.isSameItem(as: $0) }) != true {
+            selectionRange = nil
+        }
         // 外部で項目が消えてカーソルが近くの行へ移っただけでは、その行にddを適用しない。
         // 利用者が行を選ぶか、自分の操作で移動先が決まったときに新しい対象を使う。
         if request.focusesOperationResult, preferredIndex != nil {

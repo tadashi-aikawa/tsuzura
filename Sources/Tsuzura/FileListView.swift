@@ -29,6 +29,18 @@ enum FileListSize {
     }
 }
 
+final class PaneFileTableView: FileTableView {
+    override func mouseDown(with event: NSEvent) {
+        // NSTableView がカーソルを移す前に、Shift の起点と ⌘ の切り替え対象を決める。
+        let flags = event.modifierFlags.intersection([.shift, .command, .option, .control])
+        if flags == .shift || flags == .command, let pane = dataSource as? PaneController {
+            let index = row(at: convert(event.locationInWindow, from: nil))
+            if pane.selectClickedRow(index, extending: flags == .shift) { return }
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 class FileTableView: NSTableView {
     func configureList() {
         style = .plain
