@@ -434,12 +434,16 @@ package struct GitViewState {
     }
 
     package mutating func selectFolder(firstFile: Int, depth: Int) {
-        guard files.indices.contains(firstFile), depth > 0 else { return }
+        if let folder = folder(firstFile: firstFile, depth: depth) { selectedFolder = folder }
+    }
+
+    package func folder(firstFile: Int, depth: Int) -> Folder? {
+        guard files.indices.contains(firstFile), depth > 0 else { return nil }
         // Webから受け取るのは位置だけ。a/b/c と1行に畳んだときは c までを元のバイト列から切り出す。
         let raw = files[firstFile].rawPath
         let slashes = raw.indices.filter { raw[$0] == 47 }
-        guard depth <= slashes.count else { return }
-        selectedFolder = Folder(firstFile: firstFile, depth: depth, prefix: Data(raw[...slashes[depth - 1]]))
+        guard depth <= slashes.count else { return nil }
+        return Folder(firstFile: firstFile, depth: depth, prefix: Data(raw[...slashes[depth - 1]]))
     }
 
     package mutating func selectFile(at index: Int) {

@@ -25,7 +25,7 @@ package struct GitDiffFile: Sendable, Equatable, Encodable {
     package var stagedSide: Bool? { stage == .partial ? showsStaged : nil }
     package var showsStaged: Bool { !workingCopy && stage != nil }
 
-    private enum CodingKeys: CodingKey { case path, oldPath, status, additions, deletions, binary, stage }
+    private enum CodingKeys: CodingKey { case path, oldPath, status, additions, deletions, binary, stage, workingCopy }
 
     static func treeOrder(_ files: [Self]) -> [Self] {
         // 各階層でフォルダを先に並べる。a と a/b が同じ変更に含まれるときも別の行になる。

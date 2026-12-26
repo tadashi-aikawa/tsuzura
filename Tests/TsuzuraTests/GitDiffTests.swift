@@ -70,14 +70,14 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             let pane = browser.activePane
             await view.diffLoading?.value
             let tree = try #require(view.treeRevision)
-            let marks = "[...document.querySelectorAll('.stage-mark')].map(n => n.getAttribute('aria-label')).join(',')"
+            let marks = "[...document.querySelectorAll('.tree .stage-mark')].map(n => n.getAttribute('aria-label')).join(',')"
             var graphs = 0
             view.graphReloaded = { graphs += 1 }
             try sendEditorKeys(" j j  ", in: window)
             try await waitFor { !pane.isOperating }
             #expect(view.treeRevision == tree)
             #expect(try await readDiff(view, marks) == "ステージ済み,ステージ済み,未ステージ")
-            #expect(try await readDiff(view, "document.querySelector('.stage-count').textContent") == "ステージ済み 2件")
+            #expect(try await readDiff(view, "document.querySelector('.stage-count').textContent") == "ステージ済み 2 / 3件")
             #expect(view.state.file?.path == "2.txt")
             try sendEditorKeys("aac", in: window)
             try await waitFor { !pane.isOperating }

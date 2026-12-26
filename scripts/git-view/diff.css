@@ -209,10 +209,92 @@
 .file.on[data-v-difffiletree] .tree-icon { color: var(--tsz-on-cursor); }
 .side { font-family: var(--git_sidebar-family, inherit); --file-size: var(--git_sidebar-size, 13px); }
 .side-tabs { height: auto; min-height: 30px; flex-wrap: wrap; }
-.stage-count { margin-left: auto; align-self: center; padding: 0 4px; color: var(--fg-mid); font-size: 11px; }
+.side { container-type: size; }
+.toggleAll, .stage-actions button {
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.toggleAll {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  font: inherit;
+  font-size: 12px;
+}
+.stage-count { margin-left: auto; overflow: hidden; color: var(--fg-mid); font-size: 11px; font-variant-numeric: tabular-nums; }
+.stage-actions {
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 8px;
+  border-top: 1px solid var(--line);
+}
+.stage-actions button {
+  border: 1px solid var(--fg-dim);
+  border-radius: 5px;
+  padding: 0 9px;
+  font: 600 11px/20px -apple-system, sans-serif;
+}
+.stage-actions .discard { border-color: transparent; color: var(--diff-del); padding: 0 6px; margin-left: -2px; }
+.stage-actions button:enabled:hover, .toggleAll:enabled:hover { background: var(--card-2); }
+.stage-actions button:disabled, .toggleAll:disabled, .stage-mark[aria-disabled=true] { opacity: .4; cursor: default; }
+.stage-mark {
+  display: grid;
+  place-content: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  color: var(--diff-add);
+}
+.stage-mark.unstaged { color: var(--fg-mid); }
+.on .stage-mark { color: inherit; }
+.stage-mark.staged::after {
+  content: "";
+  width: 7px;
+  height: 4px;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.stage-mark.partial::after { content: ""; width: 7px; height: 2px; background: currentColor; }
+.tree .stage-mark { position: relative; }
+.tree .stage-mark::before {
+  content: "";
+  position: absolute;
+  inset: 50% -6px auto;
+  height: var(--tree-row-height);
+  transform: translateY(-50%);
+  border-radius: 5px;
+}
+.tree .stage-mark[aria-disabled=false]:hover::before { background: color-mix(in srgb, currentColor 20%, transparent); }
+@container (width < 250px) {
+  .stage-count { display: none; }
+  .toggleAll { padding-inline: 8px; }
+}
+@container (width < 174px) {
+  .stage-actions { flex-direction: column; }
+  .stage-actions .discard { align-self: flex-start; }
+  .stage-actions .commit { align-self: flex-end; }
+}
+/* 上段の最小高さでもタブとツリーの1行は残す。 */
+@container (height < 137px) or ((width < 174px) and (height < 165px)) {
+  .toggleAll, .stage-actions { display: none; }
+  .side-scroll { padding-top: 0; }
+}
 .side-tabs button { font-size: calc(var(--file-size) * 12 / 13); }
 .file[data-v-difffiletree], .dir[data-v-difffiletree] {
-  height: max(26px, calc(var(--file-size) * 1.55 + 5px)); padding: 0 8px;
+  --tree-row-height: max(26px, calc(var(--file-size) * 1.55 + 5px));
+  height: var(--tree-row-height); padding: 0 8px;
 }
 .file[data-v-difffiletree] { font-size: var(--file-size); gap: 6px; }
 .dir[data-v-difffiletree] { font-size: calc(var(--file-size) * 12 / 13); }

@@ -25,6 +25,36 @@ final class GitView: NSView {
     private(set) var fileDrawing: Task<Void, Error>?
     private(set) var treeRevision: Int?
     private var staging: GitStaging?
+    weak var pane: PaneController?
+
+    var acceptsClick: Bool {
+        guard let pane, pane.gitView === self, pane.isActivePane, pane.fileEditor == nil, pane.acceptsGitClicks,
+              let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+              (window as? BrowserWindow)?.keymap == nil else { return false }
+        return true
+    }
+
+    func performClick(_ command: GitViewKeys.Command) {
+        guard acceptsClick, let pane else { return }
+        keys = GitViewKeys()
+        pane.lastKeyWasRepeat = false
+        _ = pane.handle(key: nil, gitCommand: command)
+        pane.holdsLastKey = false
+    }
+
+    // 一覧の読み直しとリポジトリの排他は別々に切り替わる。状態が変わったときだけページへ送る。
+    private var treeControls: [String: Bool]?
+    func refreshTreeControls() {
+        // 読み直し中は前の一覧の濃さを保つ。クリックは受け取ったときに断る。
+        guard !isReadingFileList, treeRevision != nil, state.selection?.isWorkingTree == true, let pane else { return }
+        let enabled = pane.canStageFromTree(.toggle) && (try? plan(.toggle)) != nil
+        let controls = ["toggleAll": enabled, "commit": enabled && (staging?.count ?? 0) > 0,
+                        "discard": enabled && pane.canStageFromTree(.discard) && (try? plan(.discard)) != nil]
+        guard controls != treeControls else { return }
+        treeControls = controls
+        diff.callAsyncJavaScript("gitDiff.controls(value)", arguments: ["value": controls],
+                                 in: nil, in: .defaultClient, completionHandler: nil)
+    }
 
     func toggleStageSide() {
         guard !isReadingFileList, state.outline != .shown, state.activeFolder == nil,
@@ -61,6 +91,7 @@ final class GitView: NSView {
         self.staging = changes
         let wasPartial = state.file?.stage == .partial
         let indexes = state.updateStages(changes, plan: plan)
+        refreshTreeControls()
         guard indexes.count == plan.count else { return false }
         guard let json = try? JSONEncoder().encode(indexes.map { state.files[$0] }) else { return false }
         diff.callAsyncJavaScript("return gitDiff.stages(generation, indexes, json, count)", arguments: [
@@ -117,8 +148,8 @@ final class GitView: NSView {
     private(set) var loading: Task<Void, Never>?
     private(set) var drawing: Task<Void, Never>?
     // エディターが必要とするのは選択中のパスだけ。本文の取得と両方の WebKit の描画は待たない。
-    private var readingGraph = false { didSet { resumeFileListWaiters() } }
-    private var readingFiles = false { didSet { resumeFileListWaiters() } }
+    private var readingGraph = false { didSet { resumeFileListWaiters(); refreshTreeControls() } }
+    private var readingFiles = false { didSet { resumeFileListWaiters(); refreshTreeControls() } }
     private var fileListWaiters: [CheckedContinuation<Void, Never>] = []
     var isReadingFileList: Bool { readingGraph || readingFiles }
     // 取得中に選択を移しても新しいグラフは受け取る。行とファイルの revision とは分ける。
@@ -753,6 +784,7 @@ final class GitView: NSView {
     func setFilter(_ query: String) {
         guard query != state.filterQuery else { return }
         state.setFilter(query)
+        refreshTreeControls()
         statusChanged?()
         drawGraph()
     }
@@ -764,6 +796,7 @@ final class GitView: NSView {
         let previous = state.revision
         let query = state.filterQuery
         let result = state.submitFilter()
+        refreshTreeControls()
         // hashで開くと語を消す。選んだ行を、絞り込みを解いたグラフの中に出す(drawGraph が語の変化も送る)。
         // 既に選んでいた行でも、スクロールで外れていれば見える位置へ出す(parliamentの reveal)。
         if previous != state.revision {
@@ -1194,6 +1227,7 @@ final class GitView: NSView {
 
     func showOutline(_ show: Bool) {
         guard treeRevision != nil, state.showOutline(show) else { return }
+        refreshTreeControls()
         diff.callAsyncJavaScript("gitDiff.showOutline(show, doc)", arguments: ["show": show, "doc": state.document],
                                  in: nil, in: .defaultClient, completionHandler: nil)
     }
@@ -1239,6 +1273,7 @@ final class GitView: NSView {
 
     private func drawFolderSelection() {
         guard let treeRevision else { return }
+        refreshTreeControls()
         diff.callAsyncJavaScript("gitDiff.selectFolder(generation, folder)", arguments: [
             "generation": treeRevision, "folder": folderSelection,
         ], in: nil, in: .defaultClient, completionHandler: nil)
@@ -1394,6 +1429,8 @@ final class GitView: NSView {
         }
         // ツリーだけ先に差し替えると本文の取得中に空白が見える。両方を同じ描画で更新する。
         treeRevision = request
+        treeControls = nil
+        refreshTreeControls()
         if let search = treeSearch {
             treeSearch?.origin = state.searchOrigin(restoring: search.origin)
         }
@@ -1447,7 +1484,17 @@ final class GitView: NSView {
                                  in: .defaultClient, completionHandler: nil)
     }
 
-    private func handleDiffAction(_ value: Any) {
+    static let retryClickMessage = "一覧の更新後にもう一度クリックしてください"
+
+    private struct TreeClick: Equatable {
+        let button: String
+        let index: Int?
+        let first: Int?
+        let depth: Int?
+    }
+    private var rejectedClick: TreeClick?
+
+    func handleDiffAction(_ value: Any) {
         // ツリーの幅はページの描画の世代によらず受け取る。null はダブルクリックで既定へ戻したとき。
         if let action = value as? [String: Any], let width = action["treeWidth"] {
             let value = GitViewSplit.validated(width as? Double)
@@ -1455,8 +1502,56 @@ final class GitView: NSView {
             browser?.gitViewSplit.treeWidth = value
             return
         }
-        guard let treeRevision, let action = value as? [String: Any],
-              action["version"] as? Int == treeRevision else { return }
+        guard let action = value as? [String: Any] else { return }
+        if let button = action["treeAction"] as? String {
+            let click = TreeClick(button: button, index: action["index"] as? Int,
+                                  first: action["first"] as? Int, depth: action["depth"] as? Int)
+            let previous = rejectedClick
+            rejectedClick = nil
+            // 受け付けた印を2度切り替えると、一部ステージ済みの内容が失われる。
+            let detail = action["detail"] as? Int ?? 1
+            guard detail <= 1 || (detail == 2 && previous == click) else { return }
+            if button != "open", isReadingFileList || treeRevision == nil {
+                if detail == 1 { rejectedClick = click }
+                pane?.setStatus(Self.retryClickMessage)
+                return
+            }
+        }
+        guard let treeRevision, action["version"] as? Int == treeRevision else { return }
+        if let button = action["treeAction"] as? String {
+            guard acceptsClick, state.outline != .shown, let pane else { return }
+            rowClicked?()
+            keys = GitViewKeys()
+            window?.makeFirstResponder(self)
+            switch button {
+            case "toggle":
+                guard pane.canStageFromTree(.toggle), let index = action["index"] as? Int,
+                      state.files.indices.contains(index) else { return }
+                clearError()
+                defer { statusChanged?() }
+                var folder: GitViewState.Folder?
+                if let depth = action["depth"] as? Int {
+                    guard let target = state.folder(firstFile: index, depth: depth) else { return }
+                    folder = target
+                }
+                pane.startStaging(.toggle, in: self, at: index, folder: folder)
+            case "toggleAll", "commit", "discard":
+                let operation: GitStaging.Action = button == "toggleAll" ? .toggleAll : button == "commit" ? .commit : .discard
+                guard pane.canStageFromTree(operation), treeControls?[button] == true else { return }
+                if operation == .discard {
+                    guard action["index"] as? Int == state.fileIndex,
+                          action["first"] as? Int == state.activeFolder?.firstFile,
+                          action["depth"] as? Int == state.activeFolder?.depth else { return }
+                }
+                performClick(.staging(operation))
+            case "open":
+                guard let index = action["index"] as? Int, state.files.indices.contains(index) else { return }
+                selectTreeFile(index)
+                performClick(.open)
+            default: break
+            }
+            return
+        }
         // 検索で畳んだ区間を開く要求は、クリックとして扱うと入力欄を閉じてしまう。
         if let document = action["headingClick"] as? Int, document != state.document { return }
         if action["heading"] as? Bool != true {
@@ -1474,10 +1569,7 @@ final class GitView: NSView {
             state.selectFolder(firstFile: first, depth: depth)
             drawFolderSelection()
         } else if let index = action["index"] as? Int, state.files.indices.contains(index) {
-            let previous = state.revision
-            state.selectFile(at: index)
-            if state.revision != previous { updateFile() }
-            else { drawFolderSelection() }
+            selectTreeFile(index)
         } else if action["explicit"] as? Int == state.revision, state.content == .deferred {
             state.requestDeferredContent()
             updateFile()
@@ -1509,6 +1601,13 @@ final class GitView: NSView {
             statusMessage = unchanged ? "開くと本文が長すぎるため、この区間は開きません"
                 : "開くと本文が長すぎるため、この区間は開きません。t でソース差分を表示できます"
         }
+    }
+
+    func selectTreeFile(_ index: Int) {
+        let previous = state.revision
+        state.selectFile(at: index)
+        if state.revision != previous { updateFile() }
+        else { drawFolderSelection() }
     }
 
     // WKUserContentControllerはハンドラーを保持する。閉じたタブを残さないよう弱参照で渡す。

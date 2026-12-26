@@ -890,7 +890,10 @@ class BrowserWindow: NSWindow {
             }
         }
         if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.commitPanel {
-            if event.type == .keyDown, panel.handle(event.editorEscapeEquivalent) { return }
+            if event.type == .keyDown {
+                if panel.discardMessage != nil { heldJumpKeys.insert(event.keyCode) }
+                if panel.handle(event.editorEscapeEquivalent) { return }
+            }
             sendAppKitEvent(event)
             return
         }

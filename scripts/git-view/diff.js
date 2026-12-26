@@ -84,6 +84,11 @@ const theme = shallowRef(dark.matches ? "dark" : "light");
 dark.addEventListener("change", () => { theme.value = dark.matches ? "dark" : "light"; });
 let files = [];
 const stagedCount = shallowRef(null);
+const controls = shallowRef({});
+const allStage = computed(() => {
+  if (!stagedCount.value) return "unstaged";
+  return nodes.value.length && files.every(file => file.stage === "staged") ? "staged" : "partial";
+});
 const stages = computed(() => stagedCount.value === null ? new Map() : folderStages(nodes.value));
 let version = 0;
 let request = 0;
@@ -93,6 +98,16 @@ const post = body => {
 };
 const body = () => document.querySelector(".body");
 const select = index => post({ index });
+function stageButton(action, label, key, children = label) {
+  const title = action === "toggleAll" && allStage.value === "staged" ? "すべてアンステージ" : label;
+  return h("button", { class: action, type: "button", title: title + " (" + key + ")",
+    disabled: !controls.value[action],
+    onClick(event) {
+      if (!event.isTrusted) return;
+      post({ treeAction: action, detail: event.detail, index: selected.value, ...folder.value });
+    },
+  }, children);
+}
 // バーの切り替えの片側。今の側は押せない姿にし、もう片側だけをクリックで切り替える。
 const modeButton = (on, label, onClick) =>
   h("button", { type: "button", class: on ? "on" : "", "aria-pressed": String(on), onClick: on ? undefined : onClick }, label);
@@ -431,21 +446,29 @@ function render() {
     ]);
   }
   const items = outline.value;
+  const showStage = stagedCount.value !== null && !showingOutline.value;
   return h("div", { class: "main" }, [
     h("nav", { class: "side" }, [
       h("div", { class: "side-tabs", role: "tablist", "aria-label": "差分のサイドバー" }, [
         sidebarTab("files", "ファイル", !showingOutline.value),
         items.length > 0 && sidebarTab("outline", "見出し", showingOutline.value),
-        stagedCount.value !== null && h("span", { class: "stage-count" }, "ステージ済み " + stagedCount.value + "件"),
+      ]),
+      showStage && stageButton("toggleAll", "すべてステージ", "a", [
+        h("span", { class: ["stage-mark", allStage.value] }), "すべてステージ",
+        h("span", { class: "stage-count" }, "ステージ済み " + stagedCount.value + " / " + files.length + "件"),
       ]),
       // タブを戻したときにフォルダの開閉とスクロール位置を保つため、ツリーを作り直さない。
       h("div", { class: ["side-scroll", { copied: !!highlight.value }], role: "tabpanel",
         id: "panel-files", "aria-labelledby": "tab-files", hidden: showingOutline.value }, [
         h(DiffFileTree, {
           key: version, nodes: nodes.value, matches: matches.value, stages: stages.value,
+          enabled: !!controls.value.toggleAll, onAction: post,
           selected: selected.value, folder: folder.value, onSelect: select,
           onFolder: (first, depth) => post({ first, depth }),
         }),
+      ]),
+      showStage && h("div", { class: "stage-actions" }, [
+        stageButton("discard", "変更を戻す", "d"), stageButton("commit", "コミット", "c"),
       ]),
       items.length > 0 && h(MarkdownOutline, { items, matches: headingMatches.value, current: outlineCurrent.value, onGoto: clickHeading,
         role: "tabpanel", id: "panel-outline", "aria-labelledby": "tab-outline", hidden: !showingOutline.value }),
@@ -572,6 +595,7 @@ async function draw(data) {
 }
 
 globalThis.gitDiff = {
+  controls(value) { controls.value = value; },
   selection(doc) {
     if (document.body.inert || waiting.value || doc !== shownDocument) return "";
     return selectedDiffText(body());

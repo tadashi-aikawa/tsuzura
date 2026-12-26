@@ -13,6 +13,10 @@ final class GitCommitPanel: NSView {
     private let more = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "")
     private let position = NSTextField(labelWithString: "")
+    let cancel = GitPanelButton(title: "キャンセル", hoverColor: PaneStyle.buttonHover)
+    let commit = GitPanelButton(title: "コミット", hoverColor: PaneStyle.cursor, hoverTextColor: .white)
+    private(set) var discardMessage: GitDiscardPanel?
+    private let initialMessage: String
     private var panel = NSRect.zero
     private var saved = false
     private var busy = false
@@ -22,6 +26,7 @@ final class GitCommitPanel: NSView {
     init(_ plan: GitStaging.Plan, board: NSPasteboard) {
         let changes = plan.snapshot
         editor = FileEditorView(file: .commitMessage(plan.amending?.message ?? ""), board: board, tracksGit: false)
+        initialMessage = editor.model.text
         amended = plan.amending.map { NSTextField(labelWithString: "\($0.hash.prefix(7))  \($0.subject)") }
         super.init(frame: .zero)
         autoresizingMask = [.width, .height]
@@ -54,6 +59,15 @@ final class GitCommitPanel: NSView {
         status.lineBreakMode = .byTruncatingTail
         for label in [status, position] { label.font = PaneFont.monospaced(ofSize: 12, weight: .regular) }
         for view in [editor, title, target, status, position] as [NSView] { addSubview(view) }
+        if amended == nil {
+            cancel.toolTip = "キャンセル (ZQ)"
+            commit.toolTip = "コミット (ZZ)"
+            for button in [cancel, commit] {
+                button.target = self
+                button.action = #selector(choose(_:))
+                addSubview(button)
+            }
+        }
         editor.statusChanged = { [weak self] in self?.updateStatus() }
         // 修正は既にある文を直すので、ファイルと同じくノーマルモードで始める。
         // ステージした変更を足すだけなら、文を変えずに ZZ で確定できる。
@@ -71,14 +85,17 @@ final class GitCommitPanel: NSView {
         let labels = rows.map(\.path) + (more.stringValue.isEmpty ? [] : [more])
         let full = labels.isEmpty ? 0 : 18 * CGFloat(labels.count) + 6
         let list = 210 + line + full <= bounds.height - 24 ? full : 0
-        let height = max(0, min(210 + line + list, bounds.height - 24))
+        let buttons: CGFloat = amended == nil ? 34 : 0
+        let height = max(0, min(210 + line + list + buttons, bounds.height - 24))
         panel = NSRect(x: floor(bounds.midX - width / 2), y: floor(bounds.midY - height / 2),
                        width: width, height: height)
         title.frame = NSRect(x: panel.minX + 12, y: panel.maxY - 25, width: 142, height: 19)
         target.frame = NSRect(x: title.frame.maxX, y: title.frame.minY, width: max(0, width - 166), height: 19)
         amended?.frame = NSRect(x: panel.minX + 12, y: panel.maxY - 45, width: max(0, width - 24), height: 17)
-        editor.frame = NSRect(x: panel.minX + 1, y: panel.minY + 27, width: max(0, width - 2),
-                              height: max(0, height - 58 - line - list))
+        commit.setFrameOrigin(NSPoint(x: panel.maxX - 12 - commit.frame.width, y: panel.minY + 8))
+        cancel.setFrameOrigin(NSPoint(x: panel.minX + 12, y: panel.minY + 8))
+        editor.frame = NSRect(x: panel.minX + 1, y: panel.minY + 27 + buttons, width: max(0, width - 2),
+                              height: max(0, height - 58 - line - list - buttons))
         for (index, label) in labels.enumerated() {
             label.isHidden = list == 0
             label.frame = NSRect(x: panel.minX + 32, y: panel.maxY - 49 - 18 * CGFloat(index + 1),
@@ -87,7 +104,7 @@ final class GitCommitPanel: NSView {
             rows[index].mark.isHidden = label.isHidden
             rows[index].mark.frame = NSRect(x: panel.minX + 12, y: label.frame.minY, width: 16, height: 16)
         }
-        status.frame = NSRect(x: panel.minX + 12, y: panel.minY + 4, width: max(0, width - 100), height: 18)
+        status.frame = NSRect(x: panel.minX + 12, y: panel.minY + 4 + buttons, width: max(0, width - 100), height: 18)
         position.frame = NSRect(x: panel.maxX - 88, y: status.frame.minY, width: 76, height: 18)
         needsDisplay = true
     }
@@ -104,6 +121,10 @@ final class GitCommitPanel: NSView {
 
     private func updateStatus() {
         let model = editor.model
+        cancel.isEnabled = !busy
+        commit.isEnabled = !busy && !editor.textView.hasMarkedText()
+            && !model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        commit.alphaValue = commit.isEnabled ? 1 : 0.4
         status.stringValue = [model.mode.rawValue, model.dirty ? "[+]" : "", model.pending, model.message, notice]
             .filter { !$0.isEmpty }.joined(separator: "　")
         status.toolTip = status.stringValue
@@ -119,13 +140,17 @@ final class GitCommitPanel: NSView {
 
     func handleEquivalent(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.contains(.command) else { return false }
-        if busy { return true }
+        if busy || discardMessage != nil { return true }
         let key = KeyStroke(event: event, editor: true)
         if key?.editorHalfPageCharacter != nil { return handle(event) }
         return key == KeyStroke("w", modifiers: .command) || key == KeyStroke("t", modifiers: .command)
     }
 
     func handle(_ event: NSEvent) -> Bool {
+        if let discardMessage {
+            discardMessage.handle(event)
+            return true
+        }
         guard !busy else { return true }
         let key = KeyStroke(event: event, editor: true)
         let model = editor.model
@@ -151,9 +176,41 @@ final class GitCommitPanel: NSView {
             finish?(nil)
             return true
         }
+        submit()
+        return true
+    }
+
+    @objc private func choose(_ button: NSButton) {
+        guard !busy, discardMessage == nil else { return }
+        if button === cancel {
+            // :w で下書きを保存しても、欄を閉じると消える。dirty ではなく開いたときの文と比べる。
+            let text = editor.model.text
+            if !editor.textView.hasMarkedText(), text.isEmpty || text == initialMessage {
+                finish?(nil)
+                return
+            }
+            let confirmation = GitDiscardPanel(discardingMessage: target.stringValue)
+            confirmation.frame = bounds
+            confirmation.finish = { [weak self, weak confirmation] approved in
+                guard let self, let confirmation, discardMessage === confirmation else { return }
+                confirmation.removeFromSuperview()
+                discardMessage = nil
+                if approved { finish?(nil) }
+                else { window?.makeFirstResponder(editor.textView) }
+            }
+            discardMessage = confirmation
+            addSubview(confirmation)
+            window?.makeFirstResponder(confirmation)
+            return
+        }
+        guard commit.isEnabled, !editor.textView.hasMarkedText() else { return }
+        submit()
+    }
+
+    private func submit() {
         busy = true
         notice = amended == nil ? "コミット中…" : "修正中…"
-        finish?(model.text)
-        return true
+        updateStatus()
+        finish?(editor.model.text)
     }
 }

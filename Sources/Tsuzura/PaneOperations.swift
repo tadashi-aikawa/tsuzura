@@ -30,7 +30,10 @@ final class PaneOperations {
         return await task.value
     }
     private let panes = NSHashTable<PaneController>.weakObjects()
-    private var activeRepositories: [String: [GitView]] = [:]
+    private var activeRepositories: [String: [GitView]] = [:] {
+        didSet { for pane in panes.allObjects { pane.gitView?.refreshTreeControls() } }
+    }
+    func isReserved(_ repo: String) -> Bool { activeRepositories[repo] != nil }
     private(set) var autoFetchFolders: [URL]?
     private var autoFetchTasks: [String: Task<Void, Never>] = [:]
     private var lastFetchAttempt: [String: ContinuousClock.Instant] = [:]

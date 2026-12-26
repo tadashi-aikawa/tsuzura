@@ -51,7 +51,7 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
     private(set) var panel = NSRect.zero
     var finish: ((Bool) -> Void)?
 
-    init(_ plan: GitStaging.Plan, files: [GitDiffFile]) {
+    convenience init(_ plan: GitStaging.Plan, files: [GitDiffFile]) {
         let entireWorktree = plan.entireWorktree
         let path = displayPath(plan.snapshot.root.path, home: NSHomeDirectory())
         let multiple = entireWorktree || plan.folder != nil
@@ -62,14 +62,53 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
         let question = tracked == 0
             ? (multiple ? "\(scope)の新規ファイルをゴミ箱へ移しますか？" : "新規ファイルをゴミ箱へ移しますか？")
             : "\(scope)の未ステージの変更を戻しますか？"
-        title = NSTextField(labelWithString: question)
-        root = NSTextField(labelWithString: entireWorktree ? "" : path)
         let relative = plan.folder == nil ? plan.singlePath : plan.folder?.path.map { "\($0)/" }
-        target = NSTextField(labelWithString: entireWorktree ? path : (relative ?? scope))
-        count = NSTextField(labelWithString: multiple ? "\(plan.count)件" : "")
         let verb = tracked == 0 ? "ゴミ箱へ移す" : multiple ? "戻す" : "変更を戻す"
         let amount = multiple ? "\(plan.count)件を" : ""
         let action = (entireWorktree ? "全" : "") + amount + verb
+        self.init(question: question, root: entireWorktree ? "" : path, target: entireWorktree ? path : (relative ?? scope),
+                  count: multiple ? "\(plan.count)件" : "", action: action, entireWorktree: entireWorktree)
+        root.toolTip = plan.snapshot.root.path
+        if !entireWorktree, let relative {
+            target.toolTip = plan.snapshot.root.appending(path: relative).path
+        } else {
+            target.toolTip = plan.snapshot.root.path
+        }
+        if multiple {
+            for file in plan.discardPreview(in: files, limit: 5) {
+                let row = file.panelRow()
+                rows.append(row)
+                addSubview(row.mark)
+                addSubview(row.path)
+            }
+            if plan.count > rows.count { more.stringValue = "ほか\(plan.count - rows.count)件" }
+        }
+        if tracked > deleted {
+            addNote((multiple ? "\(tracked - deleted)件の" : "") + "変更を破棄します。元に戻せません。")
+        }
+        if deleted > 0 {
+            let files = multiple ? "削除したファイル\(deleted)件" : "削除したファイル"
+            addNote(trash > 0 ? "\(files)を復元し、新規\(trash)件をゴミ箱へ移します。" : "\(files)を復元します。")
+        } else if trash > 0 {
+            addNote(multiple ? "新規ファイル\(trash)件をゴミ箱へ移します。" : "ゴミ箱から戻せます。")
+        }
+        var kept = plan.skipped > 0 ? "サブモジュール\(plan.skipped)件は対象外です。" : ""
+        if plan.hasStagedChanges { kept += "ステージ済みの変更は残ります。" }
+        if !kept.isEmpty { addNote(kept, secondary: true) }
+    }
+
+    convenience init(discardingMessage branch: String) {
+        self.init(question: "コミットメッセージを破棄しますか？", root: "", target: branch,
+                  count: "", action: "破棄する", entireWorktree: false)
+        addNote("下書きも破棄します。元に戻せません。")
+    }
+
+    private init(question: String, root path: String, target name: String, count amount: String,
+                 action: String, entireWorktree: Bool) {
+        title = NSTextField(labelWithString: question)
+        root = NSTextField(labelWithString: path)
+        target = NSTextField(labelWithString: name)
+        count = NSTextField(labelWithString: amount)
         // 操作の重さは実行ボタンの赤で、作業ツリー全体が対象のときはパネルの背景でも知らせる。
         let red = NSColor(srgbRed: 0.76, green: 0.16, blue: 0.18, alpha: 1)
         let darkRed = NSColor(srgbRed: 0.64, green: 0.10, blue: 0.13, alpha: 1)
@@ -96,37 +135,10 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
         target.font = .systemFont(ofSize: 13, weight: .medium)
         count.font = target.font
         count.alignment = .right
-        root.toolTip = plan.snapshot.root.path
-        if !entireWorktree, let relative {
-            target.toolTip = plan.snapshot.root.appending(path: relative).path
-        } else {
-            target.toolTip = plan.snapshot.root.path
-        }
         for label in [root, target] { label.lineBreakMode = .byTruncatingMiddle }
-        if multiple {
-            for file in plan.discardPreview(in: files, limit: 5) {
-                let row = file.panelRow()
-                rows.append(row)
-                addSubview(row.mark)
-                addSubview(row.path)
-            }
-            if plan.count > rows.count { more.stringValue = "ほか\(plan.count - rows.count)件" }
-        }
-        if tracked > deleted {
-            addNote((multiple ? "\(tracked - deleted)件の" : "") + "変更を破棄します。元に戻せません。")
-        }
-        if deleted > 0 {
-            let files = multiple ? "削除したファイル\(deleted)件" : "削除したファイル"
-            addNote(trash > 0 ? "\(files)を復元し、新規\(trash)件をゴミ箱へ移します。" : "\(files)を復元します。")
-        } else if trash > 0 {
-            addNote(multiple ? "新規ファイル\(trash)件をゴミ箱へ移します。" : "ゴミ箱から戻せます。")
-        }
-        var kept = plan.skipped > 0 ? "サブモジュール\(plan.skipped)件は対象外です。" : ""
-        if plan.hasStagedChanges { kept += "ステージ済みの変更は残ります。" }
-        if !kept.isEmpty { addNote(kept, secondary: true) }
         more.font = root.font
         more.textColor = .secondaryLabelColor
-        for label in [title, root, target, count, more] + notes { addSubview(label) }
+        for label in [title, root, target, count, more] { addSubview(label) }
         for button in [cancel, restore] {
             button.target = self
             button.action = #selector(choose(_:))
@@ -142,6 +154,7 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
         label.font = .systemFont(ofSize: 12)
         if secondary { label.textColor = .secondaryLabelColor }
         notes.append(label)
+        addSubview(label)
     }
     override var acceptsFirstResponder: Bool { true }
 

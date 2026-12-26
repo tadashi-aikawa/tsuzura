@@ -13,11 +13,22 @@ const props = defineProps<{
   nodes: DiffTreeNode[];
   matches: Map<DiffTreeNode, number[]>;
   stages: Map<DiffTreeNode, keyof typeof STAGE_LABEL>;
+  enabled: boolean;
   selected: number;
   folder: { first: number; depth: number } | null;
 }>();
 
-const emit = defineEmits<{ select: [index: number]; folder: [first: number, depth: number] }>();
+const emit = defineEmits<{
+  select: [index: number];
+  folder: [first: number, depth: number];
+  action: [action: { treeAction: string; index: number; depth?: number; detail?: number }];
+}>();
+
+function toggle(event: MouseEvent, node: DiffTreeNode) {
+  if (!event.isTrusted || !props.enabled) return;
+  emit("action", { treeAction: "toggle", detail: event.detail, index: node.index,
+    ...(node.kind === "dir" ? { depth: node.depth } : {}) });
+}
 </script>
 
 <template>
@@ -31,7 +42,9 @@ const emit = defineEmits<{ select: [index: number]; folder: [first: number, dept
           @click="emit('folder', node.index, node.depth)"
         >
           <span v-if="stages.has(node)" class="stage-mark" :class="stages.get(node)"
-            role="img" :aria-label="STAGE_LABEL[stages.get(node)!]" :title="STAGE_LABEL[stages.get(node)!]"></span>
+            role="button" :aria-disabled="!enabled" :aria-label="STAGE_LABEL[stages.get(node)!]"
+            :title="stages.get(node) === 'staged' ? 'アンステージ (Space)' : 'ステージ (Space)'"
+            @click.stop.prevent="toggle($event, node)"></span>
           <DiffTreeIcon class="when-open" name="folder-open" mono />
           <DiffTreeIcon class="when-closed" name="folder" mono />
           <span class="dir-name"><MatchedName :name="node.name" :offsets="matches.get(node)" /></span>
@@ -41,6 +54,8 @@ const emit = defineEmits<{ select: [index: number]; folder: [first: number, dept
           :nodes="node.children"
           :matches="matches"
           :stages="stages"
+          :enabled="enabled"
+          @action="emit('action', $event)"
           :selected="selected"
           :folder="folder"
           @folder="(first, depth) => emit('folder', first, depth)"
@@ -55,9 +70,12 @@ const emit = defineEmits<{ select: [index: number]; folder: [first: number, dept
         :title="node.path"
         :data-index="node.index"
         @click="emit('select', node.index)"
+        @dblclick="$event.isTrusted && emit('action', { treeAction: 'open', index: node.index })"
       >
         <span v-if="node.file.stage" class="stage-mark" :class="node.file.stage"
-          role="img" :aria-label="STAGE_LABEL[node.file.stage]" :title="STAGE_LABEL[node.file.stage]"></span>
+          role="button" :aria-disabled="!enabled" :aria-label="STAGE_LABEL[node.file.stage]"
+          :title="node.file.workingCopy ? 'ステージ (Space)' : 'アンステージ (Space)'"
+          @click.stop.prevent="toggle($event, node)" @dblclick.stop></span>
         <span class="badge" :class="`is-${node.file.status}`" :title="STATUS_LABEL[node.file.status]">
           {{ STATUS_MARK[node.file.status] }}
         </span>
@@ -175,28 +193,6 @@ details:not([open]) > .dir > .when-open {
 .file.on :deep(.tree-icon) {
   color: var(--bg);
 }
-
-.stage-mark {
-  display: grid;
-  place-content: center;
-  flex: none;
-  width: 13px;
-  height: 13px;
-  border: 1px solid currentColor;
-  border-radius: 3px;
-  color: var(--diff-add);
-}
-.stage-mark.unstaged { color: var(--fg-mid); }
-.on .stage-mark { color: inherit; }
-.stage-mark.staged::after {
-  content: "";
-  width: 7px;
-  height: 4px;
-  border: solid currentColor;
-  border-width: 0 0 2px 2px;
-  transform: translateY(-1px) rotate(-45deg);
-}
-.stage-mark.partial::after { content: ""; width: 7px; height: 2px; background: currentColor; }
 
 .badge {
   flex: none;

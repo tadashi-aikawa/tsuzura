@@ -1713,7 +1713,7 @@ private let kVKT: UInt16 = 17
             try await choose("a.txt", in: view)
             let height = "String(document.querySelector('.side-scroll').clientHeight)"
             let tabs = "[...document.querySelectorAll('.side-tabs [role=tab]')].map(t => t.textContent).join('')"
-            #expect(try await readMarkdown(view, "document.querySelector('.stage-count').textContent") == "ステージ済み 0件")
+            #expect(try await readMarkdown(view, "document.querySelector('.stage-count').textContent") == "ステージ済み 0 / 3件")
             let active = "document.querySelector('.side-tabs [aria-selected=true]').textContent"
             let here = "document.querySelector('.outline [aria-current]')?.textContent.trim() ?? ''"
             let initial = try await readMarkdown(view, height)
@@ -1728,6 +1728,7 @@ private let kVKT: UInt16 = 17
             try sendEditorKeys("\tjjk", in: window)
             try await waitFor { try await readMarkdown(view, here) == "節1" }
             #expect(try await readMarkdown(view, active) == "見出し")
+            #expect(try await readMarkdown(view, "String(!!document.querySelector('.toggleAll, .stage-actions'))") == "false")
             #expect(try await readMarkdown(view, height) == "0")
             #expect(view.state.file?.path == "b.md")
             try sendEditorKeys("kj", in: window)
