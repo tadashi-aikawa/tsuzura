@@ -46,8 +46,8 @@ package struct TabList<Content> {
         self.selectedIndex = selectedIndex
     }
 
-    package mutating func insert(_ tab: Content) {
-        selectedIndex += 1
+    package mutating func insert(_ tab: Content, after index: Int? = nil) {
+        selectedIndex = (index ?? selectedIndex) + 1
         items.insert(tab, at: selectedIndex)
     }
 

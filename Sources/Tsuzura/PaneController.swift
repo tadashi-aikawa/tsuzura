@@ -809,10 +809,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         } else {
             initial = state.splitCopy()
         }
+        let copy = copyPane(initial)
+        if let gitReader { copy.gitView = GitView(reader: gitReader) }
+        return copy
+    }
+
+    // タブの複製ではGitビューから開いたファイルの親へ移らず、裏の一覧を引き継ぐ。
+    func duplicateListing() -> PaneController { copyPane(state.splitCopy()) }
+
+    private func copyPane(_ initial: PaneState) -> PaneController {
         let copy = PaneController(state: initial, pasteboard: clipboard.board, operations: operations,
                        home: home, visitedFolders: visitedFolders, recentFileSearch: recentFileSearch,
                        descendantSearch: descendantSearch, iconLoader: fileIcons.loader, gitStatusLoader: gitStatusLoader)
-        if let gitReader { copy.gitView = GitView(reader: gitReader) }
         copy.grepCommand = grepCommand
         copy.openExternally = openExternally
         return copy

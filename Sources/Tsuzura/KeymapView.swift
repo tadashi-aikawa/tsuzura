@@ -7,6 +7,12 @@ enum GitShortcut {
     static let range = "v", switchBranch = "B", push = "P", copy = "c"
 }
 
+enum TabShortcut {
+    static let new = "t", newCommand = ":tabnew", close = ":tabc"
+    static let newEquivalent = "t", closeEquivalent = "w"
+    static let newKeys = "⌘" + newEquivalent.uppercased() + " or " + newCommand
+}
+
 /// オーバーレイはウィンドウ全体を覆い、手前のパネルだけを中央に配置する。
 final class KeymapView: NSView {
     enum Context: String {
@@ -141,10 +147,10 @@ final class KeymapView: NSView {
         ("ペインとタブ", [
             ("Ctrl+W  v  s", "右・下に分割"),
             ("Ctrl+W  h  j  k  l", "左・下・上・右へ"),
-            ("⌘T or :tabnew", "新しいタブ"),
+            (TabShortcut.newKeys, "新しいタブ"),
             ("gt  gT", "次・前のタブ"),
             numberedTabs,
-            (":tabc", "タブを閉じる"),
+            (TabShortcut.close, "タブを閉じる"),
         ]),
         ("ファイルとフォルダ", [
             ("⌘J or Ctrl+J", "次のキーで候補を開く"),
@@ -254,13 +260,13 @@ final class KeymapView: NSView {
         panel.addSubview(scroll)
 
         let tabs: Section = ("タブとウィンドウ", [
-            (context == .git ? "⌘T or :tabnew" : "t or ⌘T or :tabnew", "新しいタブ"),
+            ((context == .git ? "" : TabShortcut.new + " or ") + TabShortcut.newKeys, "新しいタブ"),
             ("gt  gT", "次・前のタブ"),
             ("Ctrl+Tab or ⌘⇧]", "次のタブ"),
             ("Ctrl+⇧Tab or ⌘⇧[", "前のタブ"),
             Self.numberedTabs,
-            (":tabc", "タブを閉じる"),
-            ("⌘W", "タブを閉じる・最後なら隠す"),
+            (TabShortcut.close, "タブを閉じる"),
+            ("⌘" + TabShortcut.closeEquivalent.uppercased(), "タブを閉じる・最後なら隠す"),
             ("q or :q or ZZ or ZQ", context == .git ? "Gitビューを閉じる" : "ペインを閉じる・最後なら隠す"),
             ("g?", "キーマップを表示"),
         ])

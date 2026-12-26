@@ -301,10 +301,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         switch command {
         case .new:
             previous.cancelInputForTabChange()
-            let tab = PaneWorkspace(pane: activePane.splitCopy(gitReader: gitReader))
-            configure(tab)
-            tabs.insert(tab)
-            saveTabsSoon()
+            insertTab(activePane.splitCopy(gitReader: gitReader), after: tabs.selectedIndex)
+            return
         case .next, .previous:
             previous.cancelInputForTabChange()
             if command == .next { tabs.next() } else { tabs.previous() }
@@ -318,21 +316,104 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         showTab(replacing: previous)
     }
 
+    private func insertTab(_ pane: PaneController, after index: Int) {
+        let previous = workspace
+        let tab = PaneWorkspace(pane: pane)
+        configure(tab)
+        tabs.insert(tab, after: index)
+        showTab(replacing: previous)
+    }
+
+    func tabMenu(at point: NSPoint) -> NSMenu {
+        let menu = ShortcutMenu(title: "")
+        // キーを受け取るのは、右クリックしたタブが裏にあっても今のペイン。
+        let editor = activePane.fileEditor?.model
+        let canTypeVimKeys = activePane.inputMode == .navigation && !activePane.isChoosingLocation
+            && (window?.firstResponder as? NSTextView)?.isFieldEditor != true
+            && !workspace.isJumping && !activePane.awaitingPrefixKey
+            && (editor.map { !$0.isEnteringText && $0.pending.isEmpty } ?? true)
+        let newKey = editor != nil || activePane.gitView != nil ? TabShortcut.newCommand : TabShortcut.new
+        menu.addCommand("新しいタブ", vim: canTypeVimKeys ? newKey : "", keyEquivalent: TabShortcut.newEquivalent) { [weak self] in
+            self?.handleTab(.new)
+        }
+        guard let index = tabBar.tabIndex(at: point) else { return menu }
+        let target = tabs.items[index]
+        // メニューを開いたあとにタブの並びが変わっても、同じ位置の別のタブを操作しない。
+        func onTarget(_ action: @escaping @MainActor (BrowserWindowController, Int) -> Void) -> @MainActor () -> Void {
+            { [weak self, weak target] in
+                guard let self, let target, let index = tabs.items.firstIndex(where: { $0 === target }) else { return }
+                action(self, index)
+            }
+        }
+        menu.addCommand("複製", perform: onTarget { browser, index in
+            browser.workspace.cancelInputForTabChange()
+            browser.insertTab(browser.tabs.items[index].activePane.duplicateListing(), after: index)
+        })
+        menu.addItem(.separator())
+        let cancelsInput = activePane.awaitingPrefixKey || editor?.enteringCommand == true
+        menu.addCommand("閉じる", vim: canTypeVimKeys ? TabShortcut.close : "",
+                        keyEquivalent: cancelsInput ? "" : TabShortcut.closeEquivalent,
+                        perform: onTarget { $0.tabBar.close?($1) })
+        menu.addCommand("ほかを閉じる", enabled: canCloseOtherTabs,
+                        perform: onTarget { $0.closeOtherTabs(keeping: $1) })
+        return menu
+    }
+
+    private var canCloseOtherTabs: Bool {
+        tabs.items.count > 1 && activePane.operations.pasteDestination == nil
+            && activePane.inputMode == .navigation && !activePane.isChoosingLocation && !activePane.awaitingPrefixKey
+            && activePane.commitPanel == nil && activePane.confirmPanel == nil && activePane.pushPanel?.phase != .confirming
+    }
+
+    private enum CloseBlocker: String, CaseIterable {
+        case operating = "操作中", saving = "保存中", unsaved = "未保存"
+    }
+
+    private func closeBlocker(_ tab: PaneWorkspace) -> CloseBlocker? {
+        if tab.panes.contains(where: \.isOperating) { return .operating }
+        if tab.panes.contains(where: \.savingEditor) { return .saving }
+        if tab.panes.contains(where: \.editorDirty) { return .unsaved }
+        return nil
+    }
+
+    private func closeOtherTabs(keeping index: Int) {
+        guard canCloseOtherTabs else { return }
+        selectTab(index)
+        var remaining: [CloseBlocker: Int] = [:]
+        // 先に残すタブへ移り、ほかのタブは表示せずに後ろから閉じる。
+        for i in tabs.items.indices.reversed() where i != index {
+            let tab = tabs.items[i]
+            if let reason = closeBlocker(tab) {
+                remaining[reason, default: 0] += 1
+                continue
+            }
+            tab.panes.forEach { $0.prepareForClose() }
+            tabs.close(at: i)
+        }
+        updateTitle()
+        saveTabsSoon()
+        if !remaining.isEmpty {
+            let reasons = CloseBlocker.allCases.compactMap { reason in
+                remaining[reason].map { "\(reason.rawValue)\($0)件" }
+            }
+            if activePane.awaitingPrefixKey || activePane.gitChangesTask != nil { activePane.cancelPendingKeys() }
+            workspace.cancelJump()
+            activePane.setStatus("閉じられなかったタブ　" + reasons.joined(separator: "・"))
+        }
+    }
+
     private func closeTab(at index: Int) {
         guard tabs.items.count > 1, tabs.items.indices.contains(index) else { return }
         let closing = tabs.items[index]
         let isActive = closing === workspace
         if isActive { closing.cancelInputForTabChange() }
-        let reason: String?
-        if closing.panes.contains(where: \.isOperating) {
-            reason = "ファイル操作中のペインは閉じられません"
-        } else if closing.panes.contains(where: { $0.editorDirty || $0.savingEditor }) {
-            reason = isActive && (activePane.editorDirty || activePane.savingEditor)
-                ? "編集中のファイルを先に保存してください" : "ほかのペインに編集中のファイルがあります"
-        } else {
-            reason = nil
-        }
-        if let reason {
+        if let blocker = closeBlocker(closing) {
+            let reason = switch blocker {
+            case .operating: "ファイル操作中のペインは閉じられません"
+            case .saving, .unsaved:
+                isActive && (activePane.editorDirty || activePane.savingEditor)
+                    ? "編集中のファイルを先に保存してください" : "ほかのペインに編集中のファイルがあります"
+            }
             // 一覧のコマンド入力とGitの取得中表示はステータスメッセージより優先される。
             if activePane.awaitingPrefixKey || activePane.gitChangesTask != nil { activePane.cancelPendingKeys() }
             activePane.setStatus(reason)
@@ -719,7 +800,7 @@ class BrowserWindow: NSWindow {
     private var heldJumpKeys: Set<UInt16> = []
     private var heldHistoryKeys: [UInt16: NSEvent.ModifierFlags] = [:]
     private var gitMenuRequest = 0
-    private var trackingGitMenu = false
+    private var trackingContextMenu = false
 
     convenience init() {
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -814,7 +895,7 @@ class BrowserWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if trackingGitMenu { return true }
+        if trackingContextMenu { return true }
         if event.type == .keyDown { gitMenuRequest += 1 }
         endFeedback(for: event)
         if consumesKeyRepeat(event) { return true }
@@ -890,7 +971,7 @@ class BrowserWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if trackingGitMenu && event.type == .keyDown { return }
+        if trackingContextMenu && event.type == .keyDown { return }
         if [.keyDown, .leftMouseDown, .rightMouseDown].contains(event.type) { gitMenuRequest += 1 }
         // キーマップや候補一覧が1回目を受けても、2回目を以前のクリックと組にしない。
         if event.type == .leftMouseDown, event.clickCount == 1, let browser = windowController as? BrowserWindowController {
@@ -905,6 +986,27 @@ class BrowserWindow: NSWindow {
             case .leftMouseDown: bar.cancelPress()
             case .otherMouseUp where event.buttonNumber == 2: bar.otherMouseUp(with: event); return
             default: break
+            }
+        }
+        let menuClick = event.type == .rightMouseDown || event.type == .rightMouseUp ||
+            (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+        if menuClick, keymap == nil, let browser = windowController as? BrowserWindowController {
+            let bar = browser.tabBar
+            let point = bar.convert(event.locationInWindow, from: nil)
+            if bar.bounds.contains(point) {
+                // パネル表示中のCtrl+クリックもAppKitに渡すと、タブの左クリックになり得る。
+                let pane = browser.activePane
+                guard event.type != .rightMouseUp, !bar.isTrackingPress, attachedSheet == nil,
+                      pane.commitPanel == nil, pane.confirmPanel == nil, pane.pushPanel == nil else { return }
+                mousePress = nil
+                let responder = firstResponder as? NSView
+                trackingContextMenu = true
+                presentTabMenu(browser.tabMenu(at: point), at: point, in: bar)
+                trackingContextMenu = false
+                if browser.activePane === pane, let responder, responder.window === self, firstResponder !== responder {
+                    makeFirstResponder(responder)
+                }
+                return
             }
         }
         if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.commitPanel {
@@ -927,8 +1029,6 @@ class BrowserWindow: NSWindow {
                 return
             }
         }
-        let menuClick = event.type == .rightMouseDown || event.type == .rightMouseUp ||
-            (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
         if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.pushPanel {
             // 送信を始めたあとのキーと、パネルに重ねて出す候補のクリックは、ふだんと同じ経路でペインへ渡す。
             if event.type == .keyDown {
@@ -1119,15 +1219,19 @@ class BrowserWindow: NSWindow {
                   case .success(let value) = result, let hit = value as? [String: Any],
                   let menu = git.contextMenu(for: hit, in: page) else { return }
             makeFirstResponder(git)
-            trackingGitMenu = true
+            trackingContextMenu = true
             presentGitMenu(menu, at: point, in: page)
-            trackingGitMenu = false
+            trackingContextMenu = false
             if git.acceptsMenu, git.window === self { makeFirstResponder(git) }
         }
     }
 
     func presentGitMenu(_ menu: NSMenu, at point: NSPoint, in page: NSView) {
         menu.popUp(positioning: nil, at: point, in: page)
+    }
+
+    func presentTabMenu(_ menu: NSMenu, at point: NSPoint, in bar: TabBar) {
+        menu.popUp(positioning: nil, at: point, in: bar)
     }
 
     private func hitsWebPreview(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {

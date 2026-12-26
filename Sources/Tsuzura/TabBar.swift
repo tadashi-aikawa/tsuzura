@@ -337,6 +337,11 @@ final class TabBar: NSView {
         bounds.fill()
     }
 
+    func tabIndex(at point: NSPoint) -> Int? {
+        layoutSubtreeIfNeeded()
+        return tabs.firstIndex { $0.frame.contains(point) }
+    }
+
     override func mouseDown(with event: NSEvent) {
         layoutSubtreeIfNeeded()
         let point = convert(event.locationInWindow, from: nil)
@@ -344,7 +349,7 @@ final class TabBar: NSView {
             press = .add
             return
         }
-        guard let index = tabs.firstIndex(where: { $0.frame.contains(point) }) else { return }
+        guard let index = tabIndex(at: point) else { return }
         let tab = tabs[index]
         if !tab.button.isHidden, tab.button.frame.contains(tab.convert(point, from: self)) {
             press = .close(index)
@@ -355,9 +360,8 @@ final class TabBar: NSView {
 
     override func otherMouseDown(with event: NSEvent) {
         guard event.buttonNumber == 2, press == nil else { return }
-        layoutSubtreeIfNeeded()
         let point = convert(event.locationInWindow, from: nil)
-        if let index = tabs.firstIndex(where: { $0.frame.contains(point) }) {
+        if let index = tabIndex(at: point) {
             press = .middle(index)
         }
     }
