@@ -175,7 +175,7 @@ final class GitViewRead {
     }
 
     /// ほかのworktreeの状態を調べ終える期限。グラフ全体の期限を使い切らないよう、その手前で止める。
-    /// parliamentは8件を2件ずつ750ミリ秒で調べる。最長の3秒に合わせる。
+    /// worktreeが多くても、グラフを待たせるのは3秒まで。
     var worktreeStatusDeadline: ContinuousClock.Instant {
         min(deadline - reader.limits.detailTimeout * 2, .now + .seconds(3))
     }

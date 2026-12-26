@@ -291,13 +291,19 @@ extension GitViewReader {
             }
             let unpushed = try read.unpushed(commits: commits, refs: &refs, tips: tips,
                                              detached: detached, truncated: truncated)
+            // 失敗するとグラフ全体を出せないので、時間のかかるworktreeの状態より先に済ませる。
+            let primary = ["refs/heads/main", "refs/heads/master"].first { tips[$0] != nil }
+            if let primary, let base = tips[primary] {
+                try read.markMerged(&refs, into: base, commits: commits)
+            }
             let dirty = try? read.detail().dirtyCount()
-            // ほかのworktreeの状態は、parliamentと同じく一覧の先頭から8件(この作業ツリーを含む)までを2件ずつ調べる。
+            // ほかのworktreeの状態は、一覧に載せたものをすべて2件ずつ調べる。
             // 期限はグラフ全体の手前で切り、間に合わなかったworktreeは「未計測」の行にする。
             let statusEnd = read.worktreeStatusDeadline
-            let measured = Array(listed.filter { !$0.current }.prefix(Self.measuredWorktrees - 1))
+            let measured = listed.filter { !$0.current }
             let counts = OSAllocatedUnfairLock(initialState: [String: Int]())
             for start in stride(from: 0, to: measured.count, by: 2) {
+                try read.check()
                 let pair = measured[start..<min(start + 2, measured.count)].map { tree in
                     (root: tree.root, count: read.dirtyCount(in: tree, until: statusEnd))
                 }
@@ -315,10 +321,6 @@ extension GitViewReader {
                                               current: false, dirtyCount: measuredCounts[tree.root], identity: tree.identity)
             } : []
             let tags = try? read.detail().tags(limit: limits.refs)
-            let primary = ["refs/heads/main", "refs/heads/master"].first { tips[$0] != nil }
-            if let primary, let base = tips[primary] {
-                try read.markMerged(&refs, into: base, commits: commits)
-            }
             var graph = GitCommitGraph(head: head, branch: branch, defaultBranch: primary, commits: commits,
                                        hasMore: hasMore, refs: refs, remoteRefsTruncated: truncated, unpushed: unpushed,
                                        tags: tags?.refs ?? [], tagsTruncated: tags?.truncated ?? false,
@@ -336,8 +338,6 @@ extension GitViewReader {
 
     /// 調べるworktreeの数。超えたら主とこの作業ツリーを残して後ろを捨てる。状態の問い合わせが1つずつ期限を持つため。
     static let worktreeLimit = 32
-    /// 変更の件数を調べるworktreeの数。この作業ツリーを含む。parliamentと同じ。
-    static let measuredWorktrees = 8
 
     /// ほかのworktreeを読む読み手。未コミット変更の差分と画像、エディターで開くファイルに使う。
     /// `root` が作業ツリーのルートでないか、このリポジトリのworktreeと照合できなければ nil。

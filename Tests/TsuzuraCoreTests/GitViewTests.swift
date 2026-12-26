@@ -830,6 +830,22 @@ struct GitViewTests {
         }
     }
 
+    @Test func everyListedWorktreeIsMeasuredSoOnlyChangedOnesGetRows() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root: root, home: home)
+            try repo.write("base", "元")
+            try repo.commit("root")
+            for i in 1...9 {
+                try repo.run("worktree", "add", "-q", "-b", "side\(i)", home.appending(component: "side\(i)").path)
+            }
+            try Data("変更".utf8).write(to: home.appending(components: "side9", "base"))
+            let graph = try await repo.reader.graph()
+            #expect(graph.worktrees.count == 10 && graph.worktrees.allSatisfy { $0.dirtyCount != nil })
+            let changed = try #require(graph.worktrees.first { $0.branch == "refs/heads/side9" })
+            #expect(graph.worktreeRows == [.worktree(changed.root)])
+        }
+    }
+
     @Test func worktreeCountsThatRunOutOfTimeAreUnmeasuredWithoutFailingTheGraph() async throws {
         try await withWorkspace { root, _, home in
             let repo = try Repository(root: root, home: home)
