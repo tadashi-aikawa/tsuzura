@@ -87,6 +87,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             updateRowColors()
             fileEditor?.active = isActivePane
             if !isActivePane {
+                operations.cancelPaste(in: self)
                 if pushPanel?.phase == .success { pushPanel?.dismiss() }
                 cancelFileJump()
                 if fileEditor == nil { fileRead?.cancel() }
@@ -795,6 +796,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func cancelPendingKeys() {
+        operations.cancelPaste(in: self)
         dismissDiscard()
         dismissSwitch()
         cancelFileJump()
@@ -834,6 +836,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func prepareForClose() {
+        operations.cancelPaste(in: self)
         dismissDiscard()
         dismissSwitch()
         pushPanel?.dismiss()
@@ -1286,15 +1289,101 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return (success ? "\(count)件をコピーしました" : "クリップボードに書き込めませんでした", success)
     }
 
-    func copySelection(using read: (@escaping @MainActor (String) -> Void) -> Bool) -> Bool {
+    func canPerformListEdit(_ command: PaneCommand) -> Bool {
+        guard state.inputMode == .navigation, !operations.isReplayingHistory,
+              !awaitingPrefixKey, workspace?.isJumping != true else { return false }
+        if command == .paste, operations.waitsForCopy(in: self) { return true }
+        if command == .undo, operations.pasteDestination === self { return true }
+        guard !isOperating else { return false }
+        if command == .undo { return !operations.blocksHistory && operations.history.canUndo }
+        guard !state.isLoading else { return false }
+        if command == .selectAll { return !state.entries.isEmpty }
+        guard operations.pulling == nil else { return false }
+        switch command {
+        case .copy, .cut: return state.hasFileTargets
+        case .paste: return clipboard.board.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        default: return false
+        }
+    }
+
+    // 予約の表示を、先に始めたコピーの進捗や完了メッセージで上書きしない。
+    private var pasteNoticeGeneration: UInt64?
+
+    func showPasteNotice(_ message: String) {
+        pasteNoticeGeneration = operations.copyGeneration
+        setStatus(message)
+    }
+
+    func canPasteAfterCopy(in directory: String) -> Bool {
+        !isClosed && isActivePane && directoryPath.utf8.elementsEqual(directory.utf8)
+            && !awaitingPrefixKey && workspace?.isJumping != true && fileEditor == nil && gitView == nil && mediaView == nil
+            && state.inputMode == .navigation && !state.isLoading && !isOperating
+            && !operations.isReplayingHistory && operations.pulling == nil
+    }
+
+    func copySelection(from preview: PreviewController) -> Bool {
+        guard !isOperating || !operations.isCopyPending else { return false }
         operations.cancelPathCopy()
         let generation = operations.copyGeneration
         let count = clipboard.board.changeCount
-        return read { [weak self] text in
+        // 応答の前にカーソルや選択が変わっても、⌘C の時点のファイルIDを照合する。
+        let original = state
+        let canCopyFiles = canPerformListEdit(.copy)
+        operations.beginCopy()
+        let reading = preview.readSelection { [weak self, operations] text in
             // WebKitの応答を待つ間に行った別のコピーを上書きしない。
-            guard let self, !isClosed, generation == operations.copyGeneration, clipboard.board.changeCount == count else { return }
-            if !clipboard.writeText(text) { setStatus("クリップボードに書き込めませんでした") }
+            guard let self, !isClosed, generation == operations.copyGeneration, clipboard.board.changeCount == count else {
+                operations.finishCopy(generation, written: false)
+                return
+            }
+            if text.isEmpty {
+                guard canCopyFiles else {
+                    setStatus("ファイルをコピーできませんでした")
+                    operations.finishCopy(generation, written: false)
+                    return
+                }
+                if original.isSelecting, original.selectedPaths == state.selectedPaths, !state.isLoading {
+                    _ = state.handle(.cancelSelection)
+                }
+                transferFiles(original.targets(), cut: false, copyGeneration: generation)
+                return
+            }
+            let written = clipboard.writeText(text)
+            if !written { setStatus("クリップボードに書き込めませんでした") }
             operations.refreshCutRows()
+            operations.finishCopy(generation, written: written)
+        }
+        if !reading { operations.finishCopy(generation, written: false) }
+        return reading
+    }
+
+    private func transferFiles(_ targets: [FileReference], cut: Bool, copyGeneration: UInt64? = nil) {
+        clipboard.clearOwnedCut()
+        operations.refreshCutRows()
+        updateRowColors()
+        let count = clipboard.board.changeCount
+        if copyGeneration != nil { operations.beginCopy() }
+        func transfer() async -> OperationResult {
+            let transfer = await FileIO.run { [actions = self.actions] in actions.transferable(targets) }
+            if let copyGeneration, operations.copyGeneration != copyGeneration || clipboard.board.changeCount != count {
+                return OperationResult(message: "クリップボードが変更されました")
+            }
+            let report = clipboard.write(transfer, cut: cut)
+            operations.refreshCutRows()
+            // 切り取りは薄くする表示が語るので光らせない。
+            let written = Set(report.destinations.map { Data($0.path.utf8) })
+            let flashed = cut ? [] : transfer.files.filter { written.contains(Data($0.url.path.utf8)) }
+            return OperationResult(message: report.message(verb: cut ? "切り取りました" : "コピーしました"),
+                                   flashed: flashed, wroteFiles: !written.isEmpty)
+        }
+        if let copyGeneration, isOperating || operations.isReplayingHistory || operations.pulling != nil {
+            // WebKitの応答待ちに始まった操作の進捗・再読込を上書きせず、控えたファイルを照合する。
+            Task {
+                let result = await transfer()
+                operations.finishCopy(copyGeneration, written: result.wroteFiles)
+            }
+        } else {
+            operate(cut ? "切り取り中…" : "コピー中…", copyGeneration: copyGeneration, transfer)
         }
     }
 
@@ -1763,7 +1852,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let closesOrHides = result == .command(.closeOrHide)
         if !closesOrHides {
             operations.refreshCutRows()
-            if !isOperating { setStatus("") }
+            if !isOperating && operations.pasteDestination !== self { setStatus("") }
         }
         switch result {
         case .unhandled: return false
@@ -1778,6 +1867,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if case .openInSplit = command { holdsLastKey = true }
             // ファイル操作中も検索の色だけは消せる。選択の変更は引き続き止める。
             if command == .cancelSelection { highlightedNameQuery = "" }
+            if command == .paste, operations.waitsForCopy(in: self) {
+                operations.reservePaste(in: self)
+                return true
+            }
+            // コピー中も再読み込み中も、以前の履歴には進めない。
+            if command == .undo || command == .redo, operations.cancelPaste(in: self) { return true }
             guard closesOrHides || command.isTabCommand || command == .jump || command == .keymap ||
                 (!isOperating && !operations.isReplayingHistory) else { return true }
             if operations.pulling != nil {
@@ -1791,10 +1886,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let pageSize = command == .pageUp || command == .pageDown
                 ? Int(table.visibleRect.height / (table.rowHeight + table.intercellSpacing.height)) : 1
             let effect = state.handle(command, pageSize: pageSize)
+            switch effect {
+            // 操作中や再読み込み中に受け付けなかったキーでは、貼り付けの予約を残す。
+            case .copyPath, .copy, .cut, .trash: operations.cancelPathCopy()
+            case .rename, .create, .search, .open, .openInSplit, .readHistory, .gitView:
+                operations.cancelPaste(in: self)
+            default: break
+            }
             switch command {
             case .nextMatch, .previousMatch:
                 if !state.isLoading { highlightedNameQuery = state.searchTerm }
-            case .copyPath, .copy, .cut, .trash: operations.cancelPathCopy()
             // 読み込み中に予約した履歴移動も、最後に受け付けた移動の世代で端の演出を判定する。
             case .back, .forward: historyGeneration = feedbackGeneration
             default: break
@@ -1855,19 +1956,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 updateRowColors()
                 copyPath(format, files: files)
             case .copy(let targets), .cut(let targets):
-                let cut = command == .cut
-                clipboard.clearOwnedCut()
-                operations.refreshCutRows()
-                updateRowColors()
-                operate(cut ? "切り取り中…" : "コピー中…") {
-                    let transfer = await FileIO.run { [actions = self.actions] in actions.transferable(targets) }
-                    let report = self.clipboard.write(transfer, cut: cut)
-                    self.operations.refreshCutRows()
-                    // 切り取りは薄くする表示が語るので光らせない。
-                    let written = Set(report.destinations.map { Data($0.path.utf8) })
-                    let flashed = cut ? [] : transfer.files.filter { written.contains(Data($0.url.path.utf8)) }
-                    return OperationResult(message: report.message(verb: cut ? "切り取りました" : "コピーしました"), flashed: flashed)
-                }
+                let generation = key == KeyStroke("c", modifiers: .command) ? operations.copyGeneration : nil
+                transferFiles(targets, cut: command == .cut, copyGeneration: generation)
             case .paste:
                 let directory = state.directory
                 switch clipboard.takeForPaste() {
@@ -1962,6 +2052,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .row: setStatus("このworktreeを確認できません")
         case .current(let ref, _), .other(let ref, _, _), .unavailable(let ref):
             setStatus("\(ref.dropFirst("refs/heads/".count)) のworktreeを確認できません")
+        }
+    }
+
+    private func copySelection(using read: (@escaping @MainActor (String) -> Void) -> Bool) -> Bool {
+        operations.cancelPathCopy()
+        let generation = operations.copyGeneration
+        let count = clipboard.board.changeCount
+        return read { [weak self] text in
+            // WebKitの応答を待つ間に行った別のコピーを上書きしない。
+            guard let self, !isClosed, generation == operations.copyGeneration, clipboard.board.changeCount == count else { return }
+            if !clipboard.writeText(text) { setStatus("クリップボードに書き込めませんでした") }
+            operations.refreshCutRows()
         }
     }
 
@@ -3870,20 +3972,21 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var refused = false
         /// コピーできた項目。今の一覧の行を光らせる。
         var flashed: [FileReference] = []
+        var wroteFiles = false
     }
 
-    private func operate(_ progress: String, marksPaste: Bool = false,
+    private func operate(_ progress: String, marksPaste: Bool = false, copyGeneration: UInt64? = nil,
                          _ work: @escaping @MainActor () async -> OperationResult) {
         guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中はファイル操作ができません"); return }
         // 書き込み中のペインに次の操作や再読込を重ねず、完了時に1回だけ結果の行を復元する。
         isOperating = true
-        setStatus(progress)
+        if copyGeneration == nil || pasteNoticeGeneration != copyGeneration { setStatus(progress) }
         let generation = feedbackGeneration
         Task {
             let result = await work()
             operations.history.record(result.undoItems)
             isOperating = false
-            setStatus(result.message)
+            if copyGeneration == nil || pasteNoticeGeneration != copyGeneration { setStatus(result.message) }
             if marksPaste, !result.revealed.isEmpty {
                 pastedItems = FeedbackTargets(result.revealed)
             }
@@ -3905,6 +4008,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 if result.refused { refuse() }
             }
             reloadAfterOperation(focus: result.focus, removed: result.removed)
+            if let copyGeneration {
+                guard result.wroteFiles else {
+                    operations.finishCopy(copyGeneration, written: false)
+                    return
+                }
+                let count = clipboard.board.changeCount
+                operations.beginCopyReload(copyGeneration, in: self)
+                guard operations.waitsForCopy(in: self), operations.copyGeneration == copyGeneration else { return }
+                await readTask?.value
+                operations.finishCopy(copyGeneration, written: clipboard.board.changeCount == count)
+            }
         }
     }
 
@@ -4263,6 +4377,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard locationEntry == nil else { return }
         let directoryChanged = displayedDirectory?.utf8.elementsEqual(directoryPath.utf8) != true
         if directoryChanged {
+            operations.cancelPaste(in: self)
             pastedItems = nil
             cancelGitNavigation()
             invalidateGitStatusRead()

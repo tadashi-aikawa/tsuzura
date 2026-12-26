@@ -75,10 +75,18 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
     override func menu(for event: NSEvent) -> NSMenu? { nil }
 
+    private(set) var mayHaveSelection = false
+
+    override func mouseDown(with event: NSEvent) {
+        mayHaveSelection = true
+        super.mouseDown(with: event)
+    }
+
     // 読み込みと描画はPreviewControllerで直列化し、最新の要求だけがビューを表示する。
     func render(_ preview: FileTextPreview, at url: URL, markdown: Bool, language: String?, keepsScroll: Bool) async throws {
         try await prepareIfNeeded()
         try Task.checkCancellation()
+        mayHaveSelection = false
         if markdown {
             var base = URLComponents()
             base.scheme = "tsuzura-image"
@@ -96,11 +104,12 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     }
 
     // WebKitが完了通知を返さなくても、次の選択の読み込みを解放する。遅れて届いた通知は破棄する。
-    private func waitForWebKit<T: Sendable>(_ start: (@escaping @MainActor (Result<T, Error>) -> Void) -> Void) async throws -> T {
+    private func waitForWebKit<T: Sendable>(timeout limit: Duration? = nil,
+        _ start: (@escaping @MainActor (Result<T, Error>) -> Void) -> Void) async throws -> T {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
             var waiting = true
             let timeout = Task {
-                try await Task.sleep(for: responseTimeout)
+                try await Task.sleep(for: limit ?? responseTimeout)
                 guard waiting else { return }
                 waiting = false
                 continuation.resume(throwing: URLError(.timedOut))
@@ -123,8 +132,8 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     }
 
     /// ページの関数が返した文字列。文字列でなければ nil。
-    func runScriptString(_ script: String, arguments: [String: Any]) async throws -> String? {
-        try await waitForWebKit { (finish: @escaping @MainActor (Result<String?, Error>) -> Void) in
+    func runScriptString(_ script: String, arguments: [String: Any], timeout: Duration? = nil) async throws -> String? {
+        try await waitForWebKit(timeout: timeout) { (finish: @escaping @MainActor (Result<String?, Error>) -> Void) in
             callAsyncJavaScript(script, arguments: arguments, in: nil, in: .defaultClient) { result in
                 finish(result.map { $0 as? String })
             }

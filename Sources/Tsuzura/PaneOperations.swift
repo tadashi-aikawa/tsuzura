@@ -128,13 +128,67 @@ final class PaneOperations {
     // クリップボードを共有する別のペインでのコピーも、先に始めたGitルートの探索より優先する。
     var pathCopyTask: Task<Void, Never>?
     private(set) var copyGeneration: UInt64 = 0
+    private(set) var isCopyPending = false
+    private weak var reloadingCopySource: PaneController?
+    private(set) weak var pasteDestination: PaneController?
+    private var pasteDirectory = ""
+
+    func beginCopy() {
+        isCopyPending = true
+        reloadingCopySource = nil
+    }
+
+    func waitsForCopy(in pane: PaneController) -> Bool {
+        isCopyPending && (reloadingCopySource == nil || reloadingCopySource === pane)
+    }
+
+    func reservePaste(in pane: PaneController) {
+        if pasteDestination !== pane { cancelPaste() }
+        pasteDestination = pane
+        pasteDirectory = pane.directoryPath
+        pane.showPasteNotice("コピーを待っています…")
+    }
+
+    @discardableResult
+    func cancelPaste(in pane: PaneController? = nil) -> Bool {
+        guard let destination = pasteDestination, pane == nil || destination === pane else { return false }
+        pasteDestination = nil
+        destination.showPasteNotice("貼り付けを取りやめました")
+        return true
+    }
+
+    // 書き込み後、別ペインならコピー元の一覧が届く前に貼り付けられる。
+    func beginCopyReload(_ generation: UInt64, in source: PaneController) {
+        guard generation == copyGeneration else { return }
+        reloadingCopySource = source
+        if let destination = pasteDestination, destination !== source {
+            finishCopy(generation, written: true)
+        }
+    }
+
+    func finishCopy(_ generation: UInt64, written: Bool) {
+        guard generation == copyGeneration else { return }
+        isCopyPending = false
+        reloadingCopySource = nil
+        guard let destination = pasteDestination else { return }
+        guard written, destination.canPasteAfterCopy(in: pasteDirectory) else {
+            cancelPaste()
+            return
+        }
+        pasteDestination = nil
+        _ = destination.handle(key: KeyStroke("v", modifiers: .command))
+    }
+
     private(set) var isReplayingHistory = false
     var isOperating: Bool { panes.allObjects.contains(where: \.isOperating) }
     var hasOpenEditor: Bool { panes.allObjects.contains { $0.fileEditor != nil } }
 
     func cancelPathCopy() {
+        cancelPaste()
         // WebKitへの選択範囲の問い合わせはキャンセルできないため、古い応答を識別する。
         copyGeneration &+= 1
+        isCopyPending = false
+        reloadingCopySource = nil
         pathCopyTask?.cancel()
         pathCopyTask = nil
     }

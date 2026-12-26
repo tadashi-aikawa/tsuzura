@@ -60,6 +60,8 @@ public struct FileUndoHistory {
         append(items, to: .undo)
     }
 
+    package var canUndo: Bool { operations[.undo]?.isEmpty == false }
+
     public mutating func takeLast(_ direction: FileHistoryDirection = .undo) -> [FileUndoItem]? {
         operations[direction]?.popLast()
     }

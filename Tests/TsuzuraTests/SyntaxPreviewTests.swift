@@ -4,6 +4,17 @@ import WebKit
 import TsuzuraCore
 @testable import Tsuzura
 
+@MainActor func clickWebPreview(_ web: WebPreview, in window: NSWindow) throws {
+    let point = web.convert(NSPoint(x: 8, y: 8), to: nil)
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        if type == .leftMouseDown { web.mouseDown(with: event) }
+        else { web.mouseUp(with: event) }
+    }
+}
+
 @Test(arguments: ["txt", "swift", "md"])
 @MainActor func previewDragCopiesOnlySelectedTextAndKeepsListKeys(_ ext: String) async throws {
     let board = NSPasteboard.withUniqueName()
@@ -61,6 +72,7 @@ import TsuzuraCore
         try await waitFor { pane.previewEntry?.url == file }
         #expect(try await previewSource(browser.preview) == source)
         let web = try #require(browser.preview.webPreview)
+        try clickWebPreview(web, in: window)
         try await web.runScript("await coloring; getSelection().selectAllChildren(document.querySelector('pre.source'))", arguments: [:])
         let copy = try editorKeyEvent("c", .command, "c", in: window)
         try sendEditorKeys("yr", in: window)

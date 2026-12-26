@@ -626,15 +626,18 @@ final class PreviewController: NSViewController {
     func readSelection(_ receive: @escaping @MainActor (String) -> Void) -> Bool {
         guard isViewLoaded, view.window != nil else { return false }
         if let web = webPreview, !web.isHiddenOrHasHiddenAncestor {
+            guard web.mayHaveSelection else { return false }
             // ソースの行はブロック要素なので、Selectionの表示文字列では連続する空行が消える。
             // Markdownでは逆に、段落やリストの境目を表示どおりにコピーする。
-            web.callAsyncJavaScript("""
-                const selection = window.getSelection();
-                if (!selection || selection.isCollapsed) return "";
-                return document.querySelector("body > pre.source")
-                    ? selection.getRangeAt(0).toString() : selection.toString();
-                """, in: nil, in: .defaultClient) { result in
-                if case .success(let value) = result, let text = value as? String, !text.isEmpty { receive(text) }
+            Task {
+                let text = try? await web.runScriptString("""
+                    const selection = window.getSelection();
+                    if (!selection || selection.isCollapsed) return "";
+                    return document.querySelector("body > pre.source")
+                        ? selection.getRangeAt(0).toString() : selection.toString();
+                    """, arguments: [:], timeout: .seconds(1))
+                // 空文字・呼び出し失敗・タイムアウトなら一覧側でファイルをコピーする。
+                receive(text ?? "")
             }
             return true
         }

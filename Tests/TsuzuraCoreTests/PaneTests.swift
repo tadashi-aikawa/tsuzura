@@ -550,6 +550,22 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     }
 }
 
+@Test func listFileShortcutsMatchVimCommands() {
+    for (key, command): (KeyStroke, PaneCommand) in [
+        (KeyStroke("c", modifiers: .command), .copy), (KeyStroke("x", modifiers: .command), .cut),
+        (KeyStroke("v", modifiers: .command), .paste), (KeyStroke("z", modifiers: .command), .undo),
+        (KeyStroke("z", modifiers: [.command, .shift]), .redo),
+        (KeyStroke("\u{7f}", modifiers: .command), .trash), (KeyStroke("\u{f705}"), .rename),
+    ] {
+        for selecting in [false, true] {
+            #expect(PaneKeys.interpret(key, after: [], mode: .navigation, isSelecting: selecting) == .command(command))
+            #expect(PaneKeys.interpret(key, after: [], mode: .textEntry, isSelecting: selecting) == .unhandled)
+        }
+    }
+    #expect(PaneKeys.interpret(KeyStroke("\u{7f}"), after: [], mode: .navigation) == .unhandled)
+    #expect(PaneKeys.interpret(KeyStroke("n", modifiers: [.command, .shift]), after: [], mode: .navigation) == .unhandled)
+}
+
 @Test func listSelectionKeysShareRangesWithVisualMode() throws {
     for (key, command): (KeyStroke, PaneCommand) in [
         (KeyStroke("\u{f700}", modifiers: .shift), .extendUp),

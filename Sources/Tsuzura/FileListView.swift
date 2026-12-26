@@ -30,6 +30,47 @@ enum FileListSize {
 }
 
 final class PaneFileTableView: FileTableView {
+    // 「編集」の標準アクションは一覧がファーストレスポンダーの間だけ引き受ける。
+    private var activePane: PaneController? {
+        guard let window = window as? BrowserWindow, window.firstResponder === self, window.keymap == nil,
+              let pane = dataSource as? PaneController, pane.isActivePane else { return nil }
+        return pane
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        let command: PaneCommand
+        switch item.action {
+        case #selector(NSText.copy(_:)): command = .copy
+        case #selector(NSText.cut(_:)): command = .cut
+        case #selector(NSText.paste(_:)): command = .paste
+        case #selector(NSText.selectAll(_:)): command = .selectAll
+        case #selector(undoFiles(_:)):
+            if window?.firstResponder !== self { return window?.validateUserInterfaceItem(item) == true }
+            command = .undo
+        default: return super.validateUserInterfaceItem(item)
+        }
+        return activePane?.canPerformListEdit(command) == true
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard let pane = activePane, let browser = window?.windowController as? BrowserWindowController,
+              !pane.copySelection(from: browser.preview) else { return }
+        _ = pane.handle(key: KeyStroke("c", modifiers: .command))
+    }
+
+    @objc func cut(_ sender: Any?) { _ = activePane?.handle(key: KeyStroke("x", modifiers: .command)) }
+    @objc func paste(_ sender: Any?) { _ = activePane?.handle(key: KeyStroke("v", modifiers: .command)) }
+    @objc(undo:) func undoFiles(_ sender: Any?) {
+        // 名前のフィールドエディタからも表を経由してウィンドウへ undo: が届く。
+        guard window?.firstResponder === self else {
+            _ = nextResponder?.tryToPerform(#selector(undoFiles(_:)), with: sender)
+            return
+        }
+        _ = activePane?.handle(key: KeyStroke("z", modifiers: .command))
+    }
+
+    override func selectAll(_ sender: Any?) { _ = activePane?.handle(key: KeyStroke("a", modifiers: .command)) }
+
     override func mouseDown(with event: NSEvent) {
         // NSTableView がカーソルを移す前に、Shift の起点と ⌘ の切り替え対象を決める。
         let flags = event.modifierFlags.intersection([.shift, .command, .option, .control])

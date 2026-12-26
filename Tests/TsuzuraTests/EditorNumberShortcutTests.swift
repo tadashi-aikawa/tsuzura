@@ -37,7 +37,10 @@ func editorNumberShortcutsLeaveTextInputToAppKit(_ key: String) async throws {
     try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
         let pane = browser.activePane
         let event = try editorKeyEvent(key, .command, key, in: window)
+        try sendEditorKeys("i", in: window)
         #expect(!window.performKeyEquivalent(with: event))
+        try sendEditorKeys("\u{1b}", in: window)
+        try await waitFor { !pane.isLoading && pane.inputMode == .navigation }
         let file = try #require(pane.previewEntry?.url)
         try Data("123".utf8).write(to: file)
         try sendEditorKeys("\r", in: window)

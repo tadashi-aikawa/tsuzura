@@ -40,7 +40,12 @@ func withWorkspace(_ test: (URL, LocalFileSystem, URL) async throws -> Void) asy
         #expect(PaneKeys.interpret(strokes.last, after: prefix, mode: .navigation) == .command(command))
         #expect(PaneKeys.interpret(strokes.last, after: prefix, mode: .textEntry) == .unhandled)
         let modified = KeyStroke(String(keys.suffix(1)), modifiers: .command)
-        let expected: KeyResult = command == .create ? .command(.back) : .unhandled
+        let expected: KeyResult = switch keys {
+        case "o": .command(.back)
+        case "x": .command(.cut)
+        case "c": .command(.copy)
+        default: .unhandled
+        }
         #expect(PaneKeys.interpret(modified, after: prefix, mode: .navigation) == expected)
     }
     for redo in [KeyStroke("r", modifiers: .control), KeyStroke("r", modifiers: .command)] {

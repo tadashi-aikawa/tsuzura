@@ -49,6 +49,9 @@ public struct PaneState {
     package private(set) var ambiguousPaths: Set<String> = []
     package func hasAmbiguousPath(_ path: String) -> Bool { ambiguousPaths.contains(path) }
     public var isSelecting: Bool { selectionRange != nil || !selectedPaths.isEmpty }
+    package var hasFileTargets: Bool {
+        !selectedPaths.isEmpty || (cursorPath != nil && lostSelection == nil && changedCursorName == nil)
+    }
     private var lastSearch = (term: "", direction: SearchDirection.forward)
     public var searchTerm: String { lastSearch.term }
     private var searchInput: (origin: String?, direction: SearchDirection)?

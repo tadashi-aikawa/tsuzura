@@ -73,7 +73,9 @@ extension KeyStroke {
             case kVK_DownArrow: self.init("\u{f701}", modifiers: modifiers); return
             case kVK_LeftArrow: self.init("\u{f702}", modifiers: modifiers); return
             case kVK_RightArrow: self.init("\u{f703}", modifiers: modifiers); return
-            case kVK_Delete where editor: self.init("\u{7f}"); return
+            case kVK_Delete: self.init("\u{7f}", modifiers: modifiers); return
+            case kVK_ForwardDelete where !editor: self.init("\u{f728}", modifiers: modifiers); return
+            case kVK_F2 where !editor: self.init("\u{f705}", modifiers: modifiers); return
             case kVK_Home where !editor: self.init("\u{f729}", modifiers: modifiers); return
             case kVK_End where !editor: self.init("\u{f72b}", modifiers: modifiers); return
             case kVK_PageUp where !editor: self.init("\u{f72c}", modifiers: modifiers); return

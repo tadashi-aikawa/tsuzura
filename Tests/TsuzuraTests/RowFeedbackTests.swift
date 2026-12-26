@@ -289,12 +289,15 @@ private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).
     }
 }
 
-@Test @MainActor func trashedRowClosesAndPullsTheRowsBelowUntilTheNextKey() async throws {
-    try await withTrashBrowser { browser, _, _ in
+@Test(arguments: [false, true]) @MainActor
+func trashedRowClosesAndPullsTheRowsBelowUntilTheNextKey(usesCommand: Bool) async throws {
+    try await withTrashBrowser { browser, window, _ in
         let pane = browser.activePane
         pane.feedbackTimeScale = 100
+        window.contentView?.layoutSubtreeIfNeeded()
         let frame = try fileRow(named: "0.txt", in: pane).frame
-        press("dd", in: pane)
+        if usesCommand { try send("\u{7f}", code: 51, modifiers: .command, to: window) }
+        else { press("dd", in: pane) }
         try await waitFor { !pane.isOperating && !pane.isLoading && pane.table.numberOfRows == 34 }
         guard !RowFeedbackStyle.reducesMotion else { #expect(ghosts(in: pane).isEmpty); return }
         // 消えた行の姿は、詰まった位置で高さ0まで閉じる。下の行は1行分下から滑ってくる。
@@ -423,14 +426,25 @@ private func offsets(_ plan: RowSlidePlan, rows: Int) -> [CGFloat] { (0..<rows).
     }
 }
 
-@Test @MainActor func pasteWithoutFilesIsRefused() async throws {
+@Test(arguments: [false, true]) @MainActor func pasteWithoutFilesIsRefused(usesCommand: Bool) async throws {
     let board = NSPasteboard.withUniqueName()
-    try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, _ in
+    try await withBrowser(fixtureExtension: "txt", pasteboard: board, keyWindowCheck: { _ in true }) { browser, window in
         let pane = browser.activePane
         pane.feedbackTimeScale = 100
         try #require(board.setString("text", forType: .string))
-        press("p", in: pane)
-        try await waitFor { !pane.isOperating }
+        // refuse() は表示中の行だけを揺らす。非表示ウィンドウでも入力前に行の配置を確定する。
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        try #require(pane.table.rowView(atRow: 0, makeIfNecessary: false) != nil)
+        if usesCommand {
+            let paste = try editorKeyEvent("v", .command, "v", in: window)
+            try #require(window.performKeyEquivalent(with: paste))
+        } else {
+            press("p", in: pane)
+        }
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
         let row = try fileRow(named: "0.txt", in: pane)
         #expect(pane.statusMessage == "クリップボードにファイルがありません")
         #expect(row.layer?.animation(forKey: "tsuzura.refused") != nil || pane.rowFeedback?.kind == .refused)

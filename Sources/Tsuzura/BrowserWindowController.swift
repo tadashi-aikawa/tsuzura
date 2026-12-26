@@ -706,6 +706,7 @@ class BrowserWindow: NSWindow {
     }
     private var mousePress: MousePress?
     private var heldJumpKeys: Set<UInt16> = []
+    private var heldHistoryKeys: [UInt16: NSEvent.ModifierFlags] = [:]
 
     convenience init() {
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -778,6 +779,26 @@ class BrowserWindow: NSWindow {
         return ["a", "x", "c", "v", "z"].contains(key.key)
     }
 
+    // 読み取りエラーで一覧が隠れると、ウィンドウがファーストレスポンダーになる。
+    private var listHistoryPane: PaneController? {
+        guard let pane = (windowController as? BrowserWindowController)?.activePane,
+              pane.fileEditor == nil, pane.gitView == nil, pane.mediaView == nil, keymap == nil,
+              pane.inputMode == .navigation, (firstResponder as? NSTextView)?.isFieldEditor != true else { return nil }
+        return pane
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(undoFiles(_:)), let pane = listHistoryPane {
+            return pane.canPerformListEdit(.undo)
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    @objc(undo:) func undoFiles(_ sender: Any?) {
+        if let pane = listHistoryPane { _ = pane.handle(key: KeyStroke("z", modifiers: .command)) }
+        else { firstResponder?.undoManager?.undo() }
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         endFeedback(for: event)
         if consumesKeyRepeat(event) { return true }
@@ -818,11 +839,22 @@ class BrowserWindow: NSWindow {
             if pane.gitView != nil, !pane.isChoosingLocation,
                key?.editorHalfPageCharacter != nil || key == KeyStroke("c", modifiers: .command),
                (firstResponder as? NSTextView)?.isFieldEditor != true { return pane.handle(key: key) }
-            if key == KeyStroke("c", modifiers: .command), firstResponder === pane.table,
-               pane.copySelection(using: browser.preview.readSelection) { return true }
             switch PaneKeys.interpret(key, after: [], mode: .navigation) {
-            case .command(.selectAll):
-                if firstResponder === pane.table, pane.inputMode == .navigation {
+            case .command(.enterPath):
+                if pane.handle(key: key) { return true }
+            case .command(.redo) where key?.key == "r":
+                if listHistoryPane != nil, pane.operations.pasteDestination === pane {
+                    return handlePaneKey(event, in: browser)
+                }
+                if pane.handle(key: key) { return true }
+            case .command(.undo), .command(.redo):
+                if listHistoryPane != nil, event.modifierFlags.contains(.command) {
+                    return handlePaneKey(event, in: browser)
+                }
+            case .command(.selectAll), .command(.copy), .command(.cut), .command(.paste),
+                 .command(.trash), .command(.rename):
+                if firstResponder === pane.table, pane.inputMode == .navigation,
+                   event.modifierFlags.contains(.command) || Int(event.keyCode) == kVK_F2 {
                     return handlePaneKey(event, in: browser)
                 }
             case .command(.openInSplit):
@@ -830,8 +862,6 @@ class BrowserWindow: NSWindow {
                    (firstResponder as? NSTextView)?.isFieldEditor != true {
                     return handlePaneKey(event, in: browser)
                 }
-            case .command(.enterPath), .command(.redo):
-                if pane.handle(key: key) { return true }
             default: break
             }
         }
@@ -1093,6 +1123,24 @@ class BrowserWindow: NSWindow {
         }
         let pane = browser.activePane
         let key = KeyStroke(event: event, editor: pane.fileEditor != nil)
+        // 予約を取り消したキーを離すまで、リピートで以前の履歴に進まない。
+        if pane.operations.pasteDestination === pane {
+            switch PaneKeys.interpret(key, after: [], mode: pane.inputMode) {
+            case .command(.undo), .command(.redo): heldJumpKeys.insert(event.keyCode)
+            default: break
+            }
+        }
+        if listHistoryPane != nil, event.modifierFlags.contains(.command) {
+            switch PaneKeys.interpret(key, after: [], mode: pane.inputMode) {
+            case .command(.selectAll), .command(.copy), .command(.cut), .command(.paste), .command(.trash):
+                heldJumpKeys.insert(event.keyCode)
+            case .command(.undo), .command(.redo):
+                heldHistoryKeys[event.keyCode] = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            default: break
+            }
+        }
+        if firstResponder === pane.table, !pane.awaitingPrefixKey, key == KeyStroke("c", modifiers: .command),
+           pane.copySelection(from: browser.preview) { return true }
         let handled = pane.handle(key: key)
         if browser.workspace.isJumping { heldJumpKeys.insert(event.keyCode) }
         // 入力欄を開いたキー(Gitビューの /)の繰り返しも、離すまで欄へ渡さない。
@@ -1107,16 +1155,28 @@ class BrowserWindow: NSWindow {
         // 非アクティブ中に keyUp が届かなかった場合も、同じキーの新しい打鍵で解除する。
         if event.type == .keyUp || (event.type == .keyDown && !event.isARepeat) {
             heldJumpKeys.remove(event.keyCode)
+            heldHistoryKeys[event.keyCode] = nil
             return false
         }
         guard event.type == .keyDown, let browser = windowController as? BrowserWindowController else { return false }
         if browser.workspace.isJumping || heldJumpKeys.contains(event.keyCode) { return true }
+        // ⌘Z・⌘⇧Z は同じ修飾キーを保っている間だけ繰り返す。
+        if let flags = heldHistoryKeys[event.keyCode],
+           event.modifierFlags.intersection([.command, .shift, .option, .control]) != flags {
+            heldJumpKeys.insert(event.keyCode)
+            return true
+        }
         let key = KeyStroke(event: event)
         if key == KeyStroke("w", modifiers: .command) { return true }
         guard browser.activePane.fileEditor == nil, browser.activePane.commitPanel == nil,
               (firstResponder as? NSTextView)?.isFieldEditor != true else { return false }
-        return PaneKeys.interpret(key, after: [], mode: browser.activePane.inputMode)
-            == .command(.closeOrHide)
+        let pane = browser.activePane
+        switch PaneKeys.interpret(key, after: [], mode: pane.inputMode) {
+        case .command(.closeOrHide): return true
+        case .command(.cut), .command(.paste), .command(.trash), .command(.copy):
+            return firstResponder === pane.table && key?.modifiers == .command
+        default: return false
+        }
     }
 
     private func titleBarDoubleClick(using defaults: UserDefaults) {
