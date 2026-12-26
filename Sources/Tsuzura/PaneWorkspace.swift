@@ -165,6 +165,12 @@ final class PaneWorkspace: NSView {
         return activePane === original ? nil : activePane
     }
 
+    var closeRefusal: String? {
+        if activePane.isOperating { return "ファイル操作中のペインは閉じられません" }
+        if activePane.editorDirty || activePane.savingEditor { return "編集中のファイルを先に保存してください" }
+        return controllers.count == 1 ? "最後のペインは閉じられません" : nil
+    }
+
     private func handle(_ command: LayoutCommand) {
         cancelJump()
         let original = activePane
@@ -189,9 +195,8 @@ final class PaneWorkspace: NSView {
                 closeTabOrHide?()
                 return
             }
-            guard !original.isOperating else { refuse(original, "ファイル操作中のペインは閉じられません"); return }
-            guard !original.editorDirty && !original.savingEditor else { refuse(original, "編集中のファイルを先に保存してください"); return }
-            guard arrangement.close() else { refuse(original, "最後のペインは閉じられません"); return }
+            if let reason = closeRefusal { refuse(original, reason); return }
+            guard arrangement.close() else { return }
         case .only:
             guard !panes.contains(where: { $0 !== original && ($0.editorDirty || $0.savingEditor) }) else {
                 refuse(original, "ほかのペインに編集中のファイルがあります"); return

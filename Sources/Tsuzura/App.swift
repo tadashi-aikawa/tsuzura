@@ -23,37 +23,6 @@ enum TsuzuraApp {
         guard NSApp.appearance?.name != appearance?.name else { return }
         NSApp.appearance = appearance
     }
-
-    static func makeMainMenu(windowMenu: NSMenu = NSMenu(title: "ウィンドウ")) -> NSMenu {
-        let mainMenu = NSMenu()
-        let appMenu = NSMenu(title: "TSUZURA")
-        appMenu.addItem(withTitle: "TSUZURAを終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        let appItem = NSMenuItem()
-        mainMenu.addItem(appItem)
-        appItem.submenu = appMenu
-
-        let fileMenu = NSMenu(title: "ファイル")
-        fileMenu.addItem(withTitle: "閉じる", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        let fileItem = NSMenuItem()
-        mainMenu.addItem(fileItem)
-        fileItem.submenu = fileMenu
-
-        let editMenu = NSMenu(title: "編集")
-        editMenu.addItem(withTitle: "取り消し", action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "切り取り", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "コピー", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "貼り付け", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "すべてを選択", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        let editItem = NSMenuItem()
-        mainMenu.addItem(editItem)
-        editItem.submenu = editMenu
-
-        let windowItem = NSMenuItem()
-        mainMenu.addItem(windowItem)
-        windowItem.submenu = windowMenu
-        return mainMenu
-    }
 }
 
 @MainActor
@@ -73,9 +42,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let windowMenu = NSMenu(title: "ウィンドウ")
-        NSApp.mainMenu = TsuzuraApp.makeMainMenu(windowMenu: windowMenu)
+        let windowMenu = ShortcutMenu(title: "ウィンドウ")
+        let help = ShortcutMenu(title: "ヘルプ")
+        NSApp.mainMenu = TsuzuraApp.makeMainMenu(windowMenu: windowMenu, help: help,
+                                                 applicationBrowser: { [weak self] in self?.browser })
         NSApp.windowsMenu = windowMenu
+        NSApp.helpMenu = help
 
         Task {
             let defaults = UserDefaults.standard

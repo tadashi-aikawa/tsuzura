@@ -1,6 +1,71 @@
 import AppKit
 import TsuzuraCore
 
+enum EditorMenuCommand: String {
+    case undo = "取り消し", redo = "やり直し", cut = "切り取り", copy = "コピー", paste = "貼り付け"
+    case save = "保存", keymap = "キーマップ"
+
+    @MainActor func shortcut(in editor: FileEditorView, commit: Bool = false) -> ListShortcut? {
+        let model = editor.model
+        switch self {
+        case .cut where model.mode == .insert: return ListShortcut("", ListShortcut.cut.key)
+        case .copy where model.mode == .insert: return ListShortcut("", ListShortcut.copy.key)
+        case .paste where model.mode == .insert: return ListShortcut("", ListShortcut.paste.key)
+        case .undo where model.mode == .normal: return ListShortcut(EditorShortcut.undo)
+        case .redo where model.mode == .normal:
+            return ListShortcut("⌃" + EditorShortcut.redo.uppercased(), commit ? "" : EditorShortcut.redo)
+        case .cut: return ListShortcut(EditorShortcut.cut)
+        case .copy: return ListShortcut(EditorShortcut.copy)
+        case .paste: return ListShortcut(EditorShortcut.paste)
+        case .save where model.mode == .normal && !commit: return ListShortcut(EditorShortcut.save + " ↩")
+        case .keymap where model.mode == .normal && !commit: return ListShortcut(EditorShortcut.keymap)
+        default: return nil
+        }
+    }
+
+    @MainActor func enabled(in editor: FileEditorView) -> Bool {
+        switch self {
+        case .undo: editor.model.canUndo
+        case .redo: editor.model.canRedo
+        case .cut, .copy: editor.model.mode == .insert ? editor.textView.selectedRange().length > 0 : editor.model.visual
+        case .paste: editor.board.string(forType: .string)?.isEmpty == false
+        case .save: editor.model.dirty
+        case .keymap: true
+        }
+    }
+
+    @MainActor func perform(in pane: PaneController, editor: FileEditorView) {
+        guard let hint = shortcut(in: editor, commit: pane.commitPanel != nil), enabled(in: editor) else { return }
+        if editor.model.mode == .insert {
+            switch self {
+            case .cut: editor.textView.cut(nil)
+            case .copy: editor.textView.copy(nil)
+            case .paste: _ = editor.textView.readSelection(from: editor.board, type: .string)
+            default: break
+            }
+            return
+        }
+        let keys = switch self {
+        case .redo: "\u{12}"
+        case .save: EditorShortcut.save + "\r"
+        default: hint.vim
+        }
+        pane.performEditorMenuKeys(keys)
+    }
+}
+
+extension PaneController {
+    func performEditorMenuKeys(_ keys: String) {
+        if let commitPanel {
+            for key in keys { commitPanel.handleEditorCharacter(key) }
+        } else {
+            lastKeyWasRepeat = false
+            defer { holdsLastKey = false }
+            for key in keys { _ = handle(key: KeyStroke(String(key))) }
+        }
+    }
+}
+
 extension FileEditorView {
     func prepareMenu(at point: NSPoint) {
         resetVerticalColumns()
@@ -38,41 +103,39 @@ extension FileEditorView {
             return true
         }
         // メニューを開いている間の再読み込みや、ほかのペインからの編集をまたいでキーを送らない。
-        func add(_ title: String, _ hint: String, keys: String? = nil, equivalent: String = "", enabled: Bool = true) {
-            menu.addCommand(title, vim: hint, keyEquivalent: equivalent, enabled: enabled) { [weak pane, weak panel, weak self] in
+        func add(_ title: String, _ hint: String, keys: String? = nil, enabled: Bool = true) {
+            menu.addCommand(title, vim: hint, enabled: enabled) { [weak pane] in
+                guard current() else { return }
+                pane?.performEditorMenuKeys(keys ?? hint)
+            }
+        }
+        func add(_ command: EditorMenuCommand) {
+            guard let hint = command.shortcut(in: self, commit: panel != nil) else { return }
+            menu.addCommand(command.rawValue, vim: hint.vim, keyEquivalent: hint.key,
+                            enabled: command.enabled(in: self)) { [weak pane, weak self] in
                 guard current(), let pane, let self else { return }
-                if hint == EditorShortcut.paste, !hasPasteText { return }
-                if let panel {
-                    for key in keys ?? hint { panel.handleEditorCharacter(key) }
-                } else {
-                    // マウスにはキーリピートも、閉じたあとに待つキーアップも無い。
-                    pane.lastKeyWasRepeat = false
-                    defer { pane.holdsLastKey = false }
-                    for key in keys ?? hint { _ = pane.handle(key: KeyStroke(String(key))) }
-                    if hint == EditorShortcut.keymap, let window = self.window as? BrowserWindow,
-                       window.keymap != nil, !window.applicationIsActive {
-                        window.activateForInput()
-                    }
+                command.perform(in: pane, editor: self)
+                if command == .keymap, let window = self.window as? BrowserWindow,
+                   window.keymap != nil, !window.applicationIsActive {
+                    window.activateForInput()
                 }
             }
         }
         if mode == .insert {
-            menu.addCommand("貼り付け", enabled: hasPasteText) { [weak self] in
-                guard current(), let self, hasPasteText else { return }
-                _ = textView.readSelection(from: board, type: .string)
-            }
+            add(.cut)
+            add(.copy)
+            add(.paste)
             add("ノーマルモードに戻る", EditorShortcut.escape, keys: "\u{1b}")
             return menu
         }
         if mode == .normal {
-            add("取り消し", EditorShortcut.undo, enabled: model.canUndo)
-            add("やり直し", "⌃" + EditorShortcut.redo.uppercased(), keys: "\u{12}",
-                equivalent: panel == nil ? EditorShortcut.redo : "", enabled: model.canRedo)
+            add(.undo)
+            add(.redo)
             menu.addItem(.separator())
         }
-        add("切り取り", EditorShortcut.cut, enabled: model.visual)
-        add("コピー", EditorShortcut.copy, enabled: model.visual)
-        add("貼り付け", EditorShortcut.paste, enabled: hasPasteText)
+        add(.cut)
+        add(.copy)
+        add(.paste)
         guard panel == nil else { return menu }
 
         let canOpenFile: Bool, canOpenLink: Bool
@@ -90,14 +153,12 @@ extension FileEditorView {
         add("ファイルを開く", EditorShortcut.file, enabled: canOpenFile)
         if mode == .normal {
             menu.addItem(.separator())
-            add("保存", EditorShortcut.save + " ↩", keys: EditorShortcut.save + "\r", enabled: model.dirty)
+            add(.save)
             add("保存して閉じる", EditorShortcut.saveAndClose)
             add("閉じる", EditorShortcut.close + " ↩", keys: EditorShortcut.close + "\r")
             menu.addItem(.separator())
-            add("キーマップ", EditorShortcut.keymap)
+            add(.keymap)
         }
         return menu
     }
-
-    private var hasPasteText: Bool { board.string(forType: .string)?.isEmpty == false }
 }

@@ -7,7 +7,9 @@ import TsuzuraCore
 final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSplitViewDelegate {
     private var tabs: TabList<PaneWorkspace>
     let tabBar = TabBar()
-    fileprivate var workspace: PaneWorkspace { tabs.active }
+    var workspace: PaneWorkspace { tabs.active }
+    var hasOtherTabs: Bool { tabs.items.count > 1 }
+    var canCloseCurrentTab: Bool { !hasOtherTabs || closeBlocker(workspace) == nil }
     var panes: [PaneController] { tabs.items.flatMap(\.panes) }
     var activePane: PaneController { workspace.activePane }
     var hideApplication: (() -> Void)?
@@ -61,7 +63,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         guard let editor = activePane.fileEditor else { return true }
         return PreviewController.showsPreviewWhileEditing(editor.file.target)
     }
-    private var isPreviewVisible: Bool { split.arrangedSubviews.count == 2 }
+    var isPreviewVisible: Bool { split.arrangedSubviews.count == 2 }
     private var availableSplitWidth: CGFloat { split.bounds.width - split.dividerThickness }
     private var minimumWorkspaceWidth: CGFloat { max(220, workspace.arrangement.minimum.width) }
     private let minimumPreviewWidth: CGFloat = 140
@@ -289,7 +291,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         else { handleTab(.close) }
     }
 
-    fileprivate func handleTab(_ command: TabCommand, gitReader: GitViewReader? = nil) {
+    func handleTab(_ command: TabCommand, gitReader: GitViewReader? = nil) {
         if tabs.items.count == 1 && command != .new { return }
         if case .number(let number) = command {
             let index = number == 9 ? tabs.items.count - 1 : number - 1
@@ -324,16 +326,36 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         showTab(replacing: previous)
     }
 
-    func tabMenu(at point: NSPoint) -> NSMenu {
-        let menu = ShortcutMenu(title: "")
-        // キーを受け取るのは、右クリックしたタブが裏にあっても今のペイン。
+    var canTypeVimKeys: Bool {
         let editor = activePane.fileEditor?.model
-        let canTypeVimKeys = activePane.inputMode == .navigation && !activePane.isChoosingLocation
+        return activePane.inputMode == .navigation && !activePane.isChoosingLocation
             && (window?.firstResponder as? NSTextView)?.isFieldEditor != true
             && !workspace.isJumping && !activePane.awaitingPrefixKey
             && (editor.map { !$0.isEnteringText && $0.pending.isEmpty } ?? true)
-        let newKey = editor != nil || activePane.gitView != nil ? TabShortcut.newCommand : TabShortcut.new
-        menu.addCommand("新しいタブ", vim: canTypeVimKeys ? newKey : "", keyEquivalent: TabShortcut.newEquivalent) { [weak self] in
+    }
+
+    func tabShortcut(_ command: TabCommand) -> ListShortcut {
+        let editor = activePane.fileEditor?.model
+        let vim = canTypeVimKeys && !activePane.hasPendingMenuKeys && !activePane.savingEditor
+        switch command {
+        case .new:
+            let key = editor != nil || activePane.gitView != nil ? TabShortcut.newCommand : TabShortcut.new
+            return ListShortcut(vim ? key : "", TabShortcut.newEquivalent)
+        case .close:
+            let cancels = activePane.awaitingPrefixKey || editor?.enteringCommand == true
+            return ListShortcut(vim ? TabShortcut.close : "", cancels ? "" : TabShortcut.closeEquivalent)
+        case .next, .previous:
+            let keys = command == .next ? TabShortcut.next : TabShortcut.previous
+            return ListShortcut(vim && editor?.visual != true ? keys.vim : "", keys.key, keys.modifiers)
+        case .number: return .none
+        }
+    }
+
+    func tabMenu(at point: NSPoint) -> NSMenu {
+        let menu = ShortcutMenu(title: "")
+        // キーを受け取るのは、右クリックしたタブが裏にあっても今のペイン。
+        let newKey = tabShortcut(.new)
+        menu.addCommand("新しいタブ", vim: newKey.vim, keyEquivalent: newKey.key) { [weak self] in
             self?.handleTab(.new)
         }
         guard let index = tabBar.tabIndex(at: point) else { return menu }
@@ -350,9 +372,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             browser.insertTab(browser.tabs.items[index].activePane.duplicateListing(), after: index)
         })
         menu.addItem(.separator())
-        let cancelsInput = activePane.awaitingPrefixKey || editor?.enteringCommand == true
-        menu.addCommand("閉じる", vim: canTypeVimKeys ? TabShortcut.close : "",
-                        keyEquivalent: cancelsInput ? "" : TabShortcut.closeEquivalent,
+        let close = tabShortcut(.close)
+        menu.addCommand("閉じる", vim: close.vim, keyEquivalent: close.key,
                         perform: onTarget { $0.tabBar.close?($1) })
         menu.addCommand("ほかを閉じる", enabled: canCloseOtherTabs,
                         perform: onTarget { $0.closeOtherTabs(keeping: $1) })
@@ -917,8 +938,16 @@ class BrowserWindow: NSWindow {
     }
 
     @objc(undo:) func undoFiles(_ sender: Any?) {
-        if let pane = listHistoryPane { _ = pane.handle(key: KeyStroke("z", modifiers: .command)) }
-        else { firstResponder?.undoManager?.undo() }
+        if let pane = listHistoryPane {
+            guard pane.acceptsStandardFileAction(from: sender) else { return }
+            _ = pane.handle(key: KeyStroke("z", modifiers: .command))
+        } else { firstResponder?.undoManager?.undo() }
+    }
+
+    // 一覧のやり直しはperformKeyEquivalentかperformMenuCommandで処理する。
+    @objc(redo:) func redoText(_ sender: Any?) {
+        if let pane = listHistoryPane, !pane.acceptsStandardFileAction(from: sender) { return }
+        firstResponder?.undoManager?.redo()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

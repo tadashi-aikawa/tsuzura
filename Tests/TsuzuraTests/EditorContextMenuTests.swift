@@ -224,12 +224,38 @@ extension NSMenu {
             view.insertText("亜", replacementRange: view.markedRange())
             board.setString("猫\r\n犬", forType: .string)
             let menu = try await host.menu(editor, at: 1)
-            #expect(menu.commandTitles == ["貼り付け", "ノーマルモードに戻る"])
+            #expect(menu.commandTitles == ["切り取り", "コピー", "貼り付け", "ノーマルモードに戻る"])
+            #expect(menu.items.map(\.keyEquivalent) == ["x", "c", "v", ""])
+            #expect(!menu.items[0].isEnabled && !menu.items[1].isEnabled)
             try menu.choose("貼り付け")
             #expect(editor.model.mode == .insert && editor.model.text == "亜猫\n犬abc def")
             try await host.menu(editor, at: 4).choose("ノーマルモードに戻る")
             try sendEditorKeys("u", in: window)
             #expect(editor.model.mode == .normal && editor.model.text == "abc def" && !editor.model.canUndo)
+        }
+    }
+
+    @Test func insertionMenuCopiesAndCutsOnlyTheOriginalSelection() async throws {
+        let host = MenuWindow(), board = NSPasteboard.withUniqueName()
+        try await withBrowser(window: host, pasteboard: board) { browser, window in
+            let editor = try await open(browser)
+            try sendEditorKeys("i", in: window)
+            let view = editor.textView
+            view.setSelectedRange(NSRange(0..<3))
+            let menu = try await host.menu(editor, at: 1)
+            try withMenuPasteboard(board) {
+                try menu.choose("コピー")
+                #expect(board.string(forType: .string) == "abc" && editor.model.text == "abc def")
+                board.clearContents()
+                view.setSelectedRange(NSRange(1..<2))
+                try menu.choose("切り取り")
+                #expect(board.string(forType: .string) == nil && editor.model.text == "abc def")
+            }
+            let cut = try await host.menu(editor, at: 1)
+            try withMenuPasteboard(board) { try cut.choose("切り取り") }
+            #expect(board.string(forType: .string) == "b" && editor.model.text == "ac def")
+            try sendEditorKeys("\u{1b}u", in: window)
+            #expect(editor.model.text == "abc def")
         }
     }
 

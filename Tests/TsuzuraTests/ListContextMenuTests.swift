@@ -400,7 +400,7 @@ import Testing
             let stale = try #require(pane.listMenu(at: 0))
             try sendEditorKeys("j", in: window)
             try stale.choose("ゴミ箱に入れる")
-            #expect(!pane.isOperating && pane.statusMessage.contains("右クリック"))
+            #expect(!pane.isOperating && pane.statusMessage == "一覧の更新後にもう一度右クリックしてください")
             try sendEditorKeys("vj", in: window)
             let files = try #require(pane.listMenu(at: 1))
             try files.choose("コピー")

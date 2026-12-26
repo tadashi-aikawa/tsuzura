@@ -137,11 +137,14 @@ extension GitView {
         return menu
     }
 
+    func canCopyDiffSelection(_ selected: Bool) -> Bool {
+        selected && pane?.allowsGitCommand(.copySelection) == true
+    }
+
     func diffMenu(document: Int, selected: Bool) -> NSMenu {
         let menu = ShortcutMenu(title: "")
         let target = menuTarget { $0.state.document == document }
-        let canCopy = selected && pane?.allowsGitCommand(.copySelection) == true
-        menu.addCommand("コピー", keyEquivalent: GitShortcut.copy, enabled: canCopy) {
+        menu.addCommand("コピー", keyEquivalent: GitShortcut.copy, enabled: canCopyDiffSelection(selected)) {
             target()?.performClick(.copySelection)
         }
         return menu

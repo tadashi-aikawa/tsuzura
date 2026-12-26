@@ -19,6 +19,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var openFilePath: String? { openFile.map { displayPath($0.path, home: home.path) } }
     var inputMode: InputMode { state.inputMode }
     var isLoading: Bool { state.isLoading }
+    var hasPendingMenuKeys: Bool {
+        if let editor = fileEditor { return !editor.model.pending.isEmpty }
+        if let gitView { return gitView.keys.isPending }
+        return !(mediaView?.pendingKeys ?? state.pendingKeys).isEmpty
+    }
+    var isSelectingFiles: Bool { state.isSelecting }
+    var sortOrder: PaneSortOrder { state.sortOrder }
+    var showsHiddenFiles: Bool { state.showsHiddenFiles }
     var cursorIndex: Int? { state.cursorIndex }
     var previewEntry: FileEntry? {
         guard let editor = fileEditor else { return state.previewEntry }
@@ -931,6 +939,45 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return true
     }
 
+    func openSettings() {
+        let url = TsuzuraConfig.fileURL(in: home)
+        cancelExternalOpen()
+        externalOpenTask = Task { [weak self, fs = state.fileSystem] in
+            let result = await FileIO.run {
+                Result {
+                    if !FileManager.default.fileExists(atPath: url.path) {
+                        let directory = url.deletingLastPathComponent()
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        // 作成の競合やリンク切れでも、既存の設定ファイルを上書きしない。
+                        _ = try fs.createItem(named: url.lastPathComponent, in: directory)
+                    }
+                    return try fs.readEditorFile(url)
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            externalOpenTask = nil
+            guard !isClosed, isActivePane, canOpenSettings else { return }
+            do {
+                let file = try result.get()
+                let existing = workspace?.findOpenEditor?(url, file)?.fileEditor
+                guard let pane = leavingInsertAsTyped({ workspace?.openListingTab?() }) else { return }
+                pane.replaceEditor(with: file, sharing: existing)
+                pane.closesWithFile = true
+            } catch {
+                setStatus("設定ファイルを開けません　\(error.localizedDescription)")
+            }
+        }
+    }
+
+    var canOpenSettings: Bool {
+        !operations.isOperating && !operations.isReplayingHistory && operations.pulling == nil
+            && operations.pasteDestination == nil && acceptsGitMenu && pushPanel == nil && !savingEditor
+            && fileEditor?.textView.hasMarkedText() != true
+            && !awaitingPrefixKey && !hasPendingMenuKeys && workspace?.isJumping != true && inputMode == .navigation
+            && (view.window?.firstResponder as? NSTextView)?.isFieldEditor != true
+            && !isChoosingLocation && (view.window as? BrowserWindow)?.keymap == nil && view.window?.attachedSheet == nil
+    }
+
     /// 外のアプリから渡されたパスへ移る。ファイルなら親フォルダへ移り、そのファイルにカーソルを合わせる。
     /// 確かめている間に利用者がキー・行のクリック・パスの入力で操作したら、渡されたパスへは移らない。
     /// `edit` なら続けて、編集できるファイルを編集画面で開き、`line` があればその行へ移る。
@@ -1365,6 +1412,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if command == .undo, operations.pasteDestination === self { return true }
         guard !isOperating else { return false }
         if command == .undo { return !operations.blocksHistory && operations.history.canUndo }
+        if command == .redo { return !operations.blocksHistory && operations.history.canRedo }
         guard !state.isLoading else { return false }
         if command == .selectAll { return !state.entries.isEmpty }
         guard operations.pulling == nil else { return false }
@@ -1748,20 +1796,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     /// メディアの表示中のキー。一覧のコマンドは、表示中のファイルを対象にして一覧と同じ処理へ渡す。
     /// 行の見えないまま一覧を動かさないよう、カーソルの移動は受けない。
-    private func handle(_ key: KeyStroke?, in media: MediaView) -> MediaKeyResult {
+    private func handle(_ key: KeyStroke?, in media: MediaView, listCommand: PaneCommand?) -> MediaKeyResult {
         if !awaitingPrefixKey, key == KeyStroke("w", modifiers: .command) || key == KeyStroke("q", modifiers: .command) {
             return .handled(false)
         }
         // 進む先を読む間に別のキーを打ったら、表示に留まる。yp などの途中で一覧へ替わると、残りのキーが別の操作になる。
         if state.isReadingHistory {
-            switch PaneKeys.interpret(key, after: media.pendingKeys, mode: .navigation) {
+            switch listCommand.map(KeyResult.command) ?? PaneKeys.interpret(key, after: media.pendingKeys, mode: .navigation) {
             case .command(.back), .command(.forward): break
             default: cancelHistoryRead()
             }
         }
         let previousCommandLine = prefixKeys.commandLine
         let command: PaneCommand
-        switch prefixKeys.interpret(key, mode: .navigation) {
+        switch listCommand.map(PanePrefixKeys.Result.paneCommand) ?? prefixKeys.interpret(key, mode: .navigation) {
         case .consumed:
             media.pendingKeys = []
             updateStatus()
@@ -1810,7 +1858,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             // 一覧と同じく、読み込み中は受けない。
             guard !state.isLoading else { break }
             // 外で消えたり別のファイルに置き換わったりしたら、一覧の行を代わりの対象にしない。
-            guard let index = state.cursorIndex, media.shows(state.entries[index].reference) else {
+            guard matchesMedia(media) else {
                 setStatus("表示中のファイルが一覧と一致しません。一覧で選び直してください")
                 break
             }
@@ -1853,7 +1901,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let mediaView, state.inputMode == .navigation {
             // 分割して開くファイルを読む間に次のキーを打ったら、あとから分割しない。
             cancelFileRead()
-            switch handle(key, in: mediaView) {
+            switch handle(key, in: mediaView, listCommand: listCommand) {
             case .handled(let handled): return handled
             case .list(let command): mediaCommand = command
             }
@@ -4703,18 +4751,77 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func cancelRowClick() { firstClick = nil }
 
-    var acceptsListMenu: Bool {
+    var acceptsListCommands: Bool {
         guard isActivePane, !isClosed, state.inputMode == .navigation, openFile == nil, gitView == nil,
-              let window = table.window as? BrowserWindow, window.keymap == nil, window.attachedSheet == nil,
-              !table.isHiddenOrHasHiddenAncestor else { return false }
+              let window = table.window as? BrowserWindow, window.keymap == nil, window.attachedSheet == nil else { return false }
         return true
+    }
+
+    var acceptsListMenu: Bool { acceptsListCommands && !table.isHiddenOrHasHiddenAncestor }
+
+    struct MenuTarget: Equatable {
+        weak var pane: PaneController?
+        let directory: Data
+        let row: MenuRow?
+    }
+
+    struct MenuRow: Equatable {
+        let revision: UInt64
+        let path: Data?
+        let selection: Set<String>
+    }
+
+    func menuTarget(includingRow: Bool) -> MenuTarget {
+        let row = includingRow ? MenuRow(revision: previewRevision, path: state.cursorPath.map { Data($0.utf8) },
+                                         selection: state.selectedPaths) : nil
+        return MenuTarget(pane: self, directory: Data(directoryPath.utf8), row: row)
+    }
+
+    enum MenuSource { case menuBar, contextMenu }
+
+    func reportStaleMenu(from source: MenuSource) {
+        switch source {
+        case .menuBar: setStatus("一覧の更新後にもう一度選んでください")
+        case .contextMenu: setStatus("一覧の更新後にもう一度右クリックしてください")
+        }
+    }
+
+    // 一覧で開いた項目はperformMenuCommand、打鍵は別のNSMenuを通る。
+    // 入力欄で開いた「編集」の標準アクションを、入力終了後にファイルへ適用しない。
+    func acceptsStandardFileAction(from sender: Any?) -> Bool {
+        guard (sender as? NSMenuItem)?.menu is ShortcutMenu else { return true }
+        reportStaleMenu(from: .menuBar)
+        return false
     }
 
     private var canRevealInFinder: Bool { acceptsFolderNavigation && !state.isLoading }
 
-    private func canChoose(_ command: PaneCommand) -> Bool {
+    private func matchesMedia(_ media: MediaView) -> Bool {
+        guard let index = state.cursorIndex else { return false }
+        return media.shows(state.entries[index].reference)
+    }
+
+    func canTravelEditor(forward: Bool) -> Bool {
+        guard let fileEditor else { return false }
+        return fileEditor.model.jumpSteps(forward: forward) > 0 ||
+            (!editorDirty && operations.pulling == nil && fileJumps.neighbor(0, forward: forward) != nil)
+    }
+
+    func canChoose(_ command: PaneCommand) -> Bool {
+        if let mediaView {
+            switch command {
+            case .open, .togglePreview: return false
+            case .openExternally: return true
+            case .copy, .cut, .copyPath, .openInSplit, .trash, .rename:
+                guard matchesMedia(mediaView) else { return false }
+            default: break
+            }
+        }
         switch command {
-        case .copy, .cut: return canPerformListEdit(command)
+        case .back: return backButton.isEnabled
+        case .forward: return forwardButton.isEnabled
+        case .parent: return parentButton.isEnabled
+        case .copy, .cut, .undo, .redo, .selectAll: return canPerformListEdit(command)
         case .paste: return operations.pasteDestination !== self && canPerformListEdit(command)
         default: break
         }
@@ -4722,12 +4829,22 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
               !state.isLoading || command.canRunWhileLoading else { return false }
         switch command {
         case .openExternally: return state.previewEntry?.isDirectory == false
-        case .open: return state.previewEntry?.isDirectory == true || state.isSelecting || operations.pulling == nil
+        case .gitView: return !state.isSelecting
+        case .open: return state.previewEntry != nil && (state.previewEntry?.isDirectory == true || state.isSelecting || operations.pulling == nil)
         case .openInSplit(let axis):
-            return workspace?.splitRefusal(axis) == nil && (state.previewEntry?.isDirectory == true || operations.pulling == nil)
+            return state.previewEntry != nil && workspace?.splitRefusal(axis) == nil &&
+                (state.previewEntry?.isDirectory == true || operations.pulling == nil)
         case .trash, .copyPath, .rename: return state.hasFileTargets
         default: return true
         }
+    }
+
+    func performMenuCommand(_ command: PaneCommand, preview: PreviewController? = nil) {
+        guard canChoose(command) else { return }
+        lastKeyWasRepeat = false
+        defer { holdsLastKey = false }
+        if command == .copy, let preview, mediaView == nil, copySelection(from: preview) { return }
+        _ = handle(key: nil, listCommand: command)
     }
 
     func listMenu(at row: Int) -> NSMenu? {
@@ -4744,12 +4861,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
         }
         // メニューを開いたあとに一覧が更新されても、別の行や同名の別ファイルに操作を渡さない。
-        let target = { @MainActor [weak self, directory = directoryPath, revision = previewRevision,
-                                   selection = state.selectedPaths] (usesRow: Bool) -> PaneController? in
-            guard let self, acceptsListMenu, directory.utf8.elementsEqual(directoryPath.utf8) else { return nil }
-            if usesRow, let entry, revision != previewRevision || state.cursorPath?.utf8.elementsEqual(entry.path.utf8) != true
-                || selection != state.selectedPaths {
-                setStatus("一覧の更新後にもう一度右クリックしてください")
+        let folder = menuTarget(includingRow: false)
+        let rowTarget = menuTarget(includingRow: true)
+        let target = { @MainActor [weak self] (usesRow: Bool) -> PaneController? in
+            guard let self, acceptsListMenu else { return nil }
+            let checkRow = usesRow && entry != nil
+            let expected = checkRow ? rowTarget : folder
+            guard expected == menuTarget(includingRow: checkRow),
+                  !checkRow || expected.row?.path == entry.map({ Data($0.path.utf8) }) else {
+                reportStaleMenu(from: .contextMenu)
                 return nil
             }
             return self
@@ -4757,10 +4877,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return ListContextMenu.make(entry: entry, state: state, inGit: supportsRelativePaths, applications: listApplications,
             canReveal: canRevealInFinder, enabled: canChoose, perform: { command in
                 // コピー待ちの貼り付けは行に依存しない。読み込み中でカーソルを移せないときも予約できる。
-                guard let pane = target(command != .paste), pane.canChoose(command) else { return }
-                pane.lastKeyWasRepeat = false
-                _ = pane.handle(key: nil, listCommand: command)
-                pane.holdsLastKey = false
+                guard let pane = target(command != .paste) else { return }
+                pane.performMenuCommand(command)
                 // 入力を始めてからアクティブにすれば、全ペインの再読み込みでこの一覧は保たれる。
                 if pane.inputMode == .textEntry {
                     (pane.table.window as? BrowserWindow)?.activateForInput()

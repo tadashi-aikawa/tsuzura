@@ -60,15 +60,19 @@ extension KeyStroke {
 
     @MainActor
     init?(event: NSEvent, editor: Bool = false) {
+        self.init(keyCode: event.keyCode, flags: event.modifierFlags, editor: editor)
+    }
+
+    @MainActor
+    init?(keyCode: UInt16, flags: NSEvent.ModifierFlags, editor: Bool = false) {
         // .functionは矢印キーにも立つ。文字と組み合わせる修飾キーだけをCoreへ渡す。
         var modifiers: Modifiers = []
-        let flags = event.modifierFlags
         if flags.contains(.shift) { modifiers.insert(.shift) }
         if flags.contains(.control) { modifiers.insert(.control) }
         if flags.contains(.option) { modifiers.insert(.option) }
         if flags.contains(.command) { modifiers.insert(.command) }
         if !editor || modifiers.isEmpty {
-            switch Int(event.keyCode) {
+            switch Int(keyCode) {
             case kVK_UpArrow: self.init("\u{f700}", modifiers: modifiers); return
             case kVK_DownArrow: self.init("\u{f701}", modifiers: modifiers); return
             case kVK_LeftArrow: self.init("\u{f702}", modifiers: modifiers); return
@@ -83,8 +87,8 @@ extension KeyStroke {
             default: break
             }
         }
-        guard let layout = ASCIIKeyboardLayout(), let key = layout.key(for: event.keyCode) else { return nil }
-        if modifiers.contains(.shift), let shifted = layout.key(for: event.keyCode, shifted: true),
+        guard let layout = ASCIIKeyboardLayout(), let key = layout.key(for: keyCode) else { return nil }
+        if modifiers.contains(.shift), let shifted = layout.key(for: keyCode, shifted: true),
            editor || shifted == "=" || shifted == ":" || shifted == "?" {
             self.init(shifted, modifiers: modifiers.subtracting(.shift))
         } else {

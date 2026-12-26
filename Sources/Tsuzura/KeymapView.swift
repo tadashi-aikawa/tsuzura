@@ -2,6 +2,7 @@ import AppKit
 import TsuzuraCore
 
 enum EditorShortcut {
+    static let quickSwitch = "j"
     static let undo = "u", redo = "r", cut = "d", copy = "y", paste = "p"
     static let link = "gx", file = "gf", save = ":w", saveAndClose = "ZZ", close = ":q", keymap = "g?"
     static let escape = "Esc"
@@ -12,7 +13,7 @@ struct ListShortcut {
     let key: String
     let modifiers: NSEvent.ModifierFlags
 
-    private init(_ vim: String = "", _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command) {
+    init(_ vim: String = "", _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command) {
         self.vim = vim
         self.key = key
         self.modifiers = modifiers
@@ -40,6 +41,10 @@ struct ListShortcut {
     static let copySelected = Self("y", copy.key), trashSelected = Self("d", trash.key)
     static let create = Self("o"), folder = Self("", "n", [.command, .shift])
     static let hidden = Self("."), standard = Self(",,"), newest = Self(",M"), oldest = Self(",m")
+    static let undo = Self("u", "z"), redo = Self("⌃R", "z", [.command, .shift]), selectAll = Self("", "a")
+    static let back = Self("⌃O", "o"), forward = Self("⌃I", "i"), parent = Self("h")
+    static let preview = Self("P"), root = Self("gr"), git = Self("gl"), path = Self("", "l")
+    static let find = Self("f"), grep = Self("F"), visited = Self("z"), history = Self("r")
     static let name = Self(GitShortcut.name), absolute = Self(GitShortcut.absolute), relative = Self(GitShortcut.relative)
     static let none = Self()
 }
@@ -54,6 +59,15 @@ enum TabShortcut {
     static let new = "t", newCommand = ":tabnew", close = ":tabc"
     static let newEquivalent = "t", closeEquivalent = "w"
     static let newKeys = "⌘" + newEquivalent.uppercased() + " or " + newCommand
+    static let next = ListShortcut("gt", "]", [.command, .shift])
+    static let previous = ListShortcut("gT", "[", [.command, .shift])
+    static let movement = next.vim + "  " + previous.vim
+}
+
+enum LayoutShortcut {
+    static let prefix = "Ctrl+W", right = "v", down = "s", close = "c"
+    static let split = prefix + "  " + right + "  " + down
+    static func hint(_ key: String) -> String { prefix.replacingOccurrences(of: "Ctrl+", with: "⌃") + " " + key }
 }
 
 /// オーバーレイはウィンドウ全体を覆い、手前のパネルだけを中央に配置する。
@@ -81,9 +95,9 @@ final class KeymapView: NSView {
         ]),
         ("ファイルとリポジトリ", [
             ("gz", "リポジトリを選んでGitビューを開く"),
-            ("z  e", "以前のフォルダ・最近更新されたファイル"),
-            ("f", "選んだ行の作業ツリーの配下を検索"),
-            ("r", "最近開いたファイル"),
+            (ListShortcut.visited.vim + "  e", "以前のフォルダ・最近更新されたファイル"),
+            (ListShortcut.find.vim, "選んだ行の作業ツリーの配下を検索"),
+            (ListShortcut.history.vim, "最近開いたファイル"),
         ]),
         ("未コミット変更", [
             (GitShortcut.stage, "ステージ・アンステージ"),
@@ -122,24 +136,24 @@ final class KeymapView: NSView {
             ("Space  j  k", "Git差分のある次・前の項目へ"),
             ("gg  G or Home  End", "先頭・末尾へ"),
             ("PageUp  PageDown", "1ページ上・下へ"),
-            ("h or - or ←", "親フォルダへ"),
+            (ListShortcut.parent.vim + " or - or ←", "親フォルダへ"),
             ("→", "フォルダに入る"),
             (ListShortcut.open.alternatives, "開く"),
             (ListShortcut.external.vim, "既定のアプリで開く"),
-            ("Ctrl+O or ⌘O", "履歴を戻る"),
-            ("Ctrl+I or ⌘I", "履歴を進む"),
-            (ListShortcut.hidden.vim + "  P", "隠しファイル・プレビューの表示切替"),
+            (ListShortcut.back.alternatives, "履歴を戻る"),
+            (ListShortcut.forward.alternatives, "履歴を進む"),
+            (ListShortcut.hidden.vim + "  " + ListShortcut.preview.vim, "隠しファイル・プレビューの表示切替"),
             ([ListShortcut.oldest, .newest, .standard].map(\.vim).joined(separator: "  "), "更新の古い順・新しい順・標準"),
         ]),
         ("検索とパス入力", [
             ("/  ?", "名前を下・上へ検索"),
             ("n  N", "同じ方向・逆方向に再検索"),
             ("s", "表示中の行へジャンプ"),
-            ("f  F", "配下の名前・全文を検索"),
-            ("z  e", "以前のフォルダ・最近更新されたファイル"),
-            ("r", "最近開いたファイル"),
-            ("⌘L  i  a", "パスを全選択・空欄・末尾から入力"),
-            ("gr  gs  gl", "Gitルート・変更一覧・Gitビュー"),
+            (ListShortcut.find.vim + "  " + ListShortcut.grep.vim, "配下の名前・全文を検索"),
+            (ListShortcut.visited.vim + "  e", "以前のフォルダ・最近更新されたファイル"),
+            (ListShortcut.history.vim, "最近開いたファイル"),
+            (ListShortcut.path.keyLabel + "  i  a", "パスを全選択・空欄・末尾から入力"),
+            (ListShortcut.root.vim + "  gs  " + ListShortcut.git.vim, "Gitルート・変更一覧・Gitビュー"),
             ("gz", "リポジトリを選んでGitビューを開く"),
         ]),
         ("ファイル操作", [
@@ -147,7 +161,7 @@ final class KeymapView: NSView {
             ("⇧↓  ⇧↑", "範囲を下・上へ伸縮"),
             ("⇧クリック", "クリックした行まで範囲選択"),
             ("⌘クリック", "1行の選択を切り替え"),
-            ("⌘A", "すべてを選択"),
+            (ListShortcut.selectAll.keyLabel, "すべてを選択"),
             ([ListShortcut.copy, .cut, .paste].map(\.vim).joined(separator: "  "), "コピー・切り取り・貼り付け"),
             ([ListShortcut.copy, .cut, .paste].map(\.keyLabel).joined(separator: "  "), "コピー・切り取り・貼り付け"),
             (ListShortcut.trash.alternatives, "ゴミ箱へ移動"),
@@ -155,16 +169,16 @@ final class KeymapView: NSView {
             (ListShortcut.rename.alternatives, "名前の変更"),
             (ListShortcut.create.vim, "新規作成"),
             (ListShortcut.folder.keyLabel, "フォルダを作成"),
-            ("u", "取り消し"),
-            ("Ctrl+R or ⌘R", "やり直し"),
-            ("⌘Z  ⌘⇧Z", "取り消し・やり直し"),
+            (ListShortcut.undo.vim, "取り消し"),
+            (ListShortcut.redo.vim.replacingOccurrences(of: "⌃", with: "Ctrl+") + " or ⌘R", "やり直し"),
+            (ListShortcut.undo.keyLabel + "  " + ListShortcut.redo.keyLabel, "取り消し・やり直し"),
             copyPaths,
         ]),
         ("ペイン", [
-            ("Ctrl+W  v  s", "右・下に分割"),
+            (LayoutShortcut.split, "右・下に分割"),
             ("Ctrl+W  h  j  k  l", "左・下・上・右へ"),
             ("Ctrl+W  w  =", "次へ・大きさをそろえる"),
-            ("Ctrl+W  c  o", "閉じる・ほかを閉じる"),
+            (LayoutShortcut.prefix + "  " + LayoutShortcut.close + "  o", "閉じる・ほかを閉じる"),
             (ListShortcut.right.alternatives, "行・候補を右に開く"),
             (ListShortcut.down.alternatives, "カーソル行を下に開く"),
         ]),
@@ -188,17 +202,17 @@ final class KeymapView: NSView {
             ("Space  d  u", "差分を表示・HEADに戻す"),
         ]),
         ("ペインとタブ", [
-            ("Ctrl+W  v  s", "右・下に分割"),
+            (LayoutShortcut.split, "右・下に分割"),
             ("Ctrl+W  h  j  k  l", "左・下・上・右へ"),
             (TabShortcut.newKeys, "新しいタブ"),
-            ("gt  gT", "次・前のタブ"),
+            (TabShortcut.movement, "次・前のタブ"),
             numberedTabs,
             (TabShortcut.close, "タブを閉じる"),
         ]),
         ("ファイルとフォルダ", [
-            ("⌘J or Ctrl+J", "次のキーで候補を開く"),
-            ("e  z  g", "最近の更新・履歴・リポジトリ"),
-            ("f  r", "配下を検索・最近開いたファイル"),
+            ("⌘" + EditorShortcut.quickSwitch.uppercased() + " or Ctrl+J", "次のキーで候補を開く"),
+            ("e  " + ListShortcut.visited.vim + "  g", "最近の更新・履歴・リポジトリ"),
+            (ListShortcut.find.vim + "  " + ListShortcut.history.vim, "配下を検索・最近開いたファイル"),
             (EditorShortcut.file + "  gF", "パスを開く・行番号も使う"),
             (EditorShortcut.link, "パスかURLを既定のアプリで開く"),
             ("Space  o", "ファイルのフォルダを開く"),
@@ -214,7 +228,8 @@ final class KeymapView: NSView {
             ("Ctrl+D or ⌘D", "半ページ下へ"),
             ("Ctrl+U or ⌘U", "半ページ上へ"),
             ("zz  zt  zb", "今の行を中央・上・下へ"),
-            ("Ctrl+O  Ctrl+I", "ジャンプリストを戻る・進む"),
+            ((ListShortcut.back.vim + "  " + ListShortcut.forward.vim).replacingOccurrences(of: "⌃", with: "Ctrl+"),
+             "ジャンプリストを戻る・進む"),
         ]),
         ("編集と範囲選択", [
             ("I  A  O", "行頭・行末・上の新しい行で入力"),
@@ -304,14 +319,14 @@ final class KeymapView: NSView {
 
         let tabs: Section = ("タブとウィンドウ", [
             ((context == .git ? "" : TabShortcut.new + " or ") + TabShortcut.newKeys, "新しいタブ"),
-            ("gt  gT", "次・前のタブ"),
-            ("Ctrl+Tab or ⌘⇧]", "次のタブ"),
-            ("Ctrl+⇧Tab or ⌘⇧[", "前のタブ"),
+            (TabShortcut.movement, "次・前のタブ"),
+            ("Ctrl+Tab or " + TabShortcut.next.keyLabel, "次のタブ"),
+            ("Ctrl+⇧Tab or " + TabShortcut.previous.keyLabel, "前のタブ"),
             Self.numberedTabs,
             (TabShortcut.close, "タブを閉じる"),
             ("⌘" + TabShortcut.closeEquivalent.uppercased(), "タブを閉じる・最後なら隠す"),
             ("q or :q or ZZ or ZQ", context == .git ? "Gitビューを閉じる" : "ペインを閉じる・最後なら隠す"),
-            ("g?", "キーマップを表示"),
+            (EditorShortcut.keymap, "キーマップを表示"),
         ])
         let sections = switch context {
         case .git: Self.gitSections + [tabs]

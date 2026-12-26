@@ -1,24 +1,34 @@
 import AppKit
 
 /// Vimのキーと修飾キーなしのEnterは表示だけ。ほかのショートカットはAppKitの標準の列に任せる。
-@MainActor final class ShortcutMenu: NSMenu, NSMenuDelegate {
-    // AppKitはattributedTitleの文字列をtitleにも写す。読み上げと再描画には項目名だけを返す。
+@MainActor final class ShortcutMenu: NSMenu, NSMenuDelegate, NSMenuItemValidation {
+    // AppKitはattributedTitleのキーをtitleに写し、undo: とredo: の検証時にも項目名を書き換える。
+    // 読み上げと再描画には作成時の項目名だけを使う。
     private final class Item: NSMenuItem {
+        private var commandTitle: String?
+
+        convenience init(commandTitle: String, action: Selector, keyEquivalent: String) {
+            self.init(title: commandTitle, action: action, keyEquivalent: keyEquivalent)
+            self.commandTitle = commandTitle
+        }
+
         override var title: String {
-            get { String(super.title.prefix { $0 != "\t" }) }
-            set { super.title = newValue }
+            get { commandTitle ?? super.title }
+            set { if commandTitle == nil { super.title = newValue } }
         }
     }
 
     private struct Command {
-        let vim: String
-        let showsReturn: Bool
+        var vim: String
+        var showsReturn: Bool
         let enabledWhen: (@MainActor () -> Bool)?
         let perform: @MainActor () -> Void
     }
 
     private var commands: [NSMenuItem: Command] = [:]
+    private var updates: [NSMenuItem: @MainActor (NSMenuItem) -> Void] = [:]
     var populateOnFirstOpen: (@MainActor (ShortcutMenu) -> Void)?
+    var beforeUpdate: (@MainActor (ShortcutMenu) -> Void)?
     private var titleWidth: CGFloat = 0
     private var keyWidth: CGFloat = 0
     private weak var highlighted: NSMenuItem?
@@ -33,6 +43,48 @@ import AppKit
 
     required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
+    /// メニューバーの項目は入れ替えず、表示するキーと標準アクションの送り先を開くたびに決める。
+    func addDynamicCommand(_ title: String, current: @escaping @MainActor () -> MenuAction) {
+        // AppKitの再検証では対象を更新せず、実際に選ばれたときだけ変更を知らせる。
+        var target: PaneController.MenuTarget?
+        func checkedAction(report: Bool) -> MenuAction? {
+            let command = current()
+            guard command.target == target else {
+                if report { (command.target ?? target)?.pane?.reportStaleMenu(from: .menuBar) }
+                return nil
+            }
+            return command.enabled ? command : nil
+        }
+        let item = addCommand(title, enabledWhen: { checkedAction(report: false) != nil }) {
+            checkedAction(report: true)?.run()
+        }
+        updates[item] = { [unowned self] item in
+            let command = current()
+            target = command.target
+            let keys = command.keys
+            let showsReturn = keys.key == "\r" && keys.modifiers.isEmpty
+            commands[item]?.vim = keys.vim
+            commands[item]?.showsReturn = showsReturn
+            item.keyEquivalent = showsReturn ? "" : keys.key
+            item.keyEquivalentModifierMask = keys.modifiers
+            item.state = command.checked ? .on : .off
+            item.isEnabled = command.enabled
+            let selector = command.selector
+            let action = selector ?? #selector(runCommand(_:))
+            if item.action != action {
+                item.action = action
+                item.target = selector == nil ? self : nil
+            }
+            item.image = nil
+        }
+        updates[item]?(item)
+    }
+
+    // 標準アクションやmacOSが追加する項目はAppKitが検証する。
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        commands[menuItem]?.enabledWhen?() ?? true
+    }
+
     @discardableResult
     func addCommand(_ title: String, vim: String = "", keyEquivalent: String = "",
                     modifiers: NSEvent.ModifierFlags = .command, enabled: Bool = true,
@@ -40,7 +92,7 @@ import AppKit
                     perform: @escaping @MainActor () -> Void) -> NSMenuItem {
         // メニューで選んだ項目の確定に使うEnterを「開く」が奪わないようにする。
         let showsReturn = keyEquivalent == "\r" && modifiers.isEmpty
-        let item = Item(title: title, action: #selector(runCommand(_:)), keyEquivalent: showsReturn ? "" : keyEquivalent)
+        let item = Item(commandTitle: title, action: #selector(runCommand(_:)), keyEquivalent: showsReturn ? "" : keyEquivalent)
         item.target = self
         item.isEnabled = enabledWhen?() ?? enabled
         item.keyEquivalentModifierMask = modifiers
@@ -59,7 +111,11 @@ import AppKit
     }
 
     private func format(_ item: NSMenuItem, selected: Bool) {
-        guard let command = commands[item], !command.vim.isEmpty || command.showsReturn else { return }
+        guard let command = commands[item] else { return }
+        guard !command.vim.isEmpty || command.showsReturn else {
+            if item.attributedTitle != nil { item.attributedTitle = nil }
+            return
+        }
         let key = command.vim
         let style = NSMutableParagraphStyle()
         let vimEnd = ceil(titleWidth + 24 + keyWidth)
@@ -76,12 +132,21 @@ import AppKit
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        beforeUpdate?(self)
         if let populate = populateOnFirstOpen {
             populateOnFirstOpen = nil
             populate(self)
         }
+        if !updates.isEmpty {
+            keyWidth = 0
+            for (item, update) in updates {
+                update(item)
+                let hint = commands[item]?.vim ?? ""
+                keyWidth = max(keyWidth, (hint as NSString).size(withAttributes: [.font: keyFont(hint)]).width)
+            }
+        }
         for item in items {
-            if let enabledWhen = commands[item]?.enabledWhen { item.isEnabled = enabledWhen() }
+            if updates[item] == nil, let enabledWhen = commands[item]?.enabledWhen { item.isEnabled = enabledWhen() }
             format(item, selected: item === highlighted)
         }
     }
@@ -96,7 +161,9 @@ import AppKit
     func menuDidClose(_ menu: NSMenu) { self.menu(menu, willHighlight: nil) }
 
     @objc private func runCommand(_ item: NSMenuItem) {
-        guard item.isEnabled, let command = commands[item], command.enabledWhen?() != false else { return }
+        guard item.isEnabled, let command = commands[item] else { return }
+        // 動的な項目は実行する操作を取り出すときに対象と有効条件を一緒に確かめる。
+        if updates[item] == nil, command.enabledWhen?() == false { return }
         command.perform()
     }
 }

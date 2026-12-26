@@ -951,9 +951,10 @@ func listCommandRepeatAfterReleasingCommandDoesNotStartInput(_ key: String) asyn
         pane.open(path: denied.path)
         try await waitFor { pane.directoryPath == denied.path && !pane.isLoading && pane.table.isHiddenOrHasHiddenAncestor }
         try #require(window.makeFirstResponder(nil))
-        let menu = try #require(TsuzuraApp.makeMainMenu().items.compactMap(\.submenu).first { $0.title == "編集" })
-        let undo = try #require(menu.items.first { $0.keyEquivalent == "z" })
-        undo.target = window
+        let main = TsuzuraApp.makeMainMenu(browser: { browser })
+        let menu = try #require(main.items.compactMap(\.submenu).first { $0.title == "編集" })
+        let undo = try #require(menu.item(withTitle: "取り消し"))
+        menu.delegate?.menuNeedsUpdate?(menu)
         menu.update()
         #expect(undo.isEnabled)
         let z = try editorKeyEvent("z", .command, "z", in: window)
@@ -977,16 +978,22 @@ func listCommandRepeatAfterReleasingCommandDoesNotStartInput(_ key: String) asyn
     let board = NSPasteboard.withUniqueName()
     try await withTrashBrowser(pasteboard: board) { browser, window, _ in
         let pane = browser.activePane
-        let menu = try #require(TsuzuraApp.makeMainMenu().items.compactMap(\.submenu).first { $0.title == "編集" })
-        // 非表示ウィンドウではメニューの送り先を明示する。
-        for item in menu.items where !item.keyEquivalent.isEmpty { item.target = pane.table }
+        let main = TsuzuraApp.makeMainMenu(browser: { browser })
+        let menu = try #require(main.items.compactMap(\.submenu).first { $0.title == "編集" })
+        // 打鍵用の標準アクションと、一覧で開いた「編集」の有効条件を両方確かめる。
+        let standard = main.responderActions
+        for item in standard.items { item.target = pane.table }
         @MainActor func enabled() -> Set<String> {
+            menu.delegate?.menuNeedsUpdate?(menu)
             menu.update()
-            return Set(menu.items.filter { !$0.keyEquivalent.isEmpty && $0.isEnabled }.map(\.keyEquivalent))
+            standard.update()
+            let keys = Set(menu.items.filter { $0.keyEquivalentModifierMask == .command && $0.isEnabled }.map(\.keyEquivalent))
+            #expect(keys == Set(standard.items.filter { $0.keyEquivalent != "w" && $0.isEnabled }.map(\.keyEquivalent)))
+            return keys
         }
         @MainActor func choose(_ key: String) throws {
-            let index = try #require(menu.items.firstIndex(where: { $0.keyEquivalent == key }))
-            menu.performActionForItem(at: index)
+            let index = try #require(standard.items.firstIndex(where: { $0.keyEquivalent == key }))
+            standard.performActionForItem(at: index)
         }
         #expect(enabled() == ["x", "c", "a"])
         try choose("a")

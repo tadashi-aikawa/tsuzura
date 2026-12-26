@@ -92,21 +92,26 @@ final class PaneFileTableView: FileTableView {
         return activePane?.canPerformListEdit(command) == true
     }
 
+    private func fileTarget(for sender: Any?) -> PaneController? {
+        guard let pane = activePane, pane.acceptsStandardFileAction(from: sender) else { return nil }
+        return pane
+    }
+
     @objc func copy(_ sender: Any?) {
-        guard let pane = activePane, let browser = window?.windowController as? BrowserWindowController,
+        guard let pane = fileTarget(for: sender), let browser = window?.windowController as? BrowserWindowController,
               !pane.copySelection(from: browser.preview) else { return }
         _ = pane.handle(key: KeyStroke("c", modifiers: .command))
     }
 
-    @objc func cut(_ sender: Any?) { _ = activePane?.handle(key: KeyStroke("x", modifiers: .command)) }
-    @objc func paste(_ sender: Any?) { _ = activePane?.handle(key: KeyStroke("v", modifiers: .command)) }
+    @objc func cut(_ sender: Any?) { _ = fileTarget(for: sender)?.handle(key: KeyStroke("x", modifiers: .command)) }
+    @objc func paste(_ sender: Any?) { _ = fileTarget(for: sender)?.handle(key: KeyStroke("v", modifiers: .command)) }
     @objc(undo:) func undoFiles(_ sender: Any?) {
         // 名前のフィールドエディタからも表を経由してウィンドウへ undo: が届く。
         guard window?.firstResponder === self else {
             _ = nextResponder?.tryToPerform(#selector(undoFiles(_:)), with: sender)
             return
         }
-        _ = activePane?.handle(key: KeyStroke("z", modifiers: .command))
+        _ = fileTarget(for: sender)?.handle(key: KeyStroke("z", modifiers: .command))
     }
 
     override func selectAll(_ sender: Any?) { _ = activePane?.handle(key: KeyStroke("a", modifiers: .command)) }
