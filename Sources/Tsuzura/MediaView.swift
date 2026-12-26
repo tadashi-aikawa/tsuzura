@@ -49,7 +49,8 @@ final class MediaView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         PaneStyle.list.setFill()
-        dirtyRect.fill()
+        // macOSではdirtyRectがビューの外まで届くことがある。隣のペインやステータス行に重ねない。
+        dirtyRect.intersection(bounds).fill()
     }
 
     /// 裏のタブでは鳴らし続けない。タブへ戻っても、再生は利用者が始める。
