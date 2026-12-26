@@ -17,7 +17,7 @@ public enum PaneEffect {
     case read(DirectoryRead)
     case findGitRoot, gitChanges, gitView, gitRepositories, keymap
     case moveToGitChange(SearchDirection)
-    case readHistory(DirectoryHistoryRead), noPreviousDirectory, noNextDirectory
+    case readHistory(DirectoryHistoryRead), showFile(URL), noPreviousDirectory, noNextDirectory
     case copy([FileReference])
     case copyPath(PathCopyFormat, [FileReference])
     case cut([FileReference])
@@ -75,6 +75,9 @@ public struct PaneState {
     private static let historyLimit = 100
     // どちらの方向も、次に開くフォルダを末尾から取り出す。
     private var history: [HistoryDirection: [DirectoryVisit]] = [:]
+    /// 今の一覧に重ねて最後に表示したファイル。一覧から進むと、もう一度表示する。
+    /// 表示したときに進む先のフォルダを捨てるので、両方を持つことはない。
+    private var forwardFile: URL?
     private var pendingHistoryRead: (id: UUID, direction: HistoryDirection, sortOrder: PaneSortOrder?)?
     private var queuedHistoryMoves: [HistoryDirection] = []
     private var startupFallback: URL?
@@ -151,6 +154,7 @@ public struct PaneState {
         // 表示中の行への確定を、進行中の再読み込みが元のカーソルへ戻さないようにする。
         pendingRead?.preferredPath = entries[index].path
         pendingRead?.focusesOperationResult = false
+        pendingRead?.focusesPathFile = false
         pendingHistoryRead = nil
         queuedHistoryMoves.removeAll()
         selectRow(at: index)
@@ -451,6 +455,19 @@ public struct PaneState {
         return startRead(preferredPath: preferredPath, fallbackIndex: 0, focusesPathFile: focusesPathFile)
     }
 
+    /// 今のフォルダを読み直して、ファイルにカーソルを合わせる。フォルダは変わらないので、履歴には積まない。
+    package mutating func reread(focusing item: URL) -> DirectoryRead {
+        if item.lastPathComponent.hasPrefix(".") { showsHiddenFiles = true }
+        pendingHistoryRead = nil
+        queuedHistoryMoves.removeAll()
+        cancelPendingKeys()
+        endSelection()
+        cursorPath = nil
+        changedCursorName = nil
+        lostSelection = nil
+        return startRead(preferredPath: item.path, fallbackIndex: 0, focusesPathFile: true)
+    }
+
     package func readVisitedFolder(at path: String) -> DirectoryRead {
         DirectoryRead(directory: URL(filePath: path, directoryHint: .isDirectory), startupFallback: nil,
                       showsHiddenFiles: showsHiddenFiles, preferredPath: nil, fallbackIndex: 0, fileSystem: fileSystem)
@@ -462,7 +479,15 @@ public struct PaneState {
         apply(listing)
     }
 
+    /// 今の一覧に重ねてファイルを表示したことを、一覧の次の履歴として残す。フォルダの移動と同じく選択を外す。
+    package mutating func visitFile(_ url: URL) {
+        history[.forward] = nil
+        forwardFile = url
+        endSelection()
+    }
+
     private mutating func beginNavigation(to destination: URL) {
+        forwardFile = nil
         let departure = currentVisit()
         history[.forward] = nil
         history[.back, default: []].append(departure)
@@ -479,10 +504,12 @@ public struct PaneState {
         return DirectoryVisit(directory: directory, cursorPath: cursorPath ?? pendingRead?.preferredPath,
                               standardCursorIndex: index ?? pendingRead?.fallbackIndex ?? 0,
                               cursorEntry: index.map { listing.standard[$0] },
-                              changedCursorName: changedCursorName, lostSelectionNames: lostSelection?.names ?? [])
+                              changedCursorName: changedCursorName, lostSelectionNames: lostSelection?.names ?? [],
+                              forwardFile: forwardFile)
     }
 
     private mutating func beginHistoryRead(_ direction: HistoryDirection, sortOrder: PaneSortOrder? = nil) -> PaneEffect {
+        if direction == .forward, let forwardFile { return .showFile(forwardFile) }
         guard let visits = history[direction], !visits.isEmpty else { return direction.unavailable }
         let request = DirectoryHistoryRead(visits: visits, showsHiddenFiles: showsHiddenFiles, fileSystem: fileSystem)
         pendingHistoryRead = (request.id, direction, sortOrder)
@@ -503,6 +530,7 @@ public struct PaneState {
         history[direction.opposite, default: []].append(departure)
         // 履歴では移動先が読み込み後に決まる。待っている間の指定だけを移動先へ渡す。
         move(to: destination.read.directory)
+        forwardFile = visit.forwardFile
         if let order = pending.sortOrder { sortOrder = order }
         pendingRead = destination.read
         apply(destination.listing)
@@ -525,6 +553,15 @@ public struct PaneState {
             let direction = queuedHistoryMoves.removeFirst()
             effect = beginHistoryRead(direction, sortOrder: sortOrder)
             if case .readHistory = effect { break }
+            if case .showFile = effect {
+                // ファイルより先は無いので、続く進む操作は捨てる。次の戻る操作は、ファイルからこの一覧へ戻る1回にあたる。
+                guard let back = queuedHistoryMoves.firstIndex(of: .back) else {
+                    queuedHistoryMoves.removeAll()
+                    break
+                }
+                queuedHistoryMoves.removeSubrange(...back)
+                effect = .none
+            }
         }
         return effect
     }
@@ -606,7 +643,8 @@ public struct PaneState {
                 .map { SelectionRange(anchor: $0.path, startedWithShift: range.startedWithShift, retainedPaths: range.retainedPaths) }
         }
         readError = snapshot.error
-        cursorPath = snapshot.focusedFilePath ?? request.preferredPath
+        // 読み込みを始めたあとに選び直した行を、始めたときのファイルへ戻さない。
+        cursorPath = (request.focusesPathFile ? snapshot.focusedFilePath : nil) ?? request.preferredPath
         let preferredIndex = cursorIndex
         // 貼った行が既に消えていても、元のカーソル行が残っていれば並び順の変化を追う。
         if preferredIndex == nil { cursorPath = oldCursor?.path }

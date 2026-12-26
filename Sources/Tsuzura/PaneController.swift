@@ -1273,6 +1273,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if snapshot.hasDestination { refreshGitStatus(after: started) }
             switch effect {
             case .readHistory(let next): loadHistory(next)
+            case .showFile(let url): showMediaAgain(url)
             case .noPreviousDirectory, .noNextDirectory:
                 showHistoryBoundary(effect)
                 // 消えたフォルダを飛ばした末に端へ着いた場合も、最後の履歴移動のあとに入力がなければ断ったキーとして示す。
@@ -1694,10 +1695,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         if previousCommandLine != nil { updateStatus() }
         switch command {
-        case .closeOrHide, .cancelSelection:
-            // 表示を終えたあとの一覧やタブを、長押しの続きで閉じない。
+        case .closeOrHide, .cancelSelection, .parent, .back:
+            // 表示を終えたあとの一覧やタブを、長押しの続きで閉じたり、親フォルダへ移したりしない。
             holdsLastKey = true
-            closeMediaView()
+            // q は一覧やGitビューと同じく閉じる。Escは開く前へ戻るので、一覧を経ずに開いたペインだけを閉じる。
+            leaveMediaView(closingPane: command == .closeOrHide || command == .cancelSelection && closesWithFile)
         case .openExternally:
             holdsLastKey = true
             openExternally(media.url)
@@ -1889,7 +1891,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             switch effect {
             // 操作中や再読み込み中に受け付けなかったキーでは、貼り付けの予約を残す。
             case .copyPath, .copy, .cut, .trash: operations.cancelPathCopy()
-            case .rename, .create, .search, .open, .openInSplit, .readHistory, .gitView:
+            case .rename, .create, .search, .open, .openInSplit, .readHistory, .showFile, .gitView:
                 operations.cancelPaste(in: self)
             default: break
             }
@@ -1911,6 +1913,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 showHistoryBoundary(effect)
                 refuse()
             case .readHistory(let request): loadHistory(request)
+            case .showFile(let url): showMediaAgain(url)
             case .findGitRoot: findGitRoot()
             case .gitChanges: findGitChanges()
             case .moveToGitChange(let direction): moveToGitChange(direction)
@@ -2313,7 +2316,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             state.placeCursor(at: index)
             render()
         } else {
-            let request = state.navigate(to: .file(file))
+            // 開いたばかりのペインや再読み込み中でも、同じフォルダを履歴に重ねない。
+            let request = isListing(folderOf: file) ? state.reread(focusing: file) : state.navigate(to: .file(file))
             render()
             load(request)
         }
@@ -2431,6 +2435,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         // 使い回すペインに、前のファイルの失敗を残さない。
         setStatus("")
         showInListing(url)
+        state.visitFile(url)
         let media = MediaView(url: url, kind: kind, fileSystem: state.fileSystem)
         mediaView = media
         media.failed = { [weak self, weak media] in
@@ -2462,9 +2467,33 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         media.removeFromSuperview()
     }
 
-    /// メディアの表示を終える。一覧を経ずに開いたペインなら閉じる。最後のタブなら一覧を残す。
-    private func closeMediaView() {
-        if closesWithFile {
+    /// 一覧の履歴を進めて、前に表示したファイルをもう一度表示する。
+    /// 履歴の読み込みやファイルの確認を待つ間に、キーかクリックを受けたらやめる。
+    private func showMediaAgain(_ url: URL) {
+        let generation = historyGeneration
+        guard generation == feedbackGeneration else { return }
+        guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
+        fileRead?.cancel()
+        // 履歴で移る前のフォルダの読み込みが残っていても、それは待たない。
+        let reading = state.isLoading ? readTask : nil
+        fileRead = Task { [weak self, fs = state.fileSystem] in
+            await reading?.value
+            let kind = await FileIO.run { MediaKind(url, in: fs) }
+            guard let self, !Task.isCancelled, generation == feedbackGeneration, !isClosed, isActivePane,
+                  fileEditor == nil, mediaView == nil, gitView == nil, state.inputMode == .navigation else { return }
+            guard let kind else {
+                setStatus("\(url.lastPathComponent) を表示できません")
+                refuse()
+                return
+            }
+            showMedia(url, kind)
+        }
+    }
+
+    /// メディアの表示を終え、そのファイルのあるフォルダの一覧へ戻る。
+    /// `closingPane` ならペインも閉じる。最後のペインならタブを閉じ、最後のタブなら一覧を残す。
+    private func leaveMediaView(closingPane: Bool) {
+        if closingPane {
             workspace?.closePane(self)
             if isClosed { return }
         }

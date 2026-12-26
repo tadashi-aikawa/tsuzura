@@ -1597,6 +1597,70 @@ func historyChecksCursorIdentityBeforeTrash(replaced: Bool, direction: PaneComma
     }
 }
 
+@Test func shownFilesStayInTheHistoryAfterTheirFolder() throws {
+    try withFolder { root in
+        let child = root.appending(component: "child", directoryHint: .isDirectory)
+        let file = child.appending(component: "a.png", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: child.appending(component: "b", directoryHint: .isDirectory),
+                                                withIntermediateDirectories: true)
+        try Data().write(to: file)
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        func shown(_ effect: PaneEffect?) -> URL? { if case .some(.showFile(let url)) = effect { url } else { nil } }
+        pane.reload()
+        _ = pane.perform(.open)
+        // ファイルを表示すると、進む先のフォルダを破棄する。
+        _ = pane.perform(.open)
+        pane.goBack()
+        _ = pane.perform(.last)
+        _ = pane.perform(.toggleSelection)
+        pane.visitFile(file)
+        #expect(!pane.isSelecting && shown(pane.handle(.forward)) == file)
+
+        // 前のフォルダまで戻っても、同じ順に進める。
+        pane.goBack()
+        #expect(pane.directory.path == root.path)
+        pane.followHistory(.forward)
+        #expect(pane.directory.path == child.path && shown(pane.handle(.forward)) == file)
+
+        // 続けて入力した操作も1回ずつ数える。ファイルより先へ進む操作は捨てる。
+        for (keys, showsFile): ([PaneCommand], Bool) in [
+            ([.forward], true), ([.forward, .forward], true), ([.forward, .back], false),
+            ([.forward, .forward, .back, .forward], true),
+        ] {
+            pane.goBack()
+            guard case .readHistory(let request) = pane.handle(.forward) else { Issue.record("進めなかった"); return }
+            for key in keys { _ = pane.handle(key) }
+            let effect = pane.apply(request.load())
+            #expect((shown(effect) != nil) == showsFile && pane.directory.path == child.path && !pane.isLoading)
+        }
+
+        // 新しくフォルダへ移ると破棄し、そのフォルダから戻っても残さない。
+        _ = pane.perform(.parent)
+        guard case .noNextDirectory = pane.handle(.forward) else { Issue.record("ファイルの履歴が残った"); return }
+        pane.goBack()
+        #expect(pane.directory.path == child.path && shown(pane.handle(.forward)) == nil)
+    }
+}
+
+@Test func rereadingFocusesTheFileWithoutHistoryAndKeepsALaterJump() throws {
+    try withFolder { root in
+        for name in ["a", "b", "c"] { try Data().write(to: root.appending(component: name)) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        let file = root.appending(component: "b", directoryHint: .notDirectory)
+        let first = pane.reread(focusing: file)
+        #expect(pane.saved.cursorPath == file.path)
+        pane.apply(first.load())
+        #expect(pane.cursorIndex == 1)
+        guard case .noPreviousDirectory = pane.handle(.back) else { Issue.record("同じフォルダが履歴に残った"); return }
+        // 読み込みの間に s で移った行を保つ。
+        let second = pane.reread(focusing: file)
+        pane.jump(to: 2)
+        pane.apply(second.load())
+        #expect(pane.cursorIndex == 2)
+    }
+}
+
 @Test func queuedBackKeysContinueWhileListingAndStaleReadsAreIgnored() throws {
     try withFolder { root in
         let child = root.appending(component: "child", directoryHint: .isDirectory)

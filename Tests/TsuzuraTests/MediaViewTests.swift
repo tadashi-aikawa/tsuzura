@@ -253,6 +253,130 @@ private func silence(seconds: Double) -> Data {
     }
 }
 
+@Test @MainActor func backAndForwardTravelBetweenTheListAndMedia() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = pane.directoryPath, folder = root + "/media"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+        for name in ["a.wav", "z.wav"] { try silence(seconds: 30).write(to: URL(filePath: folder + "/" + name)) }
+        browser.open(.reveal(folder))
+        try await waitFor { pane.directoryPath == folder && pane.table.numberOfRows == 2 && !pane.isLoading }
+        try sendEditorKeys("G\r", in: window)
+        try await waitFor { pane.mediaView != nil }
+        let row = pane.cursorIndex
+        // 表示の先は無いので、進んでも変わらない。
+        try send("i", code: 34, modifiers: .command, to: window)
+        #expect(pane.mediaView != nil)
+        // 長押ししても、一覧の前のフォルダまでは戻らない。
+        try send("o", code: 31, modifiers: .command, to: window)
+        try send("o", code: 31, modifiers: .command, isARepeat: true, to: window)
+        #expect(pane.mediaView == nil && pane.cursorIndex == row && pane.directoryPath == folder && !pane.isLoading)
+        #expect(window.firstResponder === pane.table && browser.activePane === pane)
+        // カーソルを動かしてから進んでも、同じファイルを表示する。
+        try sendEditorKeys("gg", in: window)
+        try send("i", code: 34, modifiers: .control, to: window)
+        try await waitFor { pane.mediaView?.url.lastPathComponent == "z.wav" }
+        #expect(pane.cursorIndex == row)
+        // 前のフォルダまで戻ると、続けて2回進んで同じファイルを表示する。
+        for _ in 0..<2 { try send("o", code: 31, modifiers: .command, to: window) }
+        try await waitFor { pane.directoryPath == root && !pane.isLoading }
+        for _ in 0..<2 { try send("i", code: 34, modifiers: .command, to: window) }
+        try await waitFor { pane.mediaView != nil }
+        #expect(pane.directoryPath == folder)
+        // フォルダを読む間に別のキーを打つと、フォルダへは移るが、ファイルは表示しない。
+        for _ in 0..<2 { try send("o", code: 31, modifiers: .command, to: window) }
+        try await waitFor { pane.directoryPath == root && !pane.isLoading }
+        for _ in 0..<2 { try send("i", code: 34, modifiers: .command, to: window) }
+        try sendEditorKeys("\u{1b}", in: window)
+        try await waitFor { pane.directoryPath == folder && !pane.isLoading }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(pane.mediaView == nil)
+        // ファイルを確かめる間のクリックでもやめる。
+        try send("i", code: 34, modifiers: .command, to: window)
+        pane.invalidateFeedback()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(pane.mediaView == nil)
+        // Escで戻っても進める。消えたファイルは表示せず、理由を示す。
+        try send("i", code: 34, modifiers: .command, to: window)
+        try await waitFor { pane.mediaView != nil }
+        try sendEditorKeys("\u{1b}", in: window)
+        #expect(pane.mediaView == nil && browser.panes.count == 1)
+        try FileManager.default.removeItem(atPath: folder + "/z.wav")
+        try send("i", code: 34, modifiers: .command, to: window)
+        try await waitFor { pane.statusMessage == "z.wav を表示できません" }
+        #expect(pane.mediaView == nil)
+    }
+}
+
+@Test(arguments: ["h", "-", "Ctrl+O"]) @MainActor
+func folderKeysShowTheListInTheExternalMediaTab(key: String) async throws {
+    try await withBrowser { browser, window in
+        let origin = browser.activePane
+        let files = try await addMedia(["a.wav", "b.wav"], in: browser)
+        browser.open(.view(files[0].path))
+        try await waitFor { browser.activePane.mediaView != nil && !browser.activePane.isLoading }
+        let pane = browser.activePane
+        if key == "Ctrl+O" {
+            try send("o", code: 31, modifiers: .control, to: window)
+        } else {
+            try sendEditorKeys(key, in: window)
+            window.sendEvent(try editorKeyEvent(key, [], key, isARepeat: true, in: window))
+        }
+        #expect(browser.activePane === pane && browser.panes.count == 2 && pane.mediaView == nil)
+        #expect(pane.directoryPath == origin.directoryPath && pane.saved.cursorPath == files[0].path)
+        #expect(window.firstResponder === pane.table && !pane.isLoading)
+        // 開いたばかりのタブなので、戻る先は無い。
+        try send("o", code: 31, modifiers: .command, to: window)
+        #expect(pane.statusMessage == "戻る先のフォルダがありません" && !pane.isLoading)
+        // 一覧へ移ったタブは利用者が使い始めているので、次のファイルは新しいタブで開く。
+        browser.open(.view(files[1].path))
+        try await waitFor { browser.activePane.mediaView?.url == files[1] }
+        #expect(browser.activePane !== pane && browser.panes.count == 3)
+    }
+}
+
+@Test(arguments: ["\u{1b}", "h"]) @MainActor
+func splitMediaClosesWithEscapeAndShowsItsFolderWithH(key: String) async throws {
+    try await withBrowser { browser, window in
+        let origin = browser.activePane
+        _ = try await addMedia(["z.wav"], in: browser)
+        try sendEditorKeys("G", in: window)
+        try send("\r", code: 36, modifiers: .command, to: window)
+        try await waitFor { browser.activePane.mediaView != nil && !browser.activePane.isLoading }
+        let pane = browser.activePane
+        #expect(pane !== origin && origin.workspace?.panes.count == 2)
+        try sendEditorKeys(key, in: window)
+        if key == "h" {
+            #expect(browser.activePane === pane && pane.mediaView == nil && pane.cursorIndex == origin.cursorIndex)
+            try send("o", code: 31, modifiers: .command, to: window)
+            #expect(pane.statusMessage == "戻る先のフォルダがありません" && !pane.isLoading)
+        } else {
+            #expect(browser.activePane === origin && origin.workspace?.panes.count == 1)
+        }
+    }
+}
+
+@Test @MainActor func quitClosesTheMediaTabUnlessItIsTheLast() async throws {
+    try await withBrowser { browser, window in
+        let origin = browser.activePane
+        _ = try await addMedia(["z.wav"], in: browser)
+        try sendEditorKeys("t", in: window)
+        let pane = browser.activePane
+        try await waitFor { !pane.isLoading }
+        // 一覧から開いた表示でも、q はタブを閉じる。
+        try sendEditorKeys("G\r", in: window)
+        try await waitFor { pane.mediaView != nil }
+        try sendEditorKeys("q", in: window)
+        #expect(browser.activePane === origin && browser.panes.count == 1)
+        // 最後のタブでは一覧へ戻る。長押しでアプリを隠さない。
+        try sendEditorKeys("G\r", in: window)
+        try await waitFor { origin.mediaView != nil }
+        try sendEditorKeys("q", in: window)
+        window.sendEvent(try editorKeyEvent("q", [], "q", isARepeat: true, in: window))
+        #expect(origin.mediaView == nil && browser.activePane === origin && window.firstResponder === origin.table)
+    }
+}
+
 @Test @MainActor func externalPathsLeaveTheMediaView() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         let files = try await addMedia(["a.wav"], in: browser)

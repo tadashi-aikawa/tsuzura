@@ -7,6 +7,7 @@ struct DirectoryVisit: Sendable {
     let cursorEntry: FileEntry?
     let changedCursorName: String?
     let lostSelectionNames: [String]
+    var forwardFile: URL?
     var cursorRemovedByOperation = false
 }
 
