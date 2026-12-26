@@ -76,6 +76,36 @@ private func withFolder(in parent: URL = FileManager.default.temporaryDirectory,
     #expect(PaneKeys.interpret(g, after: [g], mode: .textEntry) == .unhandled)
 }
 
+@Test func listNavigationKeysRespectModeAndPageBounds() throws {
+    for (key, command): (String, PaneCommand) in [
+        ("\u{f700}", .up), ("\u{f701}", .down), ("\u{f702}", .parent), ("\u{f703}", .enterFolder),
+        ("\u{f729}", .first), ("\u{f72b}", .last), ("\u{f72c}", .pageUp), ("\u{f72d}", .pageDown),
+    ] {
+        #expect(PaneKeys.interpret(KeyStroke(key), after: [], mode: .navigation, isSelecting: true) == .command(command))
+        #expect(PaneKeys.interpret(KeyStroke(key), after: [], mode: .textEntry) == .unhandled)
+    }
+    try withFolder { root in
+        for i in 0..<6 { try Data().write(to: root.appending(component: "\(i)")) }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        pane.reload()
+        pane.placeCursor(at: 1)
+        _ = pane.handle(.toggleSelection)
+        _ = pane.handle(.pageDown, pageSize: 3)
+        #expect(pane.cursorIndex == 4 && pane.selectedPaths.count == 4)
+        _ = pane.handle(.pageDown, pageSize: 3)
+        #expect(pane.cursorIndex == 5 && pane.selectedPaths.count == 5)
+        _ = pane.handle(.pageUp, pageSize: 3)
+        #expect(pane.cursorIndex == 2 && pane.selectedPaths.count == 2)
+        _ = pane.handle(.pageUp, pageSize: 3)
+        #expect(pane.cursorIndex == 0 && pane.selectedPaths.count == 2)
+        let read = try pane.requireReload()
+        _ = pane.handle(.pageDown, pageSize: 3)
+        _ = pane.handle(.last)
+        #expect(pane.cursorIndex == 0)
+        pane.apply(read.load())
+    }
+}
+
 @Test func sortKeysWorkDuringSelectionAndLoading() throws {
     let comma = KeyStroke(",")
     for (key, order): (KeyStroke, PaneSortOrder) in [
@@ -957,6 +987,7 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
         for (index, entry) in pane.entries.enumerated() where entry.name != "ZFolder" {
             pane.placeCursor(at: index)
             #expect(!entry.isDirectory)
+            #expect(pane.perform(.enterFolder) == nil)
             #expect(pane.perform(.open)?.path == entry.path)
             #expect(pane.directory.path == root.path)
         }

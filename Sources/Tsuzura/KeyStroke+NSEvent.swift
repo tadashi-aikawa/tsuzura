@@ -23,24 +23,6 @@ extension NSEvent {
 
 extension KeyStroke {
     @MainActor
-    init?(navigationEvent event: NSEvent) {
-        // 矢印には単押しでも .function と .numericPad が付く。Shift だけを移動先の区別に使う。
-        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        let key: String? = switch Int(event.keyCode) {
-        case kVK_UpArrow: "\u{f700}"
-        case kVK_DownArrow: "\u{f701}"
-        case kVK_PageUp: "\u{f72c}"
-        case kVK_PageDown: "\u{f72d}"
-        default: nil
-        }
-        if let key, flags.isEmpty || flags == .shift {
-            self.init(key, modifiers: flags == .shift ? .shift : [])
-        } else {
-            self.init(event: event)
-        }
-    }
-
-    @MainActor
     init?(jumpEvent event: NSEvent) {
         // Optionで直接打てる記号も照合する。IMEの入力コンテキストには渡さない。
         if event.modifierFlags.contains(.option), event.modifierFlags.intersection([.command, .control]).isEmpty,
@@ -78,17 +60,6 @@ extension KeyStroke {
 
     @MainActor
     init?(event: NSEvent, editor: Bool = false) {
-        if editor, event.modifierFlags.intersection([.control, .command, .option, .shift]).isEmpty {
-            switch Int(event.keyCode) {
-            case kVK_UpArrow: self.init("\u{f700}"); return
-            case kVK_DownArrow: self.init("\u{f701}"); return
-            case kVK_LeftArrow: self.init("\u{f702}"); return
-            case kVK_RightArrow: self.init("\u{f703}"); return
-            case kVK_Delete: self.init("\u{7f}"); return
-            default: break
-            }
-        }
-        guard let layout = ASCIIKeyboardLayout(), let key = layout.key(for: event.keyCode) else { return nil }
         // .functionは矢印キーにも立つ。文字と組み合わせる修飾キーだけをCoreへ渡す。
         var modifiers: Modifiers = []
         let flags = event.modifierFlags
@@ -96,6 +67,21 @@ extension KeyStroke {
         if flags.contains(.control) { modifiers.insert(.control) }
         if flags.contains(.option) { modifiers.insert(.option) }
         if flags.contains(.command) { modifiers.insert(.command) }
+        if !editor || modifiers.isEmpty {
+            switch Int(event.keyCode) {
+            case kVK_UpArrow: self.init("\u{f700}", modifiers: modifiers); return
+            case kVK_DownArrow: self.init("\u{f701}", modifiers: modifiers); return
+            case kVK_LeftArrow: self.init("\u{f702}", modifiers: modifiers); return
+            case kVK_RightArrow: self.init("\u{f703}", modifiers: modifiers); return
+            case kVK_Delete where editor: self.init("\u{7f}"); return
+            case kVK_Home where !editor: self.init("\u{f729}", modifiers: modifiers); return
+            case kVK_End where !editor: self.init("\u{f72b}", modifiers: modifiers); return
+            case kVK_PageUp where !editor: self.init("\u{f72c}", modifiers: modifiers); return
+            case kVK_PageDown where !editor: self.init("\u{f72d}", modifiers: modifiers); return
+            default: break
+            }
+        }
+        guard let layout = ASCIIKeyboardLayout(), let key = layout.key(for: event.keyCode) else { return nil }
         if modifiers.contains(.shift), let shifted = layout.key(for: event.keyCode, shifted: true),
            editor || shifted == "=" || shifted == ":" || shifted == "?" {
             self.init(shifted, modifiers: modifiers.subtracting(.shift))

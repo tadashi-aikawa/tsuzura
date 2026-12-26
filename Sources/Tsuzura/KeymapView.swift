@@ -61,10 +61,12 @@ final class KeymapView: NSView {
     ]
     private static let explorerSections: [Section] = [
         ("移動と表示", [
-            ("j  k", "下・上へ"),
+            ("j  k or ↓  ↑", "下・上へ"),
             ("Space  j  k", "Git差分のある次・前の項目へ"),
-            ("gg  G", "先頭・末尾へ"),
-            ("h or -", "親フォルダへ"),
+            ("gg  G or Home  End", "先頭・末尾へ"),
+            ("PageUp  PageDown", "1ページ上・下へ"),
+            ("h or - or ←", "親フォルダへ"),
+            ("→", "フォルダに入る"),
             ("l or Enter", "開く"),
             ("gx", "既定のアプリで開く"),
             ("Ctrl+O or ⌘O", "履歴を戻る"),
@@ -203,7 +205,7 @@ final class KeymapView: NSView {
         }
     }
 
-    private static let rowHeight: CGFloat = 24
+    private let rowHeight: CGFloat
     private static let padding: CGFloat = 22
     private static let headerHeight: CGFloat = 44
 
@@ -218,6 +220,7 @@ final class KeymapView: NSView {
 
     init(_ context: Context) {
         self.context = context
+        rowHeight = context == .explorer ? 21 : 24
         title = NSTextField(labelWithString: context.rawValue + "のキーマップ")
         super.init(frame: .zero)
         addSubview(panel)
@@ -249,14 +252,14 @@ final class KeymapView: NSView {
         case .explorer: Self.explorerSections + [tabs]
         case .editor: Self.editorSections
         }
-        groups = sections.map(Self.makeGroup)
+        groups = sections.map { Self.makeGroup($0, rowHeight: rowHeight) }
         for group in groups { rows.addSubview(group) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     // キーの幅はグループごとに実測し、説明文の開始位置をそろえる。
-    private static func makeGroup(_ section: Section) -> NSView {
+    private static func makeGroup(_ section: Section, rowHeight: CGFloat) -> NSView {
         let group = NSView()
         let height = 26 + rowHeight * CGFloat(section.1.count)
         let heading = NSTextField(labelWithString: section.0)
@@ -394,8 +397,8 @@ final class KeymapView: NSView {
     func handle(_ key: KeyStroke?) {
         let clip = scroll.contentView
         let step: CGFloat = switch key {
-        case KeyStroke("j"), KeyStroke("\u{f701}"): Self.rowHeight
-        case KeyStroke("k"), KeyStroke("\u{f700}"): -Self.rowHeight
+        case KeyStroke("j"), KeyStroke("\u{f701}"): rowHeight
+        case KeyStroke("k"), KeyStroke("\u{f700}"): -rowHeight
         case KeyStroke("\u{f72d}"): clip.bounds.height
         case KeyStroke("\u{f72c}"): -clip.bounds.height
         case KeyStroke("d"), KeyStroke(" "): clip.bounds.height / 2

@@ -5,6 +5,7 @@ public enum PathCopyFormat: Equatable, Sendable {
 public enum PaneCommand: Equatable, Sendable {
     case down, up, first, last, parent, gitRoot, gitChanges, gitView, gitRepositories, open, back, forward
     case openInSplit(SplitAxis)
+    case enterFolder, pageUp, pageDown
     case moveToGitChange(SearchDirection)
     case copy, cut, paste, trash, rename, create, undo, redo
     case copyPath(PathCopyFormat)
@@ -80,6 +81,10 @@ public enum PaneKeys {
 
     private static let bindings: [[KeyStroke]: PaneCommand] = [
         [KeyStroke("j")]: .down, [KeyStroke("k")]: .up,
+        [KeyStroke("\u{f700}")]: .up, [KeyStroke("\u{f701}")]: .down,
+        [KeyStroke("\u{f702}")]: .parent, [KeyStroke("\u{f703}")]: .enterFolder,
+        [KeyStroke("\u{f729}")]: .first, [KeyStroke("\u{f72b}")]: .last,
+        [KeyStroke("\u{f72c}")]: .pageUp, [KeyStroke("\u{f72d}")]: .pageDown,
         [KeyStroke(" "), KeyStroke("j")]: .moveToGitChange(.forward),
         [KeyStroke(" "), KeyStroke("k")]: .moveToGitChange(.backward),
         [KeyStroke("g"), KeyStroke("g")]: .first, [KeyStroke("g", modifiers: .shift)]: .last,

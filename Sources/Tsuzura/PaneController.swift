@@ -1788,7 +1788,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 default: break
                 }
             }
-            let effect = state.handle(command)
+            let pageSize = command == .pageUp || command == .pageDown
+                ? Int(table.visibleRect.height / (table.rowHeight + table.intercellSpacing.height)) : 1
+            let effect = state.handle(command, pageSize: pageSize)
             switch command {
             case .nextMatch, .previousMatch:
                 if !state.isLoading { highlightedNameQuery = state.searchTerm }

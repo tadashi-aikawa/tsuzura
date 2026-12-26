@@ -245,7 +245,7 @@ public struct PaneState {
         return cursorIndex.map { [entries[$0].reference] } ?? []
     }
 
-    public mutating func handle(_ command: PaneCommand) -> PaneEffect {
+    public mutating func handle(_ command: PaneCommand, pageSize: Int = 1) -> PaneEffect {
         // 行に依存するキーは読み込み中に捨てる。再生すると、次の一覧で別のファイルを開きうる。
         // フォルダを遡る操作と履歴は一覧に頼らない。
         guard inputMode == .navigation, !isLoading || command.canRunWhileLoading else { return .none }
@@ -331,16 +331,20 @@ public struct PaneState {
         case .openInSplit(let axis):
             guard let index = cursorIndex else { return .none }
             return .openInSplit(axis, entries[index])
-        case .open:
+        case .open, .enterFolder:
             guard let index = cursorIndex else { break }
             let entry = entries[index]
-            guard entry.isDirectory else { return .open(entry.url) }
+            guard entry.isDirectory else { return command == .open ? .open(entry.url) : .none }
             return .read(navigate(to: entry.url, preferredPath: nil))
         case .openExternally:
             guard let index = cursorIndex, !entries[index].isDirectory else { return .none }
             return .open(entries[index].url)
         case .down: placeCursor(at: (cursorIndex ?? -1) + 1)
         case .up: placeCursor(at: (cursorIndex ?? 1) - 1)
+        case .pageUp, .pageDown:
+            guard let index = cursorIndex else { break }
+            let rows = min(entries.count, max(1, pageSize))
+            placeCursor(at: command == .pageUp ? max(0, index - rows) : min(entries.count - 1, index + rows))
         case .first: placeCursor(at: 0)
         case .last: placeCursor(at: entries.count - 1)
         }

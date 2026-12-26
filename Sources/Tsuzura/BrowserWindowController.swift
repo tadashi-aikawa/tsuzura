@@ -880,7 +880,7 @@ class BrowserWindow: NSWindow {
         if let keymap {
             if event.type == .keyDown {
                 if let browser = windowController as? BrowserWindowController, handleTabShortcut(event, in: browser) { return }
-                let key = KeyStroke(navigationEvent: event)
+                let key = KeyStroke(event: event)
                 if key == KeyStroke("\u{1b}") || key == KeyStroke("q") || key == KeyStroke("?") {
                     if !event.isARepeat {
                         heldJumpKeys.insert(event.keyCode)
@@ -1088,8 +1088,7 @@ class BrowserWindow: NSWindow {
             return browser.activePane.handle(key: KeyStroke(jumpEvent: event))
         }
         let pane = browser.activePane
-        let key = pane.gitView != nil && pane.fileEditor == nil
-            ? KeyStroke(navigationEvent: event) : KeyStroke(event: event, editor: pane.fileEditor != nil)
+        let key = KeyStroke(event: event, editor: pane.fileEditor != nil)
         let handled = pane.handle(key: key)
         if browser.workspace.isJumping { heldJumpKeys.insert(event.keyCode) }
         // 入力欄を開いたキー(Gitビューの /)の繰り返しも、離すまで欄へ渡さない。
