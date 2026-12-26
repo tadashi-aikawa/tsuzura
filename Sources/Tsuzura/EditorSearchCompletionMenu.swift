@@ -13,7 +13,11 @@ final class EditorSearchCompletionMenu {
     init(in pane: NSView, above field: NSTextField, editor: FileEditorView) {
         self.field = field
         self.editor = editor
-        list.availableHeight = { [weak editor] in editor?.bounds.height ?? 0 }
+        list.availableHeight = { [weak editor] in
+            // 検索を始めてすぐ補完すると、検索欄の分だけ本文が縮む前の高さが残っている。
+            editor?.superview?.layoutSubtreeIfNeeded()
+            return editor?.bounds.height ?? 0
+        }
         list.translatesAutoresizingMaskIntoConstraints = false
         pane.addSubview(list)
         NSLayoutConstraint.activate([
