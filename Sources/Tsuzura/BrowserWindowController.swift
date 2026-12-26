@@ -52,10 +52,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     private(set) var warmUpTask: Task<Void, Never>?
     private var isDispatchingPaneClick = false
     private var isPreviewEnabled: Bool { !defaults.bool(forKey: hiddenKey) }
+    /// 外から渡されたメディアを最後に表示したペイン。次に渡されたファイルで使い回す。
+    private weak var externalMediaPane: PaneController?
     private var shouldShowPreview: Bool {
         guard isPreviewEnabled else { return false }
         if activePane.isChoosingLocation { return true }
-        if activePane.gitView != nil { return false }
+        if activePane.gitView != nil || activePane.mediaView != nil { return false }
         guard let editor = activePane.fileEditor else { return true }
         return PreviewController.showsPreviewWhileEditing(editor.file.target)
     }
@@ -176,7 +178,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             updatePreview(immediately: immediately)
         }
         tab.togglePreview = { [weak self] in self?.togglePreview() }
-        tab.didChangeLayout = { [weak self] in
+        tab.didChangeLayout = { [weak self, weak tab] in
+            // 分割したタブは利用者が使い始めているので、次に渡されたファイルで差し替えない。
+            if let self, let tab, tab.panes.count > 1, tab.panes.contains(where: { $0 === self.externalMediaPane }) {
+                externalMediaPane = nil
+            }
             self?.updateMinimumSize()
             self?.updateTitle()
             self?.saveTabsSoon()
@@ -198,6 +204,27 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         tab.openListingTab = { [weak self, weak tab] in
             guard let self, workspace === tab else { return nil }
             handleTab(.new)
+            return activePane
+        }
+        tab.openMediaTab = { [weak self, weak tab] url, kind in
+            guard let self, workspace === tab else { return nil }
+            // ドラッグの取り消しでタブの順番が戻るので、番号はそのあとに調べる。
+            tabBar.cancelPress()
+            let origin = tabs.selectedIndex
+            if let index = tabs.items.firstIndex(where: {
+                $0.activePane === externalMediaPane && $0.activePane.showsExternalMedia
+            }) {
+                if index != origin {
+                    selectTab(index)
+                    // 閉じると元のタブへ戻れるよう、使い回すタブも右隣へ移す。
+                    tabs.moveSelected(to: index > origin ? origin + 1 : origin)
+                    updateTitle()
+                }
+            } else {
+                handleTab(.new)
+            }
+            externalMediaPane = activePane
+            activePane.showMedia(url, kind, external: true)
             return activePane
         }
         tab.openGitView = { [weak self, weak tab] reader, reuse in
@@ -251,6 +278,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         switch request {
         case .reveal(let path): activePane.open(path: path)
         case .edit(let path, let line): activePane.open(path: path, edit: true, line: line)
+        case .view(let path): activePane.open(path: path, viewing: true)
         }
     }
 
@@ -365,8 +393,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
                                hasEditor: tab.panes.contains { $0.fileEditor != nil },
                                isUnsaved: tab.panes.contains { $0.fileEditor?.model.dirty == true })
         }
-        let editors = tabs.items.enumerated().compactMap { index, tab in tab.activePane.editorPath.map { (index, $0) } }
-        for ((index, _), folder) in zip(editors, distinguishingFolders(of: editors.map(\.1))) { items[index].folder = folder }
+        let files = tabs.items.enumerated().compactMap { index, tab in tab.activePane.openFilePath.map { (index, $0) } }
+        for ((index, _), folder) in zip(files, distinguishingFolders(of: files.map(\.1))) { items[index].folder = folder }
         tabBar.update(items, selectedIndex: tabs.selectedIndex)
     }
 

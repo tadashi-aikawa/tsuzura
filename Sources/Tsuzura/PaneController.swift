@@ -12,9 +12,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return state.directory.lastPathComponent
     }
     /// タブとタイトルバーに出す名前。
-    var tabTitle: String { fileEditor?.displayURL.lastPathComponent ?? directoryTitle }
-    /// エディターで開いているファイルのパス。ホームは `~` に縮める。
-    var editorPath: String? { fileEditor.map { displayPath($0.displayURL.path, home: home.path) } }
+    var tabTitle: String { openFile?.lastPathComponent ?? directoryTitle }
+    /// エディターかメディアの表示で開いているファイル。
+    private var openFile: URL? { fileEditor?.displayURL ?? mediaView?.url }
+    /// エディターかメディアの表示で開いているファイルのパス。ホームは `~` に縮める。
+    var openFilePath: String? { openFile.map { displayPath($0.path, home: home.path) } }
     var inputMode: InputMode { state.inputMode }
     var isLoading: Bool { state.isLoading }
     var cursorIndex: Int? { state.cursorIndex }
@@ -33,9 +35,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     private var previewRevision: UInt64 = 0
     var cursorDidChange: (() -> Void)?
-    /// フォルダ・エディターで開いているファイル・未保存の変更の有無のどれかが変わったか、Gitビューがグラフを読み直した。
+    /// フォルダ・開いているファイル・未保存の変更の有無のどれかが変わったか、Gitビューがグラフを読み直した。
     var titleDidChange: (() -> Void)?
-    private var shownEditor: (path: String, unsaved: Bool)?
+    private var shownFile: (path: String, unsaved: Bool)?
     var togglePreview: (() -> Void)?
     var openExternally: (URL) -> Void = { if !NSWorkspace.shared.open($0) { NSSound.beep() } }
     private(set) var fileEditor: FileEditorView?
@@ -46,8 +48,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let gitPath: String?
     }
     private var fileJumps = EditorFileJumpList<OpenedFile>()
-    /// 一覧を表示せずにエディターで始めたペイン。エディターを終えたら、一覧へ戻らずペインを閉じる。
-    private var closesWithEditor = false
+    /// 一覧を表示せずにエディターかメディアの表示で始めたペイン。終えたら、一覧へ戻らずペインを閉じる。
+    private var closesWithFile = false
+    /// 画像・動画・音声・3Dモデルの表示。エディターと同じく一覧に重ね、同時には開かない。
+    private(set) var mediaView: MediaView?
+    /// 外から渡されたファイルを表示しているか。次に渡されたファイルも、このペインで表示する。
+    private(set) var showsExternalMedia = false
     private(set) var fileJumpTask: Task<Void, Never>?
     // 前後のファイルを読んでいる間に続けて入力した Ctrl+O(偽)と Ctrl+I(真)。
     private var queuedFileJumps: [Bool] = []
@@ -56,7 +62,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var focusOpenEditor: ((URL, EditorFile?) -> PaneController?)?
     private(set) var gitView: GitView?
     private var gitViewTop: NSLayoutConstraint?
-    var preferredResponder: NSView { commitPanel?.editor.textView ?? fileEditor?.textView ?? gitView ?? table as NSView }
+    var preferredResponder: NSView {
+        commitPanel?.editor.textView ?? fileEditor?.textView ?? mediaView ?? gitView ?? table as NSView
+    }
     var layoutCommand: ((LayoutCommand) -> Void)?
     weak var workspace: PaneWorkspace?
     private var jumpQuery: String?
@@ -759,7 +767,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let gitReader {
             initial = PaneState(directory: gitReader.root, fileSystem: state.fileSystem)
             initial.showsHiddenFiles = state.showsHiddenFiles
-        } else if let file = fileEditor?.displayURL, gitView != nil || !isListing(folderOf: file) {
+        } else if let file = openFile, gitView != nil || !isListing(folderOf: file) {
             // Gitビューのペインの一覧は作業ツリーのルートのまま。編集中のファイルのフォルダを開く。
             initial = state.copy(focusing: file)
         } else {
@@ -774,9 +782,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return copy
     }
 
-    /// 次の起動で戻す状態。エディターを開いているペインは、そのファイルにカーソルを合わせた一覧として戻す。
+    /// 次の起動で戻す状態。ファイルを開いているペインは、そのファイルにカーソルを合わせた一覧として戻す。
     var saved: SavedTabs.Pane {
-        guard let file = fileEditor?.displayURL else { return state.saved }
+        guard let file = openFile else { return state.saved }
         var saved = state.copy(focusing: file).saved
         if isListing(folderOf: file) { saved.sortOrder = state.saved.sortOrder }
         return saved
@@ -796,6 +804,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         workspace?.cancelJump()
         if fileEditor != nil, searchField != nil { finishSearch(committing: nil) }
         fileEditor?.model.cancelPending()
+        mediaView?.pendingKeys = []
         quickSwitchPrefix = nil
         let wasEnteringCommand = prefixKeys.commandLine != nil || gitView?.keys.commandLine != nil
         gitView?.keys = GitViewKeys()
@@ -832,6 +841,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         cancelFileJump()
         isClosed = true
         fileEditor?.detach()
+        mediaView?.stop()
         gitView?.stop()
         invalidateFeedback()
         operations.unregister(self)
@@ -874,7 +884,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     /// 確かめている間に利用者がキー・行のクリック・パスの入力で操作したら、渡されたパスへは移らない。
     /// `edit` なら続けて、編集できるファイルを編集画面で開き、`line` があればその行へ移る。
     /// 編集できないファイルは既定のアプリで開かず、カーソルを合わせたままにする。
-    func open(path: String, edit: Bool = false, line: Int? = nil) {
+    /// `viewing` なら移らずに、メディアを右隣のタブで表示する。表示できないものは理由だけを出す。
+    func open(path: String, edit: Bool = false, line: Int? = nil, viewing: Bool = false) {
         guard !isClosed else { return }
         cancelInput()
         cancelExternalOpen()
@@ -891,6 +902,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("パスが見つかりません")
                 return
             }
+            if viewing {
+                var media: (url: URL, kind: MediaKind)?
+                if case .file(let url) = destination {
+                    media = await FileIO.run { MediaKind(url, in: fileSystem) }.map { (url, $0) }
+                    guard !Task.isCancelled, !isClosed, canOpenExternalPath() else { return }
+                }
+                guard let (url, kind) = media else {
+                    setStatus("画像・動画・音声・3Dモデルとして表示できません")
+                    return
+                }
+                setStatus("")
+                _ = leavingInsertAsTyped { workspace?.openMediaTab?(url, kind) }
+                return
+            }
             if gitView != nil {
                 setStatus("")
                 // 別名で開いている場合も、一覧のEnterと同じ照合をタブの作成前に行う。
@@ -901,7 +926,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     if moveToOpenEditor(url, file, line: line) { return }
                 }
                 guard let pane = leavingInsertAsTyped({ workspace?.openListingTab?() }) else { return }
-                pane.open(destination, edit: edit, line: line, closesWithEditor: true)
+                pane.open(destination, edit: edit, line: line, closesWithFile: true)
             } else {
                 open(destination, edit: edit, line: line)
             }
@@ -921,9 +946,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return fileEditor.keepingInsertAsTyped(leave)
     }
 
-    private func open(_ destination: PathDestination, edit: Bool, line: Int? = nil, closesWithEditor: Bool = false) {
+    private func open(_ destination: PathDestination, edit: Bool, line: Int? = nil, closesWithFile: Bool = false) {
         let editor = fileEditor
-        let closesWithEditor = closesWithEditor || self.closesWithEditor
+        let closesWithFile = closesWithFile || self.closesWithFile
         // 同じファイルをもう編集画面で開いていれば、未保存でも閉じずにそのまま使う。
         // 正規化の違う別名を同じとみなさないよう、分割ペインの照合と同じくUTF-8のバイトで比べる。
         if edit, case .file(let url) = destination, let editor,
@@ -938,10 +963,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             removeFileEditor(editor)
         }
+        let media = mediaView
+        removeMediaView()
         setStatus("")
         let request = state.navigate(to: destination)
         render()
-        if editor != nil, isActivePane { view.window?.makeFirstResponder(table) }
+        if editor != nil || media != nil, isActivePane { view.window?.makeFirstResponder(table) }
         load(request)
         guard edit, case .file(let url) = destination else { return }
         fileRead?.cancel()
@@ -952,7 +979,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 setStatus("ファイルが見つかりません")
                 return
             }
-            openEditor(url, line: line, openingExternally: false, closesWithEditor: closesWithEditor)
+            openEditor(url, line: line, openingExternally: false, closesWithFile: closesWithFile)
             // ファイルの読み込みも、利用者の操作で取り消せるようにする。
             externalEditTask = fileRead
         }
@@ -1139,6 +1166,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func applicationDidBecomeActive() {
         gitStatusLoader.invalidatePreviewCache()
+        mediaView?.reloadIfChanged()
         if isActivePane, fileEditor == nil, pushPanel?.phase != .confirming, let gitView, gitView.fetchTrigger == nil {
             gitView.fetchTrigger = .activation
         }
@@ -1536,6 +1564,59 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return true
     }
 
+    /// メディアの表示中のキー。背後の一覧を動かさないよう、使うものだけを選んで受ける。
+    private func handle(_ key: KeyStroke?, in media: MediaView) -> Bool {
+        if !awaitingPrefixKey, key == KeyStroke("w", modifiers: .command) || key == KeyStroke("q", modifiers: .command) {
+            return false
+        }
+        let previousCommandLine = prefixKeys.commandLine
+        let command: PaneCommand
+        switch prefixKeys.interpret(key, mode: .navigation) {
+        case .consumed:
+            media.pendingKeys = []
+            updateStatus()
+            return true
+        case .command(let layout):
+            media.pendingKeys = []
+            layoutCommand?(layout)
+            return true
+        case .paneCommand(let paneCommand):
+            command = paneCommand
+        case .pass:
+            let pending = media.pendingKeys
+            media.pendingKeys = []
+            if key == KeyStroke(" ") {
+                if !lastKeyWasRepeat { media.togglePlayback() }
+                return true
+            }
+            switch PaneKeys.interpret(key, after: pending, mode: .navigation) {
+            case .command(let paneCommand): command = paneCommand
+            case .pending(let keys):
+                // 続きを待つのは、表示中に使う `g` と `Z` だけ。`d` などを待つと、次の `q` や `gx` を取りこぼす。
+                let quits = keys.first == KeyStroke("z", modifiers: .shift)
+                guard quits || keys.first == KeyStroke("g") else { return true }
+                media.pendingKeys = keys
+                // Z を長押ししただけで ZZ にしない。
+                if quits { holdsLastKey = true }
+                return true
+            case .unhandled, .consumeUntilKeyUp: return true
+            }
+        }
+        if previousCommandLine != nil { updateStatus() }
+        switch command {
+        case .closeOrHide, .cancelSelection:
+            // 表示を終えたあとの一覧やタブを、長押しの続きで閉じない。
+            holdsLastKey = true
+            closeMediaView()
+        case .openExternally:
+            holdsLastKey = true
+            openExternally(media.url)
+        case .tab(let action): workspace?.tabCommand?(action)
+        default: break
+        }
+        return true
+    }
+
     func handle(key: KeyStroke?) -> Bool {
         invalidateFeedback()
         // 渡されたパスを確かめている間にキーを打ったら、利用者の操作を優先して渡されたパスへは移らない。
@@ -1550,6 +1631,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard locationEntry == nil else { return false }
             return handle(key, in: editor)
         }
+        if let mediaView { return handle(key, in: mediaView) }
         // 未割り当てのキーも一覧には渡さない。メニューの操作は一覧と同じ条件で通す。
         if let gitView {
             guard locationEntry == nil else { return false }
@@ -2111,7 +2193,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let file {
             let opened = pane.replaceEditor(with: file)
             if let line { opened.go(toLine: line, recordingJump: false) }
-            pane.closesWithEditor = true
+            pane.closesWithFile = true
         } else {
             pane.open(destination, edit: false)
         }
@@ -2232,19 +2314,72 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private enum EditorTarget { case preferExisting, current, split(SplitAxis) }
 
-    /// `openingExternally` が偽なら、編集できないファイルを既定のアプリで開かない。
+    /// 一覧に重ねてメディアを表示する。背後の一覧も移し、閉じるとそのファイルの行へ戻れるようにする。
+    /// `external` なら外から渡されたファイルとして、閉じるとペインも閉じる。
+    func showMedia(_ url: URL, _ kind: MediaKind, external: Bool = false) {
+        let closesPane = external || closesWithFile
+        removeMediaView()
+        closesWithFile = closesPane
+        showsExternalMedia = external
+        // 使い回すペインに、前のファイルの失敗を残さない。
+        setStatus("")
+        showInListing(url)
+        let media = MediaView(url: url, kind: kind, fileSystem: state.fileSystem)
+        mediaView = media
+        media.failed = { [weak self, weak media] in
+            guard let self, let media, mediaView === media else { return }
+            setStatus("表示できません。gx で既定のアプリで開けます")
+        }
+        media.willReload = { [weak self, weak media] in
+            guard let self, let media, mediaView === media else { return }
+            setStatus("")
+        }
+        media.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(media, positioned: .above, relativeTo: scroll)
+        NSLayoutConstraint.activate([
+            media.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            media.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            media.topAnchor.constraint(equalTo: scroll.topAnchor),
+            media.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+        ])
+        render()
+        if isActivePane { view.window?.makeFirstResponder(media) }
+    }
+
+    private func removeMediaView() {
+        guard let media = mediaView else { return }
+        mediaView = nil
+        closesWithFile = false
+        showsExternalMedia = false
+        media.stop()
+        media.removeFromSuperview()
+    }
+
+    /// メディアの表示を終える。一覧を経ずに開いたペインなら閉じる。最後のタブなら一覧を残す。
+    private func closeMediaView() {
+        if closesWithFile {
+            workspace?.closePane(self)
+            if isClosed { return }
+        }
+        removeMediaView()
+        setStatus("")
+        render()
+        if isActivePane { view.window?.makeFirstResponder(preferredResponder) }
+    }
+
+    /// `openingExternally` が偽なら、編集できないファイルをメディアの表示や既定のアプリで開かない。
     private func openEditor(_ url: URL, target: EditorTarget = .preferExisting, grepOffset: Int? = nil, line: Int? = nil,
-                            openingExternally: Bool = true, closesWithEditor: Bool = false) {
+                            openingExternally: Bool = true, closesWithFile: Bool = false) {
         guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
         fileRead?.cancel()
         // 既定のアプリで開く場合に空のペインが残らないよう、本文が確定してから分割する。
         func destination() -> PaneController? {
             if case .split(let axis) = target {
                 let pane = workspace?.openSplitPane(axis)
-                pane?.closesWithEditor = true
+                pane?.closesWithFile = true
                 return pane
             }
-            self.closesWithEditor = closesWithEditor
+            self.closesWithFile = closesWithFile
             return self
         }
         // 一覧からは指定のペインで本文を共有する。全文検索や外部からの依頼は元の位置へ移る。
@@ -2262,15 +2397,20 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         if reuse(nil) { return }
         fileRead = Task { [weak self, fs = state.fileSystem] in
-            let file = await FileIO.run { try? fs.readEditorFile(url) }
-            guard let self, !Task.isCancelled, !isClosed, isActivePane, fileEditor == nil,
+            let (file, media) = await FileIO.run {
+                let file = try? fs.readEditorFile(url)
+                return (file, file == nil ? MediaKind(url, in: fs) : nil)
+            }
+            guard let self, !Task.isCancelled, !isClosed, isActivePane, fileEditor == nil, mediaView == nil,
                   gitView == nil, state.cursorPath == url.path,
                   state.inputMode == .navigation else { return }
             if state.isSelecting {
                 guard case .split = target else { return }
             }
             guard let file else {
-                if grepOffset == nil && openingExternally { openExternally(url) }
+                if grepOffset == nil && openingExternally {
+                    if let media { destination()?.showMedia(url, media) } else { openExternally(url) }
+                }
                 if !openingExternally { setStatus("このファイルはエディターで開けません") }
                 return
             }
@@ -2305,7 +2445,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     /// `:q` や `:wq` などでエディターを終える。一覧を経ずに開いたペインなら閉じる。
     private func quitEditor(force: Bool) {
-        let closesPane = closesWithEditor
+        let closesPane = closesWithFile
         leaveEditor(force: force)
         if closesPane, fileEditor == nil { workspace?.closePane(self) }
     }
@@ -2330,7 +2470,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         cancelFileJump()
         if !keepingFileJumps {
             fileJumps = EditorFileJumpList()
-            closesWithEditor = false
+            closesWithFile = false
         }
         fileEditor = nil
         editor.detach()
@@ -2391,6 +2531,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 .filter { !$0.isEmpty }.joined(separator: "　")
             statusLabel.toolTip = statusLabel.stringValue
             positionLabel.stringValue = "\(model.row + 1), \(model.column + 1)"
+            return
+        }
+        if mediaView != nil {
+            statusLabel.showBranchIcon(false)
+            statusLabel.stringValue = prefixKeys.commandLine ?? statusMessage
+            statusLabel.toolTip = statusLabel.stringValue
+            positionLabel.stringValue = ""
             return
         }
         if let gitView {
@@ -2469,7 +2616,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func beginLocationEntry(_ kind: LocationEntryKind, pathStart: PathEntryStart = .selectCurrentPath,
                                     changes: DescendantSearch.Snapshot? = nil) {
         cancelExternalOpen()
-        guard fileEditor == nil || kind != .path, state.inputMode == .navigation, !isOperating || isSyncing, !operations.isReplayingHistory,
+        guard fileEditor == nil || kind != .path, mediaView == nil, state.inputMode == .navigation, !isOperating || isSyncing, !operations.isReplayingHistory,
               let window = view.window else { return }
         let executable = kind == .grep ? GrepSearch.executable(command: grepCommand, home: home) : nil
         if kind == .grep, executable == nil {
@@ -3100,7 +3247,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let target = openLocationTarget(for: entry)
             if let file {
                 moveCursor(in: target?.replaceEditor(with: file, gitPath: gitPath), toFileOffset: grepOffset)
-                target?.closesWithEditor = true
+                target?.closesWithFile = true
                 return
             }
             if target !== self || edit {
@@ -3661,7 +3808,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func canDrop(from source: Any?, mask: NSDragOperation) -> Bool {
         mask.contains(.copy) && (source as? NSTableView) !== table && !isClosed &&
             !isOperating && !operations.isReplayingHistory && operations.pulling == nil && !state.isLoading && state.readError == nil &&
-            state.inputMode == .navigation && fileEditor == nil && gitView == nil
+            state.inputMode == .navigation && openFile == nil && gitView == nil
     }
 
     func acceptDrop(_ board: NSPasteboard, from source: Any?, mask: NSDragOperation) -> Bool {
@@ -4076,8 +4223,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         updatePath()
         let wasShowingError = scroll.isHidden
         errorLabel.stringValue = state.readError?.message ?? ""
-        errorLabel.isHidden = state.readError == nil || fileEditor != nil
-        scroll.isHidden = state.readError != nil || fileEditor != nil
+        errorLabel.isHidden = state.readError == nil || openFile != nil
+        scroll.isHidden = state.readError != nil || openFile != nil
         table.reloadData()
         showCursor()
         if locationEntry == nil, wasShowingError, !scroll.isHidden, let window = table.window,
@@ -4103,9 +4250,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func updatePath() {
         // 終了前の保存は候補の入力中にも終わる。パスの行は入力欄のままでも、タブの印は合わせる。
-        let editor = fileEditor.map { (path: $0.displayURL.path, unsaved: $0.model.dirty) }
-        if editor?.path != shownEditor?.path || editor?.unsaved != shownEditor?.unsaved {
-            shownEditor = editor
+        let file = openFile.map { (path: $0.path, unsaved: fileEditor?.model.dirty == true) }
+        if file?.path != shownFile?.path || file?.unsaved != shownFile?.unsaved {
+            shownFile = file
             titleDidChange?()
         }
         guard locationEntry == nil else { return }
@@ -4117,9 +4264,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             gitStatus = nil
         }
         displayedDirectory = directoryPath
-        let path = fileEditor?.displayURL.path ?? directoryPath
+        let path = openFile?.path ?? directoryPath
         let fileLabel = editorDirty ? "編集中のファイル、未保存の変更あり" : "編集中のファイル"
-        pathField.setAccessibilityLabel(fileEditor == nil ? "現在のフォルダ" : fileLabel)
+        pathField.setAccessibilityLabel(mediaView != nil ? "表示中のファイル" : fileEditor == nil ? "現在のフォルダ" : fileLabel)
         pathField.show(path: displayPath(path, home: home.path), active: isActivePane, unsaved: editorDirty)
         pathField.copiedRange = copiedText?.pathRange
         pathField.toolTip = path

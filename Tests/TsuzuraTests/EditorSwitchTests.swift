@@ -407,6 +407,7 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
                         case .reveal(let path):
                             try await waitFor { !browser.activePane.isLoading && browser.activePane.previewEntry?.path == path }
                             #expect(browser.activePane.fileEditor == nil)
+                        case .view: Issue.record("このテストではメディアを開かない")
                         }
                     }
                     #expect(pane.fileEditor === editor && editor.model.text == text && editor.textView.string == text, "\(keys)")

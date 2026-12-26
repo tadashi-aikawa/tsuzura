@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": { "bundle": "node bundle.mjs" },
+  "dependencies": {
+    "esbuild": "0.25.12",
+    "three": "0.188.0"
+  }
+}

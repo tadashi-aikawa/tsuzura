@@ -36,8 +36,19 @@ import Testing
     #expect(ExternalOpenRequest(url: url) == nil)
 }
 
+@Test func viewURLsOpenTheDecodedAbsolutePath() throws {
+    let encoded = try #require(URL(string: "tsuzura://view?path=%2FUsers%2Fme%2Fa%20b%2B%25%2F%E5%8B%95%E7%94%BB.mp4"))
+    #expect(ExternalOpenRequest(url: encoded) == .view("/Users/me/a b+%/動画.mp4"))
+}
+
 @Test func malformedEditURLsAreIgnored() throws {
     for text in [
+        "tsuzura://view?path=/tmp/x.png&line=3",
+        "tsuzura://view?path=x.png",
+        "tsuzura://view?path=/tmp/../x.png",
+        "tsuzura://view/extra?path=/tmp/x.png",
+        "tsuzura://user@view?path=/tmp/x.png",
+        "tsuzura://view",
         "tsuzura://reveal?path=/tmp/x.txt",
         "tsuzura://edit/extra?path=/tmp/x.txt",
         "tsuzura://edit?path=tmp/x.txt",

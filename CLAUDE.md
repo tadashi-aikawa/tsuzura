@@ -10,12 +10,13 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 - `Tests/TsuzuraCoreTests/` にSwift Testingのテストがあります。
 - `Tests/TsuzuraTests/` に非表示ウィンドウで実行するAppKitの回帰テストがあります。
 - `Resources/Info.plist` と `scripts/make-app.sh` でアプリバンドルを組み立てます。
-  - アプリバンドルの `Contents/Resources/Licenses/` にライセンス文を7ファイル同梱します。GitビューのVue・差分ライブラリ・Pele・アイコンと依存ライブラリのライセンスと、描画差分を写したparliamentの扱いは `git-view.txt` にまとめます。MarkdownプレビューのPeleも同じ版なので、ここに含めます。Shikiの文法・テーマ・依存ライブラリのライセンスは `shiki.txt` にまとめます。
+  - アプリバンドルの `Contents/Resources/Licenses/` にライセンス文を8ファイル同梱します。GitビューのVue・差分ライブラリ・Pele・アイコンと依存ライブラリのライセンスと、描画差分を写したparliamentの扱いは `git-view.txt` にまとめます。MarkdownプレビューのPeleも同じ版なので、ここに含めます。Shikiの文法・テーマ・依存ライブラリのライセンスは `shiki.txt` にまとめます。
   - `Resources/git-logo.svg` はGit公式ロゴです。作者と利用条件を `git-logo.txt` に同梱します。`Resources/git-branch.svg` はGitビューの `GraphRefIcon.vue` と同じOcticonsの `git-branch` です。ライセンスは `git-view.txt` に含めます。
   - `Resources/markdown-it.min.js` は markdown-it 15.0.3 の公式npm配布版です。`Resources/markdown-preview.js` と `Resources/markdown-preview.css` でMarkdownの本文を描画します。
   - `Resources/markdown-mermaid.min.js` はMarkdownプレビューのmermaidの図を描くPeleです。`scripts/git-view/` の `npm run bundle` が、描画差分と同じ `markdown/mermaid.ts` から作ります。
   - `Resources/shiki.min.js` はShiki 4.6.1、JavaScriptの正規表現エンジン、プレビューとエディターで使う文法とGitHubのテーマをまとめたものです。ファイル名と文法の対応はCoreの `PreviewLanguage` にあります。
   - `Resources/git-graph.min.js` と `Resources/git-graph.css` でGitビューのコミットグラフを描画します。ファイルツリーとソース差分は `Resources/git-diff.min.js` と `Resources/git-diff.css` で描画します。Vueのコンポーネントとバンドル用のスクリプトは `scripts/git-view/` にあります。
+  - `Resources/model-view.min.js` はGLBを描くthree.js 0.188.0です。`scripts/model-view/` の `npm run bundle` が作ります。ライセンスは `model-view.txt` に同梱します。
   - `Resources/tomlplusplus-LICENSE.txt` は TOMLKit が含む toml++ のライセンス文です。
 - `Resources/tsuzura.png` は「雀のつづら」の元画像を変換したもので、アプリアイコンとウィンドウ右上の雀に使います。元画像のパスと変換手順は [docs/logo.md](docs/logo.md) にあります。
 - `./scripts/make-icon.sh` で `Resources/tsuzura.png` から `Resources/tsuzura.icns` を再生成します。
@@ -27,7 +28,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
   - これらの処理と非アクティブになったときの入力の破棄、終了時の未保存の確認とファイル操作の判定には裏のタブも含めます。
   - 取り消しとやり直しでも、内容が変わったフォルダを表示するペインを読み直します。操作したペイン以外では外部の変更として扱います。
 - AppKitは現在のASCIIキーボード配列で文字を取得し、修飾キーとともにアクティブなペインへ渡します。Coreの `PaneKeys` が一覧、`PanePrefixKeys` がペイン操作、`VimEditor` がエディターのキーを解釈します。
-- Coreのファイルシステムアクセスは `FileSystem` を通します。一覧の Enter と `l` は1 MiB以下でNULを含まないUTF-8の通常ファイルを同じペインで編集し、ほかのファイルとパッケージを既定のアプリで開きます。
+- Coreのファイルシステムアクセスは `FileSystem` を通します。一覧の Enter と `l` は1 MiB以下でNULを含まないUTF-8の通常ファイルを同じペインで編集し、画像・動画・音声・3Dモデルを同じペインで表示します。ほかのファイルとパッケージは既定のアプリで開きます。
 - 名前とパスの入力中はキーの割り当てと一覧の再読み込みを止めます。入力欄からフォーカスが移った場合は編集を取り消します。
 - App Sandboxは使いません。
 
@@ -40,6 +41,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 | 設定ファイルの読み込みと項目・外観・フォント・グローバルホットキー(`TsuzuraConfig`・`GlobalHotKeyController`・`PaneFont`) | `docs/settings-design.md` と、その設定を使う機能の行のノート |
 | タブ・ペインの分割と移動・閉じる・隠す・終了・ウィンドウの大きさと復元・タイトルバー・`g?`(`TabList`・`TabBar`・`PaneLayout`・`PaneWorkspace`・`KeymapView`) | `docs/window-design.md` |
 | `open -a`・`tsuzura://edit`(`ExternalOpenRequest`) | `docs/external-open-design.md` |
+| 画像・動画・音声・3Dモデルの全面表示・`tsuzura://view`(`MediaKind`・`MediaView`・`MediaWebView`・`scripts/model-view/`) | `docs/media-view-design.md`<br>`docs/external-open-design.md` |
 | 一覧の表示・並べ替え・カーソルと選択・`gr`・フォルダの履歴・`/` の検索・`s` のジャンプ・隠しファイル・パスの行・ステータス行(`PaneState`・`FileListView`・`RowJump`) | `docs/list-design.md` |
 | 一覧と `f`・`F` の候補のGitの印・ステータス行のブランチ名(`GitStatus`・`GitStatusLoader`) | `docs/list-design.md` |
 | コピー・移動・改名・新規作成・ゴミ箱・取り消しとやり直し・クリップボード・ドラッグとドロップ・操作の結果の演出(`FileOperations`・`FileUndo`・`FilePasteboard`・`FileDrop`・`RowFeedback`) | `docs/files-design.md` |
@@ -106,6 +108,7 @@ open .build/TSUZURA.app
 - Gitビューの更新時は `scripts/git-view/` で `npm ci --ignore-scripts` と `npm run bundle` を順に実行します。生成したJS・CSSとライセンス文をコミットします。
   - 生成したJSは直接直しません。`.gitattributes` で `Resources/*.min.js` を `git diff --check` の空白の検査から外しています。
 - Shikiの更新時だけ `scripts/shiki/` で `npm ci --ignore-scripts` と `npm run bundle` を順に実行します。通常のビルドとテストでは、コミット済みのJSとライセンス文を使います。
+- three.jsの更新時だけ `scripts/model-view/` で、Shikiと同じ2つのコマンドを実行します。
 - テストのファイル操作は一時フォルダで行い、ゴミ箱にはテスト用の移動先を使います。
 - `CODESIGN_IDENTITY` の指定がなければ `tsuzura-dev` を探し、見つからなければ ad-hoc 署名を使います。通常の CI は `CODESIGN_IDENTITY=-` で ad-hoc 署名を指定します。
 
@@ -116,7 +119,7 @@ open .build/TSUZURA.app
   - タグを作成する前に、`git push --dry-run` で tap への認証を確認します。
 - Release ワークフローには `MACOS_CERT_P12_BASE64`、`MACOS_CERT_PASSWORD`、`TAP_GITHUB_TOKEN` が必要です。署名に使う PKCS#12 には `tsuzura-dev` と対応する秘密鍵を含めます。
 - `./scripts/build_release.sh <version>` で `dist/TSUZURA-<version>.zip` を作ります。`CI=true` では `tsuzura-dev` の署名が必要です。
-  - ZIPを展開し、ライセンス文7ファイルとGitのアイコン、プレビュー・Gitビュー用のJS・CSSを検証します。
+  - ZIPを展開し、ライセンス文8ファイルとGitのアイコン、プレビュー・Gitビュー・3Dモデル用のJS・CSSを検証します。
 - `./scripts/render_cask.sh <version> <sha256>` で Cask を標準出力に書き出します。
 - semantic-release の依存は `.github/release/package.json` と `pnpm-lock.yaml` で固定します。pnpm を更新するときは `release.yml` と `package.json` のバージョンをそろえ、lockfile を作り直します。
 

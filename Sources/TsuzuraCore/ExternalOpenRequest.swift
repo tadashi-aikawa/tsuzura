@@ -7,11 +7,13 @@ public enum ExternalOpenRequest: Equatable, Sendable {
     /// ファイルの親フォルダへ移り、編集できるファイルなら編集画面で開く。`line` があればその行へカーソルを置く。
     /// `tsuzura://edit?path=<絶対パス>` か `tsuzura://edit?path=<絶対パス>&line=<行>` で届く。
     case edit(String, line: Int? = nil)
+    /// 画像・動画・音声・3Dモデルを、右隣のタブにいっぱいに表示する。`tsuzura://view?path=<絶対パス>` で届く。
+    case view(String)
 
     public static let scheme = "tsuzura"
 
     /// 読めないURLは `nil`。
-    /// - `tsuzura` のURLは、ホストが `edit` で、問い合わせが `path` だけか `path` と `line` の1つずつのときだけ受ける。
+    /// - `tsuzura` のURLは、ホストが `edit` か `view` で、問い合わせが `path` だけのときに受ける。`edit` は `path` と `line` の1つずつも受ける。
     ///   ユーザー名・パスワード・ポートの付いたものは受けない。`path` は `/` で始まり `.` `..` を含まない値、`line` は先頭に0を付けない1〜9桁の正の整数に限る。
     ///   ほかのページやアプリからも開けるURLなので、形の外れたものは黙って捨てる。`line` だけを捨てて開くこともしない。
     public init?(url: URL) {
@@ -21,7 +23,7 @@ public enum ExternalOpenRequest: Equatable, Sendable {
         }
         guard url.scheme?.lowercased() == Self.scheme,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.host == "edit",
+              components.host == "edit" || components.host == "view",
               components.user == nil, components.password == nil, components.port == nil,
               components.path.isEmpty,
               components.fragment == nil,
@@ -34,9 +36,15 @@ public enum ExternalOpenRequest: Equatable, Sendable {
               // 区切りはパス入力と同じくUTF-8のバイトで探す。文字単位では、直後の結合文字と一体になった `/` を見落とす。
               !path.utf8.split(separator: UInt8(ascii: "/")).contains(where: { $0.elementsEqual(".".utf8) || $0.elementsEqual("..".utf8) })
         else { return nil }
-        guard let item = items.first(where: { $0.name == "line" }) else { self = .edit(path); return }
-        guard let value = item.value, value.range(of: "^[1-9][0-9]{0,8}\\z", options: .regularExpression) != nil,
-              let line = Int(value) else { return nil }
-        self = .edit(path, line: line)
+        let line = items.first { $0.name == "line" }
+        if components.host == "view" {
+            guard line == nil else { return nil }
+            self = .view(path)
+            return
+        }
+        guard let line else { self = .edit(path); return }
+        guard let value = line.value, value.range(of: "^[1-9][0-9]{0,8}\\z", options: .regularExpression) != nil,
+              let number = Int(value) else { return nil }
+        self = .edit(path, line: number)
     }
 }

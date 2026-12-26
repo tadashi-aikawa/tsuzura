@@ -109,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// `open -a TSUZURA <パス>` や `tsuzura://edit?path=<絶対パス>` で渡されたパスを開く。
+    /// `open -a TSUZURA <パス>` や `tsuzura://edit`・`tsuzura://view` のURLで渡されたパスを開く。
     /// 複数なら読める先頭の1件だけを使う。
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let request = urls.lazy.compactMap(ExternalOpenRequest.init(url:)).first else { return }

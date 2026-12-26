@@ -160,6 +160,10 @@ public protocol FileSystem: DirectoryReading {
     func previewTarget(ofSymbolicLink url: URL) -> (entry: FileEntry, isRegularFile: Bool)?
     func readImageDimensions(_ url: URL) -> (width: Int, height: Int)?
     func droppedImage(at url: URL) -> FileReference?
+    /// シンボリックリンクの先が通常のファイルか。
+    func isRegularFile(_ url: URL) -> Bool
+    /// 通常のファイルの中身。FIFOやデバイスは、待たずに失敗する。
+    func readRegularFile(_ url: URL) throws -> Data
     func readTextPreview(_ url: URL) throws -> FileTextPreview
     func readGrepPreview(_ url: URL, offset: Int) throws -> FileTextPreview
     func readEditorFile(_ url: URL) throws -> EditorFile
@@ -212,6 +216,22 @@ public struct LocalFileSystem: FileSystem {
         if stat(url.path, &info) == 0 { return (info.st_mode & S_IFMT) != S_IFDIR }
         // 権限拒否やボリュームのI/Oエラーでは、保存した場所で読み込みの失敗を表示する。
         return errno == ENOENT || errno == ENOTDIR
+    }
+
+    public func isRegularFile(_ url: URL) -> Bool {
+        var info = stat()
+        return stat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+    }
+
+    public func readRegularFile(_ url: URL) throws -> Data {
+        // 確かめてから開くまでにFIFOへ入れ替わっても待たないよう、開いたファイルで確かめる。
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnsupportedScheme) }
+        return try handle.readToEnd() ?? Data()
     }
 
     public func destination(forPath url: URL) -> PathDestination? {
