@@ -90,7 +90,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 operations.cancelPaste(in: self)
                 if pushPanel?.phase == .success { pushPanel?.dismiss() }
                 cancelFileJump()
-                if fileEditor == nil { fileRead?.cancel() }
+                if fileEditor == nil { cancelFileRead() }
+                // 離れている間に、表示を先のフォルダへ替えない。
+                if mediaView != nil { cancelHistoryRead() }
             }
         }
     }
@@ -271,7 +273,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         do {
             guard let plan = try git.plan(action) else { return }
-            fileRead?.cancel()
+            cancelFileRead()
             if plan.operation == .discard {
                 // d に続く Enter を取りこぼさないよう、同じキーイベントの中で確認を始める。
                 holdsLastKey = true
@@ -360,7 +362,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func beginPreparing(_ message: String) {
-        fileRead?.cancel()
+        cancelFileRead()
         // C に続く ZZ や B に続く Enter を、長押しの分も含めて欄が開くまで捨てる。
         holdsLastKey = true
         preparingPanel = true
@@ -641,7 +643,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     guard let preview = plan.push else { throw GitViewError.invalidOutput }
                     (window as? BrowserWindow)?.dismissKeymap()
                     cancelInput()
-                    fileRead?.cancel()
+                    cancelFileRead()
                     let overlay = GitPushPanel(preview, returningTo: gitView)
                     overlay.onDismiss = { [weak self] in self?.pushPanel = nil }
                     overlay.frame = view.bounds
@@ -840,7 +842,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         dismissDiscard()
         dismissSwitch()
         pushPanel?.dismiss()
-        fileRead?.cancel()
+        cancelFileRead()
         cancelFileJump()
         isClosed = true
         fileEditor?.detach()
@@ -892,7 +894,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         guard !isClosed else { return }
         cancelInput()
         cancelExternalOpen()
-        if fileEditor == nil { fileRead?.cancel() }
+        if fileEditor == nil { cancelFileRead() }
         guard canOpenExternalPath() else { return }
         let input = PathInput(path, directory: state.directory, home: home)
         externalOpenTask = Task { [weak self, fileSystem = state.fileSystem] in
@@ -974,7 +976,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if editor != nil || media != nil, isActivePane { view.window?.makeFirstResponder(table) }
         load(request)
         guard edit, case .file(let url) = destination else { return }
-        fileRead?.cancel()
+        cancelFileRead()
         fileRead = Task { [weak self, readTask] in
             await readTask?.value
             guard let self, !Task.isCancelled, isActivePane, !isClosed, state.inputMode == .navigation else { return }
@@ -1132,7 +1134,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 self?.gitRefsSubmit += 1
                 self?.cancelExternalOpen()
                 self?.cancelGitNavigation()
-                self?.fileRead?.cancel()
+                self?.cancelFileRead()
                 self?.statusMessage = ""
             }
             gitView.refsTabChanged = { [weak self] in
@@ -1148,7 +1150,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func leaveGitView() {
         guard !isOperating else { setStatus("Gitの操作中は閉じられません"); return }
         guard let gitView else { return }
-        fileRead?.cancel()
+        cancelFileRead()
         gitView.stop()
         gitView.statusChanged = nil
         gitView.graphReloaded = nil
@@ -1174,7 +1176,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             gitView.fetchTrigger = .activation
         }
         if let editor = fileEditor, !editorDirty, !savingEditor {
-            fileRead?.cancel()
+            cancelFileRead()
             let previous = editor.file
             fileRead = Task { [weak self, fs = state.fileSystem, gitEditorPath = editor.document.gitPath] in
                 let result = await FileIO.run {
@@ -1269,12 +1271,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             previewRevision &+= 1
             historyReadTask = nil
             fileIcons.invalidate()
-            render()
+            // 表示から進む先を読む間は、表示を残している。進めなければそのままにする。
+            if mediaView != nil, snapshot.hasDestination || !state.showsFile { endMediaView() } else { render() }
             if snapshot.hasDestination { refreshGitStatus(after: started) }
             switch effect {
             case .readHistory(let next): loadHistory(next)
-            case .showFile(let url): showMediaAgain(url)
-            case .noPreviousDirectory, .noNextDirectory:
+            case .showFile(let url) where mediaView == nil: showMediaAgain(url)
+            case .noPreviousDirectory, .noNextDirectory, .showFile:
                 showHistoryBoundary(effect)
                 // 消えたフォルダを飛ばした末に端へ着いた場合も、最後の履歴移動のあとに入力がなければ断ったキーとして示す。
                 if historyGeneration == feedbackGeneration { refuse() }
@@ -1439,8 +1442,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             switch destination {
             case .directory(let root, let child):
-                if mediaView != nil { leaveMediaView(closingPane: false) }
-                load(state.navigate(to: root, focusing: child))
+                let request = state.navigate(to: root, focusing: child)
+                if mediaView != nil { endMediaView() }
+                load(request)
             case .noWorktree: setStatus("Gitの作業ツリーが見つかりません")
             case .noOuterWorktree: setStatus("外側にGitの作業ツリーがありません")
             }
@@ -1665,6 +1669,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if !awaitingPrefixKey, key == KeyStroke("w", modifiers: .command) || key == KeyStroke("q", modifiers: .command) {
             return .handled(false)
         }
+        // 進む先を読む間に別のキーを打ったら、表示に留まる。yp などの途中で一覧へ替わると、残りのキーが別の操作になる。
+        if state.isReadingHistory {
+            switch PaneKeys.interpret(key, after: media.pendingKeys, mode: .navigation) {
+            case .command(.back), .command(.forward): break
+            default: cancelHistoryRead()
+            }
+        }
         let previousCommandLine = prefixKeys.commandLine
         let command: PaneCommand
         switch prefixKeys.interpret(key, mode: .navigation) {
@@ -1697,6 +1708,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         if previousCommandLine != nil { updateStatus() }
         switch command {
+        // 進む先を読む間の戻る操作は、着いた先から戻る操作として続ける。
+        case .back where state.isReadingHistory: return passToList(command)
         case .closeOrHide, .cancelSelection, .parent, .back:
             // 表示を終えたあとの一覧やタブを、長押しの続きで閉じたり、親フォルダへ移したりしない。
             holdsLastKey = true
@@ -1707,7 +1720,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             openExternally(media.url)
         case .tab(let action): workspace?.tabCommand?(action)
         case .down, .up, .first, .last, .pageUp, .pageDown, .extendUp, .extendDown, .moveToGitChange,
-             .open, .enterFolder, .forward, .togglePreview: break
+             .open, .enterFolder, .togglePreview: break
         case .copy, .cut, .copyPath, .openInSplit, .trash, .rename:
             // 断ったときも、yp などの長押しの続きを p だけの打鍵にしない。
             holdsLastKey = true
@@ -1756,7 +1769,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var mediaCommand: PaneCommand?
         if let mediaView, state.inputMode == .navigation {
             // 分割して開くファイルを読む間に次のキーを打ったら、あとから分割しない。
-            fileRead?.cancel()
+            cancelFileRead()
             switch handle(key, in: mediaView) {
             case .handled(let handled): return handled
             case .list(let command): mediaCommand = command
@@ -1787,7 +1800,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             defer { if self.gitView === gitView { updateStatus() } }
             switch command {
             case .moveRow(let step):
-                fileRead?.cancel()
+                cancelFileRead()
                 gitView.move(by: step, repeating: lastKeyWasRepeat)
             case .toggleSidebar:
                 if gitView.state.outline == .unavailable {
@@ -1796,7 +1809,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     gitView.showOutline(gitView.state.outline != .shown)
                 }
             case .moveSidebar(let move):
-                fileRead?.cancel()
+                cancelFileRead()
                 gitView.moveSidebar(move, repeating: lastKeyWasRepeat)
             case .halfPage(let step): gitView.scrollDiff(step)
             case .staging(let action): startStaging(action, in: gitView)
@@ -1808,7 +1821,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .openFolder:
                 openGitFolder(in: gitView)
             case .quickSwitch(let picker):
-                fileRead?.cancel()
+                cancelFileRead()
                 beginQuickSwitch(picker)
             case .open:
                 // フォルダは別のタブで開くので、fetchとpullの実行中も受け付ける。
@@ -1834,10 +1847,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .cancelRange: gitView.cancelRange()
             case .keymap: (view.window as? BrowserWindow)?.showKeymap(.git)
             case .search(let direction):
-                fileRead?.cancel()
+                cancelFileRead()
                 beginGitFilter(search: direction)
             case .repeatSearch(let reverse):
-                fileRead?.cancel()
+                cancelFileRead()
                 if !gitView.repeatTreeSearch(reverse: reverse, repeating: lastKeyWasRepeat) {
                     setStatus(gitView.noSearchMatch)
                 }
@@ -1845,10 +1858,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .toggleRefs:
                 if !gitView.toggleRefs() { setStatus(Self.narrowRefsMessage) }
             case .switchBranch:
-                fileRead?.cancel()
+                cancelFileRead()
                 gitView.requestSwitch()
             case .push:
-                fileRead?.cancel()
+                cancelFileRead()
                 gitView.requestPush()
             case .tab(let action): workspace?.tabCommand?(action)
             case .layout(let action): layoutCommand?(action)
@@ -1859,7 +1872,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             return true
         }
-        fileRead?.cancel()
+        // 履歴のファイルの表示を待つ間に別のキーを打ったら、一覧に留まる。戻る・進むは、表示した位置から数える。
+        let awaitedFile = mediaView == nil && state.showsFile
+        cancelFileRead()
         let previousCommandLine = prefixKeys.commandLine
         let prefixResult = mediaCommand.map(PanePrefixKeys.Result.paneCommand)
             ?? prefixKeys.interpret(key, mode: state.inputMode)
@@ -1926,6 +1941,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             let pageSize = command == .pageUp || command == .pageDown
                 ? Int(table.visibleRect.height / (table.rowHeight + table.intercellSpacing.height)) : 1
+            if awaitedFile, command == .back || command == .forward { state.resumeFile() }
             let effect = state.handle(command, pageSize: pageSize)
             switch effect {
             // 操作中や再読み込み中に受け付けなかったキーでは、貼り付けの予約を残す。
@@ -1948,11 +1964,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .closeOrHide: layoutCommand?(.closeOrHide); return true
             case .togglePreview: togglePreview?()
             case .noMatch: setStatus("一致する項目がありません")
-            case .noPreviousDirectory, .noNextDirectory:
+            case .showFile(let url) where mediaView == nil: showMediaAgain(url)
+            case .noPreviousDirectory, .noNextDirectory, .showFile:
                 showHistoryBoundary(effect)
                 refuse()
             case .readHistory(let request): loadHistory(request)
-            case .showFile(let url): showMediaAgain(url)
             case .findGitRoot: findGitRoot()
             case .gitChanges: findGitChanges()
             case .moveToGitChange(let direction): moveToGitChange(direction)
@@ -2079,7 +2095,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func showHistoryBoundary(_ effect: PaneEffect) {
         switch effect {
         case .noPreviousDirectory: setStatus("戻る先のフォルダがありません")
-        case .noNextDirectory: setStatus("次のフォルダがありません")
+        // 表示中のファイルの先が無い。
+        case .noNextDirectory, .showFile: setStatus("次のフォルダがありません")
         default: break
         }
     }
@@ -2163,7 +2180,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func openGitFolder(in view: GitView) {
         // 一覧へ移ったあとも、離すまで o・Enter の繰り返しを渡さない。
         holdsLastKey = true
-        fileRead?.cancel()
+        cancelFileRead()
         guard let reader = view.diffReader, let source = view.worktreeSource, let path = view.state.selectedPath else {
             setStatus("開けるフォルダがありません")
             return
@@ -2196,7 +2213,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func openGitEditor(_ path: String, in view: GitView) {
-        fileRead?.cancel()
+        cancelFileRead()
         // 開く作業ツリーは入力した時点で決める。自動更新でほかのworktreeの行から別の行へ移ったあと、
         // 同じ相対パスのファイルを別の作業ツリーで開かない。
         guard let original = view.diffReader, let source = view.worktreeSource else {
@@ -2256,7 +2273,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             return
         }
-        fileRead?.cancel()
+        cancelFileRead()
         setStatus("")
         editor.document.gitPath = path
         if file.sameVersion(editor.file) {
@@ -2349,14 +2366,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     /// 一覧をファイルのフォルダへ移し、カーソルを合わせる。すでに表示している行なら、履歴を積まずカーソルだけを移す。
-    private func showInListing(_ file: URL) {
+    private func showInListing(_ file: URL, keepsChange: Bool = false) {
         if !state.isLoading, isListing(folderOf: file),
            let index = state.entries.firstIndex(where: { $0.path.utf8.elementsEqual(file.path.utf8) }) {
             state.placeCursor(at: index)
             render()
         } else {
             // 開いたばかりのペインや再読み込み中でも、同じフォルダを履歴に重ねない。
-            let request = isListing(folderOf: file) ? state.reread(focusing: file) : state.navigate(to: .file(file))
+            let request = isListing(folderOf: file) ? state.reread(focusing: file, keepsChange: keepsChange)
+                : state.navigate(to: .file(file))
             render()
             load(request)
         }
@@ -2368,7 +2386,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         if let editor = fileEditor { removeFileEditor(editor, keepingFileJumps: true) }
         setStatus("")
         // Gitビューの背後の一覧は作業ツリーのルートのまま残す。
-        if gitView == nil { showInListing(file.url) }
+        if gitView == nil {
+            showInListing(file.url)
+            // 同じフォルダなら移らないので、ファイルを表示していた位置を一覧へ戻す。
+            state.leaveFile()
+        }
         let opened = showEditor(file, sharing: other)
         if other == nil { opened.document.gitPath = gitPath }
         return opened
@@ -2465,16 +2487,19 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private enum EditorTarget { case preferExisting, current, split(SplitAxis) }
 
     /// 一覧に重ねてメディアを表示する。背後の一覧も移し、閉じるとそのファイルの行へ戻れるようにする。
-    /// `external` なら外から渡されたファイルとして、閉じるとペインも閉じる。
-    func showMedia(_ url: URL, _ kind: MediaKind, external: Bool = false) {
+    /// `external` なら外から渡されたファイルとして、閉じるとペインも閉じる。`again` なら履歴をたどった表示として扱う。
+    func showMedia(_ url: URL, _ kind: MediaKind, external: Bool = false, again: Bool = false) {
         let closesPane = external || closesWithFile
         removeMediaView()
         closesWithFile = closesPane
         showsExternalMedia = external
         // 使い回すペインに、前のファイルの失敗を残さない。
         setStatus("")
-        showInListing(url)
-        state.visitFile(url)
+        // 履歴から戻った行のファイルが置き換わっていたら、選び直すまでゴミ箱などを止めたままにする。
+        if !again || !isListing(folderOf: url) || state.cursorPath?.utf8.elementsEqual(url.path.utf8) != true {
+            showInListing(url, keepsChange: again)
+        }
+        state.visitFile(url, again: again)
         let media = MediaView(url: url, kind: kind, fileSystem: state.fileSystem)
         mediaView = media
         media.failed = { [weak self, weak media] in
@@ -2506,27 +2531,51 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         media.removeFromSuperview()
     }
 
-    /// 一覧の履歴を進めて、前に表示したファイルをもう一度表示する。
+    /// 一覧の履歴をたどって、前に表示したファイルをもう一度表示する。
     /// 履歴の読み込みやファイルの確認を待つ間に、キーかクリックを受けたらやめる。
     private func showMediaAgain(_ url: URL) {
         let generation = historyGeneration
-        guard generation == feedbackGeneration else { return }
-        guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
+        guard generation == feedbackGeneration else { state.leaveFile(); return }
+        guard operations.pulling == nil else {
+            state.leaveFile()
+            setStatus("\(operations.treeOperation)中は開けません")
+            return
+        }
+        // 履歴の位置はもうファイルの表示にあるので、`cancelFileRead` で戻さない。
         fileRead?.cancel()
         // 履歴で移る前のフォルダの読み込みが残っていても、それは待たない。
         let reading = state.isLoading ? readTask : nil
         fileRead = Task { [weak self, fs = state.fileSystem] in
             await reading?.value
             let kind = await FileIO.run { MediaKind(url, in: fs) }
-            guard let self, !Task.isCancelled, generation == feedbackGeneration, !isClosed, isActivePane,
-                  fileEditor == nil, mediaView == nil, gitView == nil, state.inputMode == .navigation else { return }
+            // 取り消したときは、`cancelFileRead` が履歴の位置を一覧へ戻している。
+            guard let self, !Task.isCancelled, mediaView == nil else { return }
+            guard generation == feedbackGeneration, !isClosed, isActivePane,
+                  fileEditor == nil, gitView == nil, state.inputMode == .navigation else {
+                state.leaveFile()
+                return
+            }
             guard let kind else {
+                state.forgetFile()
                 setStatus("\(url.lastPathComponent) を表示できません")
                 refuse()
                 return
             }
-            showMedia(url, kind)
+            showMedia(url, kind, again: true)
         }
+    }
+
+    /// 開く途中のファイルをやめる。履歴のファイルの表示を待っていたら、履歴の位置もその一覧へ戻す。
+    /// ファイルを経由して先のフォルダを読んでいるときは、ファイルから移ったことを残す。
+    func cancelFileRead() {
+        fileRead?.cancel()
+        if mediaView == nil, !state.isReadingHistory { state.leaveFile() }
+    }
+
+    private func cancelHistoryRead() {
+        historyReadTask?.cancel()
+        historyReadTask = nil
+        state.cancelHistoryRead()
     }
 
     /// メディアの表示を終え、そのファイルのあるフォルダの一覧へ戻る。
@@ -2541,6 +2590,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             workspace?.closePane(self)
             if isClosed { return }
         }
+        cancelHistoryRead()
+        state.leaveFile()
+        endMediaView()
+    }
+
+    /// 履歴の位置を変えずに表示を片づけ、フォーカスを一覧へ戻す。別の場所へ移るときは、表示していたことが履歴に残る。
+    private func endMediaView() {
         removeMediaView()
         setStatus("")
         render()
@@ -2551,7 +2607,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func openEditor(_ url: URL, target: EditorTarget = .preferExisting, grepOffset: Int? = nil, line: Int? = nil,
                             openingExternally: Bool = true, closesWithFile: Bool = false) {
         guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
-        fileRead?.cancel()
+        cancelFileRead()
         // 既定のアプリで開く場合に空のペインが残らないよう、本文が確定してから分割する。
         func destination() -> PaneController? {
             if case .split(let axis) = target {
@@ -2648,7 +2704,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func removeFileEditor(_ editor: FileEditorView, keepingFileJumps: Bool = false) {
         workspace?.cancelEditorJump()
-        fileRead?.cancel()
+        cancelFileRead()
         cancelFileJump()
         if !keepingFileJumps {
             fileJumps = EditorFileJumpList()
@@ -2808,8 +2864,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         cancelPendingKeys()
         // パスのクリックはキーの処理を通らない。入力を取り消したあとに、読みかけのファイルを分割して開かない。
-        if mediaView != nil { fileRead?.cancel() }
         state.beginLocationEntry()
+        if state.showsFile { cancelFileRead() }
         fileEditor?.rememberLocationScroll()
         historyReadTask?.cancel()
         historyReadTask = nil
@@ -3445,7 +3501,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             render()
             load(request)
             if let grepOffset, case .file(let url) = destination {
-                fileRead?.cancel()
+                cancelFileRead()
                 fileRead = Task { [weak self, readTask] in
                     await readTask?.value
                     guard let self, !Task.isCancelled, isActivePane, !isClosed, state.inputMode == .navigation,
@@ -3479,7 +3535,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         closeLocationEntry()
         guard entry.opensRightPane || opensLocationElsewhere else {
             // 履歴から編集画面で開くファイルは、`open` が表示を替える。先に終えると、閉じたあとの戻り先を失う。
-            if mediaView != nil, entry.kind != .editorHistory { leaveMediaView(closingPane: false) }
+            if mediaView != nil, entry.kind != .editorHistory { endMediaView() }
             return self
         }
         // 候補の入力中は、編集中のファイルの背後の一覧も再読み込みを保留している。
@@ -4010,7 +4066,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         cancelPendingKeys()
         cancelExternalOpen()
-        fileRead?.cancel()
+        cancelFileRead()
         let directory = state.directory
         let progress = if case .promised = drop { "画像ファイルを受け取り中…" } else { "コピー中…" }
         operate(progress, marksPaste: true) {

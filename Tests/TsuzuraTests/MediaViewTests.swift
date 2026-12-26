@@ -278,7 +278,7 @@ private func silence(seconds: Double) -> Data {
         let row = pane.cursorIndex
         // 表示の先は無いので、進んでも変わらない。
         try send("i", code: 34, modifiers: .command, to: window)
-        #expect(pane.mediaView != nil)
+        #expect(pane.mediaView != nil && pane.statusMessage == "次のフォルダがありません")
         // 長押ししても、一覧の前のフォルダまでは戻らない。
         try send("o", code: 31, modifiers: .command, to: window)
         try send("o", code: 31, modifiers: .command, isARepeat: true, to: window)
@@ -418,10 +418,147 @@ func splitMediaClosesWithEscapeAndShowsItsFolderWithH(key: String) async throws 
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await waitFor { pane.directoryPath == folder.path && !pane.isLoading }
         #expect(pane.mediaView == nil && window.firstResponder === pane.table && title(browser) == "other")
-        // 戻ると、表示していたファイルにカーソルが合う。
+        // 戻ると、表示していたファイルをもう一度表示する。
         try send("o", code: 31, modifiers: .command, to: window)
-        try await waitFor { pane.directoryPath == origin.directoryPath && !pane.isLoading }
-        #expect(pane.saved.cursorPath == files[0].path)
+        try await waitFor { pane.mediaView?.url == files[0] }
+        #expect(pane.directoryPath == origin.directoryPath && pane.saved.cursorPath == files[0].path)
+    }
+}
+
+@Test @MainActor func historyReturnsToMediaFromTheNextFolder() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withBrowser(pasteboard: board) { browser, window in
+        let pane = browser.activePane
+        let root = pane.directoryPath, folder = URL(filePath: root + "/other", directoryHint: .isDirectory)
+        _ = try await addMedia(["z.wav"], in: browser)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try sendEditorKeys("G\r", in: window)
+        try await waitFor { pane.mediaView != nil && !pane.isLoading }
+        @MainActor func back() throws { try send("o", code: 31, modifiers: .command, to: window) }
+        @MainActor func forward() throws { try send("i", code: 34, modifiers: .command, to: window) }
+        @MainActor func isShown() -> Bool { pane.mediaView?.url.lastPathComponent == "z.wav" && window.firstResponder === pane.mediaView }
+        @MainActor func isOther() -> Bool { pane.directoryPath == folder.path && !pane.isLoading && pane.mediaView == nil }
+        try send("l", code: 37, modifiers: .command, to: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText(folder.path, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor(isOther)
+
+        // 表示と先のフォルダを行き来する。
+        for _ in 0..<2 {
+            try back()
+            try await waitFor(isShown)
+            try forward()
+            #expect(isShown())
+            try await waitFor(isOther)
+            #expect(window.firstResponder === pane.table)
+        }
+        // 続けて2回戻ると、表示の下の一覧に留まる。そこから2回進むと、先のフォルダに着く。
+        for _ in 0..<2 { try back() }
+        try await waitFor { pane.directoryPath == root && !pane.isLoading }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(pane.mediaView == nil && window.firstResponder === pane.table)
+        for _ in 0..<2 { try forward() }
+        try await waitFor(isOther)
+        // ファイルを確かめる間に戻っても、一覧に留まる。
+        try back()
+        try await waitFor(isShown)
+        try back()
+        try forward()
+        try back()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(pane.mediaView == nil && pane.directoryPath == root && pane.statusMessage.isEmpty)
+        // 先のフォルダを読む間にEscを打つと、表示を終えて一覧に留まる。戻ると、進んでから戻る。
+        try forward()
+        try await waitFor(isShown)
+        try forward()
+        try sendEditorKeys("\u{1b}", in: window)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(pane.mediaView == nil && pane.directoryPath == root && !pane.isLoading)
+        try forward()
+        try await waitFor(isShown)
+        try forward()
+        try back()
+        try await waitFor { !pane.isLoading && isShown() }
+        // yp の途中で先のフォルダへ替わると p だけの貼り付けになるので、別のキーを打ったら表示に留まる。
+        try forward()
+        try sendEditorKeys("y", in: window)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(isShown() && !pane.isLoading)
+        try sendEditorKeys("p", in: window)
+        #expect(isShown() && board.string(forType: .string) == root + "/z.wav")
+        // 先のフォルダを読む間にほかのタブへ移っても、表示に留まる。
+        try sendEditorKeys("tgT", in: window)
+        #expect(browser.activePane === pane && isShown())
+        @MainActor func leaveTabAndReturn() throws {
+            for active in [false, true] {
+                try send("\t", code: 48, modifiers: .control, to: window)
+                #expect((browser.activePane === pane) == active)
+            }
+        }
+        try forward()
+        try leaveTabAndReturn()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(isShown() && !pane.isLoading)
+        // ファイルを確かめる間に移ってもやめる。続けて進むと、先のフォルダへ飛ばさずに表示する。
+        try back()
+        try forward()
+        try leaveTabAndReturn()
+        #expect(pane.mediaView == nil)
+        try forward()
+        try await waitFor(isShown)
+        // ファイルを経由して先のフォルダを読む間に移っても、戻るとファイルを表示する。
+        try back()
+        for _ in 0..<2 { try forward() }
+        try leaveTabAndReturn()
+        try await waitFor(isOther)
+        try back()
+        try await waitFor(isShown)
+        // 戻った先のファイルが置き換わっていたら、選び直すまでゴミ箱へ移さない。
+        try forward()
+        try await waitFor(isOther)
+        try FileManager.default.removeItem(atPath: root + "/z.wav")
+        // 消した番号の使い回しを避けて、別のファイルIDにする。
+        for name in ["tmp", "z.wav"] { try silence(seconds: 1).write(to: URL(filePath: root + "/" + name)) }
+        try back()
+        try await waitFor(isShown)
+        try sendEditorKeys("dd", in: window)
+        #expect(pane.mediaView == nil && !pane.isOperating && FileManager.default.fileExists(atPath: root + "/z.wav"))
+        #expect(pane.statusMessage.contains("z.wav"))
+        // 消えたファイルは表示せず、次は先のフォルダへ進む。
+        try FileManager.default.removeItem(atPath: root + "/z.wav")
+        try forward()
+        try await waitFor { pane.statusMessage == "z.wav を表示できません" }
+        try forward()
+        try await waitFor(isOther)
+    }
+}
+
+@Test @MainActor func replacedHiddenMediaFromHistoryNeedsReselection() async throws {
+    try await withBrowser { browser, window in
+        let root = browser.activePane.directoryPath
+        let file = URL(filePath: root + "/.a.wav", directoryHint: .notDirectory)
+        try silence(seconds: 30).write(to: file)
+        browser.open(.view(file.path))
+        try await waitFor { browser.activePane.mediaView != nil && !browser.activePane.isLoading }
+        let pane = browser.activePane
+        try send("l", code: 37, modifiers: .command, to: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("/", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == "/" && !pane.isLoading }
+        try sendEditorKeys(".", in: window)
+        try await waitFor { !pane.isLoading }
+        try FileManager.default.removeItem(at: file)
+        // 消した番号の使い回しを避けて、別のファイルIDにする。
+        for name in ["tmp", ".a.wav"] { try silence(seconds: 1).write(to: URL(filePath: root + "/" + name)) }
+        try send("o", code: 31, modifiers: .command, to: window)
+        try await waitFor { pane.mediaView != nil && !pane.isLoading }
+        #expect(pane.saved.cursorPath == file.path)
+        try sendEditorKeys("dd", in: window)
+        #expect(pane.mediaView == nil && !pane.isOperating && FileManager.default.fileExists(atPath: file.path))
+        #expect(pane.statusMessage.contains(".a.wav"))
     }
 }
 

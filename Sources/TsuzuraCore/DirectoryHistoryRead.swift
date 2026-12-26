@@ -8,6 +8,8 @@ struct DirectoryVisit: Sendable {
     let changedCursorName: String?
     let lostSelectionNames: [String]
     var forwardFile: URL?
+    /// 一覧ではなく、`forwardFile` を表示しているところから移った。
+    var showsFile = false
     var cursorRemovedByOperation = false
 }
 

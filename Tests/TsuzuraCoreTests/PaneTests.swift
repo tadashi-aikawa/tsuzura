@@ -1614,9 +1614,13 @@ func historyChecksCursorIdentityBeforeTrash(replaced: Bool, direction: PaneComma
         _ = pane.perform(.last)
         _ = pane.perform(.toggleSelection)
         pane.visitFile(file)
-        #expect(!pane.isSelecting && shown(pane.handle(.forward)) == file)
+        #expect(!pane.isSelecting)
+        // 戻ると、まず一覧へ戻る。
+        guard case .none = pane.handle(.back) else { Issue.record("一覧へ戻らなかった"); return }
+        #expect(pane.directory.path == child.path && shown(pane.handle(.forward)) == file)
 
         // 前のフォルダまで戻っても、同じ順に進める。
+        pane.leaveFile()
         pane.goBack()
         #expect(pane.directory.path == root.path)
         pane.followHistory(.forward)
@@ -1627,6 +1631,7 @@ func historyChecksCursorIdentityBeforeTrash(replaced: Bool, direction: PaneComma
             ([.forward], true), ([.forward, .forward], true), ([.forward, .back], false),
             ([.forward, .forward, .back, .forward], true),
         ] {
+            pane.leaveFile()
             pane.goBack()
             guard case .readHistory(let request) = pane.handle(.forward) else { Issue.record("進めなかった"); return }
             for key in keys { _ = pane.handle(key) }
@@ -1634,11 +1639,68 @@ func historyChecksCursorIdentityBeforeTrash(replaced: Bool, direction: PaneComma
             #expect((shown(effect) != nil) == showsFile && pane.directory.path == child.path && !pane.isLoading)
         }
 
-        // 新しくフォルダへ移ると破棄し、そのフォルダから戻っても残さない。
+        // 一覧から新しくフォルダへ移ると破棄し、そのフォルダから戻っても残さない。
+        pane.leaveFile()
         _ = pane.perform(.parent)
         guard case .noNextDirectory = pane.handle(.forward) else { Issue.record("ファイルの履歴が残った"); return }
         pane.goBack()
         #expect(pane.directory.path == child.path && shown(pane.handle(.forward)) == nil)
+    }
+}
+
+/// ファイルの表示から移った先では、ファイルが1つ前の履歴になる。
+@Test func historyReturnsToTheShownFileBeforeItsFolder() throws {
+    try withFolder { root in
+        let other = root.appending(component: "other", directoryHint: .isDirectory)
+        let file = root.appending(component: "a.png", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        try Data().write(to: file)
+        func shown(_ effect: PaneEffect?) -> URL? { if case .some(.showFile(let url)) = effect { url } else { nil } }
+        var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
+        func follow(_ first: PaneCommand, _ queued: [PaneCommand] = []) -> PaneEffect? {
+            guard case .readHistory(var request) = pane.handle(first) else { Issue.record("移れなかった"); return nil }
+            for command in queued { _ = pane.handle(command) }
+            while true {
+                let effect = pane.apply(request.load())
+                guard case .some(.readHistory(let next)) = effect else {
+                    #expect((shown(effect) != nil) == pane.showsFile)
+                    return effect
+                }
+                request = next
+            }
+        }
+        pane.reload()
+        pane.visitFile(file)
+        pane.apply(pane.navigate(to: .directory(other)).load())
+        #expect(!pane.showsFile)
+        guard case .readHistory(let request) = pane.handle(.back) else { Issue.record("戻れなかった"); return }
+        #expect(shown(pane.apply(request.load())) == file && pane.directory.path == root.path)
+        // もう一度表示しても、進む先のフォルダを残す。
+        pane.visitFile(file, again: true)
+        #expect(shown(follow(.forward)) == nil && pane.directory.path == other.path)
+        #expect(shown(follow(.back)) == file)
+        // 一覧まで戻っても、ファイル・フォルダの順に進める。
+        _ = pane.handle(.back)
+        #expect(!pane.showsFile && shown(pane.handle(.forward)) == file)
+        #expect(shown(follow(.forward)) == nil && pane.directory.path == other.path)
+        // 続けて入力した操作も1回ずつ数える。
+        #expect(shown(follow(.back, [.back])) == nil && pane.directory.path == root.path)
+        _ = pane.handle(.forward)
+        _ = follow(.forward)
+        #expect(shown(follow(.back, [.forward, .back])) == file && pane.directory.path == root.path)
+        // 表示できなくなったら、次は先のフォルダへ進む。
+        pane.forgetFile()
+        #expect(shown(follow(.forward)) == nil && pane.directory.path == other.path)
+        // 先のフォルダが消えていたら、表示を残す。
+        pane.apply(pane.navigate(to: .directory(root)).load())
+        pane.visitFile(file)
+        pane.apply(pane.navigate(to: .directory(other)).load())
+        #expect(shown(follow(.back)) == file)
+        try FileManager.default.removeItem(at: other)
+        #expect(shown(follow(.forward)) == file && pane.directory.path == root.path)
+        // 新しく移ると、先のフォルダを破棄する。
+        pane.visitFile(file)
+        #expect(shown(pane.handle(.forward)) == file && !pane.isReadingHistory)
     }
 }
 

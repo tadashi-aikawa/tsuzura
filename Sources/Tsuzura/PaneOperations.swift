@@ -73,7 +73,7 @@ final class PaneOperations {
         // 読み込み開始後にpullをまたいだ古い本文をエディターに渡さない。
         for pane in panes.allObjects {
             pane.cancelFileJump()
-            if pane.fileEditor == nil { pane.fileRead?.cancel() }
+            if pane.fileEditor == nil { pane.cancelFileRead() }
         }
     }
 
