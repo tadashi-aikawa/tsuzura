@@ -333,6 +333,58 @@ private func silence(seconds: Double) -> Data {
     }
 }
 
+// NSButtonの同期トラッキングを省き、マウスを離すまでの間に履歴の読み込みを完了させる。
+@MainActor private final class HeldBackWindow: BrowserWindow {
+    var pressed: FolderNavigationButton?
+
+    override func sendAppKitEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown {
+            pressed = contentView?.superview?.hitTest(event.locationInWindow) as? FolderNavigationButton
+        } else {
+            super.sendAppKitEvent(event)
+        }
+    }
+}
+
+@Test @MainActor func holdingBackDuringHistoryReadAndMediaCheckStopsAtImageFolder() async throws {
+    let window = HeldBackWindow()
+    try await withBrowser(window: window) { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let folder = root.appending(component: "images", directoryHint: .isDirectory)
+        let image = folder.appending(component: "image.webp")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.copyItem(at: GitLoadingView.artworkURL("git-loading-sparrow"), to: image)
+        pane.open(path: folder.path)
+        try await waitFor { !pane.isLoading && pane.previewEntry?.name == image.lastPathComponent }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.mediaView?.url == image }
+        pane.open(path: root.path)
+        try await waitFor { !pane.isLoading && pane.directoryPath == root.path }
+        let back = try #require(pane.view.subviews.compactMap { $0 as? FolderNavigationButton }.first)
+        for readingFolder in [true, false] {
+            if readingFolder {
+                back.performClick(nil)
+            } else {
+                // 一覧から画像へ進むときはフォルダの読み込みがなく、すぐにファイルの確認に入る。
+                try send("i", code: 34, modifiers: .command, to: window)
+            }
+            try #require(pane.isLoading == readingFolder && pane.mediaView == nil && back.isEnabled)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let rect = back.convert(back.bounds, to: nil)
+            window.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: rect.midX, y: rect.midY),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 2, clickCount: 2, pressure: 1)))
+            try #require(window.pressed === back)
+            try await waitFor { pane.mediaView?.url == image }
+            window.pressed?.performClick(nil)
+            window.pressed = nil
+            try #require(pane.mediaView == nil && !pane.isLoading && pane.directoryPath == folder.path)
+            #expect(pane.saved.cursorPath == image.path && back.isEnabled)
+        }
+    }
+}
+
 private enum HistoryInput: CaseIterable { case keyboard, pathButtons, sideButtons }
 
 @Test(arguments: HistoryInput.allCases) @MainActor

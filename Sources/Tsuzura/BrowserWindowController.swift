@@ -865,9 +865,13 @@ class BrowserWindow: NSWindow {
     private func endFeedback(for event: NSEvent) {
         guard [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
               let browser = windowController as? BrowserWindowController else { return }
+        // パスのボタンは離したときにキーの処理で世代を進める。押した時点で再表示を
+        // 取り消すと、離すまでに履歴の位置が一覧へ戻り、そこからもう1つ戻ってしまう。
+        let button = event.type == .leftMouseDown
+            ? contentView?.superview?.hitTest(event.locationInWindow) as? FolderNavigationButton : nil
         for pane in browser.panes {
             if event.type != .keyDown { pane.fileEditor?.dismissGitPreview(outsideClickAt: event.locationInWindow) }
-            pane.invalidateFeedback()
+            if button?.target !== pane { pane.invalidateFeedback() }
             pane.lastKeyWasRepeat = event.type == .keyDown && event.isARepeat
         }
     }
