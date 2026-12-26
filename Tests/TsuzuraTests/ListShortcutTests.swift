@@ -325,8 +325,8 @@ func listReservedPasteConsumesHistoryBeforeOlderTrash(_ key: String, _ click: Bo
     }
 }
 
-@Test(arguments: ["x", "\u{7f}"], [false, true]) @MainActor
-func listReservedPasteIgnoresRejectedCutAndTrash(_ key: String, _ reloading: Bool) async throws {
+@Test(arguments: ["c", "x", "\u{7f}"], [false, true]) @MainActor
+func listReservedPasteIgnoresRejectedClipboardCommands(_ key: String, _ reloading: Bool) async throws {
     let board = NSPasteboard.withUniqueName()
     try await withTrashBrowser(pasteboard: board, keyWindowCheck: { _ in true }) { browser, window, trash in
         let pane = browser.activePane
@@ -347,7 +347,7 @@ func listReservedPasteIgnoresRejectedCutAndTrash(_ key: String, _ reloading: Boo
         try #require(operations.pasteDestination === pane)
         let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key,
-            charactersIgnoringModifiers: key, isARepeat: false, keyCode: key == "x" ? 7 : 51))
+            charactersIgnoringModifiers: key, isARepeat: false, keyCode: key == "c" ? 8 : key == "x" ? 7 : 51))
         try #require(window.performKeyEquivalent(with: event))
         #expect(operations.pasteDestination === pane)
         #expect(try status(pane).contains("コピーを待っています…"))

@@ -1350,7 +1350,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     func copySelection(from preview: PreviewController) -> Bool {
-        guard !isOperating || !operations.isCopyPending else { return false }
+        if operations.isCopyPending && (isOperating || state.isLoading) { return false }
         operations.cancelPathCopy()
         let generation = operations.copyGeneration
         let count = clipboard.board.changeCount
