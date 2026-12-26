@@ -8,7 +8,7 @@ final class KeymapView: NSView {
     private static let gitSections: [Section] = [
         ("サイドバー", [
             ("Tab", "ファイル・見出しを切り替え"),
-            ("j  k", "次・前のファイルまたは見出し"),
+            ("j  k or ↓  ↑", "次・前のファイルまたは見出し"),
             ("gg  G", "先頭・末尾へ"),
             ("/  ?", "パスまたは見出しを下・上へ検索"),
             ("n  N", "同じ方向・逆方向に再検索"),
@@ -30,7 +30,7 @@ final class KeymapView: NSView {
             ("C", "直前のコミットを修正"),
         ]),
         ("コミットグラフ", [
-            ("J  K", "次・前の行"),
+            ("J  K or ⇧↓  ⇧↑", "次・前の行"),
             ("F", "件名・作者・hashで絞り込む"),
             ("v", "範囲選択を開始・終了"),
             ("Esc", "範囲・固定の解除、ハイライトの消去"),
@@ -40,6 +40,7 @@ final class KeymapView: NSView {
             ("R", "グラフと差分を再読み込み"),
         ]),
         ("差分と画像", [
+            ("PageDown  PageUp", "1ページ下・上へ"),
             ("Ctrl+D or ⌘D", "半ページ下へ"),
             ("Ctrl+U or ⌘U", "半ページ上へ"),
             ("]  [", "次・前の変更"),
@@ -296,7 +297,8 @@ final class KeymapView: NSView {
         scroll.frame = NSRect(x: 0, y: 0, width: width, height: body)
         rows.frame.size = NSSize(width: scroll.contentSize.width, height: height)
         rows.commonArea = NSRect(origin: commonOrigin, size: NSSize(width: width - commonOrigin.x, height: height - commonOrigin.y))
-        let message = body < height ? "j k  スクロール　Esc  閉じる" : "Esc  閉じる"
+        let navigation = width < 600 ? "↓ ↑  j k  PgDn PgUp　Esc" : "↓ ↑  j k  スクロール　PageDown PageUp  ページ移動　Esc  閉じる"
+        let message = body < height ? navigation : "Esc  閉じる"
         if hint.stringValue != message { hint.stringValue = message }
         title.sizeToFit()
         hint.sizeToFit()
@@ -308,8 +310,10 @@ final class KeymapView: NSView {
     func handle(_ key: KeyStroke?) {
         let clip = scroll.contentView
         let step: CGFloat = switch key {
-        case KeyStroke("j"): Self.rowHeight
-        case KeyStroke("k"): -Self.rowHeight
+        case KeyStroke("j"), KeyStroke("\u{f701}"): Self.rowHeight
+        case KeyStroke("k"), KeyStroke("\u{f700}"): -Self.rowHeight
+        case KeyStroke("\u{f72d}"): clip.bounds.height
+        case KeyStroke("\u{f72c}"): -clip.bounds.height
         case KeyStroke("d"), KeyStroke(" "): clip.bounds.height / 2
         case KeyStroke("u"): -clip.bounds.height / 2
         default: 0

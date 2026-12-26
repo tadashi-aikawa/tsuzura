@@ -14,6 +14,52 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitDiffTests {
+    @Test func gitArrowAndPageKeysMoveFilesGraphAndDiff() async throws {
+        try await withBrowser { browser, window in
+            let root = try repository(browser.activePane)
+            for name in ["a.txt", "b.txt", "c.txt"] {
+                try Data(String(repeating: "line\n", count: 200).utf8).write(to: root.appending(path: name))
+            }
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            try send("\u{f701}", code: 125, modifiers: [.function, .numericPad], to: window)
+            #expect(view.state.selectedPath == "b.txt")
+            try send("\u{f701}", code: 125, modifiers: [.function, .numericPad], isARepeat: true, to: window)
+            #expect(view.state.selectedPath == "c.txt")
+            try send("\u{f700}", code: 126, modifiers: [.function, .numericPad], to: window)
+            try send("\u{f700}", code: 126, modifiers: [.function, .numericPad], to: window)
+            #expect(view.state.selectedPath == "a.txt")
+            await view.diffLoading?.value
+            let panel = "document.querySelector('.body')"
+            let height = try await readDiff(view, "String(\(panel).clientHeight)")
+            #expect(height != "0")
+            try send("\u{f72d}", code: 121, modifiers: .function, to: window)
+            #expect(try await readDiff(view, "String(\(panel).scrollTop)") == height)
+            try send("\u{f72c}", code: 116, modifiers: .function, to: window)
+            #expect(try await readDiff(view, "String(\(panel).scrollTop)") == "0")
+            try sendEditorKeys("/txt", in: window)
+            let field = try #require(window.firstResponder as? NSTextView)
+            try #require(field.isFieldEditor && field.string == "txt")
+            let path = view.state.selectedPath
+            field.setSelectedRange(NSRange(location: 0, length: 0))
+            try send("\u{f701}", code: 125, modifiers: [.function, .numericPad], to: window)
+            #expect(field.selectedRange().location == 3 && view.state.selectedPath == path)
+            try send("\u{f700}", code: 126, modifiers: [.shift, .function, .numericPad], to: window)
+            #expect(field.selectedRange() == NSRange(location: 0, length: 3))
+            #expect(window.firstResponder === field && view.index == 0)
+            try sendEditorKeys("\u{1b}", in: window)
+            try send("\u{f701}", code: 125, modifiers: [.shift, .function, .numericPad], to: window)
+            #expect(view.index == 1)
+            try send("\u{f700}", code: 126, modifiers: [.shift, .function, .numericPad], to: window)
+            #expect(view.index == 0)
+            try sendEditorKeys("Jv", in: window)
+            let anchor = try #require(view.state.rangeAnchor)
+            try send("\u{f701}", code: 125, modifiers: [.shift, .function, .numericPad], to: window)
+            #expect(view.index == 2 && view.state.rangeAnchor == anchor)
+            #expect(view.state.rangeRows.count == 2)
+        }
+    }
+
     @Test func stagingKeepsTreeAndAcceptsRapidToggles() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let root = try repository(browser.activePane)

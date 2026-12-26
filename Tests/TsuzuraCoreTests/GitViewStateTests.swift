@@ -62,6 +62,9 @@ import Testing
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
         (KeyStroke("j", modifiers: .shift), .moveRow(1)), (KeyStroke("k", modifiers: .shift), .moveRow(-1)),
         (KeyStroke("j"), .moveSidebar(.next)), (KeyStroke("k"), .moveSidebar(.previous)),
+        (KeyStroke("\u{f701}"), .moveSidebar(.next)), (KeyStroke("\u{f700}"), .moveSidebar(.previous)),
+        (KeyStroke("\u{f701}", modifiers: .shift), .moveRow(1)), (KeyStroke("\u{f700}", modifiers: .shift), .moveRow(-1)),
+        (KeyStroke("\u{f72d}"), .halfPage(2)), (KeyStroke("\u{f72c}"), .halfPage(-2)),
         (KeyStroke("d", modifiers: .control), .halfPage(1)), (KeyStroke("u", modifiers: .control), .halfPage(-1)),
         (KeyStroke("d", modifiers: .command), .halfPage(1)), (KeyStroke("u", modifiers: .command), .halfPage(-1)),
         (KeyStroke("]"), .moveHunk(1)), (KeyStroke("["), .moveHunk(-1)),

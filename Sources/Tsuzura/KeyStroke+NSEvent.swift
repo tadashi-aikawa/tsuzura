@@ -23,6 +23,24 @@ extension NSEvent {
 
 extension KeyStroke {
     @MainActor
+    init?(navigationEvent event: NSEvent) {
+        // 矢印には単押しでも .function と .numericPad が付く。Shift だけを移動先の区別に使う。
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let key: String? = switch Int(event.keyCode) {
+        case kVK_UpArrow: "\u{f700}"
+        case kVK_DownArrow: "\u{f701}"
+        case kVK_PageUp: "\u{f72c}"
+        case kVK_PageDown: "\u{f72d}"
+        default: nil
+        }
+        if let key, flags.isEmpty || flags == .shift {
+            self.init(key, modifiers: flags == .shift ? .shift : [])
+        } else {
+            self.init(event: event)
+        }
+    }
+
+    @MainActor
     init?(jumpEvent event: NSEvent) {
         // Optionで直接打てる記号も照合する。IMEの入力コンテキストには渡さない。
         if event.modifierFlags.contains(.option), event.modifierFlags.intersection([.command, .control]).isEmpty,

@@ -947,6 +947,8 @@ private func position(_ pane: PaneController) throws -> String {
                     window.contentView?.layoutSubtreeIfNeeded()
                     map.layoutSubtreeIfNeeded()
                     let columns = Set(groups.map { $0.frame.minX })
+                    let header = map.panel.subviews.compactMap { $0 as? NSTextField }
+                    #expect(header[0].frame.maxX < header[1].frame.minX)
                     #expect(map.panel.frame.minX > 0 && map.panel.frame.minY > 0)
                     #expect(abs(map.panel.frame.midX - map.bounds.midX) <= 1)
                     #expect(rows.frame.width == map.scroll.contentSize.width)
@@ -1016,6 +1018,15 @@ private func position(_ pane: PaneController) throws -> String {
             }
             window.setContentSize(NSSize(width: 800, height: 350))
             window.contentView?.layoutSubtreeIfNeeded()
+            let clip = explorer.scroll.contentView
+            try send("\u{f701}", code: 125, modifiers: [.function, .numericPad], to: window)
+            #expect(clip.bounds.minY > 0 && clip.bounds.minY < clip.bounds.height)
+            try send("\u{f700}", code: 126, modifiers: [.function, .numericPad], to: window)
+            #expect(clip.bounds.minY == 0)
+            try send("\u{f72d}", code: 121, modifiers: .function, to: window)
+            #expect(clip.bounds.minY == clip.bounds.height)
+            try send("\u{f72c}", code: 116, modifiers: .function, to: window)
+            #expect(clip.bounds.minY == 0)
             try sendEditorKeys("jdd", in: window)
             #expect(explorer.scroll.contentView.bounds.minY > 0)
             #expect(browser.activePane.table.selectedRow == 0)

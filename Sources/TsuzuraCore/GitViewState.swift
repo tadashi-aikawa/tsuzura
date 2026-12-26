@@ -697,12 +697,14 @@ package struct GitViewKeys {
 
     private static func movement(_ key: KeyStroke?) -> Command? {
         switch key {
-        case KeyStroke("j", modifiers: .shift): .moveRow(1)
-        case KeyStroke("k", modifiers: .shift): .moveRow(-1)
+        case KeyStroke("j", modifiers: .shift), KeyStroke("\u{f701}", modifiers: .shift): .moveRow(1)
+        case KeyStroke("k", modifiers: .shift), KeyStroke("\u{f700}", modifiers: .shift): .moveRow(-1)
         case KeyStroke("n"): .repeatSearch(reverse: false)
         case KeyStroke("n", modifiers: .shift): .repeatSearch(reverse: true)
-        case KeyStroke("j"): .moveSidebar(.next)
-        case KeyStroke("k"): .moveSidebar(.previous)
+        case KeyStroke("j"), KeyStroke("\u{f701}"): .moveSidebar(.next)
+        case KeyStroke("k"), KeyStroke("\u{f700}"): .moveSidebar(.previous)
+        case KeyStroke("\u{f72d}"): .halfPage(2)
+        case KeyStroke("\u{f72c}"): .halfPage(-2)
         // 変更のかたまりの移動はparliamentと同じ。どこに居るかは差分のページが持つ。
         case KeyStroke("]"), KeyStroke("j", modifiers: .control): .moveHunk(1)
         case KeyStroke("["), KeyStroke("k", modifiers: .control): .moveHunk(-1)
