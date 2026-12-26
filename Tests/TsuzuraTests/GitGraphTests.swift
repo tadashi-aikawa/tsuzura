@@ -927,19 +927,20 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
-    @Test func keymapFitsAndReflowsInBothViews() async throws {
+    @Test func keymapFitsAndReflowsInAllViews() async throws {
         try await withBrowser { _, window in
             let host = try #require(window as? BrowserWindow)
-            for git in [false, true] {
-                host.appearance = NSAppearance(named: git ? .darkAqua : .aqua)
+            for context in [KeymapView.Context.explorer, .git, .editor] {
+                host.appearance = NSAppearance(named: context == .git ? .darkAqua : .aqua)
                 window.setContentSize(NSSize(width: 850, height: 700))
-                host.showKeymap(git: git)
+                host.showKeymap(context)
                 let map = try #require(host.keymap)
                 let rows = try #require(map.scroll.documentView)
                 let groups = rows.subviews
-                try #require(groups.count == (git ? 6 : 5))
-                let second = groups[groups.count - 3]
-                let tabs = try #require(groups.last)
+                try #require(groups.count == (context == .editor ? 7 : context == .git ? 6 : 5))
+                let second = groups[context == .explorer ? 2 : 3]
+                let lastColumn = groups.suffix(context == .editor ? 2 : 1)
+                let last = try #require(lastColumn.first)
                 map.scroll.scrollerStyle = .legacy
                 map.needsLayout = true
                 for width in [850, 1120, 850, 420, 1120] {
@@ -962,14 +963,14 @@ private func position(_ pane: PaneController) throws -> String {
                     }
                     if width == 1120 {
                         #expect(groups[0].frame.maxX < second.frame.minX)
-                        #expect(second.frame.maxX < tabs.frame.minX)
-                        #expect(groups[0].frame.minY == tabs.frame.minY)
+                        #expect(second.frame.maxX < last.frame.minX)
+                        #expect(groups[0].frame.minY == last.frame.minY)
                         #expect(rows.frame.height <= map.scroll.contentSize.height)
                         #expect(map.scroll.contentView.bounds.minY == 0)
                     } else if width == 850 {
-                        #expect(groups[0].frame.minX == tabs.frame.minX)
+                        #expect(groups[0].frame.minX == last.frame.minX)
                         #expect(groups[0].frame.maxX < second.frame.minX)
-                        #expect(groups.dropLast().allSatisfy { tabs.frame.minY > $0.frame.maxY })
+                        #expect(groups.dropLast(lastColumn.count).allSatisfy { last.frame.minY > $0.frame.maxY })
                     } else {
                         #expect(columns.count == 1)
                         map.handle(KeyStroke("j"))
@@ -984,7 +985,7 @@ private func position(_ pane: PaneController) throws -> String {
     @Test func keymapFitsWiderLabelsAtDefaultWindowSize() async throws {
         try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { _, window in
             let host = try #require(window as? BrowserWindow)
-            host.showKeymap(git: false)
+            host.showKeymap(.explorer)
             let map = try #require(host.keymap)
             let groups = try #require(map.scroll.documentView?.subviews)
             try #require(groups.count == 5)
@@ -999,6 +1000,24 @@ private func position(_ pane: PaneController) throws -> String {
             #expect(groups[4].frame.maxX <= map.scroll.contentSize.width)
             #expect(map.panel.frame.minX >= 12)
             #expect(!map.scroll.hasVerticalScroller)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func keymapCloseRepeatDoesNotStartSearch(inGitView: Bool) async throws {
+        try await withBrowser { browser, window in
+            let host = try #require(window as? BrowserWindow)
+            if inGitView {
+                _ = try repository(browser.activePane)
+                _ = try await openGraph(browser, window)
+            }
+            let responder = window.firstResponder
+            try sendEditorKeys("g?", in: window)
+            try #require(host.keymap != nil)
+            try sendEditorKeys("?", in: window)
+            window.sendEvent(try editorKeyEvent("/", .shift, "?", isARepeat: true, in: window))
+            #expect(host.keymap == nil && window.firstResponder === responder)
+            #expect(browser.activePane.inputMode == .navigation)
         }
     }
 

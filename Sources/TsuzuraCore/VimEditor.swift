@@ -20,7 +20,7 @@ package final class VimEditor {
         case save(force: Bool, close: Bool), close(force: Bool), tab(TabCommand)
         case showGitDiff, moveGitDiff(forward: Bool), revertGitHunk
         case jump(op: String?, count: Int)
-        case openFolder
+        case openFolder, keymap
         case openLink(EditorLink, externally: Bool)
         /// ファイル内のジャンプリストだけでは `count` 回移れない。
         case travelFile(count: Int, forward: Bool)
@@ -797,6 +797,7 @@ package final class VimEditor {
         let movePastPut = op == nil && motion == "g" && (argument == "p" || argument == "P")
         let commandKey = movePastPut || progressive ? key : motion
         if mode == .normal {
+            if keys == "g?" { return .keymap }
             if keys == "gt" { return .tab(.next) }
             if keys == "gT" { return .tab(.previous) }
             if keys == " o" || keys == " O" { return .openFolder }

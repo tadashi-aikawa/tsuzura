@@ -1544,6 +1544,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             holdsLastKey = true
             quitEditor(force: force)
         case .tab(let command): workspace?.tabCommand?(command)
+        case .keymap: (view.window as? BrowserWindow)?.showKeymap(.editor)
         case .showGitDiff:
             // Space d の長押しを、新たな dd による行削除として解釈しない。
             holdsLastKey = true
@@ -1702,7 +1703,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                         ? "未コミット変更は範囲の端にできません" : "表示していないコミットは範囲の端にできません")
                 }
             case .cancelRange: gitView.cancelRange()
-            case .keymap: (view.window as? BrowserWindow)?.showKeymap(git: true)
+            case .keymap: (view.window as? BrowserWindow)?.showKeymap(.git)
             case .search(let direction):
                 fileRead?.cancel()
                 beginGitFilter(search: direction)
@@ -1797,7 +1798,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             default: break
             }
             switch effect {
-            case .keymap: (view.window as? BrowserWindow)?.showKeymap(git: false)
+            case .keymap: (view.window as? BrowserWindow)?.showKeymap(.explorer)
             case .jump: workspace?.beginJump()
             case .tab(let action): workspace?.tabCommand?(action); return true
             case .closeOrHide: layoutCommand?(.closeOrHide); return true

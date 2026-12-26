@@ -2,6 +2,29 @@ import Foundation
 import Testing
 @testable import TsuzuraCore
 
+@Test func editorKeymapNeedsPlainNormalMode() {
+    let editor = VimEditor("abc")
+    editor.type("lx")
+    let cursor = editor.cursor
+    let selection = editor.selection
+    #expect(editor.type("g?") == .keymap)
+    #expect(editor.pending.isEmpty && editor.mode == .normal)
+    #expect(editor.cursor == cursor && editor.selection == selection)
+    editor.type("u")
+    #expect(editor.text == "abc")
+    #expect(editor.type("g?") == .keymap)
+    editor.type("\u{12}")
+    #expect(editor.text == "ac")
+    for prefix in ["i", "v", "V", "d", "c", "y", "gu", "2", ":"] {
+        let other = VimEditor("abc")
+        other.type(prefix)
+        let mode = other.mode
+        #expect(other.type("g?") == nil)
+        #expect(other.mode == mode)
+        #expect(other.text == (prefix == "i" ? "g?abc" : "abc"))
+    }
+}
+
 @Test func editorCyclesThroughNonOverlappingMatchesInBothDirections() {
     let editor = VimEditor("aaaaa")
     editor.type("/aa\r")

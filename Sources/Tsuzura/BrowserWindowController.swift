@@ -716,9 +716,9 @@ class BrowserWindow: NSWindow {
 
     private(set) var keymap: KeymapView?
 
-    func showKeymap(git: Bool) {
+    func showKeymap(_ context: KeymapView.Context) {
         guard let contentView, keymap == nil else { return }
-        let help = KeymapView(git: git)
+        let help = KeymapView(context)
         help.frame = contentLayoutRect
         help.autoresizingMask = [.width, .height]
         contentView.addSubview(help)
@@ -773,6 +773,11 @@ class BrowserWindow: NSWindow {
         }
     }
 
+    private func isEditMenuShortcut(_ key: KeyStroke?) -> Bool {
+        guard let key, key.modifiers == .command else { return false }
+        return ["a", "x", "c", "v", "z"].contains(key.key)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         endFeedback(for: event)
         if consumesKeyRepeat(event) { return true }
@@ -787,7 +792,10 @@ class BrowserWindow: NSWindow {
             if handleTabShortcut(event, in: browser) || handleRightPaneKey(event, in: pane) { return true }
             if pane.confirmPanel != nil || pane.pushPanel?.phase == .confirming { return super.performKeyEquivalent(with: event) }
             if keymap != nil {
-                switch PaneKeys.interpret(KeyStroke(event: event), after: [], mode: .navigation) {
+                // 背後の本文にフォーカスが残るので、編集メニューより先に消費する。
+                let key = KeyStroke(event: event)
+                if isEditMenuShortcut(key) { return true }
+                switch PaneKeys.interpret(key, after: [], mode: .navigation) {
                 case .command(.enterPath), .command(.redo): return true
                 default: return super.performKeyEquivalent(with: event)
                 }
@@ -874,9 +882,12 @@ class BrowserWindow: NSWindow {
                 if let browser = windowController as? BrowserWindowController, handleTabShortcut(event, in: browser) { return }
                 let key = KeyStroke(navigationEvent: event)
                 if key == KeyStroke("\u{1b}") || key == KeyStroke("q") || key == KeyStroke("?") {
-                    if !event.isARepeat { dismissKeymap() }
+                    if !event.isARepeat {
+                        heldJumpKeys.insert(event.keyCode)
+                        dismissKeymap()
+                    }
                 } else if event.modifierFlags.contains(.command) {
-                    sendAppKitEvent(event)
+                    if !isEditMenuShortcut(key) { sendAppKitEvent(event) }
                 } else {
                     keymap.handle(key)
                 }

@@ -3,6 +3,12 @@ import TsuzuraCore
 
 /// オーバーレイはウィンドウ全体を覆い、手前のパネルだけを中央に配置する。
 final class KeymapView: NSView {
+    enum Context: String {
+        case explorer = "エクスプローラー"
+        case git = "Gitビュー"
+        case editor = "エディター"
+    }
+
     private typealias Section = (String, [(String, String)])
     private static let copyPaths = ("yf  yp  yr", "名前・絶対パス・Git相対パス")
     private static let gitSections: [Section] = [
@@ -97,6 +103,76 @@ final class KeymapView: NSView {
         ]),
     ]
 
+    private static let editorSections: [Section] = [
+        ("入力と保存", [
+            ("i  a  o", "手前・後ろ・下の新しい行で入力"),
+            ("Esc", "ノーマルモードに戻る"),
+            (":w  Enter", "保存"),
+            (":q  Enter", "閉じる"),
+            (":wq  Enter", "保存して閉じる"),
+            ("ZZ or :x", "変更があれば保存して閉じる"),
+            ("ZQ or :q!", "保存せずに閉じる"),
+            ("u", "取り消し"),
+            ("Ctrl+R or ⌘R", "やり直し"),
+            ("g?", "キーマップを表示"),
+        ]),
+        ("ガターのGit差分", [
+            ("Space  j  k", "次・前の差分へ"),
+            ("Space  d  u", "差分を表示・HEADに戻す"),
+        ]),
+        ("ペインとタブ", [
+            ("Ctrl+W  v  s", "右・下に分割"),
+            ("Ctrl+W  h  j  k  l", "左・下・上・右へ"),
+            ("⌘T or :tabnew", "新しいタブ"),
+            ("gt  gT", "次・前のタブ"),
+            (":tabc", "タブを閉じる"),
+        ]),
+        ("ファイルとフォルダ", [
+            ("⌘J or Ctrl+J", "次のキーで候補を開く"),
+            ("e  z  g", "最近の更新・履歴・リポジトリ"),
+            ("f  r", "配下を検索・最近開いたファイル"),
+            ("gf  gF", "パスを開く・行番号も使う"),
+            ("gx", "パスかURLを既定のアプリで開く"),
+            ("Space  o", "ファイルのフォルダを開く"),
+        ]),
+        ("カーソル移動", [
+            ("h  j  k  l", "左・下・上・右へ"),
+            ("gj  gk", "折り返しを含めて下・上へ"),
+            ("w  b  e", "次・前の単語へ・単語の末尾へ"),
+            ("0  ^  $", "行頭・最初の非空白文字・行末へ"),
+            ("gg  G", "先頭行・最終行へ"),
+            ("{  }  %", "前・次の段落へ・対応する括弧へ"),
+            ("f  t  F  T", "行内で文字を探す"),
+            ("Ctrl+D or ⌘D", "半ページ下へ"),
+            ("Ctrl+U or ⌘U", "半ページ上へ"),
+            ("zz  zt  zb", "今の行を中央・上・下へ"),
+            ("Ctrl+O  Ctrl+I", "ジャンプリストを戻る・進む"),
+        ]),
+        ("編集と範囲選択", [
+            ("I  A  O", "行頭・行末・上の新しい行で入力"),
+            ("x  r  J", "1文字削除・置換・行を連結"),
+            ("d  c  y", "範囲を削除・変更・コピー"),
+            ("dd  cc  yy", "行を削除・変更・コピー"),
+            ("iw  aw  ip  ap", "単語・段落の範囲を指定"),
+            ("p  P", "後ろ・手前に貼り付け"),
+            ("v  V", "文字・行単位で選択"),
+            ("gu  gU  g~", "小文字・大文字に変換・反転"),
+            (">>  <<", "インデントを右・左へ"),
+            ("gcc", "行のコメントを切り替え"),
+            ("⌘A  ⌘X", "数値を増やす・減らす"),
+            (".", "直前の変更を繰り返す"),
+        ]),
+        ("ジャンプと本文の検索", [
+            ("s", "表示中の文字列へジャンプ"),
+            ("/  ?", "下・上へ検索"),
+            ("n  N", "同じ方向・逆方向に再検索"),
+            ("*  #", "カーソル位置の語を下・上へ検索"),
+            ("gn  gN", "次・前の一致を選択"),
+            ("↑  ↓", "検索中に履歴をたどる"),
+            ("Tab  ⇧Tab", "検索中に次・前の補完候補へ"),
+        ]),
+    ]
+
     private final class Keycap: NSTextField {
         override func draw(_ dirtyRect: NSRect) {
             let edge = effectiveAppearance.hasHighContrast ? NSColor.labelColor : NSColor.separatorColor
@@ -138,8 +214,11 @@ final class KeymapView: NSView {
     private let hint = NSTextField(labelWithString: "")
     private var groups: [NSView] = []
 
-    init(git: Bool) {
-        title = NSTextField(labelWithString: git ? "Gitビューのキーマップ" : "エクスプローラーのキーマップ")
+    private let context: Context
+
+    init(_ context: Context) {
+        self.context = context
+        title = NSTextField(labelWithString: context.rawValue + "のキーマップ")
         super.init(frame: .zero)
         addSubview(panel)
         panel.wantsLayer = true
@@ -156,16 +235,21 @@ final class KeymapView: NSView {
         panel.addSubview(scroll)
 
         let tabs: Section = ("タブとウィンドウ", [
-            (git ? "⌘T or :tabnew" : "t or ⌘T or :tabnew", "新しいタブ"),
+            (context == .git ? "⌘T or :tabnew" : "t or ⌘T or :tabnew", "新しいタブ"),
             ("gt  gT", "次・前のタブ"),
             ("Ctrl+Tab or ⌘⇧]", "次のタブ"),
             ("Ctrl+⇧Tab or ⌘⇧[", "前のタブ"),
             (":tabc", "タブを閉じる"),
             ("⌘W", "タブを閉じる・最後なら隠す"),
-            ("q or :q or ZZ or ZQ", git ? "Gitビューを閉じる" : "ペインを閉じる・最後なら隠す"),
+            ("q or :q or ZZ or ZQ", context == .git ? "Gitビューを閉じる" : "ペインを閉じる・最後なら隠す"),
             ("g?", "キーマップを表示"),
         ])
-        groups = ((git ? Self.gitSections : Self.explorerSections) + [tabs]).map(Self.makeGroup)
+        let sections = switch context {
+        case .git: Self.gitSections + [tabs]
+        case .explorer: Self.explorerSections + [tabs]
+        case .editor: Self.editorSections
+        }
+        groups = sections.map(Self.makeGroup)
         for group in groups { rows.addSubview(group) }
     }
 
@@ -244,12 +328,13 @@ final class KeymapView: NSView {
         super.layout()
         let margin: CGFloat = bounds.height < 400 ? 12 : Self.padding
         let padding = Self.padding
-        // 末尾のタブ操作と、その手前の2組は両ビューで同じ列に置く。
-        let sections = groups.dropLast()
-        let left = sections.dropLast(2), right = sections.suffix(2), common = groups[sections.endIndex]
+        // エディターはガイドの順で末尾の編集と検索を、ほかは共通のタブ操作を右端に置く。
+        let last = groups.suffix(context == .editor ? 2 : 1)
+        let sections = groups.dropLast(last.count)
+        let left = sections.dropLast(2), right = sections.suffix(2)
         let leftWidth = left.map(\.frame.width).max() ?? 0
         let rightWidth = right.map(\.frame.width).max() ?? 0
-        let tabWidth = common.frame.width
+        let tabWidth = last.map(\.frame.width).max() ?? 0
         // フォントの実測幅が大きいときは、列を減らす前にパネルの左右の余白を使う。
         let columnsWidth = leftWidth + rightWidth + tabWidth
         let scrollerWidth: CGFloat = 17
@@ -258,8 +343,8 @@ final class KeymapView: NSView {
         let available = width - scrollerWidth
         let three = width >= threeColumnWidth
         let two = available >= max(leftWidth + rightWidth + 64, tabWidth + padding * 2)
-        func place(_ column: ArraySlice<NSView>, x: CGFloat) -> CGFloat {
-            var y = padding
+        func place(_ column: ArraySlice<NSView>, x: CGFloat, top: CGFloat = 0) -> CGFloat {
+            var y = top + padding
             for group in column {
                 group.frame.origin = NSPoint(x: x, y: y)
                 y = group.frame.maxY + padding
@@ -275,8 +360,7 @@ final class KeymapView: NSView {
             let first = place(left, x: gap)
             let second = place(right, x: floor((divider + leftWidth - rightWidth) / 2))
             commonOrigin = NSPoint(x: divider, y: 0)
-            common.frame.origin = NSPoint(x: divider + gap, y: padding)
-            height = max(first, second, common.frame.maxY + padding)
+            height = max(first, second, place(last, x: divider + gap))
         } else {
             let y: CGFloat
             if two {
@@ -286,8 +370,7 @@ final class KeymapView: NSView {
                 y = place(sections, x: padding)
             }
             commonOrigin = NSPoint(x: 0, y: y)
-            common.frame.origin = NSPoint(x: groups[0].frame.minX, y: y + padding)
-            height = common.frame.maxY + padding
+            height = place(last, x: groups[0].frame.minX, top: y)
         }
 
         let body = min(height, max(0, bounds.height - margin * 2 - Self.headerHeight))
