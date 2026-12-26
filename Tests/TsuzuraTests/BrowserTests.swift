@@ -351,7 +351,7 @@ func resizingAndTogglingPreviewPreserveTheUnroundedFraction(_ fraction: Double?)
 }
 
 private enum StartupWindowSize: CaseIterable {
-    case defaultOnSmallDisplay, visibleFrameBelowMinimum, malformed, narrowerThanMinimum, shorterThanMinimum, oversized
+    case defaultOnSmallDisplay, visibleFrameBelowMinimum, malformed, narrowerThanMinimum, shorterThanMinimum, legacyHeight, oversized
 }
 
 @Test(arguments: StartupWindowSize.allCases) @MainActor
@@ -368,6 +368,7 @@ private func startupFitsTheWindowSizeToTheVisibleFrame(_ scenario: StartupWindow
     case .malformed: Data("{\"width\":900}".utf8)
     case .narrowerThanMinimum: try JSONEncoder().encode(NSSize(width: 419, height: 600))
     case .shorterThanMinimum: try JSONEncoder().encode(NSSize(width: 900, height: 199))
+    case .legacyHeight: try JSONEncoder().encode(NSSize(width: 900, height: 200))
     case .oversized: try JSONEncoder().encode(NSSize(width: 1800, height: 500))
     }
     defaults.set(data, forKey: BrowserWindowController.windowSizeKey)
@@ -376,6 +377,7 @@ private func startupFitsTheWindowSizeToTheVisibleFrame(_ scenario: StartupWindow
         case .defaultOnSmallDisplay: visibleFrame.size
         case .visibleFrameBelowMinimum: window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
         case .oversized: NSSize(width: 960, height: 500)
+        case .legacyHeight: NSSize(width: 900, height: 226)
         default: NSSize(width: 1120, height: 700)
         }
         #expect(window.frame.size == expected)
@@ -871,9 +873,10 @@ func panePathRowsKeepTheirInsetsWhenSplitInFullScreenOrWithoutPreview(axis: Spli
             #expect(sparrow.frame.midY == titleBar.bounds.midY)
             #expect(sparrow.layer?.cornerRadius == 5 && sparrow.image?.isValid == true)
             #expect(!sparrow.acceptsFirstResponder)
+            #expect(browser.tabBar.frame.maxY == titleBar.frame.minY && !browser.tabBar.isHidden)
             if !previewHidden {
                 let frame = browser.preview.view.convert(browser.preview.view.bounds, to: content)
-                #expect(frame.maxY == titleBar.frame.minY)
+                #expect(frame.maxY == browser.tabBar.frame.minY)
             }
             for pane in browser.panes {
                 let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
@@ -884,7 +887,7 @@ func panePathRowsKeepTheirInsetsWhenSplitInFullScreenOrWithoutPreview(axis: Spli
                 #expect(pane.view.bounds.maxY - path.ring.frame.maxY == 6 && path.ring.frame.height == 28)
                 #expect(pane.view.bounds.maxY - scroll.frame.maxY == 40)
                 let frame = path.convert(path.bounds, to: content)
-                #expect(frame.maxY <= titleBar.frame.minY)
+                #expect(frame.maxY <= browser.tabBar.frame.minY)
             }
         }
         try check(previewHidden: false)

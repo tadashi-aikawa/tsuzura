@@ -38,6 +38,10 @@ private func silence(seconds: Double) -> Data {
         #expect(title(browser) == "a.wav" && window.firstResponder === pane.mediaView)
         #expect(browser.preview.view.window == nil)
         #expect(origin.mediaView == nil && origin.cursorIndex == cursor && origin.directoryPath == pane.directoryPath)
+        window.sendEvent(try editorKeyEvent("1", .command, "1", in: window))
+        #expect(browser.activePane === origin)
+        window.sendEvent(try editorKeyEvent("9", .command, "9", in: window))
+        #expect(browser.activePane === pane && window.firstResponder === pane.mediaView)
 
         // 続けて渡したファイルは、同じタブで替わる。
         browser.open(.view(files[1].path))

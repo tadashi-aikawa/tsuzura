@@ -1,8 +1,12 @@
 public enum TabCommand: Equatable, Sendable {
-    case new, next, previous, close
+    case new, next, previous, close, number(Int)
 
     package static func shortcut(_ key: KeyStroke?) -> Self? {
-        switch key {
+        if let key, key.modifiers == .command, key.key.count == 1,
+           let number = Int(key.key), (1...9).contains(number) {
+            return .number(number)
+        }
+        return switch key {
         case KeyStroke("t", modifiers: .command): .new
         case KeyStroke("]", modifiers: [.command, .shift]): .next
         case KeyStroke("[", modifiers: [.command, .shift]): .previous

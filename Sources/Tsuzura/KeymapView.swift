@@ -11,6 +11,7 @@ final class KeymapView: NSView {
 
     private typealias Section = (String, [(String, String)])
     private static let copyPaths = ("yf  yp  yr", "名前・絶対パス・Git相対パス")
+    private static let numberedTabs = ("⌘1〜⌘8  ⌘9", "左から1〜8番目・最後のタブ")
     private static let gitSections: [Section] = [
         ("サイドバー", [
             ("Tab", "ファイル・見出しを切り替え"),
@@ -134,6 +135,7 @@ final class KeymapView: NSView {
             ("Ctrl+W  h  j  k  l", "左・下・上・右へ"),
             ("⌘T or :tabnew", "新しいタブ"),
             ("gt  gT", "次・前のタブ"),
+            numberedTabs,
             (":tabc", "タブを閉じる"),
         ]),
         ("ファイルとフォルダ", [
@@ -212,7 +214,7 @@ final class KeymapView: NSView {
         }
     }
 
-    private let rowHeight: CGFloat
+    private static let rowHeight: CGFloat = 21
     private static let padding: CGFloat = 22
     private static let headerHeight: CGFloat = 44
 
@@ -227,7 +229,6 @@ final class KeymapView: NSView {
 
     init(_ context: Context) {
         self.context = context
-        rowHeight = context == .explorer ? 21 : 24
         title = NSTextField(labelWithString: context.rawValue + "のキーマップ")
         super.init(frame: .zero)
         addSubview(panel)
@@ -249,6 +250,7 @@ final class KeymapView: NSView {
             ("gt  gT", "次・前のタブ"),
             ("Ctrl+Tab or ⌘⇧]", "次のタブ"),
             ("Ctrl+⇧Tab or ⌘⇧[", "前のタブ"),
+            Self.numberedTabs,
             (":tabc", "タブを閉じる"),
             ("⌘W", "タブを閉じる・最後なら隠す"),
             ("q or :q or ZZ or ZQ", context == .git ? "Gitビューを閉じる" : "ペインを閉じる・最後なら隠す"),
@@ -259,14 +261,14 @@ final class KeymapView: NSView {
         case .explorer: Self.explorerSections + [tabs]
         case .editor: Self.editorSections
         }
-        groups = sections.map { Self.makeGroup($0, rowHeight: rowHeight) }
+        groups = sections.map(Self.makeGroup)
         for group in groups { rows.addSubview(group) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
     // キーの幅はグループごとに実測し、説明文の開始位置をそろえる。
-    private static func makeGroup(_ section: Section, rowHeight: CGFloat) -> NSView {
+    private static func makeGroup(_ section: Section) -> NSView {
         let group = NSView()
         let height = 26 + rowHeight * CGFloat(section.1.count)
         let heading = NSTextField(labelWithString: section.0)
@@ -354,10 +356,12 @@ final class KeymapView: NSView {
         let three = width >= threeColumnWidth
         let two = available >= max(leftWidth + rightWidth + 64, tabWidth + padding * 2)
         func place(_ column: ArraySlice<NSView>, x: CGFloat, top: CGFloat = 0) -> CGFloat {
-            var y = top + padding
+            // 3列では既定の高さで全行が見えるようにグループ間の余白を詰める。
+            let spacing: CGFloat = three ? 16 : padding
+            var y = top + spacing
             for group in column {
                 group.frame.origin = NSPoint(x: x, y: y)
-                y = group.frame.maxY + padding
+                y = group.frame.maxY + spacing
             }
             return y
         }
@@ -404,8 +408,8 @@ final class KeymapView: NSView {
     func handle(_ key: KeyStroke?) {
         let clip = scroll.contentView
         let step: CGFloat = switch key {
-        case KeyStroke("j"), KeyStroke("\u{f701}"): rowHeight
-        case KeyStroke("k"), KeyStroke("\u{f700}"): -rowHeight
+        case KeyStroke("j"), KeyStroke("\u{f701}"): Self.rowHeight
+        case KeyStroke("k"), KeyStroke("\u{f700}"): -Self.rowHeight
         case KeyStroke("\u{f72d}"): clip.bounds.height
         case KeyStroke("\u{f72c}"): -clip.bounds.height
         case KeyStroke("d"), KeyStroke(" "): clip.bounds.height / 2

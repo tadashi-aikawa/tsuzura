@@ -263,7 +263,7 @@ private func position(_ pane: PaneController) throws -> String {
             try Data("変更".utf8).write(to: root.appending(component: "0.txt"))
             let graph = try await openGraph(browser, window)
             let pane = browser.activePane
-            let tab = try #require(browser.tabBar.subviews.last)
+            let tab = try #require((browser.tabBar.accessibilityTabs() as? [NSView])?.last)
             let name = root.lastPathComponent
             @MainActor func shown() -> [String] {
                 browser.tabBar.layoutSubtreeIfNeeded()
@@ -548,7 +548,7 @@ private func position(_ pane: PaneController) throws -> String {
             #expect(view.graph?.dirtyCount == 0 && view.graph?.commits.count == 3)
             #expect(try position(pane) == "2 / 3")
             try sendEditorKeys("gtq", in: window)
-            #expect(browser.activePane === pane && browser.tabBar.isHidden)
+            #expect(browser.activePane === pane && browser.panes.count == 1 && !browser.tabBar.isHidden)
             try sendEditorKeys(":q", in: window)
             try send("\r", code: 36, to: window)
             try await waitFor { pane.gitView == nil && !pane.isLoading }
@@ -937,6 +937,8 @@ private func position(_ pane: PaneController) throws -> String {
                 let map = try #require(host.keymap)
                 let rows = try #require(map.scroll.documentView)
                 let groups = rows.subviews
+                let keys = groups.flatMap(\.subviews).compactMap { ($0 as? NSTextField)?.stringValue }
+                #expect(keys.contains("⌘1〜⌘8") && keys.contains("⌘9"))
                 try #require(groups.count == (context == .editor ? 7 : context == .git ? 6 : 5))
                 let second = groups[context == .explorer ? 2 : 3]
                 let lastColumn = groups.suffix(context == .editor ? 2 : 1)

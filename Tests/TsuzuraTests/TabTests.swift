@@ -13,6 +13,8 @@ import Testing
 }
 
 private extension TabBar {
+    var tabViews: [NSView] { accessibilityTabs() as? [NSView] ?? [] }
+
     func update(titles: [String], selectedIndex: Int, gitTabs: Set<Int> = []) {
         update(titles.enumerated().map { Item(title: $1, isGitView: gitTabs.contains($0)) }, selectedIndex: selectedIndex)
     }
@@ -39,17 +41,20 @@ private extension TabBar {
     bar.layoutSubtreeIfNeeded()
     let labels = bar.subviews.compactMap { $0.subviews.first as? NSTextField }
     try #require(labels.count == 3)
-    #expect(bar.subviews.map { $0.frame.minX } == [0, 140, 280])
+    #expect(bar.tabViews.map { $0.frame.minX } == [0, 130, 260])
+    let add = try #require(bar.subviews.last as? NSButton)
+    #expect(add.frame == NSRect(x: 390, y: 0, width: 30, height: 26))
     #expect(labels.allSatisfy { $0.frame.minX == 14 })
-    #expect(labels.map { $0.frame.width } == [90, 90, 90])
+    #expect(labels.map { $0.frame.width } == [80, 80, 80])
     #expect(labels[1].lineBreakMode == .byTruncatingTail)
     bar.frame.size.width = 300
     bar.layoutSubtreeIfNeeded()
-    #expect(labels.map { $0.frame.width } == [50, 50, 50])
+    #expect(labels.map { $0.frame.width } == [40, 40, 40])
+    #expect(add.frame == NSRect(x: 270, y: 0, width: 30, height: 26))
     for (index, label) in labels.enumerated() {
         let button = try closeButton(bar, at: index)
         #expect(button.frame.size == NSSize(width: 16, height: 16))
-        #expect(button.frame.maxX == 86 && label.frame.maxX < button.frame.minX)
+        #expect(button.frame.maxX == 76 && label.frame.maxX < button.frame.minX)
         #expect(button.contentTintColor == label.textColor)
         #expect(button.image != nil)
     }
@@ -61,12 +66,12 @@ private extension TabBar {
     func widths(selected: Int = 1) -> [CGFloat] {
         bar.update(titles: ["~", long, "scripts", long], selectedIndex: selected)
         bar.layoutSubtreeIfNeeded()
-        return bar.subviews.map { $0.frame.width }
+        return bar.tabViews.map { $0.frame.width }
     }
     let roomy = widths()
     #expect(roomy[0] == 132 && roomy[2] == 132 && roomy[1] == roomy[3] && roomy[1] > 1000)
     // 短いタブは132 ptより縮めて名前を全文残し、残りを長いタブで等分する。
-    bar.frame.size.width = 700
+    bar.frame.size.width = 730
     let tight = widths()
     let labels = bar.subviews.compactMap { $0.subviews.first as? NSTextField }
     #expect(tight.reduce(0, +) == 700 && tight[0] < tight[2] && tight[2] < 132)
@@ -77,7 +82,7 @@ private extension TabBar {
     // 全文がちょうど入る幅の前後で、どのタブの幅も飛ばない。
     let whole = tight[0] + tight[2] + 2 * roomy[1]
     for (extra, truncated) in [(CGFloat(-2), true), (-1, true), (0, false), (1, false), (40, false)] {
-        bar.frame.size.width = whole + extra
+        bar.frame.size.width = whole + extra + 30
         let near = widths()
         #expect(near.reduce(0, +) == whole + extra)
         #expect(zip(near, [tight[0], roomy[1], tight[2], roomy[3]]).allSatisfy { abs($0 - $1) <= max(1, extra) })
@@ -134,8 +139,8 @@ func draggingAWideTabToTheEdgeOfTheRowPassesAShortTab(wideFirst: Bool) throws {
         try mouse(.leftMouseUp, x: near)
     }
     #expect(titles == original.reversed())
-    let frames = bar.subviews.map(\.frame).sorted { $0.minX < $1.minX }
-    #expect(frames[0].minX == 0 && frames[0].maxX == frames[1].minX && frames[1].maxX == 700)
+    let frames = bar.tabViews.map(\.frame).sorted { $0.minX < $1.minX }
+    #expect(frames[0].minX == 0 && frames[0].maxX == frames[1].minX && frames[1].maxX == 670)
     #expect((frames[0].width > frames[1].width) == !wideFirst)
 }
 
@@ -148,7 +153,7 @@ func draggingAWideTabToTheEdgeOfTheRowPassesAShortTab(wideFirst: Bool) throws {
     let titles = ["tadashi-aikawa", "obsidian-another-quick-switcher", "日本語のフォルダ名がここにある"]
     bar.update(titles: titles, selectedIndex: selected, gitTabs: [1])
     bar.layoutSubtreeIfNeeded()
-    for tab in bar.subviews {
+    for tab in bar.tabViews {
         let label = try #require(tab.subviews.first as? NSTextField)
         #expect(try !isTruncated(label), "\(label.stringValue)")
     }
@@ -179,7 +184,7 @@ func draggingAWideTabToTheEdgeOfTheRowPassesAShortTab(wideFirst: Bool) throws {
     #expect(bar.subviews.map(\.frame) == frames)
     #expect(try texts(tab).allSatisfy { try !isTruncated($0) })
     for width in stride(from: CGFloat(500), through: 134, by: -1) {
-        bar.frame.size.width = width
+        bar.frame.size.width = width + 30
         bar.layoutSubtreeIfNeeded()
         let shown = texts(tab)
         let button = try closeButton(bar, at: 0)
@@ -193,7 +198,7 @@ func draggingAWideTabToTheEdgeOfTheRowPassesAShortTab(wideFirst: Bool) throws {
     #expect(texts(tab).count == 2)
     // 印も入らない幅では、閉じるボタンの場所に印を出す。広げると元に戻る。
     for width in stride(from: CGFloat(133), through: 72, by: -1) {
-        bar.frame.size.width = width
+        bar.frame.size.width = width + 30
         bar.layoutSubtreeIfNeeded()
         let mark = try #require(texts(tab).last)
         let button = try closeButton(bar, at: 0)
@@ -279,7 +284,7 @@ func tabBarShowsTheUnpushedCountWhileTheNameIsReadable(name: String, shortest: S
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         try Data("text".utf8).write(to: folder.appending(component: "1.txt"))
         let bar = browser.tabBar
-        @MainActor func shown() -> [[String]] { bar.layoutSubtreeIfNeeded(); return bar.subviews.map { texts($0).map(\.stringValue) } }
+        @MainActor func shown() -> [[String]] { bar.layoutSubtreeIfNeeded(); return bar.tabViews.map { texts($0).map(\.stringValue) } }
 
         first.open(path: first.directoryPath + "/1.txt", edit: true)
         try await waitFor { first.fileEditor != nil }
@@ -340,7 +345,8 @@ func tabBarShowsTheUnpushedCountWhileTheNameIsReadable(name: String, shortest: S
         #expect(button.accessibilityRole() == .button)
         #expect(button.accessibilityLabel() == "~を閉じる")
         #expect(button.accessibilityPerformPress())
-        try await waitFor { bar.isHidden }
+        try await waitFor { bar.tabViews.count == 1 }
+        #expect(!bar.isHidden)
         #expect(browser.activePane === original)
     }
 }
@@ -414,7 +420,7 @@ private func tabFramesStayAlignedWhenOpeningSwitchingAndClosing(_ width: TabPrev
             if count > 1 { try sendEditorKeys("t", in: window) }
             try #require(browser.panes.count == count)
             try checkTabFrames(browser, in: split, divider: divider)
-            #expect(split.frame.height == height - (count > 1 ? 26 : 0))
+            #expect(split.frame.height == height)
             try await waitFor { !browser.activePane.isLoading }
             try checkTabFrames(browser, in: split, divider: divider)
         }
@@ -427,7 +433,7 @@ private func tabFramesStayAlignedWhenOpeningSwitchingAndClosing(_ width: TabPrev
             try sendEditorKeys(":tabc\r", in: window)
             #expect(browser.panes.count == count)
             try checkTabFrames(browser, in: split, divider: divider)
-            #expect(split.frame.height == height - (count > 1 ? 26 : 0))
+            #expect(split.frame.height == height)
         }
         // 起動時の値を消し、終了時に丸める前の比率が書き戻されることを確かめる。
         defaults.set(nil, forKey: BrowserWindowController.previewFractionKey)
@@ -527,7 +533,7 @@ private func tabFramesStayAlignedWhenOpeningSwitchingAndClosing(_ width: TabPrev
         let split = try #require(browser.preview.view.superview as? NSSplitView)
         let minHeight = window.contentMinSize.height
         let height = split.frame.height
-        try #require(bar.isHidden)
+        try #require(!bar.isHidden && bar.tabViews.count == 1 && split.frame.maxY == bar.frame.minY)
         let left = browser.activePane
         let folder = URL(filePath: left.directoryPath).appending(component: "docs", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -550,14 +556,14 @@ private func tabFramesStayAlignedWhenOpeningSwitchingAndClosing(_ width: TabPrev
         #expect(copy.previewEntry?.path == cursor && first.window == nil)
         #expect(window.firstResponder === copy.table && !right.isActivePane)
         #expect(!bar.isHidden && bar.frame.height == 26 && bar.frame.minY == split.frame.maxY)
-        #expect(window.contentMinSize.height == minHeight + 26)
-        #expect(split.frame.height == height - 26)
+        #expect(window.contentMinSize.height == minHeight)
+        #expect(split.frame.height == height)
         #expect(browser.preview.view.frame.height == split.bounds.height)
         copy.open(path: folder.path)
         try await waitFor { !copy.isLoading && copy.directoryPath == folder.path }
         content.layoutSubtreeIfNeeded()
         #expect(window.title == "docs")
-        #expect(bar.subviews.map { $0.accessibilityLabel() } == ["~", "docs"])
+        #expect(bar.tabViews.map { $0.accessibilityLabel() } == ["~", "docs"])
         try tabMouse(.leftMouseDown, bar, x: 20)
         try tabMouse(.leftMouseDragged, bar, x: 23)
         #expect(browser.activePane === copy)
@@ -572,8 +578,80 @@ private func tabFramesStayAlignedWhenOpeningSwitchingAndClosing(_ width: TabPrev
         try send("o", code: 31, modifiers: .control, to: window)
         try await waitFor { !copy.isLoading && copy.directoryPath == left.directoryPath }
         try sendEditorKeys(":q\r", in: window)
-        #expect(browser.activePane === right && bar.isHidden && split.frame.height == height)
+        #expect(browser.activePane === right && bar.tabViews.count == 1 && split.frame.height == height)
         #expect(window.contentMinSize.height == minHeight)
+    }
+}
+
+@Test @MainActor func tabAddButtonFollowsTheLastTabAndInsertsAfterTheActiveOne() async throws {
+    let window = TabHoverWindow()
+    try await withBrowser(window: window) { browser, _ in
+        let bar = browser.tabBar
+        let first = browser.activePane
+        bar.layoutSubtreeIfNeeded()
+        let add = try #require(bar.subviews.last as? NSButton)
+        #expect(add.frame == NSRect(x: 132, y: 0, width: 30, height: 26))
+        #expect(add.toolTip == "新しいタブ (⌘T)" && add.accessibilityLabel() == "新しいタブ")
+        #expect(add.image != nil && !add.isBordered && add.contentTintColor == .secondaryLabelColor)
+        window.simulatedKey = true
+        window.pointer = bar.convert(NSPoint(x: 147, y: 13), to: nil)
+        bar.updateButtonHover()
+        #expect(add.contentTintColor == .labelColor)
+        try tabMouse(.leftMouseDown, bar, x: 147)
+        try tabMouse(.leftMouseUp, bar, x: 147)
+        let second = browser.activePane
+        try #require(browser.panes == [first, second] && second !== first)
+        #expect(add.frame.minX == 264 && add.contentTintColor == .secondaryLabelColor)
+        try tabMouse(.leftMouseDown, bar, x: 279)
+        try tabMouse(.leftMouseDragged, bar, x: 10)
+        try tabMouse(.leftMouseUp, bar, x: 10)
+        #expect(browser.panes == [first, second] && browser.activePane === second)
+        try sendEditorKeys("gt", in: window)
+        #expect(add.accessibilityPerformPress())
+        #expect(browser.panes == [first, browser.activePane, second] && bar.tabViews.count == 3)
+    }
+}
+
+// NSEvent.mouseEvent では .otherMouseDown でもボタン番号が0になる。
+private final class TabMouseEvent: NSEvent {
+    var kind = NSEvent.EventType.otherMouseDown
+    var point = NSPoint.zero
+    var button = 2
+    override var type: NSEvent.EventType { kind }
+    override var locationInWindow: NSPoint { point }
+    override var buttonNumber: Int { button }
+}
+
+@MainActor private func middleClick(_ bar: TabBar, x: CGFloat, releaseAt: CGFloat? = nil, button: Int = 2) throws {
+    let window = try #require(bar.window)
+    for kind in [NSEvent.EventType.otherMouseDown, .otherMouseUp] {
+        let event = TabMouseEvent()
+        event.kind = kind
+        event.button = button
+        event.point = bar.convert(NSPoint(x: kind == .otherMouseDown ? x : releaseAt ?? x, y: 13), to: nil)
+        window.sendEvent(event)
+    }
+}
+
+@Test @MainActor func middleClickClosesOnlyThePressedTabAndHidesTheLast() async throws {
+    var hides = 0
+    try await withBrowser(hide: { hides += 1 }) { browser, window in
+        let bar = browser.tabBar
+        let first = browser.activePane
+        try sendEditorKeys("tt", in: window)
+        let last = browser.activePane
+        try middleClick(bar, x: 20, releaseAt: 150)
+        try middleClick(bar, x: 20, releaseAt: 600)
+        try middleClick(bar, x: 20, button: 3)
+        try middleClick(bar, x: 410)
+        #expect(browser.panes.count == 3 && browser.activePane === last)
+        try middleClick(bar, x: 150, releaseAt: 210)
+        #expect(browser.panes == [first, last] && browser.activePane === last)
+        try middleClick(bar, x: 150)
+        #expect(browser.panes == [first] && hides == 0)
+        try middleClick(bar, x: 20)
+        try clickClose(bar, at: 0)
+        #expect(hides == 2 && browser.panes == [first])
     }
 }
 
@@ -599,7 +677,7 @@ private func tabFramesStayAlignedWhenOpeningSwitchingAndClosing(_ width: TabPrev
         try sendEditorKeys("iabc", in: window)
         let field = try #require(window.firstResponder as? NSTextView)
         try clickClose(bar, at: 0)
-        #expect(browser.activePane === second && bar.isHidden)
+        #expect(browser.activePane === second && bar.tabViews.count == 1)
         #expect(window.firstResponder === field && field.string == "abc")
         #expect(split.frame.height == height && window.contentMinSize.height == minimum)
     }
@@ -718,7 +796,8 @@ private func tabFramesStayAlignedWhenOpeningSwitchingAndClosing(_ width: TabPrev
         try tabMouse(.leftMouseDragged, bar, x: 153)
         #expect(browser.panes.first === second && grabbed.frame.minX == 133)
         try tabMouse(.leftMouseDragged, bar, x: 1300, y: -90)
-        #expect(grabbed.frame.maxX == bar.bounds.maxX && grabbed.frame.minY == 0)
+        #expect(grabbed.frame.maxX == 396 && grabbed.frame.minY == 0)
+        #expect(bar.subviews.last?.frame.minX == grabbed.frame.maxX)
         try tabMouse(.leftMouseUp, bar, x: 1300, y: -90)
         #expect(grabbed.frame.minX == 264 && browser.activePane === right)
         #expect(right.workspace === pair && left.view.frame.width == width && right.previewEntry?.path == cursor)
@@ -748,7 +827,7 @@ func cancellingTabDragRestoresOrderAndIgnoresMouseUp(deactivate: Bool) async thr
         }
         try tabMouse(.leftMouseUp, bar, x: 10)
         #expect(browser.panes == order && browser.activePane === order.last)
-        #expect(bar.subviews.map { $0.frame.minX } == [0, 132, 264])
+        #expect(bar.tabViews.map { $0.frame.minX } == [0, 132, 264])
     }
 }
 
@@ -1037,6 +1116,52 @@ func controlTabCancelsListTextInputBeforeTheFieldEditorHandlesTab(_ key: String)
     }
 }
 
+@Test @MainActor func numberedTabShortcutsKeepKeymapOpenUnlessSwitching() async throws {
+    try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+        let host = try #require(window as? BrowserWindow)
+        let first = browser.activePane
+        try sendEditorKeys("t", in: window)
+        try await waitFor { !browser.activePane.isLoading }
+        try sendEditorKeys("g?", in: window)
+        let keymap = try #require(host.keymap)
+        for digit in ["2", "9", "5"] {
+            #expect(window.performKeyEquivalent(with: try editorKeyEvent(digit, .command, digit, in: window)))
+            #expect(host.keymap === keymap && browser.activePane !== first)
+        }
+        window.sendEvent(try editorKeyEvent("1", .command, "1", in: window))
+        #expect(host.keymap == nil && browser.activePane === first)
+    }
+}
+
+@Test @MainActor func numberedTabShortcutsLeaveInputAloneUnlessSwitching() async throws {
+    try await withBrowser(fixtureExtension: "txt", keyWindowCheck: { _ in true }) { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        let editor = try #require(first.fileEditor)
+        try sendEditorKeys(":tabnew\r", in: window)
+        let second = browser.activePane
+        try await waitFor { !second.isLoading }
+        try sendEditorKeys("iabc", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        for digit in ["2", "8", "9"] {
+            #expect(window.performKeyEquivalent(with: try editorKeyEvent(digit, .command, digit, in: window)))
+            #expect(window.firstResponder === field && field.string == "abc")
+        }
+        window.sendEvent(try editorKeyEvent("1", .command, "1", in: window))
+        #expect(second.inputMode == .navigation && window.firstResponder === editor.textView)
+        try sendEditorKeys("ix", in: window)
+        #expect(window.performKeyEquivalent(with: try editorKeyEvent("9", .command, "9", in: window)))
+        #expect(browser.activePane === second && first.editorDirty)
+        try sendEditorKeys("tttttttt", in: window)
+        try #require(browser.panes.count == 10)
+        for number in 1...9 {
+            window.sendEvent(try editorKeyEvent(String(number), .command, String(number), in: window))
+            #expect(browser.activePane === browser.panes[number == 9 ? 9 : number - 1])
+        }
+    }
+}
+
 @Test @MainActor func tabShortcutsCancelInputAndCloseMenuLeavesTheLastTabIntact() async throws {
     var hides = 0
     try await withBrowser(keyWindowCheck: { _ in true }, hide: { hides += 1 }) { browser, window in
@@ -1126,6 +1251,9 @@ func editURLChecksUnsavedChangesAndNavigatesBeforeFocusingAnOpenEditor(inAnother
         try sendEditorKeys("x:tabnew\r", in: window)
         let second = browser.activePane
         try #require(second !== first && first.editorDirty)
+        try middleClick(browser.tabBar, x: 20)
+        #expect(browser.activePane === second && browser.panes.count == 2 && first.editorDirty)
+        #expect(try status(second).contains("ほかのペインに編集中のファイルがあります"))
         try sendEditorKeys(":ta", in: window)
         try clickClose(browser.tabBar, at: 0)
         #expect(browser.activePane === second && browser.panes.count == 2)

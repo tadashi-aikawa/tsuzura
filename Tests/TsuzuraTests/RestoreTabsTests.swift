@@ -154,7 +154,7 @@ private func quit(_ browser: BrowserWindowController) {
         defaults.set(value, forKey: SavedTabsStore.key)
         defaults.set(folder.path, forKey: BrowserWindowController.lastDirectoryKey)
         try await relaunch(defaults, home: root) { browser, window in
-            #expect(browser.panes.map(\.directoryPath) == [folder.path] && browser.tabBar.isHidden)
+            #expect(browser.panes.map(\.directoryPath) == [folder.path] && !browser.tabBar.isHidden)
             #expect(window.frame.size == BrowserWindow.defaultFrameSize)
         }
     }

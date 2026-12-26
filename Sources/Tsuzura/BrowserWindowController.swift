@@ -123,37 +123,39 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = PaneStyle.list
+        // タブの行を常に出す前に保存した高さ200〜225 ptも読み、表示時だけ最小の高さまで広げる。
         window.contentMinSize = NSSize(width: 420, height: 200)
+        let minimum = minimumFrameSize(of: window)
         split.isVertical = true
         split.dividerStyle = .thin
         split.delegate = self
         let content = window.contentView!
         let titleBarHeight = content.bounds.maxY - window.contentLayoutRect.maxY
-        split.frame = NSRect(x: 0, y: 0, width: content.bounds.width, height: content.bounds.height - titleBarHeight)
+        split.frame = NSRect(x: 0, y: 0, width: content.bounds.width,
+                             height: content.bounds.height - titleBarHeight - TabBar.height)
         split.autoresizingMask = [.width, .height]
         content.addSubview(split)
-        titleBar.frame = NSRect(x: 0, y: split.frame.maxY, width: content.bounds.width, height: titleBarHeight)
+        titleBar.frame = NSRect(x: 0, y: content.bounds.maxY - titleBarHeight, width: content.bounds.width, height: titleBarHeight)
         titleBar.autoresizingMask = [.width, .minYMargin]
         content.addSubview(titleBar)
-        // 非表示でも幅0のまま自動リサイズを有効にすると、ウィンドウを初期幅より狭くできない。
-        tabBar.frame = NSRect(x: 0, y: titleBar.frame.minY - TabBar.height,
-                              width: content.bounds.width, height: TabBar.height)
-        tabBar.isHidden = true
+        tabBar.frame = NSRect(x: 0, y: split.frame.maxY, width: content.bounds.width, height: TabBar.height)
         tabBar.autoresizingMask = [.width, .minYMargin]
         tabBar.select = { [weak self] index in self?.selectTab(index) }
-        tabBar.close = { [weak self] index in self?.closeTab(at: index) }
+        tabBar.newTab = { [weak self] in self?.handleTab(.new) }
+        tabBar.close = { [weak self] index in
+            guard let self else { return }
+            if index == self.tabs.selectedIndex { closeTabOrHide() }
+            else { closeTab(at: index) }
+        }
         tabBar.moveSelected = { [weak self] index in
             self?.tabs.moveSelected(to: index)
             self?.updateTitle()
             self?.saveTabsSoon()
         }
         content.addSubview(tabBar)
-        // 前回のサイズが壊れていないかは、1ペインの最小サイズで調べる。戻した分割が入らない分は、配置するときに広げる。
-        let minimum = minimumFrameSize(of: window)
         for pane in panes { pane.isActivePane = pane === activePane }
-        // ペインのビューを作るとプレビューも現れる。先にタブの行を除いた高さを決め、一覧とプレビューの高さをそろえる。
         updateTitle()
-        updateTabBarHeight()
+        updateMinimumSize()
         workspace.frame = split.bounds
         split.addArrangedSubview(workspace)
         for tab in tabs.items { configure(tab) }
@@ -289,18 +291,26 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     fileprivate func handleTab(_ command: TabCommand, gitReader: GitViewReader? = nil) {
         if tabs.items.count == 1 && command != .new { return }
-        (window as? BrowserWindow)?.dismissKeymap()
+        if case .number(let number) = command {
+            let index = number == 9 ? tabs.items.count - 1 : number - 1
+            guard tabs.items.indices.contains(index), index != tabs.selectedIndex else { return }
+        }
         tabBar.cancelPress()
+        (window as? BrowserWindow)?.dismissKeymap()
         let previous = workspace
-        if command != .close { previous.cancelInputForTabChange() }
         switch command {
         case .new:
+            previous.cancelInputForTabChange()
             let tab = PaneWorkspace(pane: activePane.splitCopy(gitReader: gitReader))
             configure(tab)
             tabs.insert(tab)
             saveTabsSoon()
-        case .next: tabs.next()
-        case .previous: tabs.previous()
+        case .next, .previous:
+            previous.cancelInputForTabChange()
+            if command == .next { tabs.next() } else { tabs.previous() }
+        case .number(let number):
+            selectTab(number == 9 ? tabs.items.count - 1 : number - 1)
+            return
         case .close:
             closeTab(at: tabs.selectedIndex)
             return
@@ -339,7 +349,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             showTab(replacing: closing)
         } else {
             updateTitle()
-            updateTabBarHeight()
         }
     }
 
@@ -362,8 +371,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         workspace.activePane.isActivePane = true
         activePane.recordGitView()
         updateTitle()
-        updateTabBarHeight()
-        // タブの行が出たままだと分割ビューの高さが変わらず、リサイズ処理が走らない。
+        updateMinimumSize()
+        // タブを切り替えても分割ビューの高さが変わらず、リサイズ処理が走らない。
         // adjustSubviews() は新しいペインの幅0や、裏のタブに残った古い幅を使ってしまう。
         layoutSplit()
         isRestoringPreview = false
@@ -374,11 +383,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         workspace.layoutSubtreeIfNeeded()
         for pane in workspace.panes { pane.fileEditor?.restoreViewport() }
         saveTabsSoon()
-    }
-
-    private func updateTabBarHeight() {
-        updateMinimumSize()
-        split.frame.size.height = tabBar.isHidden ? titleBar.frame.minY : tabBar.frame.minY
     }
 
     private func updateTitle() {
@@ -531,7 +535,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         let panes = workspace.arrangement.minimum
         let previewWidth = isPreviewEnabled ? minimumPreviewWidth + split.dividerThickness : 0
         let minimum = NSSize(width: max(420, minimumWorkspaceWidth + previewWidth),
-                             height: max(200, panes.height + titleBar.frame.height) + (tabBar.isHidden ? 0 : TabBar.height))
+                             height: max(200, panes.height + titleBar.frame.height) + TabBar.height)
         window.contentMinSize = minimum
         if let size = window.contentView?.bounds.size, size.width < minimum.width || size.height < minimum.height {
             window.setContentSize(NSSize(width: max(minimum.width, size.width), height: max(minimum.height, size.height)))
@@ -582,12 +586,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     func windowDidBecomeKey(_ notification: Notification) {
         titleBar.isWindowKey = true
-        tabBar.updateCloseButtonHover()
+        tabBar.updateButtonHover()
     }
 
     func windowDidResignKey(_ notification: Notification) {
         tabBar.cancelPress()
-        tabBar.updateCloseButtonHover()
+        tabBar.updateButtonHover()
         titleBar.isWindowKey = false
         activePane.cancelPendingKeys()
     }
@@ -876,6 +880,7 @@ class BrowserWindow: NSWindow {
             case .leftMouseDragged: bar.mouseDragged(with: event); return
             case .leftMouseUp: bar.mouseUp(with: event); return
             case .leftMouseDown: bar.cancelPress()
+            case .otherMouseUp where event.buttonNumber == 2: bar.otherMouseUp(with: event); return
             default: break
             }
         }
@@ -957,11 +962,16 @@ class BrowserWindow: NSWindow {
             if event.type == .leftMouseDown { browser.focusActivePane() }
             return
         }
+        if event.type == .otherMouseDown, event.buttonNumber == 2,
+           let bar = (windowController as? BrowserWindowController)?.tabBar,
+           bar.bounds.contains(bar.convert(event.locationInWindow, from: nil)) {
+            bar.otherMouseDown(with: event)
+            return
+        }
         if event.type == .leftMouseDown, let browser = windowController as? BrowserWindowController {
             browser.workspace.cancelJump()
             mousePress = nil
-            if !browser.tabBar.isHidden,
-               browser.tabBar.bounds.contains(browser.tabBar.convert(event.locationInWindow, from: nil)) {
+            if browser.tabBar.bounds.contains(browser.tabBar.convert(event.locationInWindow, from: nil)) {
                 browser.tabBar.mouseDown(with: event)
                 return
             }

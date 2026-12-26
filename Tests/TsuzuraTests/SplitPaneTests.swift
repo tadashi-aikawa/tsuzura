@@ -1031,7 +1031,7 @@ func redoKeysReplayTrashAndReloadPeers(usesCommand: Bool) async throws {
         }
         let titleBarHeight = window.frame.height - window.contentLayoutRect.height
         let paneHeight = PaneLayout.minimumPaneSize.height * 2 + PaneLayout.dividerWidth
-        window.setContentSize(NSSize(width: 780, height: paneHeight + titleBarHeight))
+        window.setContentSize(NSSize(width: 780, height: paneHeight + titleBarHeight + TabBar.height))
         try command("s", code: 1, in: window)
         let lower = browser.activePane
         try #require(lower !== upper)

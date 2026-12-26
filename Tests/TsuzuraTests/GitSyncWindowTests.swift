@@ -213,7 +213,8 @@ struct GitSyncWindowTests {
             try #require(view.refsAvailable)
             try sendEditorKeys("bP", in: window)
             try await waitFor { pane.pushPanel?.phase == .confirming }
-            pane.pushPanel?.dismiss()
+            window.sendEvent(try editorKeyEvent("1", .command, "1", in: window))
+            #expect(browser.activePane !== pane && pane.pushPanel == nil && executions == 0)
         }
     }
 
@@ -275,6 +276,10 @@ struct GitSyncWindowTests {
 
             // 今のGitビューを変えるキーは受け付けない。
             var overlay = try await push()
+            #expect(window.performKeyEquivalent(with: try editorKeyEvent("1", .command, "1", in: window)))
+            #expect(browser.activePane !== pane && overlay.phase == .sending)
+            window.sendEvent(try editorKeyEvent("9", .command, "9", in: window))
+            #expect(browser.activePane === pane && pane.pushPanel === overlay && overlay.phase == .sending)
             let index = view.index, path = view.state.selectedPath
             try sendEditorKeys("jJv /", in: window)
             try sendEditorKeys("\rRbcdFPq", in: window)
@@ -873,7 +878,7 @@ struct GitSyncWindowTests {
             try await request(.push)
             #expect(executions == 5)
             #expect(pane.pushPanel == nil)
-            let tab = try #require(browser.tabBar.subviews.last)
+            let tab = try #require((browser.tabBar.accessibilityTabs() as? [NSView])?.last)
             #expect(tab.accessibilityLabel()?.hasSuffix("　未pushのコミット2件") == true)
             let alert = try #require(failures.last)
             #expect(alert.messageText == "pushできませんでした")

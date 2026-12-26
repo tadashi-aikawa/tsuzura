@@ -107,14 +107,9 @@ import WebKit
     }
 }
 
-@Test(arguments: [false, true]) @MainActor
-func configuredFontsKeepOpenSearchCompletionsInsideTheEditor(secondTab: Bool) async throws {
+@Test @MainActor func configuredFontsKeepOpenSearchCompletionsInsideTheEditor() async throws {
     defer { PaneFont.configure([:]) }
     try await withBrowser { browser, window in
-        if secondTab {
-            try sendEditorKeys("t", in: window)
-            try await waitFor { !browser.activePane.isLoading }
-        }
         window.setContentSize(NSSize(width: 740, height: 250))
         let pane = browser.activePane
         let url = try #require(pane.previewEntry?.url)

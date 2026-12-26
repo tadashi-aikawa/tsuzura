@@ -596,7 +596,7 @@ package struct GitViewKeys {
         /// Enterもフォルダなら別のタブを開くが、送信に使ったEnterの打ち過ぎと区別できないので含めない。
         package var leavesGitView: Bool {
             switch self {
-            case .openFolder, .quickSwitch, .tab(.new), .tab(.next), .tab(.previous): true
+            case .openFolder, .quickSwitch, .tab(.new), .tab(.next), .tab(.previous), .tab(.number): true
             default: false
             }
         }

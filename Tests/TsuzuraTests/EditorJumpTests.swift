@@ -69,7 +69,8 @@ private func editorJumpCancelsWithoutEditingAndIgnoresHiddenText(_ variant: Jump
         let editor = try #require(pane.fileEditor)
         window.contentView?.layoutSubtreeIfNeeded()
         try #require(editor.textView.string == original)
-        window.setContentSize(NSSize(width: 900, height: 380))
+        // 折り返した先頭行の末尾の q まで見えるよう、タブの行を除いた高さをそろえる。
+        window.setContentSize(NSSize(width: 900, height: 380 + TabBar.height))
         window.contentView?.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         try sendEditorKeys("sq", in: window)

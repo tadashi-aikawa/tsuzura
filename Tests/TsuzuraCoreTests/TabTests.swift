@@ -69,6 +69,12 @@ func foldersDistinguishFilesWithTheSameName(paths: [String], folders: [String?])
     #expect(TabCommand.shortcut(KeyStroke("]", modifiers: [.command, .shift])) == .next)
     #expect(TabCommand.shortcut(KeyStroke("[", modifiers: [.command, .shift])) == .previous)
     #expect(TabCommand.shortcut(KeyStroke("[", modifiers: .command)) == nil)
+    for number in 1...9 {
+        #expect(TabCommand.shortcut(KeyStroke(String(number), modifiers: .command)) == .number(number))
+    }
+    #expect(TabCommand.shortcut(KeyStroke("0", modifiers: .command)) == nil)
+    #expect(TabCommand.shortcut(KeyStroke("1", modifiers: [.command, .shift])) == nil)
+    #expect(TabCommand.shortcut(KeyStroke("1")) == nil)
 
     let folder = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)

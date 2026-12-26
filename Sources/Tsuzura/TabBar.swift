@@ -1,19 +1,20 @@
 import AppKit
 
 final class TabBar: NSView {
-    private final class CloseButton: NSButton {
-        static let size: CGFloat = 16
+    private final class TabButton: NSButton {
+        private let showsHoverBackground: Bool
         var normalColor: NSColor = .labelColor { didSet { updateTint() } }
         private var hovered = false {
             didSet { if hovered != oldValue { updateTint() } }
         }
 
-        override init(frame: NSRect) {
-            super.init(frame: frame)
+        init(symbol: String, pointSize: CGFloat, showsHoverBackground: Bool) {
+            self.showsHoverBackground = showsHoverBackground
+            super.init(frame: .zero)
             isBordered = false
             imagePosition = .imageOnly
-            image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 10, weight: .medium))
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: pointSize, weight: .medium))
             setAccessibilityElement(true)
             setAccessibilityRole(.button)
             addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow,
@@ -49,7 +50,7 @@ final class TabBar: NSView {
         }
 
         override func draw(_ dirtyRect: NSRect) {
-            if hovered {
+            if hovered && showsHoverBackground {
                 PaneStyle.tabCloseHover.setFill()
                 NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
             }
@@ -64,7 +65,7 @@ final class TabBar: NSView {
         let unsavedMark = NSTextField(labelWithString: "●")
         let repositoryIcon = NSImageView()
         var iconWidth: CGFloat { repositoryIcon.isHidden ? 0 : 18 }
-        let button = CloseButton(frame: .zero)
+        let button = TabButton(symbol: "xmark", pointSize: 10, showsHoverBackground: true)
         // 名前の全文が入るラベルの幅。選択で太字に変わってもタブの幅が動かないよう、常に太字で測る。
         var nameWidth: CGFloat { Self.width(of: label.stringValue, font: .boldSystemFont(ofSize: 13)) }
         /// 今の太さで描いた名前の幅。
@@ -226,15 +227,20 @@ final class TabBar: NSView {
     }
 
     static let height: CGFloat = 26
+    private let addButton = TabButton(symbol: "plus", pointSize: 12, showsHoverBackground: false)
+    private let addWidth: CGFloat = 30
     private let padding: CGFloat = 14
     private let gap: CGFloat = 6
     private var tabs: [Tab] = []
     private var selectedIndex = 0
     var select: ((Int) -> Void)?
+    var newTab: (() -> Void)?
     var close: ((Int) -> Void)?
     var moveSelected: ((Int) -> Void)?
 
     private enum Press {
+        case add
+        case middle(Int)
         case close(Int)
         case pending(index: Int, startX: CGFloat, offset: CGFloat)
         case dragging(original: Int, offset: CGFloat, x: CGFloat)
@@ -242,30 +248,45 @@ final class TabBar: NSView {
     private var press: Press?
     var isTrackingPress: Bool { press != nil }
 
-    func updateCloseButtonHover() {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addButton.normalColor = .secondaryLabelColor
+        addButton.toolTip = "新しいタブ (⌘T)"
+        addButton.setAccessibilityLabel("新しいタブ")
+        addButton.target = self
+        addButton.action = #selector(openTab)
+        addSubview(addButton)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    @objc private func openTab() { newTab?() }
+
+    func updateButtonHover() {
         // マウスが静止したままタブが詰まると、同じ位置のボタンには mouseEntered が届かない。
         let point = window?.mouseLocationOutsideOfEventStream
+        addButton.updateHover(at: point)
         for tab in tabs { tab.button.updateHover(at: point) }
     }
 
     func update(_ items: [Item], selectedIndex: Int) {
         if tabs.count != items.count { press = nil }
-        isHidden = items.count < 2
-        setAccessibilityElement(!isHidden)
+        setAccessibilityElement(true)
         setAccessibilityRole(.tabGroup)
         self.selectedIndex = selectedIndex
         while tabs.count > items.count { tabs.removeLast().removeFromSuperview() }
         for (index, item) in items.enumerated() {
             if tabs.count == index {
                 let tab = Tab(frame: .zero)
-                addSubview(tab)
+                addSubview(tab, positioned: .below, relativeTo: addButton)
                 tabs.append(tab)
             }
             tabs[index].update(item, selected: index == selectedIndex)
         }
         setAccessibilityTabs(tabs)
+        setAccessibilityChildren(tabs + [addButton])
         setAccessibilityValue(tabs[selectedIndex])
-        updateCloseButtonHover()
+        updateButtonHover()
         needsLayout = true
         needsDisplay = true
     }
@@ -273,8 +294,8 @@ final class TabBar: NSView {
     /// 名前の全文が入る幅を行内に収める。余裕があれば短いタブを132 ptまで広げ、
     /// 足りなければ長いタブだけを同じ幅まで縮める。
     private func fittedWidths(_ natural: [CGFloat]) -> [CGFloat] {
-        let tight = natural.reduce(0, +) > bounds.width
-        var rest = bounds.width
+        var rest = max(0, bounds.width - addWidth)
+        let tight = natural.reduce(0, +) > rest
         var level: CGFloat = 0
         for (index, width) in natural.sorted(by: tight ? { $0 < $1 } : { $0 > $1 }).enumerated() {
             level = rest / CGFloat(natural.count - index)
@@ -286,17 +307,19 @@ final class TabBar: NSView {
 
     override func layout() {
         super.layout()
-        let size = CloseButton.size
+        let size: CGFloat = 16
         let widths = fittedWidths(tabs.map {
             $0.nameWidth + $0.folderWidth + $0.unpushedWidth + $0.markWidth + $0.iconWidth + 2 * padding + gap + size
         })
+        let end = widths.reduce(0, +).rounded()
+        addButton.frame = NSRect(x: end, y: 0, width: addWidth, height: bounds.height)
         var x: CGFloat = 0
         for (tab, width) in zip(tabs, widths) {
             let left = x.rounded()
             x += width
             tab.frame = NSRect(x: left, y: 0, width: x.rounded() - left, height: bounds.height)
             if case .dragging(_, _, let origin) = press, tab === tabs[selectedIndex] {
-                tab.frame.origin.x = max(0, min(origin, bounds.width - tab.frame.width))
+                tab.frame.origin.x = max(0, min(origin, end - tab.frame.width))
             }
             let buttonX = max(0, tab.bounds.width - padding - size)
             tab.button.frame = NSRect(x: buttonX, y: (bounds.height - size) / 2, width: size, height: size)
@@ -305,7 +328,7 @@ final class TabBar: NSView {
                                               width: min(13, max(0, buttonX - gap - padding)), height: 13)
             tab.layoutText(from: padding + tab.iconWidth, to: buttonX - gap)
         }
-        updateCloseButtonHover()
+        updateButtonHover()
         needsDisplay = true
     }
 
@@ -317,6 +340,10 @@ final class TabBar: NSView {
     override func mouseDown(with event: NSEvent) {
         layoutSubtreeIfNeeded()
         let point = convert(event.locationInWindow, from: nil)
+        if addButton.frame.contains(point) {
+            press = .add
+            return
+        }
         guard let index = tabs.firstIndex(where: { $0.frame.contains(point) }) else { return }
         let tab = tabs[index]
         if !tab.button.isHidden, tab.button.frame.contains(tab.convert(point, from: self)) {
@@ -324,6 +351,23 @@ final class TabBar: NSView {
         } else {
             press = .pending(index: index, startX: point.x, offset: point.x - tab.frame.minX)
         }
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2, press == nil else { return }
+        layoutSubtreeIfNeeded()
+        let point = convert(event.locationInWindow, from: nil)
+        if let index = tabs.firstIndex(where: { $0.frame.contains(point) }) {
+            press = .middle(index)
+        }
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == 2, case .middle(let index) = press else { return }
+        press = nil
+        layoutSubtreeIfNeeded()
+        let tab = tabs[index]
+        if tab.frame.contains(convert(event.locationInWindow, from: nil)) { tab.closeTab() }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -335,10 +379,10 @@ final class TabBar: NSView {
         let offset: CGFloat
         switch press {
         case .pending(let index, let start, let grabOffset):
-            guard abs(x - start) >= 4 else { return }
+            guard tabs.count > 1, abs(x - start) >= 4 else { return }
             select?(index)
             layoutSubtreeIfNeeded()
-            subviews = tabs.filter { $0 !== tabs[index] } + [tabs[index]]
+            subviews = tabs.filter { $0 !== tabs[index] } + [tabs[index], addButton]
             (original, offset) = (index, grabOffset)
         case .dragging(let index, let grabOffset, _):
             (original, offset) = (index, grabOffset)
@@ -368,10 +412,14 @@ final class TabBar: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if case .middle = press { return }
         updateDrag(at: convert(event.locationInWindow, from: nil).x)
         let ended = press
         press = nil
         switch ended {
+        case .add:
+            layoutSubtreeIfNeeded()
+            if addButton.frame.contains(convert(event.locationInWindow, from: nil)) { openTab() }
         case .close(let index):
             let tab = tabs[index]
             let button = tab.button
@@ -380,9 +428,9 @@ final class TabBar: NSView {
             }
         case .pending(let index, _, _): select?(index)
         case .dragging:
-            subviews = tabs
+            subviews = tabs + [addButton]
             needsLayout = true
-        case nil: break
+        case .middle, nil: break
         }
     }
 
@@ -390,7 +438,7 @@ final class TabBar: NSView {
         defer { press = nil }
         guard case .dragging(let original, _, _) = press else { return }
         if original != selectedIndex { move(to: original) }
-        subviews = tabs
+        subviews = tabs + [addButton]
         needsLayout = true
     }
 }
