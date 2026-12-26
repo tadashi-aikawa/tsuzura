@@ -1384,7 +1384,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             && !operations.isReplayingHistory && operations.pulling == nil
     }
 
-    func copySelection(from preview: PreviewController) -> Bool {
+    func copySelection(from preview: PreviewController, filesIfEmpty: Bool = true) -> Bool {
         if operations.isCopyPending && (isOperating || state.isLoading) { return false }
         operations.cancelPathCopy()
         let generation = operations.copyGeneration
@@ -1393,13 +1393,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let original = state
         let canCopyFiles = canPerformListEdit(.copy)
         operations.beginCopy()
-        let reading = preview.readSelection { [weak self, operations] text in
+        let reading = preview.readSelection(assumingSelection: !filesIfEmpty) { [weak self, operations] text in
             // WebKitの応答を待つ間に行った別のコピーを上書きしない。
             guard let self, !isClosed, generation == operations.copyGeneration, clipboard.board.changeCount == count else {
                 operations.finishCopy(generation, written: false)
                 return
             }
             if text.isEmpty {
+                guard filesIfEmpty else {
+                    operations.finishCopy(generation, written: false)
+                    return
+                }
                 guard canCopyFiles else {
                     setStatus("ファイルをコピーできませんでした")
                     operations.finishCopy(generation, written: false)
@@ -2192,6 +2196,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if !clipboard.writeText(text) { setStatus("クリップボードに書き込めませんでした") }
             operations.refreshCutRows()
         }
+    }
+
+    func copyPreviewLink(_ url: URL) {
+        operations.cancelPathCopy()
+        if !clipboard.writeText(url.absoluteString) { setStatus("クリップボードに書き込めませんでした") }
+        operations.refreshCutRows()
     }
 
     func copyGitText(_ text: String) {

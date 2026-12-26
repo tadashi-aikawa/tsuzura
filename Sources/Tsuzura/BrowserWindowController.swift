@@ -1092,14 +1092,20 @@ class BrowserWindow: NSWindow {
             return
         }
         if event.type == .keyDown { mousePress = nil }
-        if menuClick, let browser = windowController as? BrowserWindowController, hitsWebPreview(event, in: browser) {
-            if let git = browser.activePane.gitView, git.acceptsMenu {
-                if event.type != .rightMouseUp { requestGitMenu(at: event.locationInWindow, in: git) }
-            } else if event.type == .leftMouseDown { browser.focusActivePane() }
-            return
-        }
         if menuClick, let browser = windowController as? BrowserWindowController {
             let pane = browser.activePane
+            if let source = browser.preview.menuSource(at: event.locationInWindow, in: self) {
+                if event.type != .rightMouseUp { requestPreviewMenu(event, in: source, browser: browser) }
+                return
+            }
+            if hitsWebPreview(event, in: browser) {
+                if let git = pane.gitView, git.acceptsMenu {
+                    if event.type != .rightMouseUp { requestGitMenu(at: event.locationInWindow, in: git) }
+                } else if event.type == .leftMouseDown, (firstResponder as? NSTextView)?.isFieldEditor != true {
+                    browser.focusActivePane()
+                }
+                return
+            }
             // フィールドエディターへ配送すると、検索欄や候補の上に標準メニューが出る。
             if let editor = pane.fileEditor, pane.isChoosingLocation || editor.model.searchInput != nil { return }
             if let text = contentView?.superview?.hitTest(event.locationInWindow) as? EditorTextView,
@@ -1255,6 +1261,26 @@ class BrowserWindow: NSWindow {
         }
     }
 
+    private func requestPreviewMenu(_ event: NSEvent, in source: NSView, browser: BrowserWindowController) {
+        guard attachedSheet == nil, (firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+        let pane = browser.activePane
+        let request = menuRequest
+        let point = source.convert(event.locationInWindow, from: nil)
+        // クリックを本文に配送しないため、一覧や入力欄からフォーカスを移す必要はない。
+        // 一覧へ戻すと候補の入力が終わり、コピー中の本文まで切り替わってしまう。
+        let responder = firstResponder
+        menuPreparation = Task { [weak self, weak source, weak browser, weak pane] in
+            guard let self, let source, let browser, let pane, request == menuRequest,
+                  let menu = await browser.preview.contextMenu(at: point, in: source, for: pane), !Task.isCancelled else { return }
+            scheduleMenu { [self] in
+                guard request == menuRequest, browser.activePane === pane, firstResponder === responder,
+                      source.window === self, !source.isHiddenOrHasHiddenAncestor,
+                      attachedSheet == nil, keymap == nil else { return }
+                trackContextMenu(menu, at: point, in: source)
+            }
+        }
+    }
+
     private func requestGitMenu(at location: NSPoint, in git: GitView) {
         // WebKitにはマウスイベントを渡さず、選択を残したまま表示中の要素を聞く。
         guard let page = [git.diff, git.web].first(where: {
@@ -1294,7 +1320,7 @@ class BrowserWindow: NSWindow {
         if let field = browser.activePane.gitView?.refsField, !field.isHiddenOrHasHiddenAncestor,
            field.bounds.contains(field.convert(event.locationInWindow, from: nil)) { return false }
         let git = browser.activePane.gitView
-        let views = [git?.web, git?.diff, browser.preview.webPreview, browser.preview.changePage].compactMap { $0 }
+        let views = [git?.web, git?.diff, browser.preview.changePage].compactMap { $0 }
         return views.contains { web in
             web.window === self && !web.isHiddenOrHasHiddenAncestor
                 && web.bounds.contains(web.convert(event.locationInWindow, from: nil))

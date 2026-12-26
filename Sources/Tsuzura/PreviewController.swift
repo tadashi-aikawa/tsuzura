@@ -65,6 +65,7 @@ final class PreviewController: NSViewController {
     var updateDelay: Duration = .milliseconds(120)
     var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil || imageRead != nil || changeRead != nil }
     private var textScroll: NSScrollView?
+    private var textRevision = 0
     private(set) var webPreview: WebPreview?
     private var displayedMarkdown: FileEntry?
     private(set) var markdownSource: String?
@@ -210,6 +211,7 @@ final class PreviewController: NSViewController {
         if !resolvesCandidate, sameMode, sameEntry, !isLink || sameSource,
            !immediately || pending == nil { return }
         // 一覧の読み直しだけではリンク先の変更は分からない。照合が終わるまで表示を保つ。
+        textRevision += 1
         let retainsLink = sameMode && sameEntry && isLink && folderSource != nil && displayedLink != nil
         // ペインを移っても同じページを再利用する間は、行の同期先を残す。
         if !retainsLink && (!sameMode || entry?.url != requested?.url || folderSource?.pane != requestedFolderSource?.pane) {
@@ -578,6 +580,7 @@ final class PreviewController: NSViewController {
     }
 
     private func renderWebPreview(_ render: WebRender) async {
+        textRevision += 1
         let web = sharedWebPreview()
         do {
             try await web.render(render.preview, at: render.url, markdown: render.markdown,
@@ -622,21 +625,67 @@ final class PreviewController: NSViewController {
         return webPreview
     }
 
+    func menuSource(at location: NSPoint, in window: NSWindow) -> NSView? {
+        [webPreview, textScroll?.documentView].compactMap { $0 }.first {
+            $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.visibleRect.contains($0.convert(location, from: nil))
+        }
+    }
+
+    func contextMenu(at point: NSPoint, in source: NSView, for pane: PaneController) async -> NSMenu? {
+        let revision = textRevision
+        let current = { [weak self, weak source, weak pane] in
+            guard let self, let source, let pane else { return false }
+            return pane.isActivePane && source.window != nil && !source.isHiddenOrHasHiddenAncestor && textRevision == revision
+        }
+        let selected: Bool
+        var link: URL?
+        if let web = source as? WebPreview, web === webPreview {
+            let y = web.isFlipped ? point.y : web.bounds.height - point.y
+            guard let hit = try? await web.callAsyncJavaScript("return previewContext(x, y)",
+                arguments: ["x": point.x, "y": y], in: nil, contentWorld: .defaultClient) as? [String: Any] else { return nil }
+            selected = hit["selected"] as? Bool == true
+            if markdownPage === web, let href = hit["link"] as? String { link = Self.webLink(href) }
+        } else if let text = source as? PreviewTextView {
+            selected = text.selectedRange().length > 0
+        } else { return nil }
+        guard current() else { return nil }
+        let menu = ShortcutMenu(title: "")
+        let listCopy = source.window?.firstResponder === pane.table && !pane.awaitingPrefixKey
+        menu.addCommand("コピー", keyEquivalent: listCopy ? "c" : "", enabled: selected) { [weak self, weak pane] in
+            guard current(), let self else { return }
+            _ = pane?.copySelection(from: self, filesIfEmpty: false)
+        }
+        if let link {
+            menu.addItem(.separator())
+            menu.addCommand("リンクを開く") { [weak pane] in
+                if current() { pane?.openExternally(link) }
+            }
+            menu.addCommand("リンクをコピー") { [weak pane] in
+                if current() { pane?.copyPreviewLink(link) }
+            }
+        }
+        return menu
+    }
+
+    // プレビューのリンクは遷移を無効にしている。外部アプリへ任意のスキームやパスを渡さない。
+    private static func webLink(_ value: String) -> URL? {
+        guard !value.contains(where: \.isWhitespace), !value.contains("\\"),
+              !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
+              let url = URL(string: value), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", url.host()?.isEmpty == false,
+              url.user() == nil, url.password() == nil else { return nil }
+        return url
+    }
+
     // キー入力は一覧が受けるので、表示中の本文から選択範囲だけを取り出す。
-    func readSelection(_ receive: @escaping @MainActor (String) -> Void) -> Bool {
+    func readSelection(assumingSelection: Bool = false, _ receive: @escaping @MainActor (String) -> Void) -> Bool {
         guard isViewLoaded, view.window != nil else { return false }
         if let web = webPreview, !web.isHiddenOrHasHiddenAncestor {
-            guard web.mayHaveSelection else { return false }
-            // ソースの行はブロック要素なので、Selectionの表示文字列では連続する空行が消える。
-            // Markdownでは逆に、段落やリストの境目を表示どおりにコピーする。
-            Task {
-                let text = try? await web.runScriptString("""
-                    const selection = window.getSelection();
-                    if (!selection || selection.isCollapsed) return "";
-                    return document.querySelector("body > pre.source")
-                        ? selection.getRangeAt(0).toString() : selection.toString();
-                    """, arguments: [:], timeout: .seconds(1))
-                // 空文字・呼び出し失敗・タイムアウトなら一覧側でファイルをコピーする。
+            guard assumingSelection || web.mayHaveSelection else { return false }
+            Task { [weak self, revision = textRevision] in
+                let text = try? await web.runScriptString("return previewSelection()", arguments: [:], timeout: .seconds(1))
+                // メニューが指した本文が替わったら、新しい選択や一覧のファイルをコピーしない。
+                if assumingSelection, self?.textRevision != revision { receive(""); return }
                 receive(text ?? "")
             }
             return true
@@ -648,6 +697,7 @@ final class PreviewController: NSViewController {
     }
 
     private func showPlainTextFallback(_ preview: FileTextPreview) {
+        textRevision += 1
         let scroll = textScroll ?? NSScrollView()
         let font = PaneFont.preview
         if textScroll == nil {
@@ -799,6 +849,7 @@ private extension FileEntry {
 }
 
 private final class PreviewTextView: NSTextView {
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
     @objc func refreshFonts() { applyTextFont(PaneFont.preview) }
     override var acceptsFirstResponder: Bool { false }
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }

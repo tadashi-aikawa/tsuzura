@@ -711,7 +711,7 @@ private final class DelayedTextRead {
         try mouse(.rightMouseUp)
         #expect(mouseWindow.delivered.isEmpty && window.firstResponder === responder)
         try mouse(.leftMouseDown, modifiers: .control)
-        #expect(mouseWindow.delivered.isEmpty && window.firstResponder === pane.table)
+        #expect(mouseWindow.delivered.isEmpty && window.firstResponder === responder && pane.isChoosingLocation)
         try mouse(.leftMouseDown)
         try mouse(.leftMouseDragged)
         try mouse(.leftMouseUp)

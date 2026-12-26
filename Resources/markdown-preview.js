@@ -365,6 +365,24 @@ function localImageURL(path, base, wiki) {
     return url.href;
 }
 
+// 表示するDOMにはhrefを置かず、右クリックした要素の行き先だけをAppKitへ返す。
+const previewLinks = new WeakMap();
+
+function previewSelection() {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) return "";
+    // ソースの行はブロック要素なので、表示文字列では連続する空行が消える。
+    return document.querySelector("body > pre.source")
+        ? selection.getRangeAt(0).toString() : selection.toString();
+}
+
+function previewContext(x, y) {
+    const hit = document.elementFromPoint(x, y);
+    if (!hit) return null;
+    const link = previewLinks.get(hit.closest("a"));
+    return { selected: !!previewSelection(), link: link ?? null };
+}
+
 function copyMarkup(node, parent, context) {
     if (node.nodeType === Node.COMMENT_NODE) {
         if (node.data === context.marker) context.raw = null;
@@ -408,6 +426,8 @@ function copyMarkup(node, parent, context) {
             clean.setAttribute("alt", node.alt);
         }
         if (tag === "a") {
+            const href = node.getAttribute("href");
+            if (href) previewLinks.set(clean, href);
             clean.setAttribute("role", "link");
             clean.setAttribute("aria-disabled", "true");
         }
