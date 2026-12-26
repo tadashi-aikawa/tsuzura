@@ -1000,11 +1000,12 @@ class BrowserWindow: NSWindow {
         if menuClick, keymap == nil, let browser = windowController as? BrowserWindowController {
             let bar = browser.tabBar
             let point = bar.convert(event.locationInWindow, from: nil)
+            let pane = browser.activePane
+            // パネル表示中のCtrl+クリックもAppKitに渡すと、タブや一覧の左クリックになり得る。
+            let canPresent = event.type != .rightMouseUp && !bar.isTrackingPress && attachedSheet == nil
+                && pane.commitPanel == nil && pane.confirmPanel == nil && pane.pushPanel == nil
             if bar.bounds.contains(point) {
-                // パネル表示中のCtrl+クリックもAppKitに渡すと、タブの左クリックになり得る。
-                let pane = browser.activePane
-                guard event.type != .rightMouseUp, !bar.isTrackingPress, attachedSheet == nil,
-                      pane.commitPanel == nil, pane.confirmPanel == nil, pane.pushPanel == nil else { return }
+                guard canPresent else { return }
                 mousePress = nil
                 let responder = firstResponder as? NSView
                 trackingContextMenu = true
@@ -1012,6 +1013,31 @@ class BrowserWindow: NSWindow {
                 trackingContextMenu = false
                 if browser.activePane === pane, let responder, responder.window === self, firstResponder !== responder {
                     makeFirstResponder(responder)
+                }
+                return
+            }
+            if let hit = contentView?.superview?.hitTest(event.locationInWindow),
+               let target = browser.workspace.panes.first(where: {
+                   guard let clip = $0.table.enclosingScrollView?.contentView else { return false }
+                   return hit.isDescendant(of: clip)
+               }) {
+                // 名前やパスの入力中は、入力欄と候補一覧にフォーカスを残す。
+                guard canPresent, pane.inputMode == .navigation else { return }
+                mousePress = nil
+                browser.dispatchPaneClick {
+                    browser.workspace.focusPane(target)
+                    let table = target.table
+                    let location = event.locationInWindow
+                    let point = table.convert(location, from: nil)
+                    guard let menu = target.listMenu(at: table.row(at: point)) else { return }
+                    guard makeFirstResponder(table) else { return }
+                    let request = menuRequest
+                    scheduleMenu { [weak self, weak target] in
+                        guard let self, let target, request == menuRequest, target.acceptsListMenu,
+                              table.window === self, firstResponder === table else { return }
+                        trackContextMenu(menu, at: table.convert(location, from: nil), in: table)
+                        if target.acceptsListMenu, firstResponder !== table { _ = makeFirstResponder(table) }
+                    }
                 }
                 return
             }
@@ -1318,6 +1344,12 @@ class BrowserWindow: NSWindow {
 
     func presentTabMenu(_ menu: NSMenu, at point: NSPoint, in bar: TabBar) {
         menu.popUp(positioning: nil, at: point, in: bar)
+    }
+
+    func activateForListInput() {
+        guard isVisible else { return }
+        if !NSApp.isActive { NSApp.activate() }
+        if !isKeyWindow { makeKeyAndOrderFront(nil) }
     }
 
     private func hitsWebPreview(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {

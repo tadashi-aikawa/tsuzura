@@ -158,6 +158,14 @@ public struct PaneState {
         selectRow(at: index)
     }
 
+    package mutating func selectForMenu(at index: Int) {
+        guard !isLoading, inputMode == .navigation, entries.indices.contains(index) else { return }
+        // v の範囲を確定してからカーソルを移し、選択中の行を減らさない。
+        selectionRange = nil
+        if !selectedPaths.contains(entries[index].path) { selectedPaths.removeAll() }
+        selectRow(at: index)
+    }
+
     package mutating func jump(to index: Int) {
         guard entries.indices.contains(index) else { return }
         // 表示中の行への確定を、進行中の再読み込みが元のカーソルへ戻さないようにする。

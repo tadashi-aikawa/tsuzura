@@ -15,7 +15,7 @@ public enum PaneCommand: Equatable, Sendable {
     case closeOrHide, openExternally, jump, grep, keymap
     case sort(PaneSortOrder), tab(TabCommand)
 
-    var canRunWhileLoading: Bool {
+    package var canRunWhileLoading: Bool {
         switch self {
         case .parent, .gitRoot, .gitChanges, .gitView, .gitRepositories, .back, .forward, .undo, .redo, .togglePreview,
              .enterPath, .enterEmptyPath, .appendPath, .visitFolder, .recentFiles, .editorHistory, .findDescendants, .grep,

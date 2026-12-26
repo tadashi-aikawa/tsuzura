@@ -7,6 +7,43 @@ enum EditorShortcut {
     static let escape = "Esc"
 }
 
+struct ListShortcut {
+    let vim: String
+    let key: String
+    let modifiers: NSEvent.ModifierFlags
+
+    private init(_ vim: String = "", _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command) {
+        self.vim = vim
+        self.key = key
+        self.modifiers = modifiers
+    }
+
+    var keyLabel: String {
+        let label: String = switch key {
+        case "\r": "Enter"
+        case "\u{f705}": "F2"
+        case "\u{8}": "⌫"
+        default: key.uppercased()
+        }
+        return (modifiers.contains(.command) ? "⌘" : "") + (modifiers.contains(.shift) ? "⇧" : "") + label
+    }
+
+    var alternatives: String {
+        vim.replacingOccurrences(of: "⌃", with: "Ctrl+").replacingOccurrences(of: "↩", with: "Enter")
+            + " or " + keyLabel
+    }
+
+    static let open = Self("l", "\r", []), right = Self("⌃↩", "\r"), down = Self("⌃S", "s")
+    static let external = Self("gx"), rename = Self("c", "\u{f705}", [])
+    // NSMenuItem の後退削除は 0x08。KeyStroke の 0x7f を渡すと前方削除になる。
+    static let copy = Self("yy", "c"), cut = Self("x", "x"), paste = Self("p", "v"), trash = Self("dd", "\u{8}")
+    static let copySelected = Self("y", copy.key), trashSelected = Self("d", trash.key)
+    static let create = Self("o"), folder = Self("", "n", [.command, .shift])
+    static let hidden = Self("."), standard = Self(",,"), newest = Self(",M"), oldest = Self(",m")
+    static let name = Self(GitShortcut.name), absolute = Self(GitShortcut.absolute), relative = Self(GitShortcut.relative)
+    static let none = Self()
+}
+
 enum GitShortcut {
     static let open = "Enter", folder = "o", stage = "Space", discard = "d"
     static let name = "yf", absolute = "yp", relative = "yr"
@@ -87,12 +124,12 @@ final class KeymapView: NSView {
             ("PageUp  PageDown", "1ページ上・下へ"),
             ("h or - or ←", "親フォルダへ"),
             ("→", "フォルダに入る"),
-            ("l or Enter", "開く"),
-            ("gx", "既定のアプリで開く"),
+            (ListShortcut.open.alternatives, "開く"),
+            (ListShortcut.external.vim, "既定のアプリで開く"),
             ("Ctrl+O or ⌘O", "履歴を戻る"),
             ("Ctrl+I or ⌘I", "履歴を進む"),
-            (".  P", "隠しファイル・プレビューの表示切替"),
-            (",m  ,M  ,,", "更新の古い順・新しい順・標準"),
+            (ListShortcut.hidden.vim + "  P", "隠しファイル・プレビューの表示切替"),
+            ([ListShortcut.oldest, .newest, .standard].map(\.vim).joined(separator: "  "), "更新の古い順・新しい順・標準"),
         ]),
         ("検索とパス入力", [
             ("/  ?", "名前を下・上へ検索"),
@@ -111,13 +148,13 @@ final class KeymapView: NSView {
             ("⇧クリック", "クリックした行まで範囲選択"),
             ("⌘クリック", "1行の選択を切り替え"),
             ("⌘A", "すべてを選択"),
-            ("yy  x  p", "コピー・切り取り・貼り付け"),
-            ("⌘C  ⌘X  ⌘V", "コピー・切り取り・貼り付け"),
-            ("dd or ⌘⌫", "ゴミ箱へ移動"),
-            ("y  d", "選択中の項目をコピー・ゴミ箱へ移動"),
-            ("c or F2", "名前の変更"),
-            ("o", "新規作成"),
-            ("⌘⇧N", "フォルダを作成"),
+            ([ListShortcut.copy, .cut, .paste].map(\.vim).joined(separator: "  "), "コピー・切り取り・貼り付け"),
+            ([ListShortcut.copy, .cut, .paste].map(\.keyLabel).joined(separator: "  "), "コピー・切り取り・貼り付け"),
+            (ListShortcut.trash.alternatives, "ゴミ箱へ移動"),
+            (ListShortcut.copySelected.vim + "  " + ListShortcut.trashSelected.vim, "選択中の項目をコピー・ゴミ箱へ移動"),
+            (ListShortcut.rename.alternatives, "名前の変更"),
+            (ListShortcut.create.vim, "新規作成"),
+            (ListShortcut.folder.keyLabel, "フォルダを作成"),
             ("u", "取り消し"),
             ("Ctrl+R or ⌘R", "やり直し"),
             ("⌘Z  ⌘⇧Z", "取り消し・やり直し"),
@@ -128,8 +165,8 @@ final class KeymapView: NSView {
             ("Ctrl+W  h  j  k  l", "左・下・上・右へ"),
             ("Ctrl+W  w  =", "次へ・大きさをそろえる"),
             ("Ctrl+W  c  o", "閉じる・ほかを閉じる"),
-            ("Ctrl+Enter or ⌘Enter", "行・候補を右に開く"),
-            ("Ctrl+S or ⌘S", "カーソル行を下に開く"),
+            (ListShortcut.right.alternatives, "行・候補を右に開く"),
+            (ListShortcut.down.alternatives, "カーソル行を下に開く"),
         ]),
     ]
 

@@ -618,6 +618,7 @@ func draggedURLs(from pane: PaneController, row: Int) throws -> [String] {
 
 @MainActor
 func withTrashBrowser(pasteboard: NSPasteboard = .withUniqueName(), renameTrashedItems: Bool = false,
+                      window testWindow: BrowserWindow? = nil,
                       keyWindowCheck: ((NSWindow) -> Bool)? = nil,
                       hide: @escaping @MainActor () -> Void = recordUnexpectedHide,
                       _ test: @MainActor (BrowserWindowController, NSWindow, URL) async throws -> Void) async throws {
@@ -630,7 +631,8 @@ func withTrashBrowser(pasteboard: NSPasteboard = .withUniqueName(), renameTrashe
         try FileManager.default.moveItem(at: source, to: destination)
         return destination
     })
-    try await withBrowser(fixtureExtension: "txt", pasteboard: pasteboard, keyWindowCheck: keyWindowCheck, fileSystem: fs,
+    try await withBrowser(fixtureExtension: "txt", window: testWindow, pasteboard: pasteboard,
+                          keyWindowCheck: keyWindowCheck, fileSystem: fs,
                           hide: hide) { browser, window in
         try await test(browser, window, trash)
     }

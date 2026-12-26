@@ -1,6 +1,6 @@
 import AppKit
 
-/// Vimのキーは項目名の右に表示するだけ。AppKitのショートカットは標準の列に任せる。
+/// Vimのキーと修飾キーなしのEnterは表示だけ。ほかのショートカットはAppKitの標準の列に任せる。
 @MainActor final class ShortcutMenu: NSMenu, NSMenuDelegate {
     // AppKitはattributedTitleの文字列をtitleにも写す。読み上げと再描画には項目名だけを返す。
     private final class Item: NSMenuItem {
@@ -12,11 +12,13 @@ import AppKit
 
     private struct Command {
         let vim: String
+        let showsReturn: Bool
         let enabledWhen: (@MainActor () -> Bool)?
         let perform: @MainActor () -> Void
     }
 
     private var commands: [NSMenuItem: Command] = [:]
+    var populateOnFirstOpen: (@MainActor (ShortcutMenu) -> Void)?
     private var titleWidth: CGFloat = 0
     private var keyWidth: CGFloat = 0
     private weak var highlighted: NSMenuItem?
@@ -36,13 +38,15 @@ import AppKit
                     modifiers: NSEvent.ModifierFlags = .command, enabled: Bool = true,
                     enabledWhen: (@MainActor () -> Bool)? = nil,
                     perform: @escaping @MainActor () -> Void) -> NSMenuItem {
-        let item = Item(title: title, action: #selector(runCommand(_:)), keyEquivalent: keyEquivalent)
+        // メニューで選んだ項目の確定に使うEnterを「開く」が奪わないようにする。
+        let showsReturn = keyEquivalent == "\r" && modifiers.isEmpty
+        let item = Item(title: title, action: #selector(runCommand(_:)), keyEquivalent: showsReturn ? "" : keyEquivalent)
         item.target = self
         item.isEnabled = enabledWhen?() ?? enabled
         item.keyEquivalentModifierMask = modifiers
         item.setAccessibilityLabel(title)
         let hint = vim == "Enter" ? "↩" : vim
-        commands[item] = Command(vim: hint, enabledWhen: enabledWhen, perform: perform)
+        commands[item] = Command(vim: hint, showsReturn: showsReturn, enabledWhen: enabledWhen, perform: perform)
         addItem(item)
         titleWidth = max(titleWidth, (title as NSString).size(withAttributes: [.font: labelFont]).width)
         keyWidth = max(keyWidth, (hint as NSString).size(withAttributes: [.font: keyFont(hint)]).width)
@@ -55,17 +59,27 @@ import AppKit
     }
 
     private func format(_ item: NSMenuItem, selected: Bool) {
-        guard let key = commands[item]?.vim, !key.isEmpty else { return }
+        guard let command = commands[item], !command.vim.isEmpty || command.showsReturn else { return }
+        let key = command.vim
         let style = NSMutableParagraphStyle()
-        style.tabStops = [NSTextTab(textAlignment: .right, location: ceil(titleWidth + 24 + keyWidth))]
+        let vimEnd = ceil(titleWidth + 24 + keyWidth)
+        style.tabStops = [NSTextTab(textAlignment: .right, location: vimEnd)]
         let title = NSMutableAttributedString(string: item.title + "\t", attributes: [.font: labelFont])
         let color: NSColor = !item.isEnabled ? .disabledControlTextColor : selected ? .selectedMenuItemTextColor : .secondaryLabelColor
         title.append(NSAttributedString(string: key, attributes: [.font: keyFont(key), .foregroundColor: color]))
+        if command.showsReturn {
+            style.addTabStop(NSTextTab(textAlignment: .right, location: vimEnd + 28))
+            title.append(NSAttributedString(string: "\t↩", attributes: [.font: labelFont, .foregroundColor: color]))
+        }
         title.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: title.length))
         item.attributedTitle = title
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if let populate = populateOnFirstOpen {
+            populateOnFirstOpen = nil
+            populate(self)
+        }
         for item in items {
             if let enabledWhen = commands[item]?.enabledWhen { item.isEnabled = enabledWhen() }
             format(item, selected: item === highlighted)

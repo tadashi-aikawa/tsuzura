@@ -40,6 +40,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var shownFile: (path: String, unsaved: Bool)?
     var togglePreview: (() -> Void)?
     var openExternally: (URL) -> Void = { if !NSWorkspace.shared.open($0) { NSSound.beep() } }
+    var listApplications = ListApplications()
     private(set) var fileEditor: FileEditorView?
     private(set) var fileRead: Task<Void, Never>?
     private struct OpenedFile {
@@ -104,6 +105,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         didSet { if isViewLoaded { updateStatus() } }
     }
     private let gitStatusLoader: GitStatusLoader
+    private var supportsRelativePaths = false
     private var gitStatus: GitFolderStatus? {
         didSet { if !usesLocationGitStatus { showPaneGitStatusInCandidates() } }
     }
@@ -823,6 +825,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                        descendantSearch: descendantSearch, iconLoader: fileIcons.loader, gitStatusLoader: gitStatusLoader)
         copy.grepCommand = grepCommand
         copy.openExternally = openExternally
+        copy.listApplications = listApplications
         return copy
     }
 
@@ -1596,6 +1599,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         invalidateGitStatusRead()
         guard state.readError == nil else {
             gitStatus = nil
+            supportsRelativePaths = false
             updateStatus()
             return
         }
@@ -1603,7 +1607,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let generation = gitStatusGeneration
         gitStatusTask = Task { [weak self, gitStatusLoader] in
             guard !Task.isCancelled else { return }
-            let result = await gitStatusLoader.load(in: directory, after: listingStarted)
+            // yr は Git の実行や状態の取得に失敗しても使える。印を待たずに作業ツリーだけを確かめる。
+            async let marks = gitStatusLoader.load(in: directory, after: listingStarted)
+            let relative = await GitWorktree.supportsRelativePaths(in: directory)
+            guard self?.gitStatusGeneration == generation else { return }
+            self?.supportsRelativePaths = relative
+            let result = await marks
             guard let self, gitStatusGeneration == generation else { return }
             gitStatusTask = nil
             defer { resumeGitStatusWaiters() }
@@ -1823,7 +1832,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return .list(command)
     }
 
-    func handle(key: KeyStroke?, gitCommand: GitViewKeys.Command? = nil) -> Bool {
+    func handle(key: KeyStroke?, gitCommand: GitViewKeys.Command? = nil, listCommand: PaneCommand? = nil) -> Bool {
         invalidateFeedback()
         // 渡されたパスを確かめている間にキーを打ったら、利用者の操作を優先して渡されたパスへは移らない。
         cancelExternalOpen()
@@ -1948,7 +1957,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let awaitedFile = mediaView == nil && state.showsFile
         cancelFileRead()
         let previousCommandLine = prefixKeys.commandLine
-        let prefixResult = mediaCommand.map(PanePrefixKeys.Result.paneCommand)
+        let prefixResult = (listCommand ?? mediaCommand).map(PanePrefixKeys.Result.paneCommand)
             ?? prefixKeys.interpret(key, mode: state.inputMode)
         if prefixKeys.commandLine != previousCommandLine { updateStatus() }
         let result: KeyResult
@@ -2001,15 +2010,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
             // コピー中も再読み込み中も、以前の履歴には進めない。
             if command == .undo || command == .redo, operations.cancelPaste(in: self) { return true }
-            guard closesOrHides || command.isTabCommand || command == .jump || command == .keymap ||
-                (!isOperating && !operations.isReplayingHistory) else { return true }
-            if operations.pulling != nil {
-                switch command {
-                case .paste, .copy, .cut, .trash, .rename, .create, .createFolder, .undo, .redo:
-                    setStatus("\(operations.treeOperation)中はファイル操作ができません")
-                    return true
-                default: break
-                }
+            guard acceptsListCommand(command) else { return true }
+            if blocksFileOperation(command) {
+                setStatus("\(operations.treeOperation)中はファイル操作ができません")
+                return true
             }
             let pageSize = command == .pageUp || command == .pageDown
                 ? Int(table.visibleRect.height / (table.rowHeight + table.intercellSpacing.height)) : 1
@@ -2148,6 +2152,19 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             }
         }
         return true
+    }
+
+    private func acceptsListCommand(_ command: PaneCommand) -> Bool {
+        command == .closeOrHide || command.isTabCommand || command == .jump || command == .keymap ||
+            (!isOperating && !operations.isReplayingHistory)
+    }
+
+    private func blocksFileOperation(_ command: PaneCommand) -> Bool {
+        guard operations.pulling != nil else { return false }
+        switch command {
+        case .paste, .copy, .cut, .trash, .rename, .create, .createFolder, .undo, .redo: return true
+        default: return false
+        }
     }
 
     private func moveToGitChange(_ direction: SearchDirection) {
@@ -4623,6 +4640,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             cancelGitNavigation()
             invalidateGitStatusRead()
             gitStatus = nil
+            supportsRelativePaths = false
         }
         displayedDirectory = directoryPath
         let path = openFile?.path ?? directoryPath
@@ -4681,6 +4699,77 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private var firstClick: (count: Int, path: String)?
 
     func cancelRowClick() { firstClick = nil }
+
+    var acceptsListMenu: Bool {
+        guard isActivePane, !isClosed, state.inputMode == .navigation, openFile == nil, gitView == nil,
+              let window = table.window as? BrowserWindow, window.keymap == nil, window.attachedSheet == nil,
+              !table.isHiddenOrHasHiddenAncestor else { return false }
+        return true
+    }
+
+    private var canRevealInFinder: Bool { acceptsFolderNavigation && !state.isLoading }
+
+    private func canChoose(_ command: PaneCommand) -> Bool {
+        switch command {
+        case .copy, .cut: return canPerformListEdit(command)
+        case .paste: return operations.pasteDestination !== self && canPerformListEdit(command)
+        default: break
+        }
+        guard acceptsListCommand(command), !blocksFileOperation(command),
+              !state.isLoading || command.canRunWhileLoading else { return false }
+        switch command {
+        case .openExternally: return state.previewEntry?.isDirectory == false
+        case .open: return state.previewEntry?.isDirectory == true || state.isSelecting || operations.pulling == nil
+        case .openInSplit(let axis):
+            return workspace?.splitRefusal(axis) == nil && (state.previewEntry?.isDirectory == true || operations.pulling == nil)
+        case .trash, .copyPath, .rename: return state.hasFileTargets
+        default: return true
+        }
+    }
+
+    func listMenu(at row: Int) -> NSMenu? {
+        guard acceptsListMenu else { return nil }
+        cancelExternalOpen()
+        cancelPendingKeys(cancelPaste: false)
+        cancelFileRead()
+        let entry = entry(atRow: row)
+        if row >= 0 {
+            guard entry != nil else { return nil }
+            if acceptsFolderNavigation, !state.isLoading {
+                state.selectForMenu(at: row)
+                showCursor()
+            }
+        }
+        // メニューを開いたあとに一覧が更新されても、別の行や同名の別ファイルに操作を渡さない。
+        let target = { @MainActor [weak self, directory = directoryPath, revision = previewRevision,
+                                   selection = state.selectedPaths] (usesRow: Bool) -> PaneController? in
+            guard let self, acceptsListMenu, directory.utf8.elementsEqual(directoryPath.utf8) else { return nil }
+            if usesRow, let entry, revision != previewRevision || state.cursorPath?.utf8.elementsEqual(entry.path.utf8) != true
+                || selection != state.selectedPaths {
+                setStatus("一覧の更新後にもう一度右クリックしてください")
+                return nil
+            }
+            return self
+        }
+        return ListContextMenu.make(entry: entry, state: state, inGit: supportsRelativePaths, applications: listApplications,
+            canReveal: canRevealInFinder, enabled: canChoose, perform: { command in
+                // コピー待ちの貼り付けは行に依存しない。読み込み中でカーソルを移せないときも予約できる。
+                guard let pane = target(command != .paste), pane.canChoose(command) else { return }
+                pane.lastKeyWasRepeat = false
+                _ = pane.handle(key: nil, listCommand: command)
+                pane.holdsLastKey = false
+                // 入力を始めてからアクティブにすれば、全ペインの再読み込みでこの一覧は保たれる。
+                if pane.inputMode == .textEntry {
+                    (pane.table.window as? BrowserWindow)?.activateForListInput()
+                }
+            }, open: { app in
+                guard let pane = target(true), pane.canChoose(.openExternally), let entry else { return }
+                pane.listApplications.open(entry.url, app)
+            }, reveal: {
+                guard let pane = target(true), pane.canRevealInFinder else { return }
+                pane.listApplications.reveal(entry == nil ? [pane.state.directory] : pane.state.targets().map(\.url))
+            })
+    }
 
     func handleRowClick(_ index: Int, count: Int) -> Bool {
         let previous = firstClick

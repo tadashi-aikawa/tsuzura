@@ -6,6 +6,10 @@
   - メニュー内で最長の項目名とキーの幅から決めたタブ位置へ右揃えで表示します。英数字は等幅13 ptのMedium、記号はメニューの書体です。ハイライト中は `selectedMenuItemTextColor` を使います。
   - 修飾キー付きのショートカットはAppKitの `keyEquivalent` を使います。`modifiers` の既定は `.command` です。修飾キーなしの1文字を登録すると通常のキー入力をメニューが奪うので登録しません。
   - 右クリックメニューでは作成時に `enabled` を渡せます。メニューバーやサブメニューでは `enabledWhen` を渡すと、開くたびに有効・無効とキーの色を更新します。`delegate` はメニュー自身が使います。
+  - 一覧は `KeymapView.swift` の `ListShortcut` からキーマップと同じキーを引きます。F2は修飾キーなしで登録します。
+    - 修飾キーなしのEnterを渡すと、Vimのキーの右に ↩ を表示し、`NSMenuItem` には登録しません。メニューで選んだ項目の確定に使うためです。⌘↩ は登録します。
+    - ⌘⌫ の後退削除には `NSMenuItem` では `0x08`、一覧の `KeyStroke` では `0x7f` を使います。`NSMenuItem` に `0x7f` を渡すと前方削除の ⌦ になります。
+  - `populateOnFirstOpen` は最初の `menuNeedsUpdate` で一度だけ呼びます。一覧の「このアプリで開く」で、サブメニューを開くまでアプリ名とアイコンの取得を待つためです。
 
     ```swift
     let menu = ShortcutMenu(title: "")

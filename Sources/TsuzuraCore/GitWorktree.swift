@@ -59,6 +59,12 @@ package struct GitWorktree {
         return components.joined(separator: "/")
     }
 
+    package static func supportsRelativePaths(in directory: URL) async -> Bool {
+        (try? await GitViewReader.background { cancelled in
+            Self(containing: directory, isCancelled: cancelled)?.relativeDirectory != nil
+        }) ?? false
+    }
+
     package static func relativePaths(in directory: URL, for files: [FileReference]) async -> String? {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
