@@ -192,6 +192,9 @@ func withBrowser(preview: PreviewController = PreviewController { nil },
         titleBar.isHidden = true
     }
     try await waitFor { pane.table.numberOfRows == 35 }
+    // 非表示のウィンドウでは一覧が届いても列幅が未確定のことがある。
+    // 幅0で名前の入力を始めると、初回レイアウトでAppKitが編集を終了する。
+    window.contentView?.layoutSubtreeIfNeeded()
     try await test(browser, window)
     #expect(!window.isVisible)
 }
