@@ -6,6 +6,9 @@
 # 組の時間が偏ったら、CIのログの所要時間を見てファイルを移す。
 set -euo pipefail
 
+# 優先度を下げ、混んでも、人が使っているアプリを先に動かす。ここから起こす swift にも引き継がれる。
+renice -n 10 -p $$ >/dev/null
+
 SHARD="${1:-}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -34,7 +37,8 @@ wait_turn() {
   exec 9>>"$LOCK"
   if ! lockf -s -t 0 9; then
     echo "waiting for another test run: $(cat "$LOCK")" >&2
-    lockf -s 9
+    # 時間を決めずに lockf へ任せると、待つ間ずっとCPUを1コア使う。
+    until lockf -s -t 0 9; do sleep 1; done
   fi
   echo "$ROOT" >"$LOCK"
 }
