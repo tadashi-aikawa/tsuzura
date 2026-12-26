@@ -881,7 +881,14 @@ func panePathRowsKeepTheirInsetsWhenSplitInFullScreenOrWithoutPreview(axis: Spli
             for pane in browser.panes {
                 let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
                 let scroll = try #require(pane.table.enclosingScrollView)
-                #expect(path.frame.minX == 18)
+                let buttons = pane.view.subviews.compactMap { $0 as? FolderNavigationButton }
+                #expect(buttons.map(\.frame.minX) == [12, 34, 56])
+                for button in buttons {
+                    #expect(!button.isHidden)
+                    #expect(button.frame.midY == path.ring.frame.midY)
+                    #expect(button.frame.size == NSSize(width: 22, height: 22))
+                }
+                #expect(path.frame.minX == 86)
                 #expect(path.ring.frame.minX == 18)
                 #expect(pane.view.bounds.maxX - path.ring.frame.maxX == 18)
                 #expect(pane.view.bounds.maxY - path.ring.frame.maxY == 6 && path.ring.frame.height == 28)
@@ -937,6 +944,44 @@ func panePathRowsKeepTheirInsetsWhenSplitInFullScreenOrWithoutPreview(axis: Spli
         window.contentView?.layoutSubtreeIfNeeded()
         let editing = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
         #expect(editing.frame.width == editing.ring.frame.width - 14)
+    }
+}
+
+@Test @MainActor func minimumListWidthKeepsButtonsBelowTabsAndOutsideThePath() async throws {
+    let window = RecordingBrowserWindow()
+    try await withBrowser(window: window) { browser, _ in
+        let folder = URL(filePath: browser.activePane.directoryPath).appending(component: String(repeating: "長い名前", count: 8))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        browser.activePane.open(path: folder.path)
+        try await waitFor { !browser.activePane.isLoading && browser.activePane.directoryPath == folder.path }
+        try command("v", code: 9, in: window)
+        try await waitFor { !browser.activePane.isLoading }
+        let split = try #require(browser.preview.view.superview as? NSSplitView)
+        split.setPosition(425, ofDividerAt: 0)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let chrome = try #require(window.contentView?.superview)
+        var forwarded: [NSEvent.EventType] = []
+        window.recordAppKitEvent = { forwarded.append($0.type) }
+        try #require(browser.panes.count == 2)
+        for pane in browser.panes {
+            #expect(pane.view.bounds.width == 210)
+            let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+            #expect(path.frame.minX == 86 && path.frame.maxX == 192)
+            #expect(path.lineBreakMode == .byTruncatingHead)
+            let buttons = pane.view.subviews.compactMap { $0 as? FolderNavigationButton }
+            #expect(buttons.map(\.frame.minX) == [12, 34, 56])
+            for button in buttons {
+                let point = button.convert(NSPoint(x: 11, y: 11), to: nil)
+                #expect(point.y < browser.tabBar.convert(browser.tabBar.bounds, to: nil).minY)
+                #expect(chrome.hitTest(point) === button)
+                forwarded = []
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+                    try window.sendMouse(type, at: point)
+                }
+                #expect(forwarded == [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
+            }
+        }
+        #expect(window.actions.isEmpty)
     }
 }
 

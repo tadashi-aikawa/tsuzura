@@ -115,6 +115,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var hasGitStatusWaiters: Bool { !gitStatusWaiters.isEmpty }
     let table = PaneFileTableView()
     private let pathField = PathField(labelWithString: "")
+    private let backButton = FolderNavigationButton("戻る", shortcut: "⌘O", symbol: "chevron.left",
+                                                    key: KeyStroke("o", modifiers: .command))
+    private let forwardButton = FolderNavigationButton("進む", shortcut: "⌘I", symbol: "chevron.right",
+                                                       key: KeyStroke("i", modifiers: .command))
+    private let parentButton = FolderNavigationButton("親フォルダ", shortcut: "h", symbol: "arrow.up", key: KeyStroke("h"))
     private var displayedDirectory: String?
     private let fileIcons: FileIconCache
     private lazy var pathCompletionList = PathCompletionList(icons: fileIcons)
@@ -227,7 +232,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private let actions: FileActions
     let operations: PaneOperations
     private var pendingOperationReload: (focus: URL?, removed: [FileReference])?
-    private(set) var isOperating = false { didSet { gitView?.refreshTreeControls() } }
+    private(set) var isOperating = false {
+        didSet {
+            gitView?.refreshTreeControls()
+            updateNavigationButtons()
+        }
+    }
     /// fetch・pull・pushの実行中か。準備中は含めない。準備が終わった時点で別のタブにいると操作を取り消すため。
     private var isSyncing = false
     private(set) var commitPanel: GitCommitPanel? { didSet { gitView?.refreshTreeControls() } }
@@ -820,8 +830,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         state.directory.path.utf8.elementsEqual(file.deletingLastPathComponent().path.utf8)
     }
 
-    func cancelPendingKeys() {
-        operations.cancelPaste(in: self)
+    func cancelPendingKeys(cancelPaste: Bool = true) {
+        if cancelPaste { operations.cancelPaste(in: self) }
+        cancelRowClick()
         dismissDiscard()
         dismissSwitch()
         cancelFileJump()
@@ -1033,6 +1044,19 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         pathField.setAccessibilityLabel("現在のフォルダ")
         pathField.delegate = self
         pathField.beginEditing = { [weak self] in self?.beginLocationEntry(.path) }
+        for (index, button) in [backButton, forwardButton, parentButton].enumerated() {
+            button.target = self
+            button.action = #selector(navigateFolder(_:))
+            button.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(button)
+            let size = FolderNavigationButton.size
+            NSLayoutConstraint.activate([
+                button.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12 + CGFloat(index) * size),
+                button.topAnchor.constraint(equalTo: view.topAnchor, constant: (40 - size) / 2),
+                button.widthAnchor.constraint(equalToConstant: size),
+                button.heightAnchor.constraint(equalToConstant: size),
+            ])
+        }
         pathCompletionList.chooseRow = { [weak self] row in
             guard let self, let editor = pathField.currentEditor() as? NSTextView, !editor.hasMarkedText() else { return }
             selectLocationCandidate(row, in: editor)
@@ -1089,6 +1113,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         ])
         pathField.setEditing(false)
 
+        updateNavigationButtons()
         table.configureList()
         NotificationCenter.default.addObserver(self, selector: #selector(jumpViewportChanged),
                                                name: PaneFont.didChange(.list), object: nil)
@@ -1188,6 +1213,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         self.gitView = nil
         pathField.isHidden = false
         pathField.setEditing(false)
+        updateNavigationButtons()
         setStatus("")
         titleDidChange?()
         reload()
@@ -1286,6 +1312,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func loadHistory(_ request: DirectoryHistoryRead) {
+        updateNavigationButtons()
         let started = ContinuousClock.now
         historyReadTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
@@ -2562,13 +2589,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     /// 履歴の読み込みやファイルの確認を待つ間に、キーかクリックを受けたらやめる。
     private func showMediaAgain(_ url: URL) {
         let generation = historyGeneration
-        guard generation == feedbackGeneration else { state.leaveFile(); return }
+        guard generation == feedbackGeneration else { cancelPendingMedia(); return }
         guard operations.pulling == nil else {
-            state.leaveFile()
+            cancelPendingMedia()
             setStatus("\(operations.treeOperation)中は開けません")
             return
         }
         // 履歴の位置はもうファイルの表示にあるので、`cancelFileRead` で戻さない。
+        updateNavigationButtons()
         fileRead?.cancel()
         // 履歴で移る前のフォルダの読み込みが残っていても、それは待たない。
         let reading = state.isLoading ? readTask : nil
@@ -2579,11 +2607,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard let self, !Task.isCancelled, mediaView == nil else { return }
             guard generation == feedbackGeneration, !isClosed, isActivePane,
                   fileEditor == nil, gitView == nil, state.inputMode == .navigation else {
-                state.leaveFile()
+                cancelPendingMedia()
                 return
             }
             guard let kind else {
                 state.forgetFile()
+                updateNavigationButtons()
                 setStatus("\(url.lastPathComponent) を表示できません")
                 refuse()
                 return
@@ -2596,13 +2625,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     /// ファイルを経由して先のフォルダを読んでいるときは、ファイルから移ったことを残す。
     func cancelFileRead() {
         fileRead?.cancel()
-        if mediaView == nil, !state.isReadingHistory { state.leaveFile() }
+        if mediaView == nil, !state.isReadingHistory { cancelPendingMedia() }
+    }
+
+    private func cancelPendingMedia() {
+        if state.leaveFile() { updateNavigationButtons() }
     }
 
     private func cancelHistoryRead() {
         historyReadTask?.cancel()
         historyReadTask = nil
         state.cancelHistoryRead()
+        updateNavigationButtons()
     }
 
     /// メディアの表示を終え、そのファイルのあるフォルダの一覧へ戻る。
@@ -2906,6 +2940,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             pathField.isHidden = false
         }
         pathField.setEditing(true)
+        updateNavigationButtons()
         updateRowColors()
         switch kind {
         case .gitRepositories:
@@ -3842,6 +3877,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func beginSearch(direction: SearchDirection) {
+        updateNavigationButtons()
         let field = NSTextField()
         let target = fileEditor == nil ? "名前" : "本文"
         field.placeholderString = (direction == .backward ? "? " : "") + target + "を検索"
@@ -3910,6 +3946,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         let matched = query.map { state.updateSearch($0) } ?? true
         state.finishSearch(committing: query)
+        updateNavigationButtons()
         highlightedNameQuery = query ?? ""
         field.abortEditing()
         field.removeFromSuperview()
@@ -3940,6 +3977,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         state.inputMode = .textEntry
         edit = NameEdit(kind: kind, row: row, field: field)
+        updateNavigationButtons()
         table.reloadData()
         table.scrollRowToVisible(row)
         _ = table.view(atColumn: table.column(withIdentifier: .init("name")), row: row, makeIfNecessary: true)
@@ -4535,6 +4573,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     private func updatePath() {
+        updateNavigationButtons()
         // 終了前の保存は候補の入力中にも終わる。パスの行は入力欄のままでも、タブの印は合わせる。
         let file = openFile.map { (path: $0.path, unsaved: fileEditor?.model.dirty == true) }
         if file?.path != shownFile?.path || file?.unsaved != shownFile?.unsaved {
@@ -4565,6 +4604,69 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             state.placeCursor(at: table.selectedRow)
             cursorChanged()
         }
+    }
+
+    private var acceptsFolderNavigation: Bool {
+        fileEditor == nil && gitView == nil && state.inputMode == .navigation && !isOperating && !operations.isReplayingHistory
+    }
+
+    func updateNavigationButtons() {
+        guard isViewLoaded else { return }
+        let hidden = fileEditor != nil || gitView != nil || locationEntry != nil
+        for button in [backButton, forwardButton, parentButton] { button.isHidden = hidden }
+        if !pathField.isEditable {
+            pathField.leadingInset.constant = hidden ? 0 : FolderNavigationButton.size * 3 + 8 - 6
+        }
+        let enabled = acceptsFolderNavigation
+        // 全面表示の h と ⌘O はファイル操作中も一覧へ戻れる。進む先を読んでいる間の ⌘O だけは履歴移動になる。
+        let canLeaveMedia = mediaView != nil && state.inputMode == .navigation
+        backButton.isEnabled = (canLeaveMedia && !state.isReadingHistory) || (enabled && state.canGoBack)
+        forwardButton.isEnabled = enabled && state.canGoForward
+        parentButton.isEnabled = canLeaveMedia || (enabled && state.canGoToParent)
+    }
+
+    func updateNavigationHover(at point: NSPoint) {
+        for button in [backButton, forwardButton, parentButton] { button.updateHover(at: point) }
+    }
+
+    @objc private func navigateFolder(_ sender: FolderNavigationButton) {
+        guard sender.isEnabled, !sender.isHidden else { return }
+        workspace?.focusPane(self)
+        // 貼り付けの予約は、キーと同じく移動を受け付けたときに取り消して知らせる。
+        cancelPendingKeys(cancelPaste: false)
+        _ = handle(key: sender.key)
+        // マウス操作にはキーを離すイベントがない。次の打鍵のリピートを止めない。
+        holdsLastKey = false
+    }
+
+    func navigateHistory(buttonNumber: Int) {
+        navigateFolder(buttonNumber == 3 ? backButton : forwardButton)
+    }
+
+    private var firstClick: (count: Int, path: String)?
+
+    func cancelRowClick() { firstClick = nil }
+
+    func handleRowClick(_ index: Int, count: Int) -> Bool {
+        let previous = firstClick
+        firstClick = nil
+        let second = count.isMultiple(of: 2)
+        guard mediaView == nil, acceptsFolderNavigation, let entry = entry(atRow: index) else { return second }
+        if !second {
+            // 3回目以降も奇数回は表に渡し、行の選択とドラッグを始められるようにする。
+            firstClick = (count, entry.path)
+            return false
+        }
+        // 読み直しで同じ位置に別の行が来ても、その項目を開かない。
+        guard !state.isLoading, let previous, previous.count == count - 1,
+              previous.path.utf8.elementsEqual(entry.path.utf8) else { return true }
+        // フォルダには続けて入れるようにし、既定のアプリには同じファイルを繰り返し渡さない。
+        guard count == 2 || entry.isDirectory else { return true }
+        cancelPendingKeys(cancelPaste: false)
+        state.placeCursor(at: index)
+        showCursor()
+        _ = handle(key: KeyStroke("\r"))
+        return true
     }
 
     func selectClickedRow(_ index: Int, extending: Bool) -> Bool {
@@ -4628,6 +4730,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func jump(to row: Int) {
         state.jump(to: row)
+        updateNavigationButtons()
         showCursor()
     }
 

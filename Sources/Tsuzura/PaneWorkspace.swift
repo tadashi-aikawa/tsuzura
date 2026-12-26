@@ -240,6 +240,11 @@ final class PaneWorkspace: NSView {
         focusPane(id)
     }
 
+    func focusPane(_ pane: PaneController) {
+        guard pane !== activePane, let id = controllers.first(where: { $0.value === pane })?.key else { return }
+        focusPane(id)
+    }
+
     func focusPane(_ id: UUID) {
         // 裏のタブでは表示する前に移動先を決め、別のペインに一瞬フォーカスが移るのを防ぐ。
         guard window != nil else { arrangement.focus(id); return }

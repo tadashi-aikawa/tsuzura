@@ -53,15 +53,354 @@ func listSelectionStartsNewShiftRangeAfterOperation(_ key: String) async throws 
 }
 
 // 非表示ウィンドウでAppKitが省くマウスイベントの配送だけを補う。
-@MainActor private final class ListClickWindow: BrowserWindow {
+@MainActor final class ListClickWindow: BrowserWindow {
+    private var forwardedButtons: [Int] = []
+
+    func checkSideButtonsIgnored(over view: NSView) throws {
+        contentView?.layoutSubtreeIfNeeded()
+        let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        forwardedButtons = []
+        for number in [3, 4] { try sendSideButton(number, at: point) }
+        #expect(forwardedButtons == [3, 4])
+    }
+
+    func sendSideButton(_ number: Int, at point: NSPoint) throws {
+        let mouse = try #require(NSEvent.mouseEvent(with: .otherMouseDown, location: point, modifierFlags: [],
+            timestamp: 0, windowNumber: windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        let cg = try #require(mouse.cgEvent)
+        cg.setIntegerValueField(.mouseEventButtonNumber, value: Int64(number))
+        let event = try #require(NSEvent(cgEvent: cg))
+        try #require(event.buttonNumber == number)
+        sendEvent(event)
+    }
+
     override func sendAppKitEvent(_ event: NSEvent) {
+        if event.type == .otherMouseDown { forwardedButtons.append(event.buttonNumber); return }
         guard event.type == .leftMouseDown else { super.sendAppKitEvent(event); return }
         var hit = contentView?.superview?.hitTest(event.locationInWindow)
         while let view = hit {
-            if let table = view as? PaneFileTableView { table.mouseDown(with: event); return }
+            if let button = view as? FolderNavigationButton { button.performClick(nil); return }
+            if let table = view as? PaneFileTableView {
+                // 非表示の表ではNSTableViewのマウスアップ待ちに入らず、フォーカス移動と行の選択を再現する。
+                if event.clickCount.isMultiple(of: 2) {
+                    table.mouseDown(with: event)
+                } else if !table.handleListClick(event) {
+                    makeFirstResponder(table)
+                    let row = table.row(at: table.convert(event.locationInWindow, from: nil))
+                    if row >= 0 { table.selectRowIndexes([row], byExtendingSelection: false) }
+                }
+                return
+            }
             hit = view.superview
         }
         Issue.record("クリックした行に一覧がありません")
+    }
+}
+
+@MainActor private func clickRow(_ row: Int, in pane: PaneController, count: Int, flags: NSEvent.ModifierFlags = [],
+                                x: CGFloat? = nil) throws {
+    let table = pane.table
+    let window = try #require(table.window)
+    window.contentView?.layoutSubtreeIfNeeded()
+    let rect = table.rect(ofRow: row)
+    let point = table.convert(NSPoint(x: x ?? rect.midX, y: rect.midY), to: nil)
+    let event = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: flags,
+        timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: count, clickCount: count, pressure: 1))
+    window.sendEvent(event)
+}
+
+@MainActor private func doubleClick(_ row: Int, in pane: PaneController, flags: NSEvent.ModifierFlags = []) throws {
+    for count in 1...2 { try clickRow(row, in: pane, count: count, flags: flags) }
+}
+
+@Test @MainActor func listDoubleClickChecksThePathAcrossReloads() async throws {
+    try await withBrowser(fixtureExtension: "txt", window: ListClickWindow()) { browser, window in
+        let pane = browser.activePane
+        try clickRow(3, in: pane, count: 1)
+        try #require(pane.previewEntry?.name == "3.txt")
+        let folder = URL(filePath: pane.directoryPath).appending(component: "先頭")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        try #require(pane.cursorIndex == 4)
+        try clickRow(3, in: pane, count: 2)
+        #expect(pane.fileRead == nil && pane.cursorIndex == 4)
+        pane.reload()
+        try #require(pane.isLoading)
+        try send("\r", code: 36, to: window)
+        try doubleClick(4, in: pane)
+        try await waitFor { !pane.isLoading }
+        #expect(pane.fileRead == nil && pane.fileEditor == nil)
+        try clickRow(4, in: pane, count: 1)
+        browser.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        browser.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
+        try clickRow(4, in: pane, count: 2)
+        #expect(pane.fileRead == nil)
+        try clickRow(4, in: pane, count: 1)
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        try clickRow(4, in: pane, count: 2)
+        try await waitFor { pane.fileEditor != nil }
+        #expect(pane.fileEditor?.displayURL.lastPathComponent == "3.txt")
+    }
+}
+
+@Test @MainActor func listDoubleClickDismissingKeymapIgnoresEarlierRowClick() async throws {
+    let window = ListClickWindow()
+    try await withBrowser(fixtureExtension: "txt", window: window) { browser, _ in
+        let pane = browser.activePane
+        // キーマップのパネルの左側で、一覧の同じ行に重なる位置をクリックする。
+        try clickRow(3, in: pane, count: 1, x: 2)
+        try #require(pane.cursorIndex == 3)
+        try sendEditorKeys("jg?", in: window)
+        try #require(pane.cursorIndex == 4 && window.keymap != nil)
+        try clickRow(3, in: pane, count: 1, x: 2)
+        try #require(window.keymap == nil)
+        try clickRow(3, in: pane, count: 2, x: 2)
+        #expect(pane.cursorIndex == 4 && pane.fileRead == nil)
+    }
+}
+
+@Test @MainActor func listRepeatedClicksOpenAnExternalFileOnlyOnce() async throws {
+    try await withBrowser(fixtureExtension: "bin", window: ListClickWindow()) { browser, _ in
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data([0]).write(to: file)
+        var opened: [URL] = []
+        pane.openExternally = { opened.append($0) }
+        for count in 1...6 {
+            try clickRow(0, in: pane, count: count)
+            await pane.fileRead?.value
+            #expect(opened == (count == 1 ? [] : [file]))
+        }
+    }
+}
+
+@Test @MainActor func listFourClicksOpenTwoNestedFolders() async throws {
+    try await withBrowser(window: ListClickWindow()) { browser, _ in
+        let pane = browser.activePane
+        let child = URL(filePath: pane.directoryPath).appending(component: "子")
+        let nested = child.appending(component: "孫")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        try doubleClick(0, in: pane)
+        try await waitFor { !pane.isLoading && pane.directoryPath == child.path }
+        try clickRow(0, in: pane, count: 3)
+        #expect(pane.directoryPath == child.path)
+        try clickRow(0, in: pane, count: 4)
+        try await waitFor { !pane.isLoading && pane.directoryPath == nested.path }
+    }
+}
+
+@Test @MainActor func listDoubleClickOpensOnlyTheClickedRow() async throws {
+    try await withBrowser(fixtureExtension: "txt", window: ListClickWindow()) { browser, window in
+        let pane = browser.activePane
+        var external: [URL] = []
+        pane.openExternally = { external.append($0) }
+        try doubleClick(1, in: pane, flags: .shift)
+        #expect(try status(pane).contains("選択モード　2件"))
+        try clickRow(1, in: pane, count: 1, flags: .command)
+        #expect(try status(pane).contains("選択モード　1件"))
+        try clickRow(1, in: pane, count: 2, flags: .command)
+        #expect(try status(pane).contains("選択モード　2件"))
+        #expect(external.isEmpty && pane.fileRead == nil)
+        try doubleClick(2, in: pane)
+        #expect(external.map(\.lastPathComponent) == ["2.txt"])
+        try send("\u{1b}", code: 53, to: window)
+        try sendEditorKeys("c", in: window)
+        try #require(pane.inputMode == .textEntry)
+        try clickRow(4, in: pane, count: 1)
+        try await waitFor { pane.inputMode == .navigation && !pane.isLoading }
+        try clickRow(4, in: pane, count: 2)
+        #expect(pane.inputMode == .navigation && pane.fileRead == nil)
+        try doubleClick(3, in: pane)
+        try await waitFor { pane.fileEditor != nil }
+        #expect(pane.fileEditor?.displayURL.lastPathComponent == "3.txt")
+        let buttons = pane.view.subviews.compactMap { $0 as? FolderNavigationButton }
+        #expect(buttons.allSatisfy { $0.isHidden })
+    }
+}
+
+@Test(arguments: [false, true]) @MainActor
+func listFolderButtonsFollowHistoryAndActivateSplit(directAction: Bool) async throws {
+    try await withBrowser(window: ListClickWindow()) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let child = root.appending(component: "子", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        let buttons = pane.view.subviews.compactMap { $0 as? FolderNavigationButton }
+        try #require(buttons.map(\.toolTip) == ["戻る (⌘O)", "進む (⌘I)", "親フォルダ (h)"])
+        #expect(buttons.map(\.isEnabled) == [false, false, true])
+        @MainActor func click(_ button: NSButton) throws {
+            window.contentView?.layoutSubtreeIfNeeded()
+            let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                window.sendEvent(event)
+            }
+        }
+        try doubleClick(0, in: pane)
+        try await waitFor { !pane.isLoading && pane.directoryPath == child.path }
+        let blank = pane.table.convert(NSPoint(x: 30, y: 10), to: nil)
+        let event = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: blank, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 2, pressure: 1))
+        pane.table.mouseDown(with: event)
+        #expect(!pane.isLoading && pane.fileRead == nil && pane.directoryPath == child.path)
+        #expect(buttons.map(\.isEnabled) == [true, false, true])
+        try command("s", code: 1, in: window)
+        let peer = browser.activePane
+        try await waitFor { !peer.isLoading }
+        if directAction { buttons[0].performClick(nil) }
+        else { try click(buttons[0]) }
+        try await waitFor { !pane.isLoading && pane.directoryPath == root.path }
+        #expect(browser.activePane === pane && window.firstResponder === pane.table)
+        #expect(peer.directoryPath == child.path && pane.previewEntry?.name == "子")
+        #expect(buttons.map(\.isEnabled) == [false, true, true])
+        try click(buttons[1])
+        try await waitFor { !pane.isLoading && pane.directoryPath == child.path }
+        try click(buttons[2])
+        try await waitFor { !pane.isLoading && pane.directoryPath == root.path }
+        #expect(buttons.map(\.isEnabled) == [true, false, true])
+        try sendEditorKeys("c", in: window)
+        #expect(buttons.allSatisfy { !$0.isEnabled })
+        try send("\u{1b}", code: 53, to: window)
+        try sendEditorKeys("i", in: window)
+        #expect(buttons.allSatisfy { $0.isHidden && !$0.isEnabled })
+    }
+}
+
+@Test @MainActor func listFolderButtonsRefreshWhenJumpCancelsHistory() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = pane.directoryPath
+        let child = URL(filePath: root).appending(component: "子")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        pane.open(path: child.path)
+        try await waitFor { !pane.isLoading && pane.directoryPath == child.path }
+        try send("o", code: 31, modifiers: .command, to: window)
+        try await waitFor { !pane.isLoading && pane.directoryPath == root }
+        let back = try #require(pane.view.subviews.compactMap { $0 as? FolderNavigationButton }.first)
+        try #require(!back.isEnabled)
+        try send("i", code: 34, modifiers: .command, to: window)
+        try #require(pane.isLoading && back.isEnabled)
+        try sendEditorKeys("s8\r", in: window)
+        #expect(!pane.isLoading && pane.previewEntry?.name == "8.rtf")
+        #expect(!back.isEnabled)
+    }
+}
+
+@Test @MainActor func listFolderButtonCancelsReservedPasteWithNotice() async throws {
+    try await withBrowser { browser, window in
+        let pane = browser.activePane
+        let root = pane.directoryPath
+        let child = URL(filePath: root).appending(component: "子")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        pane.open(path: child.path)
+        try await waitFor { !pane.isLoading && pane.directoryPath == child.path }
+        let back = try #require(pane.view.subviews.compactMap { $0 as? FolderNavigationButton }.first)
+        pane.operations.beginCopy()
+        try send("v", code: 9, modifiers: .command, to: window)
+        try #require(pane.operations.pasteDestination === pane)
+        back.performClick(nil)
+        try await waitFor { !pane.isLoading && pane.directoryPath == root }
+        #expect(pane.operations.pasteDestination == nil)
+        #expect(try status(pane).contains("貼り付けを取りやめました"))
+    }
+}
+
+@Test @MainActor func listFolderButtonsRefreshHoverWhenSwitchingTabs() async throws {
+    let window = TabHoverWindow()
+    try await withBrowser(window: window) { browser, _ in
+        let first = browser.activePane
+        window.contentView?.layoutSubtreeIfNeeded()
+        let parent = try #require(first.view.subviews.compactMap { $0 as? FolderNavigationButton }.last)
+        window.simulatedKey = true
+        window.pointer = parent.convert(NSPoint(x: 11, y: 11), to: nil)
+        browser.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
+        try #require(parent.contentTintColor == .labelColor)
+        try sendEditorKeys("t", in: window)
+        try #require(browser.activePane !== first)
+        let other = try #require(browser.activePane.view.subviews.compactMap { $0 as? FolderNavigationButton }.last)
+        #expect(other.contentTintColor == .labelColor)
+        window.pointer = .zero
+        try sendEditorKeys("gt", in: window)
+        #expect(browser.activePane === first && parent.contentTintColor == .secondaryLabelColor)
+    }
+}
+
+@Test @MainActor func listFolderButtonsRefreshHoverWhenWindowRegainsKey() async throws {
+    let window = TabHoverWindow()
+    try await withBrowser(window: window) { browser, _ in
+        window.contentView?.layoutSubtreeIfNeeded()
+        let parent = try #require(browser.activePane.view.subviews.compactMap { $0 as? FolderNavigationButton }.last)
+        window.pointer = parent.convert(NSPoint(x: 11, y: 11), to: nil)
+        window.simulatedKey = true
+        browser.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
+        #expect(parent.contentTintColor == .labelColor)
+        window.simulatedKey = false
+        browser.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        #expect(parent.contentTintColor == .secondaryLabelColor)
+        window.pointer = .zero
+        window.simulatedKey = true
+        browser.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
+        #expect(parent.contentTintColor == .secondaryLabelColor)
+    }
+}
+
+@Test @MainActor func listMouseSideButtonsNavigateUnderPointer() async throws {
+    let window = ListClickWindow()
+    try await withBrowser(window: window) { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let child = root.appending(component: "子", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        pane.open(path: child.path)
+        try await waitFor { !pane.isLoading && pane.directoryPath == child.path }
+        try command("s", code: 1, in: window)
+        try await waitFor { !browser.activePane.isLoading }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let point = pane.view.convert(NSPoint(x: 50, y: 60), to: nil)
+        for (number, target) in [(3, root), (4, child)] {
+            try window.sendSideButton(number, at: point)
+            try #require(browser.activePane === pane && pane.isLoading)
+            try await waitFor { !pane.isLoading }
+            #expect(pane.directoryPath == target.path)
+        }
+    }
+}
+
+@Test @MainActor func listMouseSideButtonsLeaveInputAndEditorAlone() async throws {
+    let window = ListClickWindow()
+    try await withBrowser(fixtureExtension: "txt", window: window) { browser, _ in
+        let pane = browser.activePane
+        for key in ["c", "i"] {
+            try sendEditorKeys(key, in: window)
+            let editor = try #require(window.firstResponder as? NSTextView)
+            try window.checkSideButtonsIgnored(over: editor)
+            #expect(window.firstResponder === editor && pane.inputMode == .textEntry)
+            try send("\u{1b}", code: 53, to: window)
+            try await waitFor { !pane.isLoading }
+        }
+        try send("\r", code: 36, to: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        try window.checkSideButtonsIgnored(over: editor.textView)
+        #expect(pane.fileEditor === editor)
+    }
+}
+
+@Test(.enabled(if: GitWorktree.executable() != nil)) @MainActor
+func listMouseSideButtonsLeaveGitViewAlone() async throws {
+    let window = ListClickWindow()
+    try await withBrowser(window: window) { browser, _ in
+        _ = try repository(browser.activePane)
+        let view = try await openGraph(browser, window)
+        try window.checkSideButtonsIgnored(over: view)
+        #expect(browser.activePane.gitView === view)
     }
 }
 

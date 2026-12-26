@@ -29,6 +29,46 @@ enum FileListSize {
     }
 }
 
+final class FolderNavigationButton: NSButton {
+    static let size: CGFloat = 22
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
+    override var acceptsFirstResponder: Bool { false }
+    let key: KeyStroke
+    private var hovered = false { didSet { updateTint() } }
+    override var isEnabled: Bool { didSet { updateTint() } }
+
+    init(_ name: String, shortcut: String, symbol: String, key: KeyStroke) {
+        self.key = key
+        super.init(frame: .zero)
+        isBordered = false
+        imagePosition = .imageOnly
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)?
+            .withSymbolConfiguration(.init(pointSize: symbol == "arrow.up" ? 12.5 : 13, weight: .medium))
+        toolTip = "\(name) (\(shortcut))"
+        setAccessibilityLabel(name)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow,
+            .inVisibleRect], owner: self, userInfo: nil))
+        updateTint()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    override func mouseEntered(with event: NSEvent) { updateHover(at: event.locationInWindow) }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    func updateHover(at point: NSPoint) {
+        hovered = window?.isKeyWindow == true && !isHiddenOrHasHiddenAncestor && bounds.contains(convert(point, from: nil))
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        hovered = false
+    }
+
+    private func updateTint() {
+        contentTintColor = isEnabled ? (hovered ? .labelColor : .secondaryLabelColor) : .tertiaryLabelColor
+    }
+}
+
 final class PaneFileTableView: FileTableView {
     // 「編集」の標準アクションは一覧がファーストレスポンダーの間だけ引き受ける。
     private var activePane: PaneController? {
@@ -72,13 +112,22 @@ final class PaneFileTableView: FileTableView {
     override func selectAll(_ sender: Any?) { _ = activePane?.handle(key: KeyStroke("a", modifiers: .command)) }
 
     override func mouseDown(with event: NSEvent) {
+        if !handleListClick(event) { super.mouseDown(with: event) }
+    }
+
+    func handleListClick(_ event: NSEvent) -> Bool {
+        guard let pane = dataSource as? PaneController else { return false }
         // NSTableView がカーソルを移す前に、Shift の起点と ⌘ の切り替え対象を決める。
         let flags = event.modifierFlags.intersection([.shift, .command, .option, .control])
-        if flags == .shift || flags == .command, let pane = dataSource as? PaneController {
-            let index = row(at: convert(event.locationInWindow, from: nil))
-            if pane.selectClickedRow(index, extending: flags == .shift) { return }
+        let index = row(at: convert(event.locationInWindow, from: nil))
+        if flags.isEmpty {
+            return pane.handleRowClick(index, count: event.clickCount)
         }
-        super.mouseDown(with: event)
+        pane.cancelRowClick()
+        if flags == .shift || flags == .command {
+            return pane.selectClickedRow(index, extending: flags == .shift)
+        }
+        return false
     }
 }
 

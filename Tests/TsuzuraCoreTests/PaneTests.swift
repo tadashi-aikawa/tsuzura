@@ -1334,6 +1334,7 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
 }
 
 @Test func historyRestoresCursorClearsSelectionAndFollowsNewBranch() throws {
+    #expect(!PaneState(directory: URL(filePath: "/"), fileSystem: LocalFileSystem()).canGoToParent)
     try withFolder { root in
         let manager = FileManager.default
         let first = root.appending(component: "first", directoryHint: .isDirectory)
@@ -1342,6 +1343,7 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
         for name in ["b", "c", "d"] { try Data().write(to: second.appending(component: name)) }
         var pane = PaneState(directory: root, fileSystem: LocalFileSystem())
         pane.reload()
+        #expect(!pane.canGoBack && !pane.canGoForward && pane.canGoToParent)
         pane.placeCursor(at: 1)
         _ = pane.perform(.open)
         pane.placeCursor(at: 1)
@@ -1355,10 +1357,13 @@ func confirmingSearchWithoutMovingKeepsTrashGuard(lostSelection: Bool, query: St
         #expect(!pane.isSelecting && pane.selectedPaths.isEmpty)
         pane.goBack()
         #expect(pane.directory.path == root.path && pane.cursorPath == second.path)
+        #expect(!pane.canGoBack && pane.canGoForward)
         pane.followHistory(.forward)
         #expect(pane.directory.path == second.path && pane.cursorPath == previousCursor && pane.cursorIndex == 2)
+        #expect(pane.canGoBack && pane.canGoForward)
         pane.followHistory(.forward)
         #expect(pane.directory.path == root.path && pane.cursorPath == second.path)
+        #expect(pane.canGoBack && !pane.canGoForward)
         guard case .noNextDirectory = pane.handle(.forward) else { Issue.record("最後の履歴から先へ進めた"); return }
         pane.goBack()
         pane.goBack()

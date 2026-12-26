@@ -382,6 +382,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         // プレビューの表示・非表示で本文の折り返しが変わる。最終の幅で位置を戻す。
         workspace.layoutSubtreeIfNeeded()
         for pane in workspace.panes { pane.fileEditor?.restoreViewport() }
+        updateButtonHover()
         saveTabsSoon()
     }
 
@@ -586,14 +587,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
 
     func windowDidBecomeKey(_ notification: Notification) {
         titleBar.isWindowKey = true
-        tabBar.updateButtonHover()
+        updateButtonHover()
     }
 
     func windowDidResignKey(_ notification: Notification) {
         tabBar.cancelPress()
-        tabBar.updateButtonHover()
+        updateButtonHover()
         titleBar.isWindowKey = false
         activePane.cancelPendingKeys()
+    }
+
+    private func updateButtonHover() {
+        tabBar.updateButtonHover()
+        guard let point = window?.mouseLocationOutsideOfEventStream else { return }
+        for pane in workspace.panes { pane.updateNavigationHover(at: point) }
     }
 
     func windowWillStartLiveResize(_ notification: Notification) {
@@ -885,6 +892,10 @@ class BrowserWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
         if trackingGitMenu && event.type == .keyDown { return }
         if [.keyDown, .leftMouseDown, .rightMouseDown].contains(event.type) { gitMenuRequest += 1 }
+        // キーマップや候補一覧が1回目を受けても、2回目を以前のクリックと組にしない。
+        if event.type == .leftMouseDown, event.clickCount == 1, let browser = windowController as? BrowserWindowController {
+            for pane in browser.panes { pane.cancelRowClick() }
+        }
         endFeedback(for: event)
         if consumesKeyRepeat(event) { return }
         if let bar = (windowController as? BrowserWindowController)?.tabBar, bar.isTrackingPress {
@@ -984,6 +995,17 @@ class BrowserWindow: NSWindow {
            let bar = (windowController as? BrowserWindowController)?.tabBar,
            bar.bounds.contains(bar.convert(event.locationInWindow, from: nil)) {
             bar.otherMouseDown(with: event)
+            return
+        }
+        if event.type == .otherMouseDown, event.buttonNumber == 3 || event.buttonNumber == 4,
+           let browser = windowController as? BrowserWindowController,
+           let hit = contentView?.superview?.hitTest(event.locationInWindow),
+           let pane = browser.workspace.panes.first(where: { hit.isDescendant(of: $0.view) }),
+           pane.fileEditor == nil, pane.gitView == nil, pane.inputMode == .navigation {
+            browser.dispatchPaneClick {
+                browser.workspace.focusPane(at: event.locationInWindow)
+                pane.navigateHistory(buttonNumber: event.buttonNumber)
+            }
             return
         }
         if event.type == .leftMouseDown, let browser = windowController as? BrowserWindowController {

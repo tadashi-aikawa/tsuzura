@@ -85,6 +85,14 @@ public struct PaneState {
     private var changedCursorName: String?
     private var lostSelection: (names: [String], wasSelecting: Bool)?
     public var isLoading: Bool { pendingRead != nil || pendingHistoryRead != nil }
+    // 履歴を読んでいる間も、読み終えた後に逆向きへ移る操作を予約できる。
+    package var canGoBack: Bool {
+        showsFile || history[.back]?.isEmpty == false || pendingHistoryRead?.direction == .forward
+    }
+    package var canGoForward: Bool {
+        (!showsFile && forwardFile != nil) || history[.forward]?.isEmpty == false || pendingHistoryRead?.direction == .back
+    }
+    package var canGoToParent: Bool { directory.path != "/" }
     public var previewEntry: FileEntry? {
         // 同じ場所の再読込中は直前の行を保つ。フォルダ移動ではnavigateが先に行を空にする。
         guard readError == nil, let index = cursorIndex else { return nil }
@@ -362,7 +370,7 @@ public struct PaneState {
             }
             return beginHistoryRead(direction)
         case .parent:
-            guard directory.path != "/" else { break }
+            guard canGoToParent else { break }
             let child = directory.path
             return .read(navigate(to: directory.deletingLastPathComponent(), preferredPath: child))
         case .gitRoot: return .findGitRoot

@@ -266,7 +266,8 @@ private func silence(seconds: Double) -> Data {
 }
 
 @Test @MainActor func backAndForwardTravelBetweenTheListAndMedia() async throws {
-    try await withBrowser { browser, window in
+    let window = ListClickWindow()
+    try await withBrowser(window: window) { browser, _ in
         let pane = browser.activePane
         let root = pane.directoryPath, folder = root + "/media"
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
@@ -276,6 +277,9 @@ private func silence(seconds: Double) -> Data {
         try sendEditorKeys("G\r", in: window)
         try await waitFor { pane.mediaView != nil }
         let row = pane.cursorIndex
+        let buttons = pane.view.subviews.compactMap { $0 as? FolderNavigationButton }
+        try #require(buttons.map(\.isEnabled) == [true, false, true])
+        #expect(buttons.allSatisfy { !$0.isHidden })
         // 表示の先は無いので、進んでも変わらない。
         try send("i", code: 34, modifiers: .command, to: window)
         #expect(pane.mediaView != nil && pane.statusMessage == "次のフォルダがありません")
@@ -284,6 +288,13 @@ private func silence(seconds: Double) -> Data {
         try send("o", code: 31, modifiers: .command, isARepeat: true, to: window)
         #expect(pane.mediaView == nil && pane.cursorIndex == row && pane.directoryPath == folder && !pane.isLoading)
         #expect(window.firstResponder === pane.table && browser.activePane === pane)
+        let forward = try #require(buttons.first { $0.key == KeyStroke("i", modifiers: .command) })
+        try #require(forward.isEnabled && !forward.isHidden)
+        forward.performClick(nil)
+        try await waitFor { pane.mediaView?.url.lastPathComponent == "z.wav" }
+        #expect(!forward.isEnabled)
+        buttons[2].performClick(nil)
+        #expect(pane.mediaView == nil && pane.directoryPath == folder && !pane.holdsLastKey)
         // カーソルを動かしてから進んでも、同じファイルを表示する。
         try sendEditorKeys("gg", in: window)
         try send("i", code: 34, modifiers: .control, to: window)
@@ -305,18 +316,85 @@ private func silence(seconds: Double) -> Data {
         #expect(pane.mediaView == nil)
         // ファイルを確かめる間のクリックでもやめる。
         try send("i", code: 34, modifiers: .command, to: window)
+        #expect(!forward.isEnabled)
         pane.invalidateFeedback()
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(pane.mediaView == nil)
+        await pane.fileRead?.value
+        #expect(pane.mediaView == nil && forward.isEnabled)
         // Escで戻っても進める。消えたファイルは表示せず、理由を示す。
         try send("i", code: 34, modifiers: .command, to: window)
         try await waitFor { pane.mediaView != nil }
         try sendEditorKeys("\u{1b}", in: window)
         #expect(pane.mediaView == nil && browser.panes.count == 1)
         try FileManager.default.removeItem(atPath: folder + "/z.wav")
-        try send("i", code: 34, modifiers: .command, to: window)
+        try #require(forward.isEnabled)
+        forward.performClick(nil)
         try await waitFor { pane.statusMessage == "z.wav を表示できません" }
-        #expect(pane.mediaView == nil)
+        #expect(pane.mediaView == nil && !forward.isEnabled)
+    }
+}
+
+private enum HistoryInput: CaseIterable { case keyboard, pathButtons, sideButtons }
+
+@Test(arguments: HistoryInput.allCases) @MainActor
+private func historyThroughImageKeepsButtonsInPlace(_ input: HistoryInput) async throws {
+    let window = ListClickWindow()
+    try await withBrowser(window: window) { browser, _ in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let image = root.appending(component: "z.webp")
+        let other = root.appending(component: "other", directoryHint: .isDirectory)
+        try FileManager.default.copyItem(at: GitLoadingView.artworkURL("git-loading-sparrow"), to: image)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        let buttons = pane.view.subviews.compactMap { $0 as? FolderNavigationButton }
+        try #require(buttons.count == 3)
+        @MainActor func frames() -> [NSRect] {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return buttons.map { $0.convert($0.bounds, to: nil) }
+        }
+        let positions = frames()
+        @MainActor func navigate(forward: Bool, count: Int) throws {
+            switch input {
+            case .keyboard:
+                try send(forward ? "i" : "o", code: forward ? 34 : 31, modifiers: .command, to: window)
+            case .pathButtons:
+                // 一覧での位置を使い続ける。2回目がパスの入力に変わらないことも確かめる。
+                let rect = positions[forward ? 1 : 0]
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: rect.midX, y: rect.midY),
+                        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                        eventNumber: count, clickCount: count, pressure: 1))
+                    window.sendEvent(event)
+                }
+            case .sideButtons:
+                let point = pane.view.convert(NSPoint(x: 60, y: 70), to: nil)
+                try window.sendSideButton(forward ? 4 : 3, at: point)
+            }
+            #expect(!pane.isChoosingLocation && !pane.holdsLastKey)
+        }
+        try sendEditorKeys("G\r", in: window)
+        try await waitFor { pane.mediaView?.url == image }
+        #expect(buttons.map(\.isEnabled) == [true, false, true])
+        pane.open(path: other.path)
+        try await waitFor { pane.directoryPath == other.path && !pane.isLoading }
+        #expect(frames() == positions)
+        try navigate(forward: false, count: 1)
+        try await waitFor { pane.mediaView?.url == image }
+        #expect(frames() == positions)
+        #expect(buttons.allSatisfy { !$0.isHidden && $0.isEnabled })
+        try navigate(forward: false, count: 2)
+        try #require(pane.mediaView == nil && pane.directoryPath == root.path && window.firstResponder === pane.table)
+        #expect(pane.saved.cursorPath == image.path && buttons.map(\.isEnabled) == [false, true, true])
+        let row = try #require(pane.cursorIndex)
+        try send("k", code: 40, to: window)
+        try send("k", code: 40, isARepeat: true, to: window)
+        #expect(pane.cursorIndex == row - 2)
+        try navigate(forward: true, count: 1)
+        try await waitFor { pane.mediaView?.url == image }
+        try navigate(forward: true, count: 2)
+        try await waitFor { pane.directoryPath == other.path && !pane.isLoading }
+        #expect(pane.mediaView == nil && !buttons[1].isEnabled)
     }
 }
 
@@ -530,6 +608,8 @@ func splitMediaClosesWithEscapeAndShowsItsFolderWithH(key: String) async throws 
         try FileManager.default.removeItem(atPath: root + "/z.wav")
         try forward()
         try await waitFor { pane.statusMessage == "z.wav を表示できません" }
+        let buttons = pane.view.subviews.compactMap { $0 as? FolderNavigationButton }
+        #expect(buttons.map(\.isEnabled) == [false, true, true])
         try forward()
         try await waitFor(isOther)
     }

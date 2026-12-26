@@ -182,7 +182,9 @@ final class PaneOperations {
         _ = destination.handle(key: KeyStroke("v", modifiers: .command))
     }
 
-    private(set) var isReplayingHistory = false
+    private(set) var isReplayingHistory = false {
+        didSet { for pane in panes.allObjects { pane.updateNavigationButtons() } }
+    }
     var isOperating: Bool { panes.allObjects.contains(where: \.isOperating) }
     var hasOpenEditor: Bool { panes.allObjects.contains { $0.fileEditor != nil } }
 
