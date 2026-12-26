@@ -40,6 +40,7 @@ final class KeymapView: NSView {
             ("R", "グラフと差分を再読み込み"),
         ]),
         ("差分と画像", [
+            ("⌘C", "選択した本文をコピー"),
             ("PageDown  PageUp", "1ページ下・上へ"),
             ("Ctrl+D or ⌘D", "半ページ下へ"),
             ("Ctrl+U or ⌘U", "半ページ上へ"),

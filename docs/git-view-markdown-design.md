@@ -1,5 +1,6 @@
 # GitビューのMarkdown描画差分の設計
 
+  - [差分のコピー](git-view-diff-design.md)では描画した本文を使います。コードは行ごとに改行し、表の同じ行のセルはタブで区切ります。メタデータの追加・削除の印も除きます。
   - Markdownは描画差分で、新旧を描画した姿で左右か1列に並べます。`t` とバーの「描画」「ソース」のクリックでソース差分と切り替えます。どちらを表示するかはCoreの `GitViewState` が持ち、行やファイルを移っても保ちます。
     - 部品は `scripts/git-view/markdown/` にあります。parliamentの `23bdd6d` の描画差分を写し、差分の出方をそろえています。TSUZURAで変えた所には `TSUZURA:` のコメントを付けます。
     - 見た目はMarkdownプレビューにそろえます。値は `Resources/markdown-preview.css` の `markdown-tokens` の区画だけに置き、`bundle.mjs` が `git-diff.css` へ写します。

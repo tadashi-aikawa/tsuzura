@@ -82,6 +82,7 @@ import Testing
         (KeyStroke(" "), .staging(.toggle)), (KeyStroke("a"), .staging(.toggleAll)),
         (KeyStroke("d"), .staging(.discard)), (KeyStroke("d", modifiers: .shift), .staging(.discardAll)),
         (KeyStroke("c", modifiers: .shift), .staging(.amend)), (KeyStroke("b", modifiers: .shift), .switchBranch),
+        (KeyStroke("c", modifiers: .command), .copySelection),
         (KeyStroke("c"), .staging(.commit)), (KeyStroke("x"), .flipImage), (KeyStroke("m"), .toggleStageSide),
         (KeyStroke("q"), .close), (KeyStroke("g", modifiers: .shift), .moveSidebar(.last)),
     ] {

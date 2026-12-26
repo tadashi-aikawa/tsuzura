@@ -1286,11 +1286,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return (success ? "\(count)件をコピーしました" : "クリップボードに書き込めませんでした", success)
     }
 
-    func copySelection(from preview: PreviewController) -> Bool {
+    func copySelection(using read: (@escaping @MainActor (String) -> Void) -> Bool) -> Bool {
         operations.cancelPathCopy()
         let generation = operations.copyGeneration
         let count = clipboard.board.changeCount
-        return preview.readSelection { [weak self] text in
+        return read { [weak self] text in
             // WebKitの応答を待つ間に行った別のコピーを上書きしない。
             guard let self, !isClosed, generation == operations.copyGeneration, clipboard.board.changeCount == count else { return }
             if !clipboard.writeText(text) { setStatus("クリップボードに書き込めませんでした") }
@@ -1673,6 +1673,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .toggleStageSide: gitView.toggleStageSide()
             case .copyPath(let format):
                 copyGitPath(format, in: gitView)
+            case .copySelection:
+                _ = copySelection(using: gitView.readSelection)
             case .openFolder:
                 openGitFolder(in: gitView)
             case .quickSwitch(let picker):

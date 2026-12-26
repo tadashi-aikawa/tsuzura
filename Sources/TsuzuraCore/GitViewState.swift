@@ -583,7 +583,7 @@ package struct GitViewState {
 
 package struct GitViewKeys {
     package enum Command: Equatable {
-        case openFolder, quickSwitch(QuickSwitch), copyPath(PathCopyFormat)
+        case openFolder, quickSwitch(QuickSwitch), copyPath(PathCopyFormat), copySelection
         case moveRow(Int), moveSidebar(GitSidebarMove), moveHunk(Int), halfPage(Int), reload, open, close
         case toggleSidebar
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
@@ -679,6 +679,7 @@ package struct GitViewKeys {
         case KeyStroke("d"): return .staging(.discard)
         case KeyStroke("d", modifiers: .shift): return .staging(.discardAll)
         case KeyStroke("c"): return .staging(.commit)
+        case KeyStroke("c", modifiers: .command): return .copySelection
         case KeyStroke("c", modifiers: .shift): return .staging(.amend)
         // 一覧の v と同じく、今いる行を起点にして J・K で範囲を広げる。
         case KeyStroke("v"): return .toggleRange

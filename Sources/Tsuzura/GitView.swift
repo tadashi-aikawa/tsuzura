@@ -1432,6 +1432,15 @@ final class GitView: NSView {
         }
     }
 
+    func readSelection(_ receive: @escaping @MainActor (String) -> Void) -> Bool {
+        guard treeRevision != nil, !diff.isHiddenOrHasHiddenAncestor else { return false }
+        diff.callAsyncJavaScript("return gitDiff.selection(doc)", arguments: ["doc": state.document],
+                                 in: nil, in: .defaultClient) { result in
+            if case .success(let value) = result, let text = value as? String, !text.isEmpty { receive(text) }
+        }
+        return true
+    }
+
     func scrollDiff(_ pages: Int) {
         guard treeRevision != nil, !diff.isHidden else { return }
         diff.callAsyncJavaScript("gitDiff.scroll(pages)", arguments: ["pages": pages], in: nil,

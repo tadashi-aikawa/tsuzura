@@ -807,10 +807,11 @@ class BrowserWindow: NSWindow {
                 return super.performKeyEquivalent(with: event)
             }
             if pane.awaitingPrefixKey { return pane.handle(key: key) }
-            if pane.gitView != nil, !pane.isChoosingLocation, key?.editorHalfPageCharacter != nil,
+            if pane.gitView != nil, !pane.isChoosingLocation,
+               key?.editorHalfPageCharacter != nil || key == KeyStroke("c", modifiers: .command),
                (firstResponder as? NSTextView)?.isFieldEditor != true { return pane.handle(key: key) }
             if key == KeyStroke("c", modifiers: .command), firstResponder === pane.table,
-               pane.copySelection(from: browser.preview) { return true }
+               pane.copySelection(using: browser.preview.readSelection) { return true }
             switch PaneKeys.interpret(key, after: [], mode: .navigation) {
             case .command(.openInSplit):
                 if pane.fileEditor == nil, pane.gitView == nil, pane.inputMode == .navigation,

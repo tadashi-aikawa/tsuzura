@@ -10,6 +10,7 @@ import { currentOutlineAt, outlineItems } from "./markdown/markdown-outline";
 import MarkdownDiffView from "./markdown/MarkdownDiffView.vue";
 import { drawingsSettled } from "./markdown/mermaid";
 import { renderMarkdownDiff } from "./markdown/render-diff";
+import { selectedDiffText } from "./diff-selection";
 
 const nodes = shallowRef([]);
 const sourceFontSize = shallowRef(12.5);
@@ -546,6 +547,8 @@ async function draw(data) {
   }
   // 開いた区間はCoreが本文と一緒に渡す。本文が替わればCoreが空にしている。
   if (data !== content.value) {
+    // Vue が行を再利用しても、前のファイルの選択を新しい本文へ持ち越さない。
+    if (data.document !== shownDocument) window.getSelection()?.removeAllRanges();
     // 別の本文のかたまりと現在地を持ち込まない。新しい本文を描いた部品が数え直して知らせる。
     markdownHunks.value = [];
     sourceHunks.value = [];
@@ -569,6 +572,10 @@ async function draw(data) {
 }
 
 globalThis.gitDiff = {
+  selection(doc) {
+    if (document.body.inert || waiting.value || doc !== shownDocument) return "";
+    return selectedDiffText(body());
+  },
   fontSize(size = 12.5) { sourceFontSize.value = size; },
   showOutline(show, doc) {
     if (document.body.inert || doc !== shownDocument || !outline.value.length) return;
