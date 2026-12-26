@@ -595,6 +595,14 @@ async function draw(data) {
 }
 
 globalThis.gitDiff = {
+  context(x, y) {
+    if (document.body.inert) return null;
+    const hit = document.elementFromPoint(x, y);
+    const row = hit?.closest("#panel-files .file, #panel-files .dir");
+    if (row) return { version, index: Number(row.dataset.index ?? row.dataset.first), depth: Number(row.dataset.depth ?? 0) };
+    if (waiting.value || !hit?.closest(".body .src, .body .mdd-view")) return null;
+    return { version, document: shownDocument, selected: !!selectedDiffText(body()) };
+  },
   controls(value) { controls.value = value; },
   selection(doc) {
     if (document.body.inert || waiting.value || doc !== shownDocument) return "";

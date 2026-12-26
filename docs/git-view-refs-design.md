@@ -1,5 +1,8 @@
 # Gitビューのブランチとタグの一覧・fetch・pull・pushの設計
 
+  - 一覧の行とグラフのラベルの右クリックは、選択や固定を変えずに完全な参照名で対象を引きます。名前のコピーでは先頭の `refs/heads/`・`refs/remotes/`・`refs/tags/` を除きます。
+    - 切り替えは対象のブランチを確認パネルへ渡します。pullとpushは今のブランチにだけ出し、一覧のボタンと同じ処理に渡します。
+
   - コミットグラフのページの右に、幅320 ptのブランチとタグの一覧を置きます。parliamentの `HistoryRefs.vue` を `scripts/git-view/HistoryRefs.vue` へ写し、並べ方と取り込み済みの判定は `commit-graph-refs.ts` の `graphBranchList` にあります。
     - 幅は固定です。見出しのfetchは全リモート、pullとpushは今の作業ツリーのブランチだけが対象です。操作条件は [docs/git-view.md](git-view.md) にあります。
     - 初回も実行許可は求めません。手動のfetchとpullはクリックで実行し、pushだけ `GitPushPanel` に送信内容を表示します。閲覧用のサンドボックスは保ちます。

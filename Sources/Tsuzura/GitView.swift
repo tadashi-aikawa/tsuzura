@@ -27,15 +27,17 @@ final class GitView: NSView {
     private var staging: GitStaging?
     weak var pane: PaneController?
 
-    var acceptsClick: Bool {
-        guard let pane, pane.gitView === self, pane.isActivePane, pane.fileEditor == nil, pane.acceptsGitClicks,
+    var acceptsMenu: Bool {
+        guard let pane, pane.gitView === self, pane.isActivePane, pane.fileEditor == nil, pane.acceptsGitMenu,
               let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
               (window as? BrowserWindow)?.keymap == nil else { return false }
         return true
     }
 
+    var acceptsClick: Bool { acceptsMenu && pane?.acceptsGitClicks == true }
+
     func performClick(_ command: GitViewKeys.Command) {
-        guard acceptsClick, let pane else { return }
+        guard acceptsMenu, let pane, pane.allowsGitCommand(command) else { return }
         keys = GitViewKeys()
         pane.lastKeyWasRepeat = false
         _ = pane.handle(key: nil, gitCommand: command)
@@ -153,7 +155,7 @@ final class GitView: NSView {
     private var fileListWaiters: [CheckedContinuation<Void, Never>] = []
     var isReadingFileList: Bool { readingGraph || readingFiles }
     // 取得中に選択を移しても新しいグラフは受け取る。行とファイルの revision とは分ける。
-    private var revision = 0
+    private(set) var revision = 0
     private var displayedRevision: Int?
     // Webへ描き終えた絞り込みの語。分からなければ nil で、次の描画で当たりを送り直す。
     private var drawnFilter: String?
@@ -242,6 +244,27 @@ final class GitView: NSView {
     var worktreeSource: GitCommitGraph.WorktreeSource? {
         guard let selection = state.selection else { return nil }
         return graph?.worktreeSource(for: selection, pin: state.pin)
+    }
+
+    // キー入力時、またはメニューを開いた時点の項目をコピーする。選択の照合はハイライトにだけ使う。
+    struct PathCopyTarget {
+        let path: String
+        let reader: GitViewReader
+        let source: GitCommitGraph.WorktreeSource?
+        let revision: Int
+        let isFolder: Bool
+    }
+
+    var pathCopyTarget: PathCopyTarget? {
+        guard let path = state.selectedPath, let reader = diffReader else { return nil }
+        return PathCopyTarget(path: path, reader: reader, source: worktreeSource,
+                              revision: state.revision, isFolder: state.activeFolder != nil)
+    }
+
+    func stillShows(_ target: PathCopyTarget) -> Bool {
+        state.revision == target.revision && state.selectedPath?.utf8.elementsEqual(target.path.utf8) == true
+            && (state.activeFolder != nil) == target.isFolder && worktreeSource == target.source
+            && diffReader?.sameWorktree(as: target.reader) == true
     }
 
     // ブランチとタグの一覧の名前の絞り込みの語と、`b` で隠したか。固定は `state.pin`。描くのはページで、値はここが持つ。
@@ -1603,7 +1626,62 @@ final class GitView: NSView {
         }
     }
 
-    func selectTreeFile(_ index: Int) {
+    func contextMenu(for hit: [String: Any], in page: WebPreview) -> NSMenu? {
+        guard let version = hit["version"] as? Int else { return nil }
+        if page === diff {
+            guard version == treeRevision, !isReadingFileList else {
+                pane?.setStatus("一覧の更新後にもう一度右クリックしてください")
+                return nil
+            }
+            if let document = hit["document"] as? Int {
+                guard document == state.document else { return nil }
+                rowClicked?()
+                keys = GitViewKeys()
+                statusChanged?()
+                return diffMenu(document: document, selected: hit["selected"] as? Bool == true)
+            }
+            guard state.outline != .shown, let index = hit["index"] as? Int, state.files.indices.contains(index),
+                  let depth = hit["depth"] as? Int else { return nil }
+            rowClicked?()
+            keys = GitViewKeys()
+            if depth == 0 {
+                selectTreeFile(index)
+            } else {
+                guard state.folder(firstFile: index, depth: depth) != nil else { return nil }
+                state.selectFolder(firstFile: index, depth: depth)
+                drawFolderSelection()
+            }
+            statusChanged?()
+            return treeMenu()
+        }
+        guard page === web else { return nil }
+        guard !readingGraph, version == displayedRevision, version == submittedRevision, let graph else {
+            pane?.setStatus("グラフの更新後にもう一度右クリックしてください")
+            return nil
+        }
+        if let ref = hit["ref"] as? String {
+            guard let target = (graph.refs + graph.tags).first(where: { $0.ref.utf8.elementsEqual(ref.utf8) }) else { return nil }
+            rowClicked?()
+            keys = GitViewKeys()
+            statusChanged?()
+            return refMenu(target, graph: graph)
+        }
+        guard let index = hit["index"] as? Int, state.rows.indices.contains(index) else { return nil }
+        rowClicked?()
+        keys = GitViewKeys()
+        selectGraphRow(state.rows[index], extend: false)
+        return commitMenu()
+    }
+
+    private func selectGraphRow(_ row: GitViewSelection, extend: Bool) {
+        if statusMessage == Self.outsideMessage { statusMessage = "" }
+        let previous = state.revision
+        if extend { state.extend(to: row) } else { state.select(row) }
+        guard state.revision != previous else { statusChanged?(); return }
+        drawSelection()
+    }
+
+    private func selectTreeFile(_ index: Int) {
         let previous = state.revision
         state.selectFile(at: index)
         if state.revision != previous { updateFile() }
@@ -1702,17 +1780,8 @@ final class GitView: NSView {
                 view.statusChanged?()
                 return
             }
-            // 前に断った「読み込んだコミットの外」を、選べた行で消す。選択が同じときは drawSelection を通らない。
-            if view.statusMessage == GitView.outsideMessage { view.statusMessage = "" }
-            let previous = view.state.revision
             // Shift+クリックは範囲の端を動かし、Shiftなしは範囲の起点を外して1件を選ぶ。
-            if extend {
-                view.state.extend(to: row)
-            } else {
-                view.state.select(row)
-            }
-            guard view.state.revision != previous else { view.statusChanged?(); return }
-            view.drawSelection()
+            view.selectGraphRow(row, extend: extend)
         }
     }
 }

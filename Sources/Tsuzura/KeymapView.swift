@@ -1,6 +1,12 @@
 import AppKit
 import TsuzuraCore
 
+enum GitShortcut {
+    static let open = "Enter", folder = "o", stage = "Space", discard = "d"
+    static let name = "yf", absolute = "yp", relative = "yr"
+    static let range = "v", switchBranch = "B", push = "P", copy = "c"
+}
+
 /// オーバーレイはウィンドウ全体を覆い、手前のパネルだけを中央に配置する。
 final class KeymapView: NSView {
     enum Context: String {
@@ -10,7 +16,8 @@ final class KeymapView: NSView {
     }
 
     private typealias Section = (String, [(String, String)])
-    private static let copyPaths = ("yf  yp  yr", "名前・絶対パス・Git相対パス")
+    private static let copyPaths = ([GitShortcut.name, GitShortcut.absolute, GitShortcut.relative].joined(separator: "  "),
+                                    "名前・絶対パス・Git相対パス")
     private static let numberedTabs = ("⌘1〜⌘8  ⌘9", "左から1〜8番目・最後のタブ")
     private static let gitSections: [Section] = [
         ("サイドバー", [
@@ -19,8 +26,8 @@ final class KeymapView: NSView {
             ("gg  G", "先頭・末尾へ"),
             ("/  ?", "パスまたは見出しを下・上へ検索"),
             ("n  N", "同じ方向・逆方向に再検索"),
-            ("Enter", "ファイルを編集・フォルダを開く"),
-            ("o", "フォルダを新しいタブで開く"),
+            (GitShortcut.open, "ファイルを編集・フォルダを開く"),
+            (GitShortcut.folder, "フォルダを新しいタブで開く"),
             copyPaths,
         ]),
         ("ファイルとリポジトリ", [
@@ -30,24 +37,24 @@ final class KeymapView: NSView {
             ("r", "最近開いたファイル"),
         ]),
         ("未コミット変更", [
-            ("Space", "ステージ・アンステージ"),
+            (GitShortcut.stage, "ステージ・アンステージ"),
             ("a", "全件ステージ・アンステージ"),
-            ("d  D", "未ステージの変更を戻す・全件戻す"),
+            (GitShortcut.discard + "  D", "未ステージの変更を戻す・全件戻す"),
             ("c", "コミットメッセージを編集"),
             ("C", "直前のコミットを修正"),
         ]),
         ("コミットグラフ", [
             ("J  K or ⇧↓  ⇧↑", "次・前の行"),
             ("F", "件名・作者・hashで絞り込む"),
-            ("v", "範囲選択を開始・終了"),
+            (GitShortcut.range, "範囲選択を開始・終了"),
             ("Esc", "範囲・固定の解除、ハイライトの消去"),
             ("b", "ブランチとタグの一覧を表示・非表示"),
-            ("B", "固定したブランチへ切り替え"),
-            ("P", "今のブランチをpush"),
+            (GitShortcut.switchBranch, "固定したブランチへ切り替え"),
+            (GitShortcut.push, "今のブランチをpush"),
             ("R", "グラフと差分を再読み込み"),
         ]),
         ("差分と画像", [
-            ("⌘C", "選択した本文をコピー"),
+            ("⌘" + GitShortcut.copy.uppercased(), "選択した本文をコピー"),
             ("PageDown  PageUp", "1ページ下・上へ"),
             ("Ctrl+D or ⌘D", "半ページ下へ"),
             ("Ctrl+U or ⌘U", "半ページ上へ"),

@@ -34,6 +34,7 @@ final class PaneOperations {
         didSet { for pane in panes.allObjects { pane.gitView?.refreshTreeControls() } }
     }
     func isReserved(_ repo: String) -> Bool { activeRepositories[repo] != nil }
+    func canSync(_ repo: String) -> Bool { !isReserved(repo) && autoFetchTasks[repo] == nil }
     private(set) var autoFetchFolders: [URL]?
     private var autoFetchTasks: [String: Task<Void, Never>] = [:]
     private var lastFetchAttempt: [String: ContinuousClock.Instant] = [:]
@@ -52,9 +53,8 @@ final class PaneOperations {
     private(set) var pullGeneration: UInt64 = 0
 
     func reserve(_ repo: String, action: GitSync.Action? = nil, source: GitView? = nil, showActivity: Bool = true) -> Bool {
-        guard activeRepositories[repo] == nil else { return false }
         // 自動fetch中もローカルのステージ・コミットは受け付ける。通信だけを重ねない。
-        if autoFetchTasks[repo] != nil, action != nil { return false }
+        guard action == nil ? !isReserved(repo) : canSync(repo) else { return false }
         // ステージ操作も排他するが、同期ボタンの濃さや直前の同期結果は変えない。
         if !showActivity {
             activeRepositories[repo] = []

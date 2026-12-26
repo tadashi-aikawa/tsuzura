@@ -711,6 +711,8 @@ class BrowserWindow: NSWindow {
     private var mousePress: MousePress?
     private var heldJumpKeys: Set<UInt16> = []
     private var heldHistoryKeys: [UInt16: NSEvent.ModifierFlags] = [:]
+    private var gitMenuRequest = 0
+    private var trackingGitMenu = false
 
     convenience init() {
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -737,6 +739,7 @@ class BrowserWindow: NSWindow {
     }
 
     override func resignKey() {
+        gitMenuRequest += 1
         dismissKeymap()
         mousePress = nil
         super.resignKey()
@@ -804,6 +807,8 @@ class BrowserWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if trackingGitMenu { return true }
+        if event.type == .keyDown { gitMenuRequest += 1 }
         endFeedback(for: event)
         if consumesKeyRepeat(event) { return true }
         if event.type == .keyDown { mousePress = nil }
@@ -878,6 +883,8 @@ class BrowserWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if trackingGitMenu && event.type == .keyDown { return }
+        if [.keyDown, .leftMouseDown, .rightMouseDown].contains(event.type) { gitMenuRequest += 1 }
         endFeedback(for: event)
         if consumesKeyRepeat(event) { return }
         if let bar = (windowController as? BrowserWindowController)?.tabBar, bar.isTrackingPress {
@@ -909,6 +916,8 @@ class BrowserWindow: NSWindow {
                 return
             }
         }
+        let menuClick = event.type == .rightMouseDown || event.type == .rightMouseUp ||
+            (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
         if let browser = windowController as? BrowserWindowController, let panel = browser.activePane.pushPanel {
             // 送信を始めたあとのキーと、パネルに重ねて出す候補のクリックは、ふだんと同じ経路でペインへ渡す。
             if event.type == .keyDown {
@@ -919,6 +928,7 @@ class BrowserWindow: NSWindow {
                     return
                 }
             } else if !browser.activePane.isChoosingLocation,
+                      !(menuClick && panel.phase == .sending && !panel.panel.contains(panel.convert(event.locationInWindow, from: nil))),
                       panel.bounds.contains(panel.convert(event.locationInWindow, from: nil)) {
                 sendAppKitEvent(event)
                 return
@@ -964,10 +974,10 @@ class BrowserWindow: NSWindow {
             return
         }
         if event.type == .keyDown { mousePress = nil }
-        if event.type == .rightMouseDown || event.type == .rightMouseUp ||
-            (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
-           let browser = windowController as? BrowserWindowController, hitsWebPreview(event, in: browser) {
-            if event.type == .leftMouseDown { browser.focusActivePane() }
+        if menuClick, let browser = windowController as? BrowserWindowController, hitsWebPreview(event, in: browser) {
+            if let git = browser.activePane.gitView, git.acceptsMenu {
+                if event.type != .rightMouseUp { requestGitMenu(at: event.locationInWindow, in: git) }
+            } else if event.type == .leftMouseDown { browser.focusActivePane() }
             return
         }
         if event.type == .otherMouseDown, event.buttonNumber == 2,
@@ -1069,6 +1079,33 @@ class BrowserWindow: NSWindow {
                         pasteboard: NSPasteboard, source: Any, slideBack: Bool) {
         super.drag(image, at: point, offset: offset, event: event, pasteboard: pasteboard,
                    source: source, slideBack: slideBack)
+    }
+
+    private func requestGitMenu(at location: NSPoint, in git: GitView) {
+        // WebKitにはマウスイベントを渡さず、選択を残したまま表示中の要素を聞く。
+        guard let page = [git.diff, git.web].first(where: {
+            !$0.isHiddenOrHasHiddenAncestor && $0.bounds.contains($0.convert(location, from: nil))
+        }) else { return }
+        let point = page.convert(location, from: nil)
+        let y = page.isFlipped ? point.y : page.bounds.height - point.y
+        let request = gitMenuRequest
+        let script = page === git.diff ? "return gitDiff.context(x, y)" : "return gitGraph.context(x, y)"
+        page.callAsyncJavaScript(script, arguments: ["x": point.x, "y": y], in: nil, in: .defaultClient) {
+            [weak self, weak git, weak page] result in
+            guard let self, let git, let page, request == gitMenuRequest, git.window === self,
+                  git.acceptsMenu, !page.isHiddenOrHasHiddenAncestor,
+                  case .success(let value) = result, let hit = value as? [String: Any],
+                  let menu = git.contextMenu(for: hit, in: page) else { return }
+            makeFirstResponder(git)
+            trackingGitMenu = true
+            presentGitMenu(menu, at: point, in: page)
+            trackingGitMenu = false
+            if git.acceptsMenu, git.window === self { makeFirstResponder(git) }
+        }
+    }
+
+    func presentGitMenu(_ menu: NSMenu, at point: NSPoint, in page: NSView) {
+        menu.popUp(positioning: nil, at: point, in: page)
     }
 
     private func hitsWebPreview(_ event: NSEvent, in browser: BrowserWindowController) -> Bool {

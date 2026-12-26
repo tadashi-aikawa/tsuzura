@@ -245,9 +245,23 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     private var stagingQueue: [StageInput]? { didSet { gitView?.refreshTreeControls() } }
 
-    var acceptsGitClicks: Bool {
-        !preparingPanel && commitPanel == nil && confirmPanel == nil && pushPanel == nil
-            && (!isOperating || stagingQueue != nil)
+    var acceptsGitMenu: Bool {
+        !preparingPanel && commitPanel == nil && confirmPanel == nil
+            && (pushPanel == nil || pushPanel?.phase == .sending)
+    }
+
+    var acceptsGitClicks: Bool { acceptsGitMenu && (!isOperating || stagingQueue != nil) }
+
+    // 送信パネルが受け取るキーと、作業中に開ける対象は、メニューとキーでそろえる。
+    func allowsGitCommand(_ command: GitViewKeys.Command) -> Bool {
+        if pushPanel != nil && !command.leavesGitView { return false }
+        if command == .open { return !isOperating || isSyncing && gitView?.state.activeFolder != nil }
+        return true
+    }
+
+    var canStartGitOperation: Bool {
+        !isOperating && pushPanel == nil && commitPanel == nil && confirmPanel == nil
+            && isActivePane && fileEditor == nil && gitView?.window?.attachedSheet == nil
     }
 
     func canStageFromTree(_ action: GitStaging.Action) -> Bool {
@@ -279,8 +293,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                                            folder: index == nil ? git.state.activeFolder : folder, tree: tree))
             return
         }
-        guard isActivePane, !isOperating, pushPanel == nil, commitPanel == nil, confirmPanel == nil,
-              let window = git.window, window.attachedSheet == nil else { return }
+        guard canStartGitOperation, let window = git.window else { return }
         if action == .amend {
             startAmend(in: git, window: window)
             return
@@ -405,9 +418,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             setStatus("ステージ操作中のため、\(GitSwitch.operation)を実行できません")
             return
         }
-        guard !isOperating, pushPanel == nil, commitPanel == nil, confirmPanel == nil,
-              isActivePane, fileEditor == nil, let window = git.window,
-              window.attachedSheet == nil, git.graph == graph else { return }
+        guard canStartGitOperation, let window = git.window, git.graph == graph else { return }
         guard let repo = graph.syncRepository else {
             setStatus("作業ツリーの所属を確認できません")
             return
@@ -621,9 +632,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             setStatus("ステージ操作中のため、\(action.rawValue)を実行できません")
             return
         }
-        guard !isOperating, pushPanel == nil, commitPanel == nil, confirmPanel == nil,
-              isActivePane, let gitView, fileEditor == nil, let window = gitView.window,
-              window.attachedSheet == nil, gitView.graph == graph else { return }
+        guard canStartGitOperation, let gitView, let window = gitView.window, gitView.graph == graph else { return }
         guard let repo = graph.syncRepository else {
             setStatus("作業ツリーの所属を確認できません")
             return
@@ -1799,10 +1808,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if preparingPanel { return true }
             let command = gitCommand ?? gitView.keys.interpret(key, isRepeat: lastKeyWasRepeat)
             if let pushPanel {
+                let allowed = allowsGitCommand(command)
                 gitView.keys.keepLeavingPrefix()
                 // gz の g など、入力の途中では成功の表示を閉じない。
                 if pushPanel.phase == .success, !lastKeyWasRepeat, !gitView.keys.isPending { pushPanel.dismiss() }
-                guard command.leavesGitView else { updateStatus(); return true }
+                guard allowed else { updateStatus(); return true }
             }
             if gitView.keys.discardRejected, !lastKeyWasRepeat {
                 gitView.keys.discardRejected = false
@@ -1830,7 +1840,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .staging(let action): startStaging(action, in: gitView)
             case .toggleStageSide: gitView.toggleStageSide()
             case .copyPath(let format):
-                copyGitPath(format, in: gitView)
+                copyGitPath(format, target: gitView.pathCopyTarget, in: gitView)
             case .copySelection:
                 _ = copySelection(using: gitView.readSelection)
             case .openFolder:
@@ -1840,7 +1850,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 beginQuickSwitch(picker)
             case .open:
                 // フォルダは別のタブで開くので、fetchとpullの実行中も受け付ける。
-                guard !isOperating || isSyncing && gitView.state.activeFolder != nil else { return true }
+                guard allowsGitCommand(command) else { return true }
                 if gitView.state.activeFolder != nil {
                     openGitFolder(in: gitView)
                     break
@@ -2141,22 +2151,28 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
-    private func copyGitPath(_ format: PathCopyFormat, in view: GitView) {
+    func copyGitText(_ text: String) {
         operations.cancelPathCopy()
-        guard let path = view.state.selectedPath, let reader = view.diffReader else {
+        setStatus(writePaths(text, count: 1).message)
+    }
+
+    func copyGitPath(_ format: PathCopyFormat, target: GitView.PathCopyTarget?, in view: GitView) {
+        operations.cancelPathCopy()
+        guard let target else {
             setStatus("コピーする項目がありません")
             return
         }
+        let path = target.path, reader = target.reader
         func copy(_ text: String) {
             let written = writePaths(text, count: 1)
             setStatus(written.message)
-            if written.success { view.highlightCopy(scale: feedbackTimeScale) }
+            if written.success && view.stillShows(target) { view.highlightCopy(scale: feedbackTimeScale) }
         }
         switch format {
         case .name: copy((path as NSString).lastPathComponent)
         case .gitRelative: copy(path)
         case .absolute:
-            guard let source = view.worktreeSource else { setStatus("コピーする項目がありません"); return }
+            guard let source = target.source else { setStatus("コピーする項目がありません"); return }
             if source == .row {
                 copy(reader.root.appending(path: path, directoryHint: .notDirectory).path)
                 return
@@ -2164,8 +2180,6 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             let count = clipboard.board.changeCount
             let generation = operations.copyGeneration
             let feedback = feedbackGeneration
-            let revision = view.state.revision
-            let isFolder = view.state.activeFolder != nil
             operations.pathCopyTask = Task { [weak self, weak operations] in
                 // 削除済みでもコピーできるように、worktreeだけを照合してファイルや親フォルダは開かない。
                 let result = await reader.withWorktree(source) { $0.root.appending(path: path, directoryHint: .notDirectory).path }
@@ -2179,9 +2193,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     let written = writePaths(text, count: 1)
                     guard active else { return }
                     if written.success {
-                        guard feedback == feedbackGeneration, revision == view.state.revision,
-                              view.state.selectedPath?.utf8.elementsEqual(path.utf8) == true,
-                              (view.state.activeFolder != nil) == isFolder, view.worktreeSource == source else { return }
+                        guard feedback == feedbackGeneration, view.stillShows(target) else { return }
                         view.highlightCopy(scale: feedbackTimeScale)
                     }
                     if statusMessage.isEmpty { setStatus(written.message) }

@@ -127,6 +127,15 @@ function setView(view) {
 }
 
 globalThis.gitGraph = {
+  context(x, y) {
+    const hit = document.elementFromPoint(x, y);
+    const choice = hit?.closest(".ref-choice") ?? hit?.closest(".branch-line")?.querySelector(".ref-choice");
+    const ref = choice?.dataset.ref ?? hit?.closest("[data-focus-ref]")?.dataset.focusRef;
+    if (ref) return { version, ref };
+    const row = hit?.closest(".history-row");
+    if (!row) return null;
+    return { version, index: Array.prototype.indexOf.call(row.parentElement.children, row) };
+  },
   running(action, result) {
     clearTimeout(clearFeedback);
     const previous = running.value;

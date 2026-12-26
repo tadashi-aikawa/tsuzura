@@ -1,5 +1,24 @@
 # ウィンドウ・タブ・ペインの分割の設計
 
+- `Sources/Tsuzura/ShortcutMenu.swift` の `ShortcutMenu.addCommand` は項目名とVimのキーを別々に受け取ります。
+  - VoiceOverがキーまで項目名として読まないよう、`title` と読み上げ用のラベルには項目名だけを入れます。
+  - `vim` は表示専用です。大文字と小文字を区別し、連続するキーは `yf` のように続けます。空白は `Space`、改行は `Enter`（表示は ↩）、Ctrl付きは `⌃↩` のように書きます。Gitビューでは `KeymapView.swift` の `GitShortcut` からキーマップと同じキーを引きます。
+  - メニュー内で最長の項目名とキーの幅から決めたタブ位置へ右揃えで表示します。英数字は等幅13 ptのMedium、記号はメニューの書体です。ハイライト中は `selectedMenuItemTextColor` を使います。
+  - 修飾キー付きのショートカットはAppKitの `keyEquivalent` を使います。`modifiers` の既定は `.command` です。修飾キーなしの1文字を登録すると通常のキー入力をメニューが奪うので登録しません。
+  - 右クリックメニューでは作成時に `enabled` を渡せます。メニューバーやサブメニューでは `enabledWhen` を渡すと、開くたびに有効・無効とキーの色を更新します。`delegate` はメニュー自身が使います。
+
+    ```swift
+    let menu = ShortcutMenu(title: "")
+    menu.addCommand("開く", vim: "Enter", enabled: canOpen) { openFile() }
+
+    let edit = ShortcutMenu(title: "編集")
+    edit.addCommand("コピー", vim: "yy", keyEquivalent: "c",
+                    enabledWhen: { [weak self] in self?.canCopy == true }) { [weak self] in
+        self?.copySelection()
+    }
+    mainMenu.addItem(withTitle: "編集", action: nil, keyEquivalent: "").submenu = edit
+    ```
+
 - ウィンドウはCoreの `TabList` でタブの並びと操作中のタブを管理します。タブごとに `PaneWorkspace` がペインを保持し、Coreの `PaneLayout` が分割の木・境目の位置・フォーカスの履歴を管理します。
   - 操作中のタブだけをウィンドウに配置します。裏のタブでもペインのビュー・選択・履歴・未保存のエディターを保持します。分割や閉じる操作のあとも、残るペインのビューは再利用します。
   - タイトルバーの下に高さ26 ptのタブの行を常に表示します。タブの数が変わってもペインとプレビューの高さを保ちます。

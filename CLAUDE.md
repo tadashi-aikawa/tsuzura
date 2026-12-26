@@ -39,7 +39,7 @@ Vimのキー操作でフォルダを移動し、テキストを編集できるma
 | 触る場所 | 触る前に読むノート |
 |---|---|
 | 設定ファイルの読み込みと項目・外観・フォント・グローバルホットキー(`TsuzuraConfig`・`GlobalHotKeyController`・`PaneFont`) | `docs/settings-design.md` と、その設定を使う機能の行のノート |
-| タブ・ペインの分割と移動・閉じる・隠す・終了・ウィンドウの大きさと復元・タイトルバー・`g?`(`TabList`・`TabBar`・`PaneLayout`・`PaneWorkspace`・`KeymapView`) | `docs/window-design.md` |
+| タブ・ペインの分割と移動・閉じる・隠す・終了・ウィンドウの大きさと復元・タイトルバー・`g?`・メニュー(`TabList`・`TabBar`・`PaneLayout`・`PaneWorkspace`・`KeymapView`・`ShortcutMenu`) | `docs/window-design.md` |
 | `open -a`・`tsuzura://edit`(`ExternalOpenRequest`) | `docs/external-open-design.md` |
 | 画像・動画・音声・3Dモデルの全面表示・`tsuzura://view`(`MediaKind`・`MediaView`・`MediaWebView`・`scripts/model-view/`) | `docs/media-view-design.md`<br>`docs/external-open-design.md` |
 | 一覧の表示・並べ替え・カーソルと選択・`gr`・フォルダの履歴・`/` の検索・`s` のジャンプ・隠しファイル・パスの行・ステータス行(`PaneState`・`FileListView`・`RowJump`) | `docs/list-design.md` |
