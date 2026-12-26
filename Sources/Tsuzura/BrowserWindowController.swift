@@ -789,6 +789,26 @@ final class WindowSparrow: NSImageView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
 }
 
+/// 背面でメニューを選んだときだけ作る。確認の準備中にアプリが切り替わったら前面を奪わない。
+@MainActor final class MenuActivation: NSObject {
+    private weak var window: BrowserWindow?
+
+    init?(in window: NSWindow?) {
+        guard let window = window as? BrowserWindow, !window.applicationIsActive else { return nil }
+        self.window = window
+        super.init()
+        window.workspaceNotifications.addObserver(self, selector: #selector(cancel(_:)),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil)
+    }
+
+    @objc private func cancel(_ notification: Notification) { window = nil }
+
+    func activateIfNeeded() {
+        guard let window, !window.applicationIsActive else { return }
+        window.activateForInput()
+    }
+}
+
 class BrowserWindow: NSWindow {
     static let defaultFrameSize = NSSize(width: 1120, height: 700)
     private enum MousePress {
@@ -1346,9 +1366,13 @@ class BrowserWindow: NSWindow {
         menu.popUp(positioning: nil, at: point, in: bar)
     }
 
-    func activateForListInput() {
-        guard isVisible else { return }
-        if !NSApp.isActive { NSApp.activate() }
+    var applicationIsActive: Bool { NSApp.isActive }
+    var workspaceNotifications: NotificationCenter { NSWorkspace.shared.notificationCenter }
+
+    // アクティブ化で全ペインを読み直すので、入力欄や確認パネルがキーを受け取れるようになってから呼ぶ。
+    func activateForInput() {
+        guard !applicationIsActive, isVisible else { return }
+        NSApp.activate()
         if !isKeyWindow { makeKeyAndOrderFront(nil) }
     }
 

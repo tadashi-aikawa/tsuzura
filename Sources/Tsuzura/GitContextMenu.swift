@@ -41,6 +41,9 @@ extension GitView {
                     }
                 }
                 view.performClick(command)
+                if let window = view.window as? BrowserWindow, view.pane?.discardPanel != nil, !window.applicationIsActive {
+                    window.activateForInput()
+                }
             }
         }
         if folder == nil {
@@ -110,7 +113,8 @@ extension GitView {
             let canSwitch = canStart && !current && !checkedOut && !tracked && canChangeTree
                 && graph.syncRepository.map { operations?.isReserved($0) == false } == true
             menu.addCommand("切り替え…", vim: GitShortcut.switchBranch, enabled: canSwitch) {
-                source()?.switchRequested?(ref, graph)
+                guard let view = source() else { return }
+                view.switchRequested?(ref, graph, MenuActivation(in: view.window))
             }
             if current {
                 let canSync = canStart && graph.syncRepository.map { operations?.canSync($0) == true } == true
@@ -118,10 +122,11 @@ extension GitView {
                     && graph.refs.contains { target.upstream?.utf8.elementsEqual($0.ref.utf8) == true }
                     && (target.ahead == 0 || target.behind == 0) && target.ahead != nil && target.behind != nil
                 menu.addCommand("pull", enabled: canSync && canChangeTree) {
-                    source()?.syncRequested?(.pull, graph)
+                    source()?.syncRequested?(.pull, graph, nil)
                 }
                 menu.addCommand("push…", vim: GitShortcut.push, enabled: canSync && (target.ahead ?? 0) > 0) {
-                    source()?.syncRequested?(.push, graph)
+                    guard let view = source() else { return }
+                    view.syncRequested?(.push, graph, MenuActivation(in: view.window))
                 }
             }
             menu.addItem(.separator())

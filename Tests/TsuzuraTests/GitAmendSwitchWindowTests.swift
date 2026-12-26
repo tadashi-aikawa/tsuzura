@@ -229,20 +229,37 @@ import Testing
         }
     }
 
-    @Test func switchAsksAgainWhenChangesAppearAfterThePanel() async throws {
-        try await withBrowser { browser, window in
+    @Test(arguments: [false, true])
+    func switchAsksAgainWhenChangesAppearAfterThePanel(fromMenu: Bool) async throws {
+        let host = MenuWindow()
+        try await withBrowser(window: host) { browser, window in
             let root = try prepare(browser.activePane)
             try addTopic(root)
             let view = try await openGraph(browser, window)
             let pane = browser.activePane
-            try pin("refs/heads/topic", in: view)
-            try sendEditorKeys("B", in: window)
+            var activations = 0
+            host.onActivateForInput = { activations += 1 }
+            if fromMenu {
+                let graph = try #require(view.graph)
+                let topic = try #require(graph.refs.first { $0.ref == "refs/heads/topic" })
+                try view.refMenu(topic, graph: graph).choose("切り替え…")
+            } else {
+                host.active = true
+                try pin("refs/heads/topic", in: view)
+                try sendEditorKeys("B", in: window)
+            }
             try await waitFor { pane.switchPanel != nil }
+            #expect(activations == (fromMenu ? 1 : 0))
             let first = try #require(pane.switchPanel)
             #expect(first.notes.isEmpty)
             // 移る先と重ならない変更は、Gitは断らずに持ち越す。
             try Data("割り込み".utf8).write(to: root.appending(component: "0.rtf"))
+            host.active = true
+            host.onActivateForInput = { Issue.record("確認の出し直しで前面を奪いました") }
             try sendEditorKeys("\r", in: window)
+            try #require(pane.isOperating)
+            host.active = false
+            browser.panes.forEach { $0.cancelPendingKeys() }
             try await waitFor { !pane.isOperating }
             let second = try #require(pane.switchPanel, "\(pane.statusMessage)")
             #expect(second !== first && window.firstResponder === second)

@@ -199,8 +199,8 @@ final class GitView: NSView {
     var treeSearchResumed: ((Bool) -> Void)?
     var headingSearchInvalidated: (() -> Void)?
     var rowClicked: (() -> Void)?
-    var syncRequested: ((GitSync.Action, GitCommitGraph) -> Void)?
-    var switchRequested: ((String, GitCommitGraph) -> Void)?
+    var syncRequested: ((GitSync.Action, GitCommitGraph, MenuActivation?) -> Void)?
+    var switchRequested: ((String, GitCommitGraph, MenuActivation?) -> Void)?
 
     func showSync(_ value: String?, feedback: String = "") {
         web.callAsyncJavaScript("gitGraph.running(action, feedback)",
@@ -857,7 +857,7 @@ final class GitView: NSView {
         } else if branch?.ahead == 0 {
             statusMessage = "pushするコミットがありません"
         } else {
-            syncRequested?(.push, graph)
+            syncRequested?(.push, graph, nil)
         }
     }
 
@@ -872,7 +872,7 @@ final class GitView: NSView {
             statusMessage = "切り替えるブランチを、一覧かグラフのラベルのクリックで選んでください"
             return
         }
-        switchRequested?(ref, graph)
+        switchRequested?(ref, graph, nil)
     }
 
     /// C。直前のコミットを修正する作業ツリーと、グラフで見えている直前のコミット。
@@ -1739,7 +1739,7 @@ final class GitView: NSView {
                     view.statusMessage = "グラフの更新後にもう一度\(raw)してください"
                     return
                 }
-                view.syncRequested?(action, graph)
+                view.syncRequested?(action, graph, nil)
                 return
             }
             if let ref = body["switchTo"] as? String {
@@ -1751,7 +1751,7 @@ final class GitView: NSView {
                     view.statusMessage = "グラフの更新後にもう一度切り替えてください"
                     return
                 }
-                view.switchRequested?(ref, graph)
+                view.switchRequested?(ref, graph, nil)
                 return
             }
             // 押したラベル・丸・一覧の行が指すもの。選ぶのと一緒に固定を付け外しする。

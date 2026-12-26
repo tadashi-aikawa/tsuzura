@@ -8,6 +8,15 @@ import WebKit
     var lastMenu: NSMenu?
     var duringMenu: (() -> Void)?
     var standardMenuEvents = 0
+    var onActivateForInput: (() -> Void)?
+    var active = false
+    private let notifications = NotificationCenter()
+    override var applicationIsActive: Bool { active }
+    override var workspaceNotifications: NotificationCenter { notifications }
+
+    override func activateForInput() {
+        onActivateForInput?()
+    }
 
     override func sendAppKitEvent(_ event: NSEvent) {
         if event.type == .rightMouseDown || event.type == .leftMouseDown && event.modifierFlags.contains(.control) {
@@ -41,6 +50,125 @@ import WebKit
 
 @Suite(.enabled(if: GitWorktree.executable() != nil))
 @MainActor struct GitContextMenuTests {
+    @Test(arguments: [("変更を戻す…", true), ("切り替え…", false), ("切り替え…", true), ("push…", false), ("push…", true)])
+    func activationReloadKeepsConfirmationAndTarget(_ action: String, approve: Bool) async throws {
+        let host = MenuWindow()
+        try await withBrowser(fixtureExtension: "txt", window: host, startupVisibleFrame: roomyVisibleFrame) { browser, window in
+            let root = try repository(browser.activePane)
+            try git(root, "config", "core.hooksPath", "/dev/null")
+            try git(root, "branch", "topic")
+            try git(root, "remote", "add", "origin", "git@fixture.invalid:repo")
+            try git(root, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+            try git(root, "branch", "-q", "--set-upstream-to=origin/main")
+            for file in ["0.txt", "1.txt"] { try Data("changed".utf8).write(to: root.appending(path: file)) }
+            let view = try await openGraph(browser, window)
+            await view.diffLoading?.value
+            let pane = browser.activePane
+            var sent: [GitSync.PushPreview] = []
+            pane.executeSync = { plan in
+                sent.append(try #require(plan.push))
+                return GitSync.Outcome(message: "完了", pushed: true)
+            }
+            pane.showSyncFailure = { alert, _ in Issue.record("pushの準備に失敗しました。\(alert.informativeText)") }
+            var activations = 0
+            var shown: NSView?
+            host.onActivateForInput = { [weak browser] in
+                activations += 1
+                shown = pane.confirmPanel ?? pane.pushPanel
+                #expect(shown?.window === window)
+                browser?.panes.forEach { $0.applicationDidBecomeActive() }
+            }
+            defer { host.onActivateForInput = nil }
+            let menu: NSMenu
+            switch action {
+            case "変更を戻す…": menu = try await context(".file[data-index='1']", in: view.diff)
+            case "切り替え…": menu = try await context("[data-focus-ref='refs/heads/topic']", in: view.web)
+            default: menu = try await context(".ref-choice[data-ref='refs/heads/main']", in: view.web)
+            }
+            #expect(activations == 0)
+            // 対象は変えず、アクティブ化で必ず別のグラフを描く。
+            try git(root, "branch", "extra", "HEAD~1")
+            try menu.choose(action)
+            try await waitFor { activations > 0 }
+            await view.loading?.value
+            await view.diffLoading?.value
+            #expect(activations == 1 && view.graph?.refs.contains { $0.ref == "refs/heads/extra" } == true)
+            switch action {
+            case "変更を戻す…":
+                let panel = try #require(pane.discardPanel)
+                #expect(shown === panel && window.firstResponder === panel)
+                #expect(panel.target.stringValue == "1.txt")
+                try sendEditorKeys("\r", in: window)
+                try await waitFor { !pane.isOperating }
+                #expect(try Data(contentsOf: root.appending(path: "0.txt")) == Data("changed".utf8))
+                #expect(try Data(contentsOf: root.appending(path: "1.txt")) == Data("text".utf8))
+            case "切り替え…":
+                let panel = try #require(pane.switchPanel)
+                #expect(shown === panel && window.firstResponder === panel)
+                #expect(panel.source.stringValue == "main" && panel.destination.stringValue == "topic")
+                try sendEditorKeys(approve ? "\r" : "\u{1b}", in: window)
+                try await waitFor { !pane.isOperating }
+                #expect(try await view.reader.graph().branch == (approve ? "refs/heads/topic" : "refs/heads/main"))
+            default:
+                let panel = try #require(pane.pushPanel)
+                #expect(shown === panel && window.firstResponder === panel.cancel)
+                #expect(panel.phase == .confirming && panel.content.string.contains("main → origin/main"))
+                #expect(panel.content.string.contains("<img src=x> & 件名"))
+                #expect(sent.isEmpty)
+                try sendEditorKeys(approve ? "\t\r" : "\r", in: window)
+                try await waitFor { !pane.isOperating }
+                if approve {
+                    #expect(panel.phase == .success)
+                    #expect(sent.map(\.route) == ["main → origin/main"])
+                    #expect(sent.first?.commits.first?.hasSuffix("<img src=x> & 件名") == true)
+                    panel.dismiss()
+                } else {
+                    #expect(sent.isEmpty)
+                }
+            }
+            #expect(pane.confirmPanel == nil && pane.pushPanel == nil && window.firstResponder === view)
+        }
+    }
+
+    enum Start { case key, activeMenu, backgroundMenu }
+
+    @Test(arguments: ["B", "P"], [Start.key, .activeMenu, .backgroundMenu])
+    func leavingDuringPreparationNeverActivates(_ key: String, start: Start) async throws {
+        let host = MenuWindow()
+        try await withBrowser(window: host) { browser, window in
+            let root = try repository(browser.activePane)
+            try git(root, "branch", "topic")
+            try git(root, "remote", "add", "origin", "git@fixture.invalid:repo")
+            try git(root, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+            try git(root, "branch", "-q", "--set-upstream-to=origin/main")
+            let view = try await openGraph(browser, window)
+            let pane = browser.activePane
+            let graph = try #require(view.graph)
+            let ref = try #require(graph.refs.first { $0.ref == (key == "B" ? "refs/heads/topic" : "refs/heads/main") })
+            host.onActivateForInput = { Issue.record("準備中に離れたアプリを呼び戻しました") }
+            if start == .key {
+                host.active = true
+                if key == "B" { try #require(view.selectCommit(ref.hash, pin: .branch(ref.ref))) }
+                try sendEditorKeys(key, in: window)
+            } else {
+                let menu = view.refMenu(ref, graph: graph)
+                host.active = start == .activeMenu
+                try menu.choose(key == "B" ? "切り替え…" : "push…")
+            }
+            try #require(pane.isOperating)
+            host.active = false
+            if start == .backgroundMenu {
+                host.workspaceNotifications.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+            } else {
+                browser.panes.forEach { $0.cancelPendingKeys() }
+            }
+            try await waitFor { !pane.isOperating }
+            #expect(key == "B" ? pane.switchPanel != nil : pane.pushPanel?.phase == .confirming)
+            try sendEditorKeys("\u{1b}", in: window)
+            #expect(pane.switchPanel == nil && pane.pushPanel == nil)
+        }
+    }
+
     @Test func shortcutsKeepPlainTitlesAndSeparateKeyColumns() throws {
         let menu = ShortcutMenu(title: "")
         let first = menu.addCommand("開く", vim: "Enter") {}
@@ -240,11 +368,13 @@ import WebKit
             }
             let file = try await context(".file[data-index='1']", in: view.diff)
             host.duringMenu = nil
+            host.onActivateForInput = { Issue.record("コピーでアプリをアクティブにしました") }
             #expect(view.state.selectedPath == "dir/b" && window.firstResponder === view)
             #expect(file.items.map(\.title) == ["開く", "親フォルダを新しいタブで開く", "", "ステージ", "変更を戻す…",
                                               "", "名前をコピー", "絶対パスをコピー", "相対パスをコピー"])
             #expect(file.items.allSatisfy { $0.keyEquivalent.isEmpty })
             file.performActionForItem(at: 8)
+            host.onActivateForInput = nil
             #expect(board.string(forType: .string) == "dir/b")
             window.sendEvent(key)
             #expect(view.state.selectedPath == "dir/a")
@@ -256,6 +386,7 @@ import WebKit
             try await waitFor { browser.activePane.discardPanel != nil }
             browser.activePane.discardPanel?.cancel.performClick(nil)
             let stage = try await context(".file[data-index='1']", in: view.diff)
+            host.onActivateForInput = { Issue.record("ステージでアプリをアクティブにしました") }
             stage.performActionForItem(at: 3)
             try await waitFor { view.state.files.last?.stage == .staged }
             await view.diffLoading?.value

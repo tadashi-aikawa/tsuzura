@@ -49,6 +49,10 @@ extension FileEditorView {
                     pane.lastKeyWasRepeat = false
                     defer { pane.holdsLastKey = false }
                     for key in keys ?? hint { _ = pane.handle(key: KeyStroke(String(key))) }
+                    if hint == EditorShortcut.keymap, let window = self.window as? BrowserWindow,
+                       window.keymap != nil, !window.applicationIsActive {
+                        window.activateForInput()
+                    }
                 }
             }
         }

@@ -159,11 +159,12 @@ final class GitPushPanel: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func confirm(beginSending: @escaping () -> Bool) async -> Bool {
+    func confirm(activation: MenuActivation? = nil, beginSending: @escaping () -> Bool) async -> Bool {
         self.beginSending = beginSending
         return await withCheckedContinuation { continuation in
             answer = continuation
             window?.makeFirstResponder(cancel)
+            activation?.activateIfNeeded()
         }
     }
 

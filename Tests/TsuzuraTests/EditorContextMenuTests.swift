@@ -135,6 +135,30 @@ extension NSMenu {
         }
     }
 
+    @Test(arguments: [false, true])
+    func keymapActivatesOnlyWhenChosenInBackground(active: Bool) async throws {
+        let host = MenuWindow()
+        try await withBrowser(window: host) { browser, window in
+            let editor = try await open(browser)
+            var activations = 0
+            host.onActivateForInput = { [weak host, weak browser] in
+                #expect(host?.keymap != nil)
+                activations += 1
+                browser?.panes.forEach { $0.applicationDidBecomeActive() }
+            }
+            for close in ["\u{1b}", "q"] {
+                host.active = !active
+                let menu = try await host.menu(editor)
+                host.active = active
+                try menu.choose("キーマップ")
+                #expect(host.keymap != nil)
+                try sendEditorKeys(close, in: window)
+                #expect(host.keymap == nil && window.firstResponder === editor.textView)
+            }
+            #expect(activations == (active ? 0 : 2))
+        }
+    }
+
     private struct State: Equatable {
         let text: String, mode: VimEditor.Mode, cursor: Int, register: VimEditor.Register
         let clipboard: String?, undo: Bool, redo: Bool

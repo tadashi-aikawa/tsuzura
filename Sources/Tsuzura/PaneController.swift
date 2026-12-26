@@ -422,7 +422,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     var executeSwitch: (GitSwitch) async throws -> String = { try await $0.execute() }
 
-    func startSwitch(to ref: String, graph: GitCommitGraph) {
+    func startSwitch(to ref: String, graph: GitCommitGraph, activation: MenuActivation? = nil) {
         guard let git = gitView else { return }
         // 断ったあとに続けて打った Enter で、ファイルを開かない。
         git.keys.discardRejected = true
@@ -464,6 +464,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             cancelInput()
             setStatus("")
             showSwitchPanel(plan, in: git, repo: repo, window: window)
+            activation?.activateIfNeeded()
         }
     }
 
@@ -639,7 +640,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
     var executeSync: (GitSync) async throws -> GitSync.Outcome = { try await $0.execute() }
 
-    func startSync(_ action: GitSync.Action, graph: GitCommitGraph) {
+    func startSync(_ action: GitSync.Action, graph: GitCommitGraph, activation: MenuActivation? = nil) {
         if stagingQueue != nil {
             setStatus("ステージ操作中のため、\(action.rawValue)を実行できません")
             return
@@ -688,7 +689,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     setStatus("")
                     // 確認中はタブを閉じたり終了したりできる。送信ボタンで再び排他を取る。
                     finish()
-                    let approved = await overlay.confirm { [weak self] in
+                    let approved = await overlay.confirm(activation: activation) { [weak self] in
                         guard let self, !isClosed, isActivePane, self.gitView === gitView, gitView.window === window,
                               fileEditor == nil, window.attachedSheet == nil, !isOperating else { return false }
                         guard operations.reserve(repo, action: .push, source: gitView) else {
@@ -1162,10 +1163,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             gitView.refsField.delegate = self
             gitView.pane = self
             gitView.statusChanged = { [weak self] in self?.updateStatus() }
-            gitView.syncRequested = { [weak self] action, graph in
-                self?.startSync(action, graph: graph)
+            gitView.syncRequested = { [weak self] action, graph, activation in
+                self?.startSync(action, graph: graph, activation: activation)
             }
-            gitView.switchRequested = { [weak self] ref, graph in self?.startSwitch(to: ref, graph: graph) }
+            gitView.switchRequested = { [weak self] ref, graph, activation in
+                self?.startSwitch(to: ref, graph: graph, activation: activation)
+            }
             gitView.graphDisplayed = { [weak gitView, weak operations] in
                 if let gitView { operations?.autoFetchIfNeeded(in: gitView) }
             }
@@ -4760,7 +4763,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 pane.holdsLastKey = false
                 // 入力を始めてからアクティブにすれば、全ペインの再読み込みでこの一覧は保たれる。
                 if pane.inputMode == .textEntry {
-                    (pane.table.window as? BrowserWindow)?.activateForListInput()
+                    (pane.table.window as? BrowserWindow)?.activateForInput()
                 }
             }, open: { app in
                 guard let pane = target(true), pane.canChoose(.openExternally), let entry else { return }

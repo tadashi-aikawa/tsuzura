@@ -8,7 +8,7 @@ import Testing
     var duringMenu: (() -> Void)?
     var onActivateForInput: (() -> Void)?
 
-    override func activateForListInput() {
+    override func activateForInput() {
         onActivateForInput?()
     }
 
