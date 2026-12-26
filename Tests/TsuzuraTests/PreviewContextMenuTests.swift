@@ -107,6 +107,21 @@ import WebKit
         }
     }
 
+    @Test(arguments: [false, true])
+    func keyBeforePreviewMenuCancelsDisplay(afterPreparation: Bool) async throws {
+        let host = MenuWindow()
+        try await withBrowser(fixtureExtension: "txt", window: host) { browser, window in
+            // 最終行で j を入力し、本文の切り替えによるキャンセルと区別する。
+            try sendEditorKeys("G", in: window)
+            _ = try await previewSource(browser.preview)
+            let web = try #require(browser.preview.webPreview)
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await host.interruptMenu(at: gitMousePoint("pre.source", in: web), afterPreparation: afterPreparation)
+            await host.expectNoMenu()
+            #expect(!web.isHidden && window.firstResponder === browser.activePane.table)
+        }
+    }
+
     @Test(arguments: ["txt", "swift", "md"])
     func copyOnlySelectedText(_ ext: String) async throws {
         let host = MenuWindow(), board = NSPasteboard.withUniqueName()

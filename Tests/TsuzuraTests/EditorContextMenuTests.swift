@@ -26,6 +26,32 @@ extension MenuWindow {
         #expect(lastMenu == nil && standardMenuEvents == 0, sourceLocation: sourceLocation)
     }
 
+    func interruptMenu(at point: NSPoint, afterPreparation: Bool) async throws {
+        let interrupt: @MainActor @Sendable () throws -> Task<Void, Never> = { [self] in
+            try rightClick(at: point)
+            let preparation = try #require(menuPreparation)
+            if afterPreparation {
+                // 準備中はTaskのキャンセルだけでも表示が止まる。menuRequestの照合を試すため、
+                // RunLoopの.defaultに予約された表示を保留したまま準備を完了させる。
+                var ready = false
+                Task { @MainActor in await preparation.value; ready = true }
+                let deadline = Date().addingTimeInterval(15)
+                while !ready && Date() < deadline {
+                    _ = RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.01))
+                }
+                try #require(ready && lastMenu == nil)
+            }
+            try sendEditorKeys("j", in: self)
+            return preparation
+        }
+        let preparation: Task<Void, Never> = try await withCheckedThrowingContinuation { continuation in
+            RunLoop.main.perform {
+                MainActor.assumeIsolated { continuation.resume(with: Result { try interrupt() }) }
+            }
+        }
+        await preparation.value
+    }
+
     func checkMainQueueDuringMenu() {
         duringMenu = {
             var progressed = false
@@ -74,6 +100,17 @@ extension NSMenu {
         _ = pane.handle(key: KeyStroke("l"))
         try await waitFor { pane.fileEditor != nil }
         return try #require(pane.fileEditor)
+    }
+
+    @Test(arguments: [false, true])
+    func keyBeforeEditorMenuCancelsDisplay(afterPreparation: Bool) async throws {
+        let host = MenuWindow()
+        try await withBrowser(window: host) { browser, _ in
+            let editor = try await open(browser, text: "abc\ndef")
+            try await host.interruptMenu(at: host.editorPoint(editor, at: 0), afterPreparation: afterPreparation)
+            await host.expectNoMenu()
+            #expect(editor.model.row == 1)
+        }
     }
 
     @Test func normalMenuCancelsPendingKeysAndGuardsFocus() async throws {
