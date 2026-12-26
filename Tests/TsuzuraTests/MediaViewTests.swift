@@ -184,7 +184,7 @@ private func silence(seconds: Double) -> Data {
     try await withBrowser { browser, window in
         let file = try #require(try await addMedia(["a.wav"], in: browser).first)
         browser.open(.view(file.path))
-        try await waitFor { browser.activePane.mediaView != nil }
+        try await waitFor { browser.activePane.mediaView != nil && !browser.activePane.isLoading }
         let pane = browser.activePane
         var opened = 0
         pane.openExternally = { _ in opened += 1 }
@@ -193,9 +193,16 @@ private func silence(seconds: Double) -> Data {
         AppDelegate(browser: browser).applicationDidResignActive(
             Notification(name: NSApplication.didResignActiveNotification, object: NSApp))
         try sendEditorKeys("x", in: window)
-        #expect(opened == 0)
-        // 表示中に使わないキーは待たないので、続く q で終わる。
+        #expect(opened == 0 && pane.isOperating)
+        // 切り取りの途中は閉じられない。表示と閉じ方は変えずに、理由を示す。
+        try sendEditorKeys("q", in: window)
+        #expect(pane.mediaView != nil && pane.showsExternalMedia && browser.activePane === pane)
+        #expect(pane.statusMessage == "ファイル操作中のペインは閉じられません")
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        // 一覧と同じく、入力途中の q は取り消しだけに使う。
         try sendEditorKeys("dq", in: window)
+        #expect(pane.mediaView != nil && browser.activePane === pane)
+        try sendEditorKeys("q", in: window)
         #expect(browser.panes.count == 1 && browser.activePane !== pane)
     }
 }
@@ -242,8 +249,9 @@ private func silence(seconds: Double) -> Data {
         try await waitFor { media.isPlaying }
         try sendEditorKeys(" ", in: window)
         #expect(!media.isPlaying)
-        // 背後の一覧のカーソルと項目は、一覧のキーで変わらない。
-        try sendEditorKeys("jddox", in: window)
+        // 背後の一覧のカーソルは動かない。取り消せる操作が無ければ、u でも一覧へ戻らない。
+        try sendEditorKeys("jkggGlu", in: window)
+        #expect(pane.statusMessage == "取り消せる操作がありません")
         #expect(pane.cursorIndex == row && pane.mediaView === media && FileManager.default.fileExists(atPath: file.path))
         try sendEditorKeys("gx", in: window)
         #expect(opened.map(\.lastPathComponent) == ["z.wav"] && pane.mediaView === media)
@@ -357,6 +365,173 @@ func splitMediaClosesWithEscapeAndShowsItsFolderWithH(key: String) async throws 
         } else {
             #expect(browser.activePane === origin && origin.workspace?.panes.count == 1)
         }
+    }
+}
+
+/// 描く範囲がビューの外まで届いても、隣のペインを塗りつぶさない。
+@Test @MainActor func mediaBackgroundStaysInsideItsPane() throws {
+    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 40, bitsPerSample: 8,
+        samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    let view = MediaView(url: URL(filePath: "/none.png"), kind: .quickLook, fileSystem: LocalFileSystem(recycle: { $0 }))
+    view.frame = NSRect(x: 0, y: 0, width: 20, height: 40)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+    view.draw(NSRect(x: -20, y: -20, width: 80, height: 80))
+    NSGraphicsContext.restoreGraphicsState()
+    #expect(bitmap.colorAt(x: 10, y: 20)?.alphaComponent == 1)
+    #expect(bitmap.colorAt(x: 30, y: 20)?.alphaComponent == 0)
+}
+
+@Test @MainActor func listInputsOpenOverMediaAndLeadToAnotherFolder() async throws {
+    try await withBrowser { browser, window in
+        let origin = browser.activePane
+        let folder = URL(filePath: origin.directoryPath + "/other", directoryHint: .isDirectory)
+        let files = try await addMedia(["a.wav"], in: browser)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        browser.open(.view(files[0].path))
+        try await waitFor { browser.activePane.mediaView != nil && !browser.activePane.isLoading }
+        let pane = browser.activePane
+        let media = try #require(pane.mediaView)
+        for key in ["f", "z", "e", "r", "i", "a"] {
+            try sendEditorKeys(key, in: window)
+            #expect(pane.isChoosingLocation && pane.mediaView === media, "\(key)")
+            // 長押しの続きを入力欄へ渡さない。
+            window.sendEvent(try editorKeyEvent(key, [], key, isARepeat: true, in: window))
+            let editor = try #require(window.firstResponder as? NSTextView)
+            #expect(editor.string == (key == "a" ? pane.directoryPath + "/" : ""), "\(key)")
+            editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            #expect(!pane.isChoosingLocation && pane.mediaView === media && window.firstResponder === media, "\(key)")
+        }
+        // 右のペインに開くと、表示は元のペインに残る。
+        try send("l", code: 37, modifiers: .command, to: window)
+        var editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText(folder.path, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try send("\r", code: 36, modifiers: .command, to: window)
+        try await waitFor { browser.activePane !== pane && browser.activePane.directoryPath == folder.path }
+        #expect(pane.mediaView === media && browser.activePane.mediaView == nil)
+        try sendEditorKeys("q", in: window)
+        #expect(browser.activePane === pane && window.firstResponder === media)
+        // 同じペインで開くと、表示を終えて移る。
+        try send("l", code: 37, modifiers: .command, to: window)
+        editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText(folder.path, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitFor { pane.directoryPath == folder.path && !pane.isLoading }
+        #expect(pane.mediaView == nil && window.firstResponder === pane.table && title(browser) == "other")
+        // 戻ると、表示していたファイルにカーソルが合う。
+        try send("o", code: 31, modifiers: .command, to: window)
+        try await waitFor { pane.directoryPath == origin.directoryPath && !pane.isLoading }
+        #expect(pane.saved.cursorPath == files[0].path)
+    }
+}
+
+@Test @MainActor func listCommandsUseTheShownMedia() async throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    try await withBrowser(pasteboard: board, keyWindowCheck: { _ in true }) { browser, window in
+        let origin = browser.activePane
+        let files = try await addMedia(["a.wav", "b.wav"], in: browser)
+        browser.open(.view(files[0].path))
+        try await waitFor { browser.activePane.mediaView != nil && !browser.activePane.isLoading }
+        let pane = browser.activePane
+        let media = try #require(pane.mediaView)
+        try sendEditorKeys("yf", in: window)
+        try await waitFor { board.string(forType: .string) == "a.wav" }
+        try sendEditorKeys("yy", in: window)
+        try await waitFor { !pane.isOperating && board.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) }
+        #expect((board.readObjects(forClasses: [NSURL.self]) as? [URL])?.map(\.lastPathComponent) == ["a.wav"])
+        #expect(pane.mediaView === media && window.firstResponder === media)
+        // 分割すると、両方のペインに表示する。
+        try await waitFor { !pane.isLoading }
+        try send("\r", code: 36, modifiers: .command, to: window)
+        try await waitFor { browser.activePane !== pane && browser.activePane.mediaView?.url == files[0] }
+        #expect(pane.mediaView === media)
+        try sendEditorKeys("q", in: window)
+        #expect(browser.activePane === pane && pane.mediaView === media)
+        // ファイルを読む間に次のキーを打つと、あとから分割しない。メニューのキーとして届くCtrl+Enterも受ける。
+        let controlEnter = try editorKeyEvent("\r", .control, "\r", in: window)
+        window.contextMenuKeyDown(controlEnter)
+        try await waitFor { browser.activePane !== pane && browser.activePane.mediaView?.url == files[0] }
+        try sendEditorKeys("q", in: window)
+        #expect(browser.activePane === pane)
+        // パスをクリックして入力を始め、取り消したときも同じ。
+        for clicksPath in [false, true] {
+            let previous = pane.fileRead
+            window.contextMenuKeyDown(controlEnter)
+            let pending = try #require(pane.fileRead)
+            #expect(pending != previous)
+            if clicksPath {
+                let path = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
+                path.beginEditing?()
+                #expect(pane.isChoosingLocation)
+                (window.firstResponder as? NSTextView)?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+                #expect(!pane.isChoosingLocation)
+            } else {
+                try sendEditorKeys("j", in: window)
+            }
+            await pending.value
+            #expect(browser.activePane === pane && pane.workspace?.panes.count == 1)
+        }
+        // Ctrl+Wを取り消した⌘⌫の長押しで、ゴミ箱へ移さない。読み込み中はゴミ箱を受けないので、終わりを待つ。
+        try await waitFor { !pane.isLoading }
+        try send("w", code: 13, modifiers: .control, to: window)
+        for isARepeat in [false, true] {
+            let delete = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{7f}",
+                charactersIgnoringModifiers: "\u{7f}", isARepeat: isARepeat, keyCode: 51))
+            #expect(window.performKeyEquivalent(with: delete))
+        }
+        #expect(pane.mediaView === media && !pane.isOperating)
+        // 読み込み中に断った yp の長押しを、貼り付けにしない。
+        pane.reload()
+        try #require(pane.isLoading)
+        try sendEditorKeys("yp", in: window)
+        window.sendEvent(try editorKeyEvent("p", [], "p", isARepeat: true, in: window))
+        #expect(pane.mediaView === media)
+        // 前の読み込みに次の再読み込みがまとめられると、置き換える前の一覧が残る。
+        try await waitFor { !pane.isLoading }
+        // 同じパスへ置かれた別のファイルや、消えたファイルの代わりにカーソルの移った行を対象にしない。
+        for replaces in [true, false] {
+            try FileManager.default.removeItem(at: files[0])
+            if replaces {
+                // 消した番号の使い回しを避けて、別のファイルIDにする。
+                try silence(seconds: 1).write(to: files[0].appendingPathExtension("tmp"))
+                try silence(seconds: 1).write(to: files[0])
+            }
+            pane.reload()
+            try await waitFor { !pane.isLoading }
+            try sendEditorKeys("dd", in: window)
+            #expect(pane.mediaView === media && !pane.isOperating)
+            #expect(pane.statusMessage == "表示中のファイルが一覧と一致しません。一覧で選び直してください")
+        }
+        #expect(FileManager.default.fileExists(atPath: files[1].path) && origin.mediaView == nil)
+    }
+}
+
+@Test(arguments: ["dd", "c", "o", "v", "/", "s", ".", ",m"]) @MainActor
+func commandsThatNeedRowsReturnToTheListFirst(keys: String) async throws {
+    try await withBrowser { browser, window in
+        let origin = browser.activePane
+        let files = try await addMedia(["a.wav", "b.wav"], in: browser)
+        browser.open(.view(files[0].path))
+        try await waitFor { browser.activePane.mediaView != nil && !browser.activePane.isLoading }
+        let pane = browser.activePane
+        try sendEditorKeys(keys, in: window)
+        #expect(pane.mediaView == nil && browser.activePane === pane && browser.panes.count == 2)
+        switch keys {
+        case "dd":
+            // テストのゴミ箱は受け付けないので、項目は残り、理由を示す。
+            try await waitFor { !pane.isOperating }
+            #expect(pane.statusMessage.contains("a.wav") && FileManager.default.fileExists(atPath: files[0].path))
+        case "c": #expect((window.firstResponder as? NSTextView)?.string == "a.wav")
+        case "o", "/": #expect((window.firstResponder as? NSTextView)?.string == "")
+        case "s": #expect(pane.workspace?.isJumping == true)
+        case "v": #expect(pane.table.selectedRow == pane.cursorIndex && pane.saved.cursorPath == files[0].path)
+        default:
+            try await waitFor { !pane.isLoading }
+            #expect(pane.saved.cursorPath == files[0].path && window.firstResponder === pane.table)
+        }
+        #expect(origin.mediaView == nil)
     }
 }
 

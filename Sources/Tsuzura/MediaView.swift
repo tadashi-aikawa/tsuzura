@@ -20,6 +20,7 @@ final class MediaView: NSView {
     private var quickLook: QLPreviewView?
     private var web: MediaWebView?
     private var shownVersion: Version?
+    private var shownFile: FileReference?
     private var stopped = false
 
     private struct Version: Equatable {
@@ -67,10 +68,21 @@ final class MediaView: NSView {
         load(autoplay: isPlaying)
     }
 
+    /// 一覧の項目が、表示しているファイルそのものか。表示したときに調べられなかったファイルは、違うものとして扱う。
+    /// ファイルIDを返さないボリュームでは、パスだけで決める。
+    func shows(_ item: FileReference) -> Bool {
+        guard let shownFile else { return false }
+        guard let same = item.matchesFileIdentity(of: shownFile) else {
+            return item.url.path.utf8.elementsEqual(url.path.utf8)
+        }
+        return same && item.url.path == url.path
+    }
+
     private func load(autoplay: Bool) {
         guard !stopped else { return }
         unload()
         shownVersion = Version(url)
+        shownFile = try? fileSystem.reference(at: url)
         switch kind {
         case .player:
             install(makePlayerView())

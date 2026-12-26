@@ -1438,7 +1438,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 return
             }
             switch destination {
-            case .directory(let root, let child): load(state.navigate(to: root, focusing: child))
+            case .directory(let root, let child):
+                if mediaView != nil { leaveMediaView(closingPane: false) }
+                load(state.navigate(to: root, focusing: child))
             case .noWorktree: setStatus("Gitの作業ツリーが見つかりません")
             case .noOuterWorktree: setStatus("外側にGitの作業ツリーがありません")
             }
@@ -1655,10 +1657,13 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return true
     }
 
-    /// メディアの表示中のキー。背後の一覧を動かさないよう、使うものだけを選んで受ける。
-    private func handle(_ key: KeyStroke?, in media: MediaView) -> Bool {
+    private enum MediaKeyResult { case handled(Bool), list(PaneCommand) }
+
+    /// メディアの表示中のキー。一覧のコマンドは、表示中のファイルを対象にして一覧と同じ処理へ渡す。
+    /// 行の見えないまま一覧を動かさないよう、カーソルの移動は受けない。
+    private func handle(_ key: KeyStroke?, in media: MediaView) -> MediaKeyResult {
         if !awaitingPrefixKey, key == KeyStroke("w", modifiers: .command) || key == KeyStroke("q", modifiers: .command) {
-            return false
+            return .handled(false)
         }
         let previousCommandLine = prefixKeys.commandLine
         let command: PaneCommand
@@ -1666,11 +1671,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .consumed:
             media.pendingKeys = []
             updateStatus()
-            return true
+            return .handled(true)
         case .command(let layout):
             media.pendingKeys = []
             layoutCommand?(layout)
-            return true
+            return .handled(true)
         case .paneCommand(let paneCommand):
             command = paneCommand
         case .pass:
@@ -1678,19 +1683,16 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             media.pendingKeys = []
             if key == KeyStroke(" ") {
                 if !lastKeyWasRepeat { media.togglePlayback() }
-                return true
+                return .handled(true)
             }
             switch PaneKeys.interpret(key, after: pending, mode: .navigation) {
             case .command(let paneCommand): command = paneCommand
             case .pending(let keys):
-                // 続きを待つのは、表示中に使う `g` と `Z` だけ。`d` などを待つと、次の `q` や `gx` を取りこぼす。
-                let quits = keys.first == KeyStroke("z", modifiers: .shift)
-                guard quits || keys.first == KeyStroke("g") else { return true }
                 media.pendingKeys = keys
-                // Z を長押ししただけで ZZ にしない。
-                if quits { holdsLastKey = true }
-                return true
-            case .unhandled, .consumeUntilKeyUp: return true
+                // Z や d を長押ししただけで、ZZ や dd にしない。
+                holdsLastKey = true
+                return .handled(true)
+            case .unhandled, .consumeUntilKeyUp: return .handled(true)
             }
         }
         if previousCommandLine != nil { updateStatus() }
@@ -1704,9 +1706,37 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             holdsLastKey = true
             openExternally(media.url)
         case .tab(let action): workspace?.tabCommand?(action)
-        default: break
+        case .down, .up, .first, .last, .pageUp, .pageDown, .extendUp, .extendDown, .moveToGitChange,
+             .open, .enterFolder, .forward, .togglePreview: break
+        case .copy, .cut, .copyPath, .openInSplit, .trash, .rename:
+            // 断ったときも、yp などの長押しの続きを p だけの打鍵にしない。
+            holdsLastKey = true
+            // 一覧と同じく、読み込み中は受けない。
+            guard !state.isLoading else { break }
+            // 外で消えたり別のファイルに置き換わったりしたら、一覧の行を代わりの対象にしない。
+            guard let index = state.cursorIndex, media.shows(state.entries[index].reference) else {
+                setStatus("表示中のファイルが一覧と一致しません。一覧で選び直してください")
+                break
+            }
+            return passToList(command)
+        default: return passToList(command)
         }
-        return true
+        return .handled(true)
+    }
+
+    /// 行を見て使うコマンドと、項目を増減させるコマンドは、一覧へ戻ってから実行する。
+    private func passToList(_ command: PaneCommand) -> MediaKeyResult {
+        // 開いた入力欄や戻った一覧に、長押しの続きを渡さない。
+        holdsLastKey = true
+        let showsList = switch command {
+        case .trash, .rename, .create, .paste, .toggleSelection, .selectAll, .search, .reverseSearch, .nextMatch,
+             .previousMatch, .jump, .toggleHidden, .sort: true
+        case .undo: operations.history.canUndo
+        case .redo: operations.history.canRedo
+        default: false
+        }
+        if showsList { leaveMediaView(closingPane: false) }
+        return .list(command)
     }
 
     func handle(key: KeyStroke?) -> Bool {
@@ -1723,7 +1753,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             guard locationEntry == nil else { return false }
             return handle(key, in: editor)
         }
-        if let mediaView { return handle(key, in: mediaView) }
+        var mediaCommand: PaneCommand?
+        if let mediaView, state.inputMode == .navigation {
+            // 分割して開くファイルを読む間に次のキーを打ったら、あとから分割しない。
+            fileRead?.cancel()
+            switch handle(key, in: mediaView) {
+            case .handled(let handled): return handled
+            case .list(let command): mediaCommand = command
+            }
+        }
         // 未割り当てのキーも一覧には渡さない。メニューの操作は一覧と同じ条件で通す。
         if let gitView {
             guard locationEntry == nil else { return false }
@@ -1823,7 +1861,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         fileRead?.cancel()
         let previousCommandLine = prefixKeys.commandLine
-        let prefixResult = prefixKeys.interpret(key, mode: state.inputMode)
+        let prefixResult = mediaCommand.map(PanePrefixKeys.Result.paneCommand)
+            ?? prefixKeys.interpret(key, mode: state.inputMode)
         if prefixKeys.commandLine != previousCommandLine { updateStatus() }
         let result: KeyResult
         switch prefixResult {
@@ -2494,6 +2533,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     /// `closingPane` ならペインも閉じる。最後のペインならタブを閉じ、最後のタブなら一覧を残す。
     private func leaveMediaView(closingPane: Bool) {
         if closingPane {
+            // 閉じられないときは、表示と閉じ方を変えずに理由を示す。
+            guard !isOperating else {
+                setStatus("ファイル操作中のペインは閉じられません")
+                return
+            }
             workspace?.closePane(self)
             if isClosed { return }
         }
@@ -2532,12 +2576,14 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             return true
         }
         if reuse(nil) { return }
+        // 表示中のファイルを分割して開くときは、このペインの表示を残す。
+        let shown = mediaView
         fileRead = Task { [weak self, fs = state.fileSystem] in
             let (file, media) = await FileIO.run {
                 let file = try? fs.readEditorFile(url)
                 return (file, file == nil ? MediaKind(url, in: fs) : nil)
             }
-            guard let self, !Task.isCancelled, !isClosed, isActivePane, fileEditor == nil, mediaView == nil,
+            guard let self, !Task.isCancelled, !isClosed, isActivePane, fileEditor == nil, mediaView === shown,
                   gitView == nil, state.cursorPath == url.path,
                   state.inputMode == .navigation else { return }
             if state.isSelecting {
@@ -2671,7 +2717,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         if mediaView != nil {
             statusLabel.showBranchIcon(false)
-            statusLabel.stringValue = prefixKeys.commandLine ?? statusMessage
+            statusLabel.stringValue = prefixKeys.commandLine
+                ?? (gitChangesTask == nil ? statusMessage : "Gitの変更を取得中…")
             statusLabel.toolTip = statusLabel.stringValue
             positionLabel.stringValue = ""
             return
@@ -2752,7 +2799,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func beginLocationEntry(_ kind: LocationEntryKind, pathStart: PathEntryStart = .selectCurrentPath,
                                     changes: DescendantSearch.Snapshot? = nil) {
         cancelExternalOpen()
-        guard fileEditor == nil || kind != .path, mediaView == nil, state.inputMode == .navigation, !isOperating || isSyncing, !operations.isReplayingHistory,
+        guard fileEditor == nil || kind != .path, state.inputMode == .navigation, !isOperating || isSyncing, !operations.isReplayingHistory,
               let window = view.window else { return }
         let executable = kind == .grep ? GrepSearch.executable(command: grepCommand, home: home) : nil
         if kind == .grep, executable == nil {
@@ -2760,6 +2807,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             return
         }
         cancelPendingKeys()
+        // パスのクリックはキーの処理を通らない。入力を取り消したあとに、読みかけのファイルを分割して開かない。
+        if mediaView != nil { fileRead?.cancel() }
         state.beginLocationEntry()
         fileEditor?.rememberLocationScroll()
         historyReadTask?.cancel()
@@ -3380,6 +3429,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 replaceEditor(with: file)
                 return
             }
+            // 表示を終える前に控える。全文検索で開いた編集画面も、閉じると表示の開き元へ戻る。
+            let closesWithFile = mediaView != nil && closesWithFile
             let target = openLocationTarget(for: entry)
             if let file {
                 moveCursor(in: target?.replaceEditor(with: file, gitPath: gitPath), toFileOffset: grepOffset)
@@ -3399,7 +3450,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     await readTask?.value
                     guard let self, !Task.isCancelled, isActivePane, !isClosed, state.inputMode == .navigation,
                           state.cursorPath == url.path else { return }
-                    openEditor(url, grepOffset: grepOffset)
+                    openEditor(url, grepOffset: grepOffset, closesWithFile: closesWithFile)
                 }
             }
         }
@@ -3426,7 +3477,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     /// 入力欄を閉じ、確定した移動先を開くペインを返す。移動先を確かめたあとにだけタブやペインを作る。
     private func openLocationTarget(for entry: LocationEntry) -> PaneController? {
         closeLocationEntry()
-        guard entry.opensRightPane || opensLocationElsewhere else { return self }
+        guard entry.opensRightPane || opensLocationElsewhere else {
+            // 履歴から編集画面で開くファイルは、`open` が表示を替える。先に終えると、閉じたあとの戻り先を失う。
+            if mediaView != nil, entry.kind != .editorHistory { leaveMediaView(closingPane: false) }
+            return self
+        }
         // 候補の入力中は、編集中のファイルの背後の一覧も再読み込みを保留している。
         if gitView == nil { reload() }
         return entry.opensRightPane ? workspace?.openSplitPane(.columns) : workspace?.openListingTab?()

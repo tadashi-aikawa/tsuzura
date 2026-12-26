@@ -786,7 +786,7 @@ class BrowserWindow: NSWindow {
     // 読み取りエラーで一覧が隠れると、ウィンドウがファーストレスポンダーになる。
     private var listHistoryPane: PaneController? {
         guard let pane = (windowController as? BrowserWindowController)?.activePane,
-              pane.fileEditor == nil, pane.gitView == nil, pane.mediaView == nil, keymap == nil,
+              pane.fileEditor == nil, pane.gitView == nil, keymap == nil,
               pane.inputMode == .navigation, (firstResponder as? NSTextView)?.isFieldEditor != true else { return nil }
         return pane
     }
@@ -843,6 +843,11 @@ class BrowserWindow: NSWindow {
             if pane.gitView != nil, !pane.isChoosingLocation,
                key?.editorHalfPageCharacter != nil || key == KeyStroke("c", modifiers: .command),
                (firstResponder as? NSTextView)?.isFieldEditor != true { return pane.handle(key: key) }
+            // 画像や動画の表示中は、フォーカスがWebKitや再生の操作部にあっても、一覧と同じショートカットを受ける。
+            if pane.mediaView != nil, pane.inputMode == .navigation,
+               case .command = PaneKeys.interpret(key, after: [], mode: .navigation) {
+                return handlePaneKey(event, in: browser)
+            }
             switch PaneKeys.interpret(key, after: [], mode: .navigation) {
             case .command(.enterPath):
                 if pane.handle(key: key) { return true }
@@ -1112,7 +1117,8 @@ class BrowserWindow: NSWindow {
             if consumesKeyRepeat(event) { return }
             let pane = browser.activePane
             if handleRightPaneKey(event, in: pane) { return }
-            if firstResponder === pane.table, keymap == nil, handlePaneKey(event, in: browser) { return }
+            if firstResponder === pane.table || pane.mediaView != nil && pane.inputMode == .navigation,
+               keymap == nil, handlePaneKey(event, in: browser) { return }
         }
         super.contextMenuKeyDown(event)
     }
@@ -1184,7 +1190,7 @@ class BrowserWindow: NSWindow {
         switch PaneKeys.interpret(key, after: [], mode: pane.inputMode) {
         case .command(.closeOrHide): return true
         case .command(.cut), .command(.paste), .command(.trash), .command(.copy):
-            return firstResponder === pane.table && key?.modifiers == .command
+            return (firstResponder === pane.table || pane.mediaView != nil) && key?.modifiers == .command
         default: return false
         }
     }
