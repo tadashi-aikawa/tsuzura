@@ -431,6 +431,26 @@ import WebKit
         }
     }
 
+    @Test func splitMenuKeepsTheEditedFileInBothPanes() async throws {
+        try await withBrowser(fixtureExtension: "txt", keyWindowCheck: { _ in true }) { browser, window in
+            try await installedMenu(browser) { main in
+                let first = browser.activePane
+                try sendEditorKeys("\r", in: window)
+                try await waitFor { first.fileEditor != nil }
+                try sendEditorKeys("lx", in: window)
+                for title in ["右に分割", "下に分割"] {
+                    try main.opened("表示").choose(title)
+                    let second = browser.activePane
+                    try #require(second !== first && second.editorDirty)
+                    #expect(second.fileEditor?.model.text == "txt" && second.fileEditor?.model.cursor == 1)
+                    #expect(window.firstResponder === second.fileEditor?.textView)
+                    try main.opened("表示").choose("ペインを閉じる")
+                    #expect(browser.activePane === first && browser.panes.count == 1 && first.editorDirty)
+                }
+            }
+        }
+    }
+
     @Test func editorCommandsFollowModeAndDoNotAcquireCommandKeys() async throws {
         let board = NSPasteboard.withUniqueName()
         try await withBrowser(pasteboard: board, keyWindowCheck: { _ in true }) { browser, window in

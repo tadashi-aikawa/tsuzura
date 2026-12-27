@@ -74,7 +74,7 @@ final class PaneWorkspace: NSView {
     var togglePreview: (() -> Void)?
     var didChangeLayout: (() -> Void)?
     var didMoveDivider: (() -> Void)?
-    var widthForSplitting: ((CGFloat) -> CGFloat)?
+    var widthForSplitting: ((_ width: CGFloat, _ sharingEditor: Bool) -> CGFloat)?
     var closeTabOrHide: (() -> Void)?
     var closeTab: (() -> Void)?
     var tabCommand: ((TabCommand) -> Void)?
@@ -165,45 +165,59 @@ final class PaneWorkspace: NSView {
         pane.refuse()
     }
 
-    private var splitBounds: CGRect {
+    private func splitBounds(openingItem: Bool) -> CGRect {
         var result = bounds
-        result.size.width = widthForSplitting?(bounds.width) ?? bounds.width
+        result.size.width = widthForSplitting?(bounds.width, !openingItem && activePane.fileEditor != nil) ?? bounds.width
         return result
     }
 
     /// 操作中のペインを分割できない理由。分割できるなら nil。
-    func splitRefusal(_ axis: SplitAxis) -> String? {
+    func splitRefusal(_ axis: SplitAxis, openingItem: Bool = false) -> String? {
         if activePane.gitView != nil { return "Gitビューは分割できません" }
-        if arrangement.canSplit(axis, in: splitBounds) { return nil }
+        if arrangement.canSplit(axis, in: splitBounds(openingItem: openingItem)) { return nil }
         return axis == .columns ? "左右に分割する幅が足りません" : "上下に分割する高さが足りません"
     }
 
     /// 分割できなかったときに元のペインで項目を開かない。
     func openSplitPane(_ axis: SplitAxis) -> PaneController? {
         let original = activePane
-        handle(.split(axis))
+        handle(.split(axis), openingItem: true)
         return activePane === original ? nil : activePane
+    }
+
+    // 未保存でも、閉じたあとに同じ本文がこのタブに残るなら編集を続けられる。
+    private func mustKeep(_ pane: PaneController, keeping others: [PaneController]) -> Bool {
+        if pane.savingEditor || pane.commitPanel != nil { return true }
+        guard let editor = pane.fileEditor, editor.model.dirty else { return false }
+        return !others.contains { $0.fileEditor?.document === editor.document }
     }
 
     var closeRefusal: String? {
         if activePane.isOperating { return "ファイル操作中のペインは閉じられません" }
-        if activePane.editorDirty || activePane.savingEditor { return "編集中のファイルを先に保存してください" }
+        if mustKeep(activePane, keeping: panes.filter { $0 !== activePane }) { return "編集中のファイルを先に保存してください" }
         return controllers.count == 1 ? "最後のペインは閉じられません" : nil
     }
 
-    private func handle(_ command: LayoutCommand) {
+    private func handle(_ command: LayoutCommand, openingItem: Bool = false) {
         cancelJump()
         let original = activePane
         defer { if activePane !== original { updateFocus(from: original) } }
         switch command {
         case .split(let axis):
-            if let reason = splitRefusal(axis) { refuse(original, reason); return }
+            if let reason = splitRefusal(axis, openingItem: openingItem) { refuse(original, reason); return }
             let id = UUID()
-            guard arrangement.split(axis, new: id, in: splitBounds) else { return }
+            guard arrangement.split(axis, new: id, in: splitBounds(openingItem: openingItem)) else { return }
             let pane = original.splitCopy()
             controllers[id] = pane
+            // 一覧や候補から開く項目が決まっているときは、その項目の表示を呼び出し元に任せる。
+            if !openingItem, let editor = original.fileEditor { pane.shareEditor(editor) }
             connect(pane)
             addSubview(pane.view)
+            applyLayoutChange()
+            if let editor = pane.fileEditor, let source = original.fileEditor {
+                editor.restoreCursor(source.model.cursor)
+            }
+            return
         case .move(let direction):
             arrangement.move(direction, in: bounds)
             return
@@ -218,7 +232,7 @@ final class PaneWorkspace: NSView {
             if let reason = closeRefusal { refuse(original, reason); return }
             guard arrangement.close() else { return }
         case .only:
-            guard !panes.contains(where: { $0 !== original && ($0.editorDirty || $0.savingEditor) }) else {
+            guard !panes.contains(where: { $0 !== original && mustKeep($0, keeping: [original]) }) else {
                 refuse(original, "ほかのペインに編集中のファイルがあります"); return
             }
             guard !panes.contains(where: \.isOperating) else { refuse(original, "ファイル操作中のペインがあります"); return }
@@ -242,6 +256,7 @@ final class PaneWorkspace: NSView {
     private func applyLayoutChange() {
         let remaining = Set(arrangement.panes)
         for (id, pane) in controllers where !remaining.contains(id) {
+            pane.isActivePane = false
             pane.prepareForClose()
             pane.view.removeFromSuperview()
             controllers[id] = nil

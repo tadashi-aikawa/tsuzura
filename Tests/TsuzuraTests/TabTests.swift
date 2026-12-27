@@ -301,8 +301,7 @@ func tabBarShowsTheUnpushedCountWhileTheNameIsReadable(name: String, shortest: S
         try sendEditorKeys("gT", in: window)
         #expect(shown() == [["1.txt", "~"], ["1.txt", "docs", "●"]])
         try sendEditorKeys("gt", in: window)
-        try command("v", code: 9, in: window)
-        let list = browser.activePane
+        let list = try #require(browser.workspace.openSplitPane(.columns))
         try #require(list !== second)
         #expect(shown() == [["1.txt"], ["docs", "●"]] && window.title == "docs")
         try command("h", code: 4, in: window)
@@ -1131,6 +1130,7 @@ func controlTabCancelsListTextInputBeforeTheFieldEditorHandlesTab(_ key: String)
         try sendEditorKeys("u", in: window)
         let cursor = try #require(browser.activePane.fileEditor?.model.cursor)
         try command("v", code: 9, in: window)
+        try sendEditorKeys(" o", in: window)
         try #require(browser.workspace.panes.count == 2)
         browser.handleTab(.close)
         try Data("updated".utf8).write(to: file)
@@ -1463,8 +1463,7 @@ func editURLChecksUnsavedChangesAndNavigatesBeforeFocusingAnOpenEditor(inAnother
         delegate.application(NSApp, open: [try #require(url?.url)])
         try await waitFor { browser.activePane === first }
         #expect(first.fileEditor === editor && window.firstResponder === editor.textView)
-        try command("v", code: 9, in: window)
-        let sibling = browser.activePane
+        let sibling = try #require(browser.workspace.openSplitPane(.columns))
         window.performClose(nil)
         #expect(browser.activePane === sibling && browser.panes.count == 3)
         #expect(try status(sibling).contains("ほかのペインに編集中のファイルがあります"))

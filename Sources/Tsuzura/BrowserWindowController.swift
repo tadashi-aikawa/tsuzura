@@ -195,8 +195,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             self?.saveTabsSoon()
         }
         tab.didMoveDivider = { [weak self] in self?.saveTabsSoon() }
-        tab.widthForSplitting = { [weak self] width in
+        tab.widthForSplitting = { [weak self] width, sharingEditor in
             guard let self, isPreviewEnabled, !isPreviewVisible else { return width }
+            // 同じ本文ならプレビューは隠れたまま。ウィンドウの最小幅に含める分だけ確保する。
+            if sharingEditor { return availableSplitWidth - minimumPreviewWidth }
             return workspaceWidthWithPreview
         }
         tab.closeTabOrHide = { [weak self] in self?.closeTabOrHide() }
@@ -1007,7 +1009,10 @@ class BrowserWindow: NSWindow {
                 }
                 return super.performKeyEquivalent(with: event)
             }
-            if pane.awaitingPrefixKey { return pane.handle(key: key) }
+            // Ctrlを離さず分割したときも、2打目のリピートを分割先へ渡さない。
+            if pane.awaitingPrefixKey {
+                return pane.fileEditor == nil ? pane.handle(key: key) : handlePaneKey(event, in: browser)
+            }
             if pane.gitView != nil, !pane.isChoosingLocation,
                key?.editorHalfPageCharacter != nil || key == KeyStroke("c", modifiers: .command),
                (firstResponder as? NSTextView)?.isFieldEditor != true { return pane.handle(key: key) }

@@ -160,6 +160,7 @@ func rowJumpRespectsTheDestinationSelectionAnchorAndRecordsFocusHistory(retainsS
         try command("s", code: 1, in: window)
         let split = browser.activePane
         try #require(split !== pane && split.view.frame.minY > pane.view.frame.minY)
+        try sendEditorKeys(" o", in: window)
         try await waitFor { !split.isLoading }
         try send("s", code: 1, to: window)
         try send("3", code: 20, to: window)

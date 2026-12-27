@@ -911,7 +911,6 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
             try command("v", code: 9, in: window)
             let second = browser.activePane
             try await waitFor { !second.isLoading }
-            try sendEditorKeys("\r", in: window)
             let right = try #require(second.fileEditor)
             try quickSwitch("r", in: window)
             try sendEditorKeys("\r", in: window)

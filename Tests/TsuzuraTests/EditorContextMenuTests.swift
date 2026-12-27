@@ -330,7 +330,6 @@ extension NSMenu {
 
             try command("v", code: 9, in: window)
             try await waitFor { !browser.activePane.isLoading }
-            try sendEditorKeys("l", in: window)
             let other = try #require(browser.activePane.fileEditor)
             try command("h", code: 4, in: window)
             let beforeEdit = try await host.menu(editor)

@@ -423,6 +423,7 @@ func fileEditorRefreshesQuickLookOnSave(_ ext: String, throughLink: Bool) async 
         try await waitFor { pane.fileEditor != nil && !preview.isUpdating }
         let quick = try #require(preview.view.subviews.compactMap { $0 as? RecordingPreviewView }.first)
         try command("v", code: 9, in: window)
+        try sendEditorKeys(" o", in: window)
         let list = browser.activePane
         try #require(list !== pane)
         try await waitFor { !list.isLoading }
@@ -534,8 +535,42 @@ func fileEditorRefreshesQuickLookOnSave(_ ext: String, throughLink: Bool) async 
     }
 }
 
+@Test(arguments: ["v", "s"]) @MainActor
+func splittingKeepsTheEditingPositionAndFocus(_ key: String) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let first = browser.activePane
+        let file = try #require(first.previewEntry?.url)
+        try Data(String(repeating: "行🐈 abcdef\n", count: 200).utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        let original = try #require(first.fileEditor)
+        try sendEditorKeys("150Gllxzz", in: window)
+        let cursor = original.model.cursor
+        try #require(original.model.row == 149 && first.editorDirty)
+
+        try command(key, code: key == "v" ? 9 : 1, in: window)
+        let second = browser.activePane
+        guard let editor = second.fileEditor else { Issue.record("分割先にエディターがない"); return }
+        try #require(second !== first && editor !== original)
+        #expect(window.firstResponder === editor.textView)
+        #expect(editor.document === original.document && editor.model.cursor == cursor)
+        #expect(editor.textView.string == original.textView.string && second.editorDirty)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try expectVisibleCursor(editor)
+        try expectVisibleCursor(original)
+        try sendEditorKeys("gg", in: window)
+        #expect(editor.model.row == 0 && original.model.cursor == cursor)
+        try expectVisibleCursor(original)
+        try sendEditorKeys(":q\r", in: window)
+        #expect(browser.panes.count == 1 && browser.activePane === first && first.editorDirty)
+        #expect(window.firstResponder === original.textView)
+        try sendEditorKeys("u", in: window)
+        #expect(!first.editorDirty)
+    }
+}
+
 @Test(arguments: ["c", "o"]) @MainActor
-func splittingShowsPreviewAndRemovingPeersLeavesTheEditorWithPreviewHidden(_ removalKey: String) async throws {
+func splittingAndRemovingPeersKeepsTheEditorPreviewHidden(_ removalKey: String) async throws {
     let preview = PreviewController { nil }
     try await withBrowser(preview: preview) { browser, window in
         let pane = browser.activePane
@@ -545,10 +580,10 @@ func splittingShowsPreviewAndRemovingPeersLeavesTheEditorWithPreviewHidden(_ rem
         #expect(preview.view.superview == nil)
 
         try command("v", code: 9, in: window)
-        let list = browser.activePane
-        try #require(list !== pane && browser.panes.count == 2)
-        #expect(preview.view.superview != nil)
-        #expect(window.firstResponder === list.table)
+        let peer = browser.activePane
+        try #require(peer !== pane && browser.panes.count == 2)
+        #expect(preview.view.superview == nil)
+        #expect(window.firstResponder === peer.fileEditor?.textView)
 
         if removalKey == "o" { try command("h", code: 4, in: window) }
         try command(removalKey, code: removalKey == "c" ? 8 : 31, in: window)
@@ -560,8 +595,8 @@ func splittingShowsPreviewAndRemovingPeersLeavesTheEditorWithPreviewHidden(_ rem
     }
 }
 
-@Test(arguments: [CGFloat(550), 650], ["swift", "md"]) @MainActor
-func splittingFromTheEditorUsesTheSameWidthAsTheListWithPreview(_ width: CGFloat, _ ext: String) async throws {
+@Test(arguments: [CGFloat(425), 550, 566, 650], ["swift", "md"]) @MainActor
+func splittingFromTheEditorReservesOnlyTheRequiredPreviewWidth(_ width: CGFloat, _ ext: String) async throws {
     let preview = PreviewController { nil }
     let visibleFrame = NSRect(x: 0, y: 40, width: 1440, height: 900)
     try await withBrowser(preview: preview, fixtureExtension: ext, startupVisibleFrame: visibleFrame) { browser, window in
@@ -575,14 +610,15 @@ func splittingFromTheEditorUsesTheSameWidthAsTheListWithPreview(_ width: CGFloat
         try sendEditorKeys("\r", in: window)
         try await waitFor { pane.fileEditor != nil }
         try command("v", code: 9, in: window)
-        #expect(browser.panes.count == 1 && browser.activePane === pane)
-        #expect(try status(pane).contains("左右に分割する幅が足りません"))
+        if ext == "md" || width < 566 {
+            #expect(browser.panes.count == 1 && browser.activePane === pane)
+            #expect(try status(pane).contains("左右に分割する幅が足りません"))
+            try command("s", code: 1, in: window)
+        }
+        #expect(browser.panes.count == 2 && browser.activePane !== pane)
+        #expect(browser.activePane.fileEditor?.document === pane.fileEditor?.document)
         #expect(window.frame == frame)
         #expect((preview.view.superview != nil) == (ext == "md"))
-
-        try command("s", code: 1, in: window)
-        #expect(browser.panes.count == 2 && browser.activePane !== pane)
-        #expect(window.frame == frame && preview.view.superview != nil)
     }
 }
 
@@ -1433,6 +1469,37 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
     }
 }
 
+@Test(arguments: ["c", "o"]) @MainActor
+func splittingDuringInsertCommitsOnceAndLetsOneEditorClose(_ key: String) async throws {
+    try await withBrowser(fixtureExtension: "txt", keyWindowCheck: { _ in true }) { browser, window in
+        let first = browser.activePane
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { first.fileEditor != nil }
+        let original = try #require(first.fileEditor)
+        try sendEditorKeys("3i", in: window)
+        original.textView.insertText("猫", replacementRange: original.textView.selectedRange())
+        if key == "c" {
+            window.sendEvent(try editorKeyEvent("w", .control, "\u{17}", in: window))
+            #expect(window.performKeyEquivalent(with: try editorKeyEvent("v", .control, "\u{16}", in: window)))
+        } else {
+            try command("v", code: 9, in: window)
+        }
+        #expect(!first.holdsLastKey)
+        let peer = try #require(browser.activePane.fileEditor)
+        try #require(peer !== original && peer.model.mode == .normal)
+        #expect(peer.model.text == "猫猫猫text" && peer.model.cursor == original.model.cursor)
+        window.sendEvent(try editorKeyEvent("v", [], "v", isARepeat: true, in: window))
+        #expect(peer.model.mode == .normal)
+        try command(key, code: key == "c" ? 8 : 31, in: window)
+        try #require(browser.panes.count == 1 && browser.activePane.editorDirty)
+        #expect(browser.activePane.fileEditor === (key == "c" ? original : peer))
+        try sendEditorKeys(":q\r", in: window)
+        #expect(browser.activePane.editorDirty)
+        try sendEditorKeys("u", in: window)
+        #expect(browser.activePane.fileEditor?.model.text == "text")
+    }
+}
+
 @Test @MainActor func fileEditorSplitSharesUnsavedTextAndProtectsDirtyPane() async throws {
     try await withBrowser(preview: PreviewController { nil }) { browser, window in
         let pane = browser.activePane
@@ -1445,10 +1512,6 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
         try #require(second !== pane)
         try await waitFor { !second.isLoading }
         #expect(second.previewEntry?.url == pane.fileEditor?.file.url)
-        _ = second.handle(key: KeyStroke("w", modifiers: .control))
-        _ = second.handle(key: KeyStroke("o"))
-        #expect(browser.panes.count == 2)
-        try sendEditorKeys("\r", in: window)
         let left = try #require(pane.fileEditor)
         let right = try #require(second.fileEditor)
         #expect(browser.activePane === second && window.firstResponder === right.textView)
@@ -1459,11 +1522,13 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
         #expect(left.textView.string == "e猫xt")
         try sendEditorKeys("\u{1b}:q!\r", in: window)
         #expect(second.fileEditor == nil && left.model.text == "e猫xt" && pane.editorDirty)
-        try command("h", code: 4, in: window)
-        try #require(browser.activePane === pane)
-        _ = pane.handle(key: KeyStroke("w", modifiers: .control))
-        _ = pane.handle(key: KeyStroke("c"))
+        try #require(browser.panes.count == 1 && browser.activePane === pane)
+        _ = browser.workspace.openSplitPane(.columns)
+        try command("o", code: 31, in: window)
         #expect(browser.panes.count == 2)
+        try command("h", code: 4, in: window)
+        try command("c", code: 8, in: window)
+        #expect(browser.panes.count == 2 && pane.editorDirty)
         try sendEditorKeys(":q!\r", in: window)
         #expect(pane.fileEditor == nil)
     }
@@ -1480,9 +1545,9 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
         try sendEditorKeys("jl", in: window)
         try command("v", code: 9, in: window)
         let second = browser.activePane
-        try await waitFor { !second.isLoading }
-        try sendEditorKeys("l", in: window)
         let right = try #require(second.fileEditor)
+        #expect(left.model.cursor == 6 && right.model.cursor == 6)
+        try sendEditorKeys("gg0", in: window)
         #expect(left.model.cursor == 6 && right.model.cursor == 0)
         try sendEditorKeys("x", in: window)
         #expect(left.textView.string == "bc\n🐈def" && left.model.cursor == 5)
@@ -1509,7 +1574,7 @@ func fileEditorCommandHalfPageKeysCancelTheLayoutPrefixAndLeaveTextInputToAppKit
         #expect(left.textView.string.isEmpty && first.editorDirty)
         try sendEditorKeys(":q\r", in: window)
         #expect(second.fileEditor == nil && first.editorDirty)
-        try command("h", code: 4, in: window)
+        #expect(browser.panes.count == 1 && browser.activePane === first)
         try sendEditorKeys(":q\r", in: window)
         #expect(first.fileEditor === left && first.editorDirty)
     }
@@ -1528,7 +1593,7 @@ func sharedEditorsKeepVisibleLinesAndCommitMarkedTextWhenSwitching(inAnotherTab:
         else { try command("v", code: 9, in: window) }
         let second = browser.activePane
         try await waitFor { !second.isLoading }
-        try sendEditorKeys("\r", in: window)
+        if inAnotherTab { try sendEditorKeys("\r", in: window) }
         let right = try #require(second.fileEditor)
         window.contentView?.layoutSubtreeIfNeeded()
         try sendEditorKeys("100Gzz", in: window)
@@ -1608,6 +1673,11 @@ func sharedEditorsRestoreHiddenTabAfterSavingAndExternalReload(fromListing: Bool
         try sendEditorKeys("\r", in: window)
         try await waitFor { second.fileEditor != nil }
         #expect(second.tabTitle == "alias.md" && second.previewEntry?.path == alias.path)
+        try command("s", code: 1, in: window)
+        let split = browser.activePane
+        try #require(split !== second && split.fileEditor?.document === first.fileEditor?.document)
+        #expect(split.tabTitle == "alias.md" && split.fileEditor?.displayURL == alias)
+        try sendEditorKeys(":q\r", in: window)
         try sendEditorKeys("/text", in: window)
         try Data("new".utf8).write(to: file, options: .atomic)
         first.applicationDidBecomeActive()
@@ -1629,9 +1699,7 @@ func sharedEditorsRestoreHiddenTabAfterSavingAndExternalReload(fromListing: Bool
         try sendEditorKeys("Ax\u{1b}", in: window)
         let cursor = editor.model.cursor
         try #require(pane.editorDirty && editor.model.text == "textx")
-        _ = pane.handle(key: KeyStroke("w", modifiers: .control))
-        _ = pane.handle(key: KeyStroke("v"))
-        let peer = browser.activePane
+        let peer = try #require(browser.workspace.openSplitPane(.columns))
         try #require(peer !== pane)
         try await waitFor { !peer.isLoading && peer.previewEntry?.url == editor.file.url }
         try sendEditorKeys("yy", in: window)

@@ -1798,7 +1798,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         if awaitingPrefixKey || key == KeyStroke("w", modifiers: .control) {
             if searchField != nil { finishSearch(committing: nil) }
-            if case .command(let command) = prefixKeys.interpret(key, mode: .navigation) { layoutCommand?(command) }
+            if case .command(let command) = prefixKeys.interpret(key, mode: .navigation) {
+                if case .split = command { holdsLastKey = true }
+                layoutCommand?(command)
+            }
             editor.model.cancelPending()
             updateStatus()
             return true
@@ -3088,9 +3091,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
-    private func showEditor(_ file: EditorFile, sharing other: FileEditorView? = nil) -> FileEditorView {
-        operations.editorHistory.record(file.url.path)
-        let editor = FileEditorView(file: file, board: clipboard.board, sharing: other)
+    func shareEditor(_ source: FileEditorView) {
+        closesWithFile = true
+        // リンクから開いたペインでは、共有中の保存先と表示中のパスが異なることがある。
+        _ = showEditor(source.file, sharing: source, displayURL: source.displayURL)
+    }
+
+    private func showEditor(_ file: EditorFile, sharing other: FileEditorView? = nil, displayURL: URL? = nil) -> FileEditorView {
+        let editor = FileEditorView(file: file, board: clipboard.board, sharing: other, displayURL: displayURL)
+        operations.editorHistory.record(editor.displayURL.path)
         fileEditor = editor
         editor.willReload = { [weak self] in self?.finishSearch(committing: nil) }
         editor.targetChanged = { [weak self] in self?.cursorDidChange?() }
@@ -3981,7 +3990,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     /// 右に分割できないときは理由を示し、入力欄を残す。
     private func canOpenLocationTarget() -> Bool {
-        guard locationEntry?.opensRightPane == true, let reason = workspace?.splitRefusal(.columns) else { return true }
+        guard locationEntry?.opensRightPane == true, let reason = workspace?.splitRefusal(.columns, openingItem: true) else { return true }
         reportLocationRefusal(reason)
         return false
     }
@@ -5243,7 +5252,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         case .gitView: return !state.isSelecting
         case .open: return state.previewEntry != nil && (state.previewEntry?.isDirectory == true || state.isSelecting || operations.pulling == nil)
         case .openInSplit(let axis):
-            return state.previewEntry != nil && workspace?.splitRefusal(axis) == nil &&
+            return state.previewEntry != nil && workspace?.splitRefusal(axis, openingItem: true) == nil &&
                 (state.previewEntry?.isDirectory == true || operations.pulling == nil)
         case .trash, .copyPath, .rename: return state.hasFileTargets
         default: return true

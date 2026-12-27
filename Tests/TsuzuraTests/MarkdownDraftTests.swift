@@ -357,8 +357,7 @@ private struct DraftFixture {
         try sendEditorKeys("A", in: note.window)
         note.insert("と下書き")
         // 描き直しを待たずにペインを移っても、一覧から見た同じファイルに最後の本文を出す。
-        try command("v", code: 9, in: note.window)
-        let listing = note.browser.activePane
+        let listing = try #require(note.browser.workspace.openSplitPane(.columns))
         try #require(listing !== note.pane)
         try await waitFor { !listing.isLoading && listing.previewEntry?.path == note.file.path }
         try await waitFor { try await note.text().contains("保存済みと下書き") }
@@ -407,8 +406,7 @@ private struct DraftFixture {
         try sendEditorKeys("\u{1b}", in: note.window)
 
         let other = note.file.deletingLastPathComponent().appending(component: "1-other.md")
-        try command("v", code: 9, in: note.window)
-        let second = note.browser.activePane
+        let second = try #require(note.browser.workspace.openSplitPane(.columns))
         second.open(path: other.path, edit: true)
         try await waitFor { second.fileEditor != nil && note.preview.markdownPage != nil }
         try await waitFor { try await note.text().contains("別のファイル") }
@@ -526,8 +524,7 @@ private struct DraftFixture {
         try sendEditorKeys("A", in: note.window)
         note.insert("と下書き")
         try sendEditorKeys("\u{1b}", in: note.window)
-        try command("v", code: 9, in: note.window)
-        let listing = note.browser.activePane
+        let listing = try #require(note.browser.workspace.openSplitPane(.columns))
         try await waitFor { !listing.isLoading }
         try await note.settle()
         // 選ぶ前の本文も同じなので、リンクから描き直すまで待ってから読む。
@@ -813,8 +810,7 @@ func markdownDraftComesBackAfterAFailedRead(byRetry: Bool) async throws {
         note.insert("と下書き")
         try sendEditorKeys("\u{1b}", in: note.window)
         // 準備中に別のファイルを見て戻ると、このファイルの描画は準備のあとへ回る。
-        try command("v", code: 9, in: note.window)
-        let listing = note.browser.activePane
+        let listing = try #require(note.browser.workspace.openSplitPane(.columns))
         try await waitFor { !listing.isLoading && listing.previewEntry?.path == note.file.path }
         for key in ["j", "k"] {
             try sendEditorKeys(key, in: note.window)
@@ -841,8 +837,7 @@ func markdownDraftComesBackAfterAFailedRead(byRetry: Bool) async throws {
         note.insert("の下書き")
         try sendEditorKeys("\u{1b}", in: note.window)
         try await note.settle()
-        try command("v", code: 9, in: note.window)
-        let listing = note.browser.activePane
+        let listing = try #require(note.browser.workspace.openSplitPane(.columns))
         try await waitFor { !listing.isLoading && listing.previewEntry?.path == note.file.path }
         // ペインを移ってから最初の読み直しは全体を描く。その次から、一部だけの差し替えになる。
         try await note.replaceFile(with: "外からの変更1\n")

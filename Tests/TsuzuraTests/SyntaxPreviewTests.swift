@@ -270,6 +270,9 @@ func firstWindowDrawStartsPreviewForTheLatestVisibleSelection(editorIsActive: Bo
         if editorIsActive {
             #expect(preview.view.superview == nil && reads.isEmpty && preview.webPreview == nil)
             pane.layoutCommand?(.split(.columns))
+            #expect(browser.activePane.fileEditor?.document === pane.fileEditor?.document)
+            #expect(browser.warmUpTask == nil && preview.view.superview == nil)
+            try sendEditorKeys(" o", in: window)
         }
         try await waitFor { browser.warmUpTask != nil }
         await browser.warmUpTask?.value

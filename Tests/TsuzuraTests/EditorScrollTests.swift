@@ -176,7 +176,7 @@ func fileEditorMovesByDisplayLinesAndKeepsLogicalJK(_ sample: String) async thro
         let other = url.deletingLastPathComponent().appending(component: "other.txt")
         try Data("other".utf8).write(to: other)
         second.open(path: other.path, edit: true)
-        try await waitFor { second.fileEditor != nil }
+        try await waitFor { second.fileEditor?.file.url == other }
         try command("h", code: 4, in: window)
         window.contentView?.layoutSubtreeIfNeeded()
         // 分割で幅が変わると横位置の記録が消えるので、両方のエディターを開いてから移動する。

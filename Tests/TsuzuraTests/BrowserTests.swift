@@ -1697,8 +1697,7 @@ func grepPickerPreviewsTheSelectedLineAndOpensItsFile(largeFile: Bool) async thr
             for key: Character in ["g", "g", "x"] { _ = editor.key(key) }
             try #require(pane.editorDirty && editor.model.row == 0)
             let savedCursor = editor.model.cursor
-            pane.layoutCommand?(.split(.columns))
-            let other = browser.activePane
+            let other = try #require(browser.workspace.openSplitPane(.columns))
             try #require(other !== pane)
             other.open(path: root.path)
             try await waitFor { other.directoryPath == root.path && !other.isLoading }

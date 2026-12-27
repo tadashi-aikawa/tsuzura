@@ -165,8 +165,7 @@ func splitOpenReusesUnsavedText(throughLink: Bool) async throws {
         try sendEditorKeys("\r", in: window)
         try await waitFor { source.fileEditor != nil }
         try sendEditorKeys("x", in: window)
-        try command("v", code: 9, in: window)
-        let listing = browser.activePane
+        let listing = try #require(browser.workspace.openSplitPane(.columns))
         try await waitFor { !listing.isLoading }
         if throughLink { try sendEditorKeys("G", in: window) }
         try #require(listing.previewEntry?.name == (throughLink ? "z.txt" : "0.txt"))

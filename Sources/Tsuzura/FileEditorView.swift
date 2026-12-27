@@ -226,7 +226,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
 
     override func setFrameSize(_ newSize: NSSize) {
         if newSize.width != frame.width { resetVerticalColumns() }
-        if newSize.width != frame.width, window != nil, !textView.visibleRect.isEmpty,
+        if newSize != frame.size, window != nil, !textView.visibleRect.isEmpty,
            let cursor = textView.lineFragment(at: model.cursor), cursor.intersects(textView.visibleRect) {
             revealAfterResize = true
         }
@@ -349,10 +349,11 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         return leave()
     }
 
-    init(file: EditorFile, board: NSPasteboard, tracksGit: Bool = true, sharing other: FileEditorView? = nil) {
+    init(file: EditorFile, board: NSPasteboard, tracksGit: Bool = true, sharing other: FileEditorView? = nil,
+         displayURL: URL? = nil) {
         other?.finishSharedInsert()
         document = other?.document ?? Document(file)
-        displayURL = file.url
+        self.displayURL = displayURL ?? file.url
         self.board = board
         model = other.map { VimEditor(sharing: $0.model) } ?? VimEditor(file: file, searchHistory: Self.searchHistory)
         super.init(frame: .zero)
