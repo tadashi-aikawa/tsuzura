@@ -2103,6 +2103,21 @@ func fileEditorIgnoresShiftArrowsInNormalAndVisualModes(right: Bool) async throw
         let commandI = try editorKeyEvent("i", .command, "i", in: window)
         #expect(window.performKeyEquivalent(with: commandI))
         #expect(editor.model.row == 4)
+
+        let arrows: NSEvent.ModifierFlags = [.command, .function, .numericPad]
+        try send("\u{f702}", code: 123, modifiers: arrows, to: window)
+        #expect(editor.model.row == 2)
+        try send("\u{f703}", code: 124, modifiers: arrows, to: window)
+        #expect(editor.model.row == 4)
+        let back = try editorKeyEvent("[", .command, "[", in: window)
+        let forward = try editorKeyEvent("]", .command, "]", in: window)
+        #expect(window.performKeyEquivalent(with: back))
+        #expect(editor.model.row == 2)
+        #expect(window.performKeyEquivalent(with: forward))
+        #expect(editor.model.row == 4)
+        try sendEditorKeys("i", in: window)
+        #expect(!window.performKeyEquivalent(with: back))
+        #expect(editor.model.row == 4)
     }
 }
 

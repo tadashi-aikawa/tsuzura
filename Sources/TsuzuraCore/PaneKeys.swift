@@ -109,6 +109,8 @@ public enum PaneKeys {
         [KeyStroke("g"), KeyStroke("x")]: .openExternally,
         [KeyStroke("o", modifiers: .command)]: .back, [KeyStroke("o", modifiers: .control)]: .back,
         [KeyStroke("i", modifiers: .command)]: .forward, [KeyStroke("i", modifiers: .control)]: .forward,
+        [KeyStroke("[", modifiers: .command)]: .back, [KeyStroke("]", modifiers: .command)]: .forward,
+        [KeyStroke("\u{f702}", modifiers: .command)]: .back, [KeyStroke("\u{f703}", modifiers: .command)]: .forward,
         [KeyStroke("l", modifiers: .command)]: .enterPath,
         [KeyStroke("i")]: .enterEmptyPath, [KeyStroke("a")]: .appendPath,
         [KeyStroke("z")]: .visitFolder, [KeyStroke("e")]: .recentFiles, [KeyStroke("r")]: .editorHistory,

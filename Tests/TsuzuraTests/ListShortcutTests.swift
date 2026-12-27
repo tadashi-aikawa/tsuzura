@@ -1018,6 +1018,31 @@ func listCommandRepeatAfterReleasingCommandDoesNotStartInput(_ key: String) asyn
     }
 }
 
+@Test @MainActor func browserShortcutsTravelFolderHistory() async throws {
+    try await withBrowser(keyWindowCheck: { _ in true }) { browser, window in
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath, directoryHint: .isDirectory)
+        let child = root.appending(component: "子", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        pane.reload()
+        try await waitFor { !pane.isLoading }
+        try sendEditorKeys("ggl", in: window)
+        try await waitFor { !pane.isLoading && pane.directoryPath == child.path }
+        let arrows: NSEvent.ModifierFlags = [.command, .function, .numericPad]
+        try send("\u{f702}", code: 123, modifiers: arrows, to: window)
+        try await waitFor { !pane.isLoading && pane.directoryPath == root.path }
+        #expect(pane.previewEntry?.path == child.path)
+        try send("\u{f703}", code: 124, modifiers: arrows, to: window)
+        try await waitFor { !pane.isLoading && pane.directoryPath == child.path }
+        let back = try editorKeyEvent("[", .command, "[", in: window)
+        let forward = try editorKeyEvent("]", .command, "]", in: window)
+        #expect(window.performKeyEquivalent(with: back))
+        try await waitFor { !pane.isLoading && pane.directoryPath == root.path }
+        #expect(window.performKeyEquivalent(with: forward))
+        try await waitFor { !pane.isLoading && pane.directoryPath == child.path }
+    }
+}
+
 @Test @MainActor func listNavigationArrowsOnlyEnterFolders() async throws {
     try await withBrowser { browser, window in
         let pane = browser.activePane

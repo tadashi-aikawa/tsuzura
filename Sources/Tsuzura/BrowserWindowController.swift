@@ -1028,7 +1028,8 @@ class BrowserWindow: NSWindow {
                 if listHistoryPane != nil, event.modifierFlags.contains(.command) {
                     return handlePaneKey(event, in: browser)
                 }
-            case .command(.selectAll), .command(.copy), .command(.cut), .command(.paste),
+            case .command(.back), .command(.forward),
+                 .command(.selectAll), .command(.copy), .command(.cut), .command(.paste),
                  .command(.trash), .command(.rename), .command(.createFolder):
                 if firstResponder === pane.table, pane.inputMode == .navigation,
                    event.modifierFlags.contains(.command) || Int(event.keyCode) == kVK_F2 {

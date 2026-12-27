@@ -44,9 +44,9 @@ extension KeyStroke {
 
     var editorJumpCharacter: Character? {
         guard modifiers == .command || modifiers == .control else { return nil }
-        switch key {
-        case "o": return "\u{0f}"
-        case "i": return "\t"
+        switch PaneKeys.interpret(self, after: [], mode: .navigation) {
+        case .command(.back): return "\u{0f}"
+        case .command(.forward): return "\t"
         default: return nil
         }
     }
@@ -71,7 +71,8 @@ extension KeyStroke {
         if flags.contains(.control) { modifiers.insert(.control) }
         if flags.contains(.option) { modifiers.insert(.option) }
         if flags.contains(.command) { modifiers.insert(.command) }
-        if !editor || modifiers.isEmpty {
+        let historyArrow = modifiers == .command && [kVK_LeftArrow, kVK_RightArrow].contains(Int(keyCode))
+        if !editor || modifiers.isEmpty || historyArrow {
             switch Int(keyCode) {
             case kVK_UpArrow: self.init("\u{f700}", modifiers: modifiers); return
             case kVK_DownArrow: self.init("\u{f701}", modifiers: modifiers); return
