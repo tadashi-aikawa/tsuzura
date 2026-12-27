@@ -140,6 +140,10 @@ final class PaneOperations {
             }
         }
         let key: Key
+        /// TSUZURAの一覧から始めたドラッグか。ペーストボードの参照だけでは決めない。
+        let isFromList: Bool
+        /// 一覧から始めたドラッグの間に、ペーストボードの内容が替わったか。つかんでいない項目なので、ドラッグが終わるまで受けない。
+        fileprivate(set) var isReplaced = false
         let isAccepted: Bool
         let isMovable: Bool
         /// 最初に重ねたときの参照。離すまでに同じパスの別のファイルへ替わっても移さない。
@@ -149,6 +153,7 @@ final class PaneOperations {
 
         init(_ info: NSDraggingInfo, actions: FileActions) {
             key = Key(info)
+            isFromList = info.draggingSource is PaneFileTableView
             let files = FileDrop.movableFiles(info.draggingPasteboard)
             isMovable = files != nil
             isAccepted = isMovable || FileDrop.accepts(info.draggingPasteboard)
@@ -169,8 +174,14 @@ final class PaneOperations {
     private var lastDraggedFiles: DraggedFiles?
 
     /// 別のペインや行へ重ね直しても、同じドラッグの間は取り直さない。
+    /// 取り直すのは、ほかのアプリからのドラッグで、ペーストボードの内容が替わったときだけ。
     func draggedFiles(for info: NSDraggingInfo, actions: FileActions) -> DraggedFiles {
-        if let lastDraggedFiles, lastDraggedFiles.key == DraggedFiles.Key(info) { return lastDraggedFiles }
+        let key = DraggedFiles.Key(info)
+        if let lastDraggedFiles, lastDraggedFiles.key == key { return lastDraggedFiles }
+        if let lastDraggedFiles, lastDraggedFiles.isFromList, lastDraggedFiles.key.session == key.session {
+            lastDraggedFiles.isReplaced = true
+            return lastDraggedFiles
+        }
         let files = DraggedFiles(info, actions: actions)
         lastDraggedFiles = files
         return files

@@ -77,6 +77,9 @@ final class PaneFileTableView: FileTableView {
         return pane
     }
 
+    /// ⌘を押しても、AppKitに送り側の操作を `.generic` だけへ絞らせない。絞られると、⌘でのコピーを `.copy` で示せない。
+    override func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
+
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         _ = (dataSource as? PaneController)?.followDrag(sender)
         return super.draggingEntered(sender)
@@ -84,7 +87,7 @@ final class PaneFileTableView: FileTableView {
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
         // NSTableViewは、指す行と送り側の許可が同じ間はvalidateDropを呼ばず、前の答えを返す。
-        // 断った理由が消えたときは、重ね始めたときと同じ問い合わせで問い直す。
+        // 前の答えが使えなくなったときは、重ね始めたときと同じ問い合わせで問い直す。
         let asksAgain = (dataSource as? PaneController)?.followDrag(sender) == true
         return asksAgain ? super.draggingEntered(sender) : super.draggingUpdated(sender)
     }

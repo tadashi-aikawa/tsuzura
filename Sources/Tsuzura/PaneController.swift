@@ -824,9 +824,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let directory: URL
     }
     private var dropPoint: DropPoint?
-    /// 指す行も送り側の許可も替わらずに消えることのある、断った理由。
-    private enum DropRefusal { case mouseStayed, recordingFiles }
-    private var dropRefusal: DropRefusal?
+    /// 最後の問い合わせで決めた操作。指す行も送り側の許可も替わらずに、修飾キーか参照の記録で変わることがある。
+    private var askedOperation: NSDragOperation = []
+    /// 止まったマウスの下で入れ先が替わったので断ったか。
+    private var refusedStillMouse = false
     private static let shakeKey = "tsuzura.refused"
 
     init(state: PaneState, pasteboard: NSPasteboard = .general, operations: PaneOperations = .shared,
@@ -1268,7 +1269,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         table.target = self
         table.action = #selector(chooseClickedRow)
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
-        // ⌘を押している間、AppKitは送り側の操作を .generic だけに絞る。外のアプリへはコピーだけを許す。
+        // アプリの中では移動を .generic で示す。外のアプリへはコピーだけを許す。
         table.setDraggingSourceOperationMask([.copy, .generic], forLocal: true)
         table.registerForDraggedTypes(FileDrop.types)
         scroll.configureList(table: table)
@@ -4525,9 +4526,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let operation = requestedOperation(for: info, files: files)
         // 止まったマウスの下で、一覧の読み直しなどで入れ先が替わったら、マウスを動かすまで受けない。
         let isChosen = dropPoint.map { isSameDropPlace($0.folder, $0.directory, as: folder) } ?? true
-        dropRefusal = !isChosen ? .mouseStayed
-            : operation.isEmpty && files.isMovable && files.references == nil ? .recordingFiles : nil
-        guard isChosen, files.isAccepted, !operation.isEmpty, canDrop(from: info.draggingSource, into: folder) else { return [] }
+        askedOperation = operation
+        refusedStillMouse = !isChosen
+        guard isChosen, files.isAccepted, !files.isReplaced, !operation.isEmpty, canDrop(from: info.draggingSource, into: folder) else { return [] }
         let shown = operations.dropTarget(for: folder, in: state.directory, session: info.draggingSequenceNumber, actions: actions)
         guard isPointing(at: shown, info) else { return [] }
         tableView.setDropRow(folder == nil ? -1 : target, dropOperation: .on)
@@ -4551,7 +4552,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         return folder == nil && directory.path.utf8.elementsEqual(state.directory.path.utf8)
     }
 
-    /// ドラッグ中のマウスの位置と、そこへ動かしたときの入れ先を覚える。断った理由が消えていて、受けられるかを問い直すならtrueを返す。
+    /// ドラッグ中のマウスの位置と、そこへ動かしたときの入れ先を覚える。前の答えが使えず、問い直すならtrueを返す。
     func followDrag(_ info: NSDraggingInfo) -> Bool {
         let moved = dropPoint?.session != info.draggingSequenceNumber || dropPoint?.location != info.draggingLocation
         if moved {
@@ -4560,17 +4561,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
         // 送り側がペーストボードを書き替えたら、前の答えは使えない。
         if let dropPlan, dropPlan.files != .init(info) { return true }
-        return switch dropRefusal {
-        case .mouseStayed: moved
-        case .recordingFiles: operations.draggedFiles(for: info, actions: actions).references != nil
-        case nil: false
-        }
+        let operation = requestedOperation(for: info, files: operations.draggedFiles(for: info, actions: actions))
+        return operation != askedOperation || refusedStillMouse && moved
     }
 
-    /// ⌘を押していて送り側も許すなら `.generic` で移動、それ以外は許されていれば `.copy` を返す。
+    /// 移動なら `.generic`、コピーなら `.copy` を返す。送り側が許さない移動は、許されていればコピーにする。
     private func requestedOperation(for info: NSDraggingInfo, files: PaneOperations.DraggedFiles) -> NSDragOperation {
         let mask = info.draggingSourceOperationMask
-        guard files.isMovable, mask.contains(.generic), dropModifiers().contains(.command) else { return mask.intersection(.copy) }
+        let keys = dropModifiers()
+        // TSUZURAの一覧からは移動が既定で、⌘でコピーする。ほかのアプリからはその逆。
+        // 一覧からのドラッグではAppKitがOptionでコピーへ絞らないので、ここで見る。
+        let moves = files.isFromList ? keys.isDisjoint(with: [.command, .option]) : keys.contains(.command)
+        guard files.isMovable, moves, mask.contains(.generic) else { return mask.intersection(.copy) }
         return files.references == nil ? [] : .generic
     }
 
@@ -4586,7 +4588,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         dropPlan = nil
         // 別のドラッグか、書き替わったペーストボードの内容なら、判定していないファイルなので受けない。
         let files = operations.draggedFiles(for: info, actions: actions)
-        guard files.key == plan.files else {
+        guard files.key == plan.files, !files.isReplaced else {
             setStatus("ドラッグしている項目が変わったため、ドロップを取り消しました")
             return false
         }
