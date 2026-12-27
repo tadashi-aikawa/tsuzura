@@ -3380,11 +3380,27 @@ func longPathScrollsDuringEditingAndTruncatesAfterClosing(trigger: PathEntryTrig
         #expect(paragraph.lineBreakMode == .byClipping)
         let selection = reopened.selectedRange()
         #expect(selection == NSRange(location: reopened.string.utf16.count, length: 0))
-        let caretOnScreen = reopened.firstRect(forCharacterRange: selection, actualRange: nil)
-        let caret = reopened.convert(window.convertFromScreen(caretOnScreen), from: nil)
-        #expect(reopened.visibleRect.minX > 0)
-        #expect(caret.height > 0)
-        #expect(reopened.visibleRect.contains(NSPoint(x: caret.midX, y: caret.midY)))
+        func expectCaretIsVisible(_ sourceLocation: SourceLocation = #_sourceLocation) {
+            // 入力の直後は前の幅が残っていることがあるので、幅を確定してから測る。
+            window.contentView?.layoutSubtreeIfNeeded()
+            // カーソルが見える範囲の外にあると、macOS 27は空の矩形を返す。
+            let caretOnScreen = reopened.firstRect(forCharacterRange: reopened.selectedRange(), actualRange: nil)
+            let caret = reopened.convert(window.convertFromScreen(caretOnScreen), from: nil)
+            #expect(reopened.visibleRect.minX > 0, sourceLocation: sourceLocation)
+            #expect(caret.height > 0, sourceLocation: sourceLocation)
+            #expect(reopened.visibleRect.contains(NSPoint(x: caret.midX, y: caret.midY)), sourceLocation: sourceLocation)
+        }
+        expectCaretIsVisible()
+        // エディターの幅は丸められるので、文字列の幅の端数を変えて確かめる。
+        for text in ["i", "W", "幅", "/"] {
+            reopened.insertText(text, replacementRange: reopened.selectedRange())
+            expectCaretIsVisible()
+        }
+        reopened.setMarkedText("にほんご", selectedRange: NSRange(location: 4, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(reopened.hasMarkedText())
+        expectCaretIsVisible()
+        reopened.unmarkText()
 
         reopened.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
         #expect(window.firstResponder === pane.table)
@@ -3392,6 +3408,14 @@ func longPathScrollsDuringEditingAndTruncatesAfterClosing(trigger: PathEntryTrig
         #expect(field.lineBreakMode == .byTruncatingHead)
         #expect(field.cell?.isScrollable == false)
         #expect(field.stringValue == "~/" + folder.lastPathComponent)
+
+        // 同じエディターを使うほかの入力欄に余白を残さない。取り消しとフォーカスの移動の両方で確かめる。
+        #expect(reopened.textContainerInset == .zero)
+        window.sendEvent(try pathEntryKey(in: window))
+        try #require(window.firstResponder === reopened)
+        #expect(reopened.textContainerInset.width > 0)
+        window.makeFirstResponder(pane.table)
+        #expect(reopened.textContainerInset == .zero)
     }
 }
 

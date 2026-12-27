@@ -43,6 +43,29 @@ final class PathField: NSTextField {
         ring.isHidden = !editing
     }
 
+    /// macOS 27では、欄より長い文字列を編集するとエディターの幅が左の余白のぶん足りず、末尾のカーソルが見える範囲の外に出る。
+    /// そのとき `firstRect(forCharacterRange:)` が空の矩形を返し、日本語入力などにカーソルの位置が伝わらないので、左右に1 ptずつ足す。
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        setEditorInset(1)
+        return true
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        setEditorInset(0)
+        super.textDidEndEditing(notification)
+    }
+
+    override func abortEditing() -> Bool {
+        setEditorInset(0)
+        return super.abortEditing()
+    }
+
+    /// エディターはウィンドウの入力欄で共用するので、編集を終えるときに戻す。
+    private func setEditorInset(_ width: CGFloat) {
+        (currentEditor() as? NSTextView)?.textContainerInset = NSSize(width: width, height: 0)
+    }
+
     private(set) var showsUnsavedMark = false
 
     func show(path: String, active: Bool, unsaved: Bool = false) {
