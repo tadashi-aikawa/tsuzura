@@ -623,8 +623,37 @@ final class PasteMarkView: NSView {
     }
 }
 
+final class SelectionMarkView: NSView {
+    var rim: NSColor = PaneStyle.fileSelection {
+        didSet { if rim != oldValue { needsDisplay = true } }
+    }
+    var onCursor = false {
+        didSet { if onCursor != oldValue { needsDisplay = true } }
+    }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        rim.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+        (onCursor ? NSColor.white : PaneStyle.mode).setFill()
+        NSBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1)).fill()
+        let check = NSBezierPath()
+        check.move(to: NSPoint(x: 3.5, y: 6))
+        check.line(to: NSPoint(x: 5.3, y: 7.8))
+        check.line(to: NSPoint(x: 8.7, y: 4))
+        check.lineWidth = 1.5
+        check.lineCapStyle = .round
+        check.lineJoinStyle = .round
+        (onCursor ? PaneStyle.cursor : PaneStyle.list).setStroke()
+        check.stroke()
+    }
+}
+
 final class FileIconView: NSImageView {
     private var pasteMark: PasteMarkView?
+    private var selectionMark: SelectionMarkView?
     private let icons: FileIconCache
     private var key: FileIconCache.Key?
     private var fallbackType: UTType = .item
@@ -639,6 +668,23 @@ final class FileIconView: NSImageView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    func setSelectionMark(rim: NSColor?, onCursor: Bool) {
+        guard let rim else {
+            selectionMark?.removeFromSuperview()
+            selectionMark = nil
+            return
+        }
+        if selectionMark == nil {
+            clipsToBounds = false
+            let mark = SelectionMarkView(frame: .zero)
+            addSubview(mark)
+            selectionMark = mark
+            needsLayout = true
+        }
+        selectionMark?.rim = rim
+        selectionMark?.onCursor = onCursor
+    }
 
     func setPasteMark(rim: NSColor?, overlay: NSColor?) {
         guard let rim else {
@@ -662,6 +708,9 @@ final class FileIconView: NSImageView {
         super.layout()
         pasteMark?.frame = NSRect(x: bounds.maxX - 6, y: isFlipped ? bounds.minY - 4 : bounds.maxY - 6,
                                   width: 10, height: 10)
+        // 右下から2 pt内側。右上の貼り付けの印との間に2 pt残す。
+        selectionMark?.frame = NSRect(x: bounds.maxX - 8, y: isFlipped ? bounds.maxY - 8 : bounds.minY - 4,
+                                      width: 12, height: 12)
     }
 
     func show(path: String, isDirectory: Bool, contentType: UTType? = nil) {
@@ -727,19 +776,21 @@ class FileRowView: NSTableRowView {
     private var usesWhiteText: Bool { isSelected && paneActive && !inputActive && !feedbackIsLit }
     private var joinsAbove = false
     private var joinsBelow = false
+    private var inRange = false
+    private var cursorFill: NSColor {
+        paneActive ? (inputActive ? PaneStyle.selection : PaneStyle.cursor) : PaneStyle.inactiveCursor
+    }
     var showsPasteMark = false {
-        didSet { if oldValue != showsPasteMark { updatePasteMark() } }
+        didSet { if oldValue != showsPasteMark { updateIconMarks() } }
     }
 
-    private func updatePasteMark() {
+    private func updateIconMarks() {
         guard let icon = subviews.first(where: { $0 is FileIconView }) as? FileIconView else { return }
-        let rim: NSColor
-        if isSelected {
-            rim = !paneActive ? PaneStyle.inactiveCursor : inputActive ? PaneStyle.selection : .white
-        } else {
-            rim = backgroundColor == .clear ? PaneStyle.list : backgroundColor
-        }
-        icon.setPasteMark(rim: showsPasteMark ? rim : nil, overlay: isSelected ? nil : feedbackColor)
+        // NSTableRowViewのisSelectedはカーソル。操作対象の選択はsetRangeで受け取る。
+        let onCursor = isSelected && paneActive && !inputActive
+        let rim = isSelected ? cursorFill : inRange ? PaneStyle.fileSelection : PaneStyle.list
+        icon.setSelectionMark(rim: inRange ? rim : nil, onCursor: onCursor)
+        icon.setPasteMark(rim: showsPasteMark ? (onCursor ? .white : rim) : nil, overlay: isSelected ? nil : feedbackColor)
     }
 
     /// 操作のフィードバックで重ねる色の濃さ。0なら描かない。
@@ -771,7 +822,7 @@ class FileRowView: NSTableRowView {
         let wasLit = feedbackIsLit
         feedbackKind = kind
         feedbackLevel = level
-        if showsPasteMark && !isSelected { updatePasteMark() }
+        if showsPasteMark && !isSelected { updateIconMarks() }
         if wasLit != feedbackIsLit { subviews.forEach { updateTextColor(of: $0) } }
         needsDisplay = true
     }
@@ -789,24 +840,25 @@ class FileRowView: NSTableRowView {
     }
 
     func setRange(selected: Bool, joinsAbove: Bool, joinsBelow: Bool) {
-        let fill: NSColor = selected ? PaneStyle.selection : .clear
-        guard fill != backgroundColor || joinsAbove != self.joinsAbove || joinsBelow != self.joinsBelow else { return }
+        let fill: NSColor = selected ? PaneStyle.fileSelection : .clear
+        guard selected != inRange || fill != backgroundColor || joinsAbove != self.joinsAbove || joinsBelow != self.joinsBelow else { return }
+        inRange = selected
         self.joinsAbove = joinsAbove
         self.joinsBelow = joinsBelow
         backgroundColor = fill
-        if showsPasteMark { updatePasteMark() }
+        updateIconMarks()
         needsDisplay = true
     }
 
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)
         updateTextColor(of: subview)
-        if subview is FileIconView { updatePasteMark() }
+        if subview is FileIconView { updateIconMarks() }
     }
 
     private func updateCursor() {
         subviews.forEach { updateTextColor(of: $0) }
-        if showsPasteMark { updatePasteMark() }
+        if showsPasteMark || inRange { updateIconMarks() }
         needsDisplay = true
     }
 
@@ -905,7 +957,7 @@ class FileRowView: NSTableRowView {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        let fill = paneActive ? (inputActive ? PaneStyle.selection : PaneStyle.cursor) : PaneStyle.inactiveCursor
+        let fill = cursorFill
         fill.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         if feedbackLevel > 0 {

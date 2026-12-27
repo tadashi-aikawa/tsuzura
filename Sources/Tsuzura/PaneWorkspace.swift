@@ -33,6 +33,7 @@ enum PaneStyle {
     static let cursor = color("Cursor", 0x3d7a35, 0x3f7b37)
     static let inactiveCursor = color("InactiveCursor", 0xe5e5e3, 0x3a3a3a)
     static let selection = color("Range", 0xe2ecdc, 0x29382a)
+    static let fileSelection = color("FileSelection", 0xe2ecdc, 0x2c452d)
     static let yank = color("Yank", 0xded5f6, 0x514277)
     static let pasteMark = color("PasteMark", 0x6a49c9, 0xb69cff)
     /// 視差効果を減らす設定で、不発の揺れの代わりにカーソル行へ重ねる色。成功のラベンダーとは分ける。

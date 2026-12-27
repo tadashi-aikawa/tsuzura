@@ -576,7 +576,7 @@ func gitChangesShowsPartialResultsAndTheLimitInTheStatusLine(_ end: GitWorktree.
         try send("v", code: 9, to: window)
         try send("j", code: 38, to: window)
         let selected = try #require(table.rowView(atRow: 1, makeIfNecessary: false))
-        try #require(selected.backgroundColor == PaneStyle.selection)
+        try #require(selected.backgroundColor == PaneStyle.fileSelection)
         try expectSameCenters(as: normal, in: "選択行")
         try send("x", code: 7, to: window)
         try await waitFor {

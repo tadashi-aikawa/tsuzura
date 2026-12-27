@@ -118,6 +118,93 @@ func pasteMarkDrawsAcrossTheIconCorner(dark: Bool) async throws {
     }
 }
 
+@Test(arguments: [false, true]) @MainActor
+func selectionMarksFollowTheSelectionAndKeepTheIconAndNameInPlace(dark: Bool) async throws {
+    let defaults = MemoryDefaults()
+    defaults.set(true, forKey: "previewHidden")
+    try await withBrowser(defaults: defaults) { browser, window in
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let pane = browser.activePane
+        let root = URL(filePath: pane.directoryPath).appending(component: "TSUZURA")
+        for folder in ["docs", "Resources", "Sources", "Tests"] {
+            try FileManager.default.createDirectory(at: root.appending(component: folder), withIntermediateDirectories: true)
+        }
+        for file in ["Package.swift", "README.md"] { try Data("text".utf8).write(to: root.appending(component: file)) }
+        pane.open(path: root.path)
+        try await waitFor { !pane.isLoading && pane.directoryTitle == "TSUZURA" }
+        let frame = try #require(window.contentView?.superview)
+        window.setFrame(NSRect(x: 0, y: 0, width: 520, height: 360), display: false)
+        frame.layoutSubtreeIfNeeded()
+        let table = pane.table
+        @MainActor func icon(_ index: Int) throws -> FileIconView {
+            try #require(table.view(atColumn: table.indexOfColumn("icon"), row: index, makeIfNecessary: true) as? FileIconView)
+        }
+        @MainActor func mark(_ index: Int) throws -> SelectionMarkView? {
+            try icon(index).subviews.compactMap { $0 as? SelectionMarkView }.first
+        }
+        let name = try #require(table.view(atColumn: table.indexOfColumn("name"), row: 0, makeIfNecessary: true))
+        let nameFrame = name.frame, iconFrame = try icon(0).frame
+        #expect(try mark(0) == nil)
+        for index in [0, 5, 2] { try #require(pane.selectClickedRow(index, extending: false)) }
+        let bitmap = try captureWindow(frame)
+        #expect(name.frame == nameFrame)
+        #expect(try icon(0).frame == iconFrame)
+        for index in 0..<6 {
+            guard [0, 2, 5].contains(index) else { #expect(try mark(index) == nil); continue }
+            let badge = try #require(try mark(index))
+            let image = try icon(index)
+            #expect(badge.onCursor == (index == 2))
+            #expect(badge.frame.midX == image.bounds.maxX - 2)
+            #expect(badge.frame.midY == (image.isFlipped ? image.bounds.maxY - 2 : image.bounds.minY + 2))
+            #expect(badge.hitTest(badge.frame.origin) == nil)
+            let rect = badge.convert(badge.bounds, to: frame)
+            let colors = pixels(in: rect.insetBy(dx: 2, dy: 2), frame: frame, bitmap: bitmap)
+            let circle = colors.filter { color in
+                index == 2 ? color.redComponent > 0.95 && color.blueComponent > 0.95
+                    : color.greenComponent > 0.4 && color.greenComponent - color.redComponent > 0.15
+            }
+            #expect(circle.count > colors.count / 2 && circle.count < colors.count * 9 / 10)
+        }
+        if let path = ProcessInfo.processInfo.environment["TSUZURA_SELECTION_SHOTS"] {
+            let file = URL(filePath: path).appending(component: dark ? "dark.tiff" : "light.tiff")
+            try #require(bitmap.tiffRepresentation).write(to: file)
+        }
+        press("j", in: pane)
+        #expect(try mark(2)?.onCursor == false)
+        #expect(try mark(3) == nil)
+        try send("\u{1b}", code: 53, to: window)
+        for index in 0..<6 { #expect(try mark(index) == nil) }
+    }
+}
+
+@Test @MainActor func selectionMarkLeavesRoomForPasteAndClearsOnReuse() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let pane = browser.activePane
+        press("yy", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading }
+        press("p", in: pane)
+        try await waitFor { !pane.isOperating && !pane.isLoading && pane.previewEntry?.name == "0_2.txt" }
+        press("vjv", in: pane)
+        let row = try fileRow(named: "0_2.txt", in: pane)
+        let icon = try #require(row.view(atColumn: pane.table.indexOfColumn("icon")) as? FileIconView)
+        icon.layoutSubtreeIfNeeded()
+        let paste = try #require(icon.subviews.compactMap { $0 as? PasteMarkView }.first)
+        let selected = try #require(icon.subviews.compactMap { $0 as? SelectionMarkView }.first)
+        #expect(abs(paste.frame.midY - selected.frame.midY) == 13)
+        #expect(paste.rim == PaneStyle.fileSelection)
+        pane.table.scrollRowToVisible(35)
+        window.layoutIfNeeded()
+        let last = try fileRow(named: "34.txt", in: pane)
+        let reused = try #require(last.view(atColumn: pane.table.indexOfColumn("icon")) as? FileIconView)
+        #expect(!reused.subviews.contains { $0 is SelectionMarkView })
+        pane.table.scrollRowToVisible(0)
+        window.layoutIfNeeded()
+        let restored = try fileRow(named: "0_2.txt", in: pane)
+        let first = try #require(restored.view(atColumn: pane.table.indexOfColumn("icon")) as? FileIconView)
+        #expect(first.subviews.contains { $0 is SelectionMarkView })
+    }
+}
+
 @Test @MainActor func pasteMarksSurviveScrollingAndReloadUntilTheNextSuccessfulPaste() async throws {
     let board = NSPasteboard.withUniqueName()
     try await withBrowser(fixtureExtension: "txt", pasteboard: board) { browser, window in
