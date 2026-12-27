@@ -8,6 +8,7 @@ import TsuzuraCore
 final class MediaView: NSView {
     let url: URL
     private let kind: MediaKind
+    private let autoplay: Bool
     private let fileSystem: any FileSystem
     /// 入力途中のキー。`gx` と `gt` を一覧と同じ表で読む。
     var pendingKeys: [KeyStroke] = []
@@ -35,7 +36,8 @@ final class MediaView: NSView {
         }
     }
 
-    init(url: URL, kind: MediaKind, fileSystem: any FileSystem) {
+    init(url: URL, kind: MediaKind, fileSystem: any FileSystem, autoplay: Bool = true) {
+        self.autoplay = autoplay
         self.url = url
         self.kind = kind
         self.fileSystem = fileSystem
@@ -57,7 +59,7 @@ final class MediaView: NSView {
     /// 裏のタブでは鳴らし続けない。タブへ戻っても、再生は利用者が始める。
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { pause() } else if shownVersion == nil { load(autoplay: true) } else { reloadIfChanged() }
+        if window == nil { pause() } else if shownVersion == nil { load(autoplay: autoplay) } else { reloadIfChanged() }
     }
 
     /// 表示中に書き換えられたファイルを読み直す。消えたファイルは、最後に読めた内容を残す。

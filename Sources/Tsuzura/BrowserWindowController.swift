@@ -6,6 +6,8 @@ import TsuzuraCore
 @MainActor
 final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSplitViewDelegate {
     private var tabs: TabList<PaneWorkspace>
+    private var closedTabs: [(index: Int, tab: PaneWorkspace.ClosedTab)] = []
+    var canReopenTab: Bool { !closedTabs.isEmpty }
     let tabBar = TabBar()
     var workspace: PaneWorkspace { tabs.active }
     var hasOtherTabs: Bool { tabs.items.count > 1 }
@@ -292,7 +294,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
     }
 
     func handleTab(_ command: TabCommand, gitReader: GitViewReader? = nil) {
-        if tabs.items.count == 1 && command != .new { return }
+        if command == .reopen {
+            guard canReopenTab else { return }
+        } else if !hasOtherTabs && command != .new { return }
         if case .number(let number) = command {
             let index = number == 9 ? tabs.items.count - 1 : number - 1
             guard tabs.items.indices.contains(index), index != tabs.selectedIndex else { return }
@@ -305,6 +309,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             previous.cancelInputForTabChange()
             insertTab(activePane.splitCopy(gitReader: gitReader), after: tabs.selectedIndex)
             return
+        case .reopen:
+            let closed = closedTabs.removeLast()
+            previous.cancelInputForTabChange()
+            let tab = PaneWorkspace(reopening: closed.tab, using: activePane)
+            configure(tab)
+            tabs.insert(tab, at: closed.index)
         case .next, .previous:
             previous.cancelInputForTabChange()
             if command == .next { tabs.next() } else { tabs.previous() }
@@ -341,6 +351,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
         case .new:
             let key = editor != nil || activePane.gitView != nil ? TabShortcut.newCommand : TabShortcut.new
             return ListShortcut(vim ? key : "", TabShortcut.newEquivalent)
+        case .reopen: return TabShortcut.reopen
         case .close:
             let cancels = activePane.awaitingPrefixKey || editor?.enteringCommand == true
             return ListShortcut(vim ? TabShortcut.close : "", cancels ? "" : TabShortcut.closeEquivalent)
@@ -408,8 +419,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
                 remaining[reason, default: 0] += 1
                 continue
             }
-            tab.panes.forEach { $0.prepareForClose() }
-            tabs.close(at: i)
+            removeTab(at: i)
         }
         updateTitle()
         saveTabsSoon()
@@ -444,14 +454,22 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSSpl
             }
             return
         }
-        closing.panes.forEach { $0.prepareForClose() }
-        tabs.close(at: index)
+        removeTab(at: index)
         saveTabsSoon()
         if isActive {
             showTab(replacing: closing)
         } else {
             updateTitle()
         }
+    }
+
+    /// 閉じられることを確かめたタブだけを記録する。ビューや編集中の本文は残さない。
+    private func removeTab(at index: Int) {
+        let tab = tabs.items[index]
+        closedTabs.append((index, tab.closedTab))
+        if closedTabs.count > 20 { closedTabs.removeFirst() }
+        tab.panes.forEach { $0.prepareForClose() }
+        tabs.close(at: index)
     }
 
     private func selectTab(_ index: Int) {
@@ -1442,6 +1460,7 @@ class BrowserWindow: NSWindow {
         // ジャンプ中も ⌘W はメニューの「閉じる」へ渡す。
         if key == KeyStroke("w", modifiers: .command) { browser.workspace.cancelJump() }
         guard let command = TabCommand.shortcut(key) else { return false }
+        if command == .reopen && event.isARepeat { return true }
         browser.handleTab(command)
         return true
     }

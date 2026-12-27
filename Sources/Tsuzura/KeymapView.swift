@@ -59,6 +59,7 @@ enum TabShortcut {
     static let new = "t", newCommand = ":tabnew", close = ":tabc"
     static let newEquivalent = "t", closeEquivalent = "w"
     static let newKeys = "⌘" + newEquivalent.uppercased() + " or " + newCommand
+    static let reopen = ListShortcut("", "t", [.command, .shift])
     static let next = ListShortcut("gt", "]", [.command, .shift])
     static let previous = ListShortcut("gT", "[", [.command, .shift])
     static let movement = next.vim + "  " + previous.vim
@@ -205,6 +206,7 @@ final class KeymapView: NSView {
             (LayoutShortcut.split, "右・下に分割"),
             ("Ctrl+W  h  j  k  l", "左・下・上・右へ"),
             (TabShortcut.newKeys, "新しいタブ"),
+            (TabShortcut.reopen.keyLabel, "閉じたタブを開き直す"),
             (TabShortcut.movement, "次・前のタブ"),
             numberedTabs,
             (TabShortcut.close, "タブを閉じる"),
@@ -319,6 +321,7 @@ final class KeymapView: NSView {
 
         let tabs: Section = ("タブとウィンドウ", [
             ((context == .git ? "" : TabShortcut.new + " or ") + TabShortcut.newKeys, "新しいタブ"),
+            (TabShortcut.reopen.keyLabel, "閉じたタブを開き直す"),
             (TabShortcut.movement, "次・前のタブ"),
             ("Ctrl+Tab or " + TabShortcut.next.keyLabel, "次のタブ"),
             ("Ctrl+⇧Tab or " + TabShortcut.previous.keyLabel, "前のタブ"),

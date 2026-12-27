@@ -46,6 +46,25 @@ import Testing
 }
 
 @MainActor struct TabContextMenuTests {
+    @Test func reopenAfterClosingOtherTabsKeepsTheirOrder() async throws {
+        let host = TabMenuWindow()
+        try await withBrowser(window: host) { browser, window in
+            try sendEditorKeys("jt", in: window)
+            try await waitFor { !browser.activePane.isLoading }
+            try sendEditorKeys("jt", in: window)
+            try await waitFor { !browser.activePane.isLoading }
+            try sendEditorKeys("j", in: window)
+            let rows = browser.panes.map(\.cursorIndex)
+            let first = browser.panes[0]
+            try choose("ほかを閉じる", in: host.openMenu(browser.tabBar, x: 20))
+            try #require(browser.panes == [first])
+            browser.handleTab(.reopen)
+            browser.handleTab(.reopen)
+            try await waitFor { browser.panes.allSatisfy { !$0.isLoading } }
+            #expect(browser.panes.map(\.cursorIndex) == rows && !browser.canReopenTab)
+        }
+    }
+
     @Test func tabMenuShowsOnlyAvailableKeysAndKeepsFocus() async throws {
         let host = TabMenuWindow()
         var hides = 0

@@ -51,11 +51,25 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     var listApplications = ListApplications()
     private(set) var fileEditor: FileEditorView?
     private(set) var fileRead: Task<Void, Never>?
-    private struct OpenedFile {
+    fileprivate struct OpenedFile {
         let url: URL
         let gitReader: GitViewReader?
         let gitPath: String?
+
+        func read(in fs: any FileSystem) -> EditorFile? {
+            if let gitReader, let gitPath { return try? gitReader.readEditorFile(path: gitPath) }
+            return try? fs.readEditorFile(url)
+        }
     }
+    struct ClosedPane {
+        fileprivate let listing: SavedTabs.Pane
+        fileprivate let git: GitViewReader?
+        fileprivate let editor: (file: OpenedFile, cursor: Int)?
+        fileprivate let media: URL?
+        fileprivate let closesWithFile: Bool
+    }
+    private var reopening: ClosedPane?
+    private var quittingEditor: ClosedPane?
     private var fileJumps = EditorFileJumpList<OpenedFile>()
     /// 一覧を表示せずにエディターかメディアの表示で始めたペイン。終えたら、一覧へ戻らずペインを閉じる。
     private var closesWithFile = false
@@ -100,7 +114,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 operations.cancelPaste(in: self)
                 if pushPanel?.phase == .success { pushPanel?.dismiss() }
                 cancelFileJump()
-                if fileEditor == nil { cancelFileRead() }
+                // 続けてタブを開き直しても、裏に移ったタブの復元は続ける。
+                if fileEditor == nil && reopening == nil { cancelFileRead() }
                 // 離れている間に、表示を先のフォルダへ替えない。
                 if mediaView != nil { cancelHistoryRead() }
             }
@@ -827,6 +842,46 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     // タブの複製ではGitビューから開いたファイルの親へ移らず、裏の一覧を引き継ぐ。
     func duplicateListing() -> PaneController { copyPane(state.splitCopy()) }
+
+    var closedPane: ClosedPane {
+        if let pending = quittingEditor ?? reopening { return pending }
+        return ClosedPane(listing: gitView == nil ? saved : state.saved, git: gitView?.reader,
+                          editor: fileEditor.map { (openedFile(in: $0), $0.model.cursor) },
+                          media: mediaView?.url, closesWithFile: closesWithFile)
+    }
+
+    func reopenPane(_ closed: ClosedPane) -> PaneController {
+        let pane = copyPane(PaneState(restoring: closed.listing, home: home, fileSystem: state.fileSystem))
+        if let reader = closed.git { pane.gitView = GitView(reader: reader) }
+        if closed.editor != nil || closed.media != nil { pane.reopenFile(closed) }
+        return pane
+    }
+
+    private func reopenFile(_ closed: ClosedPane) {
+        reopening = closed
+        fileRead = Task { [weak self, fs = state.fileSystem] in
+            let (file, kind) = await FileIO.run {
+                (closed.editor?.file.read(in: fs), closed.media.flatMap { MediaKind($0, in: fs) })
+            }
+            guard let self, !Task.isCancelled, !isClosed else { return }
+            reopening = nil
+            guard openFile == nil, inputMode == .navigation, !isChoosingLocation else { return }
+            guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
+            if let file, let source = closed.editor {
+                let shared = workspace?.findOpenEditor?(file.url, file)?.fileEditor
+                guard canShare(file, gitPath: source.file.gitPath, with: shared) else { return }
+                closesWithFile = closed.closesWithFile
+                let editor = showEditor(file, sharing: shared)
+                if shared == nil { editor.document.gitPath = source.file.gitPath }
+                editor.restoreCursor(source.cursor)
+            } else if let url = closed.media, let kind {
+                closesWithFile = closed.closesWithFile
+                showMedia(url, kind, autoplay: false)
+            } else {
+                setStatus("ファイルを開き直せません")
+            }
+        }
+    }
 
     private func copyPane(_ initial: PaneState) -> PaneController {
         let copy = PaneController(state: initial, pasteboard: clipboard.board, operations: operations,
@@ -2556,6 +2611,19 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         OpenedFile(url: editor.displayURL, gitReader: editor.file.gitReader, gitPath: editor.document.gitPath)
     }
 
+    /// 履歴で戻っても共有中の保存先を緩めない。Gitの条件を追加できるのは同じ版のときだけ。
+    private func canShare(_ file: EditorFile, gitPath: String?, with shared: FileEditorView?) -> Bool {
+        guard let shared, let reader = file.gitReader, shared.file.gitReader?.sameWorktree(as: reader) != true else { return true }
+        guard shared.file.gitReader == nil, shared.file.sameVersion(file), !shared.model.dirty,
+              !shared.document.saving, shared.file.url.path.utf8.elementsEqual(file.url.path.utf8) else {
+            setStatus("編集中のファイルと保存先の条件が異なります")
+            return false
+        }
+        shared.document.gitPath = gitPath
+        shared.file = file
+        return true
+    }
+
     /// ファイル内のジャンプリストを使い切った Ctrl+O・Ctrl+I。同じペインで開いた前後のファイルへ移る。
     private func travelFile(count: Int, forward: Bool, from editor: FileEditorView) {
         guard fileJumps.target(count: count, forward: forward, current: editor.model.jumpSteps(forward: forward)) != nil else { return }
@@ -2578,10 +2646,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     return
                 }
                 let source = next.visit.file
-                let file = await FileIO.run {
-                    if let reader = source.gitReader, let path = source.gitPath { return try? reader.readEditorFile(path: path) }
-                    return try? fs.readEditorFile(source.url)
-                }
+                let file = await FileIO.run { source.read(in: fs) }
                 guard !Task.isCancelled else { return }
                 guard !isClosed, isActivePane, fileEditor === editor, !editorDirty, !savingEditor,
                       editor.model.mode == .normal, state.inputMode == .navigation,
@@ -2596,16 +2661,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return }
                 let existing = workspace?.findOpenEditor?(file.url, file)?.fileEditor
                 let shared = existing.flatMap { $0.document !== editor.document || $0.document.views.count > 1 ? $0 : nil }
-                // 履歴で戻っても共有中の保存先を緩めない。Gitの条件を追加できるのは同じ版のときだけ。
-                if let shared, let reader = file.gitReader, shared.file.gitReader?.sameWorktree(as: reader) != true {
-                    guard shared.file.gitReader == nil, shared.file.sameVersion(file), !shared.model.dirty,
-                          !shared.document.saving, shared.file.url.path.utf8.elementsEqual(file.url.path.utf8) else {
-                        setStatus("編集中のファイルと保存先の条件が異なります")
-                        return
-                    }
-                    shared.document.gitPath = source.gitPath
-                    shared.file = file
-                }
+                guard canShare(file, gitPath: source.gitPath, with: shared) else { return }
                 fileJumps.travel(to: target, leaving: .init(file: openedFile(in: editor), place: editor.model.place))
                 let opened = shared === editor ? editor : replaceEditor(with: file, gitPath: source.gitPath, sharing: shared)
                 opened.model.restore(target.visit.place, travelling: target.remaining, forward: forward)
@@ -2644,7 +2700,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     /// 一覧に重ねてメディアを表示する。背後の一覧も移し、閉じるとそのファイルの行へ戻れるようにする。
     /// `external` なら外から渡されたファイルとして、閉じるとペインも閉じる。`again` なら履歴をたどった表示として扱う。
-    func showMedia(_ url: URL, _ kind: MediaKind, external: Bool = false, again: Bool = false) {
+    func showMedia(_ url: URL, _ kind: MediaKind, external: Bool = false, again: Bool = false, autoplay: Bool = true) {
         let closesPane = external || closesWithFile
         removeMediaView()
         closesWithFile = closesPane
@@ -2656,7 +2712,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             showInListing(url, keepsChange: again)
         }
         state.visitFile(url, again: again)
-        let media = MediaView(url: url, kind: kind, fileSystem: state.fileSystem)
+        let media = MediaView(url: url, kind: kind, fileSystem: state.fileSystem, autoplay: autoplay)
         mediaView = media
         media.failed = { [weak self, weak media] in
             guard let self, let media, mediaView === media else { return }
@@ -2726,6 +2782,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     /// 開く途中のファイルをやめる。履歴のファイルの表示を待っていたら、履歴の位置もその一覧へ戻す。
     /// ファイルを経由して先のフォルダを読んでいるときは、ファイルから移ったことを残す。
     func cancelFileRead() {
+        reopening = nil
         fileRead?.cancel()
         if mediaView == nil, !state.isReadingHistory { cancelPendingMedia() }
     }
@@ -2840,13 +2897,17 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             editor.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
         ])
         render()
-        view.window?.makeFirstResponder(editor.textView)
+        editor.active = isActivePane
+        if isActivePane { view.window?.makeFirstResponder(editor.textView) }
         return editor
     }
 
     /// `:q` や `:wq` などでエディターを終える。一覧を経ずに開いたペインなら閉じる。
     private func quitEditor(force: Bool) {
         let closesPane = closesWithFile
+        // :q でタブも閉じるときは、エディターを外す前のパスを履歴に渡す。
+        if closesPane { quittingEditor = closedPane }
+        defer { quittingEditor = nil }
         leaveEditor(force: force)
         if closesPane, fileEditor == nil { workspace?.closePane(self) }
     }

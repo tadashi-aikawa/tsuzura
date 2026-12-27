@@ -53,6 +53,22 @@ import WebKit
 }
 
 @MainActor struct MainMenuTests {
+    @Test func reopenTabFromFileMenuOnlyWithHistory() async throws {
+        try await withBrowser { browser, window in
+            try await installedMenu(browser) { main in
+                let title = "閉じたタブを開き直す"
+                #expect(try !main.opened("ファイル").command(title).isEnabled)
+                try sendEditorKeys("tq", in: window)
+                let menu = try main.opened("ファイル")
+                let item = try menu.command(title)
+                #expect(item.isEnabled && item.keyEquivalent == "t" && item.keyEquivalentModifierMask == [.command, .shift])
+                menu.performActionForItem(at: menu.index(of: item))
+                #expect(browser.panes.count == 2)
+                #expect(try !main.opened("ファイル").command(title).isEnabled)
+            }
+        }
+    }
+
     private let staleMenuMessage = "一覧の更新後にもう一度選んでください"
 
     // ウィンドウが処理しなかった場合を全組み合わせで再現する。実際の終了や他アプリの非表示は行わない。

@@ -100,14 +100,33 @@ final class PaneWorkspace: NSView {
     }
 
     /// 前回の終了時のタブを戻す。`showPanes()` を呼ぶまで、ペインのビューを作らず一覧も読まない。
-    init(restoring tab: SavedTabs.Tab, makePane: (SavedTabs.Pane) -> PaneController) {
+    convenience init(restoring tab: SavedTabs.Tab, makePane: (SavedTabs.Pane) -> PaneController) {
+        self.init(layout: tab.layout, activePane: tab.activePane, makePane: makePane)
+    }
+
+    struct ClosedTab {
+        let layout: PaneTree<PaneController.ClosedPane>
+        let activePane: Int
+    }
+
+    var closedTab: ClosedTab {
+        ClosedTab(layout: arrangement.tree.map { controllers[$0]!.closedPane },
+                  activePane: arrangement.panes.firstIndex(of: arrangement.active)!)
+    }
+
+    convenience init(reopening tab: ClosedTab, using source: PaneController) {
+        self.init(layout: tab.layout, activePane: tab.activePane, makePane: source.reopenPane)
+        for pane in panes { pane.isActivePane = pane === activePane }
+    }
+
+    private init<Pane>(layout: PaneTree<Pane>, activePane: Int, makePane: (Pane) -> PaneController) {
         var controllers: [UUID: PaneController] = [:]
-        let tree = tab.layout.map { saved in
+        let tree = layout.map { saved in
             let id = UUID()
             controllers[id] = makePane(saved)
             return id
         }
-        arrangement = PaneLayout(tree: tree, active: tree.panes[tab.activePane])
+        arrangement = PaneLayout(tree: tree, active: tree.panes[activePane])
         self.controllers = controllers
         super.init(frame: .zero)
         panes.forEach(connect)

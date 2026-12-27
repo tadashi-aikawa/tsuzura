@@ -109,6 +109,7 @@ extension TsuzuraApp {
             add(menu, title) { $0.listAction(keys, command) }
         }
         add(file, "新しいタブ") { $0.tabAction(.new) }
+        add(file, "閉じたタブを開き直す") { $0.tabAction(.reopen) }
         listing(file, "新規作成", .create, .create)
         listing(file, "新規フォルダ", .folder, .createFolder)
         file.addItem(.separator())
@@ -234,6 +235,7 @@ private extension BrowserWindowController {
         guard activePane.commitPanel == nil else { return .unavailable }
         let enabled = switch command {
         case .new: true
+        case .reopen: canReopenTab
         case .close: canCloseCurrentTab
         default: hasOtherTabs
         }

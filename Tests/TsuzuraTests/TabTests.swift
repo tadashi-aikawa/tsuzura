@@ -1080,6 +1080,180 @@ func controlTabCancelsListTextInputBeforeTheFieldEditorHandlesTab(_ key: String)
     }
 }
 
+@Test @MainActor func reopenTabsRestoresSplitsAndOriginalPositionsNewestFirst() async throws {
+    try await withBrowser(startupVisibleFrame: roomyVisibleFrame, keyWindowCheck: { _ in true }) { browser, window in
+        let key = try editorKeyEvent("t", [.command, .shift], "T", in: window)
+        try sendEditorKeys("jj,M", in: window)
+        try command("v", code: 9, in: window)
+        try await waitFor { !browser.activePane.isLoading }
+        try sendEditorKeys("jj.", in: window)
+        try await waitFor { !browser.activePane.isLoading }
+        let split = browser.workspace.saved
+        try #require(split.activePane == 1)
+        try sendEditorKeys("t", in: window)
+        try await waitFor { !browser.activePane.isLoading }
+        let middle = browser.activePane
+        try sendEditorKeys("t", in: window)
+        try await waitFor { !browser.activePane.isLoading }
+        try sendEditorKeys("j", in: window)
+        let last = browser.workspace.saved
+        try clickClose(browser.tabBar, at: 0)
+        try sendEditorKeys(":tabc\r", in: window)
+        try #require(browser.panes == [middle])
+        #expect(window.performKeyEquivalent(with: key))
+        try await waitFor { !browser.activePane.isLoading }
+        #expect(browser.workspace.saved == last && browser.panes.first === middle)
+        let held = try editorKeyEvent("t", [.command, .shift], "T", isARepeat: true, in: window)
+        #expect(window.performKeyEquivalent(with: held))
+        #expect(browser.panes.count == 2)
+        window.sendEvent(key)
+        try await waitFor { browser.panes.count == 4 && browser.panes.allSatisfy { !$0.isLoading } }
+        #expect(browser.workspace.saved == split && browser.panes[2] === middle)
+        #expect(browser.panes.map(\.isActivePane) == [false, true, false, false])
+        #expect(window.firstResponder === browser.activePane.table)
+        try sendEditorKeys("iabc", in: window)
+        let field = try #require(window.firstResponder as? NSTextView)
+        #expect(window.performKeyEquivalent(with: key))
+        #expect(window.firstResponder === field && field.string == "abc" && !browser.canReopenTab)
+    }
+}
+
+@Test @MainActor func reopenEditorReadsCurrentFileAndKeepsOtherPaneFocused() async throws {
+    try await withBrowser(fixtureExtension: "txt", startupVisibleFrame: roomyVisibleFrame) { browser, window in
+        try sendEditorKeys("t", in: window)
+        try await waitFor { !browser.activePane.isLoading }
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { browser.activePane.fileEditor != nil }
+        let file = try #require(browser.activePane.fileEditor?.displayURL)
+        try sendEditorKeys("lli!\u{1b}", in: window)
+        browser.handleTab(.close)
+        #expect(!browser.canReopenTab && browser.activePane.editorDirty)
+        try sendEditorKeys("u", in: window)
+        let cursor = try #require(browser.activePane.fileEditor?.model.cursor)
+        try command("v", code: 9, in: window)
+        try #require(browser.workspace.panes.count == 2)
+        browser.handleTab(.close)
+        try Data("updated".utf8).write(to: file)
+        browser.handleTab(.reopen)
+        try await waitFor { browser.workspace.panes.first?.fileEditor != nil }
+        let editor = try #require(browser.workspace.panes.first?.fileEditor)
+        #expect(editor.model.text == "updated" && editor.model.cursor == cursor)
+        #expect(window.firstResponder === browser.activePane.table && !editor.active)
+    }
+}
+
+@Test @MainActor func reopenGitTabReloadsTheWorktree() async throws {
+    try await withBrowser { browser, window in
+        _ = try repository(browser.activePane)
+        let git = try await openGraph(browser, window)
+        try sendEditorKeys("q", in: window)
+        try #require(!browser.hasOtherTabs)
+        browser.handleTab(.reopen)
+        let restored = try #require(browser.activePane.gitView)
+        try await waitFor { restored.graph != nil }
+        #expect(restored !== git && restored.reader.root == git.reader.root)
+        #expect(window.firstResponder === restored)
+    }
+}
+
+@Test @MainActor func reopenConsecutiveEditorsRevealsCursorOnFirstDisplay() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let root = URL(filePath: browser.activePane.directoryPath, directoryHint: .isDirectory)
+        let long = root.appending(component: "0.txt")
+        try Data(String(repeating: "line\n", count: 600).utf8).write(to: long)
+        for row in [0, 1] {
+            browser.handleTab(.new)
+            try await waitFor { !browser.activePane.isLoading }
+            try sendEditorKeys(row == 0 ? "gg\r" : "ggj\r", in: window)
+            try await waitFor { browser.activePane.fileEditor != nil }
+            try sendEditorKeys("G", in: window)
+            browser.handleTab(.close)
+        }
+        browser.handleTab(.reopen)
+        let short = browser.activePane
+        browser.handleTab(.reopen)
+        let visible = browser.activePane
+        await short.fileRead?.value
+        await visible.fileRead?.value
+        try #require(short.fileEditor != nil)
+        let editor = try #require(visible.fileEditor)
+        #expect(editor.model.row == 599)
+        #expect(try #require(editor.textView.lineFragment(at: editor.model.cursor)).intersects(editor.textView.visibleRect))
+        browser.handleTab(.close)
+        browser.handleTab(.reopen)
+        let background = browser.activePane
+        browser.handleTab(.next)
+        await background.fileRead?.value
+        browser.handleTab(.previous)
+        let restored = try #require(background.fileEditor)
+        #expect(restored.model.row == 599 && window.firstResponder === restored.textView)
+        #expect(try #require(restored.textView.lineFragment(at: restored.model.cursor)).intersects(restored.textView.visibleRect))
+        restored.go(toLine: 3, recordingJump: false)
+        browser.handleTab(.close)
+        browser.handleTab(.reopen)
+        let nearStart = browser.activePane
+        browser.handleTab(.next)
+        await nearStart.fileRead?.value
+        browser.handleTab(.previous)
+        let top = try #require(nearStart.fileEditor)
+        #expect(top.model.row == 2 && top.textView.visibleRect.minY == 0)
+    }
+}
+
+@Test @MainActor func reopenGitEditorSharesTheUnmodifiedListingDocument() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        _ = try repository(browser.activePane)
+        let graph = try await openGraph(browser, window)
+        let first = try #require(graph.graph?.commits.first { $0.parents.isEmpty }?.hash)
+        try #require(graph.selectCommit(first, pin: .branch("refs/heads/main")))
+        await graph.diffLoading?.value
+        try sendEditorKeys("\r", in: window)
+        await browser.activePane.fileRead?.value
+        try #require(browser.activePane.fileEditor?.file.gitReader != nil)
+        browser.handleTab(.close)
+        try sendEditorKeys("\r", in: window)
+        await browser.activePane.fileRead?.value
+        let existing = try #require(browser.activePane.fileEditor)
+        browser.handleTab(.reopen)
+        await browser.activePane.fileRead?.value
+        let editor = try #require(browser.activePane.fileEditor)
+        #expect(editor.document === existing.document && editor.file.gitReader?.expectedBranch == "refs/heads/main")
+    }
+}
+
+@Test @MainActor func reopenAfterEditorQuitFallsBackToListingForDeletedFile() async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let root = try repository(browser.activePane)
+        _ = try await openGraph(browser, window)
+        let file = root.appending(component: "0.txt")
+        browser.open(.edit(file.path, line: nil))
+        try await waitFor { browser.activePane.fileEditor != nil }
+        try sendEditorKeys(":q\r", in: window)
+        try #require(browser.activePane.gitView != nil)
+        browser.handleTab(.reopen)
+        await browser.activePane.fileRead?.value
+        #expect(browser.activePane.fileEditor?.displayURL.path == file.path)
+        try sendEditorKeys(":q\r", in: window)
+        try FileManager.default.removeItem(at: file)
+        browser.handleTab(.reopen)
+        await browser.activePane.fileRead?.value
+        try await waitFor { !browser.activePane.isLoading }
+        #expect(browser.activePane.fileEditor == nil && browser.activePane.directoryPath == root.path)
+        #expect(browser.activePane.table.numberOfRows > 0)
+    }
+}
+
+@Test @MainActor func reopenHistoryKeepsOnlyTwentyTabs() async throws {
+    try await withBrowser { browser, _ in
+        for _ in 0..<21 {
+            browser.handleTab(.new)
+            browser.handleTab(.close)
+        }
+        for _ in 0..<21 { browser.handleTab(.reopen) }
+        #expect(browser.panes.count == 21 && !browser.canReopenTab)
+    }
+}
+
 @Test @MainActor func closingATabReleasesItsWorkspaceAndPane() async throws {
     try await withBrowser { browser, window in
         try sendEditorKeys("t", in: window)

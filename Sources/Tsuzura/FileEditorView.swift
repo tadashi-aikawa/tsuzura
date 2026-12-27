@@ -207,6 +207,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
 
     private var revealAfterResize = false
     private var pendingViewportY: CGFloat?
+    private var revealRestoredCursor = false
 
     override func setFrameSize(_ newSize: NSSize) {
         if newSize.width != frame.width { resetVerticalColumns() }
@@ -749,9 +750,27 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         }
     }
 
+    func restoreCursor(_ offset: Int) {
+        model.placeCursor(offset)
+        if window == nil {
+            // 連続してタブを開き直すと、読み終わる前に裏へ回る。最初の表示までスクロールを待つ。
+            revealRestoredCursor = true
+        } else {
+            superview?.layoutSubtreeIfNeeded()
+        }
+        render()
+    }
+
     // 裏のタブでは、表示したときに決まった幅で折り返してから同じ高さへ戻す。
     func restoreViewport() {
-        guard window != nil, let y = pendingViewportY else { return }
+        guard window != nil else { return }
+        if revealRestoredCursor {
+            revealRestoredCursor = false
+            pendingViewportY = nil
+            render()
+            return
+        }
+        guard let y = pendingViewportY else { return }
         if let anchor = model.viewportAnchor {
             // 非連続レイアウトで、スクロール先が推定座標のままにならないようにする。
             textView.scrollRangeToVisible(NSRange(location: anchor, length: 0))

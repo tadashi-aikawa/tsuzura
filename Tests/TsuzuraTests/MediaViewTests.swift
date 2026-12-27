@@ -26,6 +26,22 @@ private func silence(seconds: Double) -> Data {
 
 @MainActor private func title(_ browser: BrowserWindowController) -> String { browser.window?.title ?? "" }
 
+@Test @MainActor func reopenClosedMediaTabShowsTheFileAgain() async throws {
+    try await withBrowser { browser, window in
+        let files = try await addMedia(["a.wav"], in: browser)
+        browser.open(.view(files[0].path))
+        try await waitFor { browser.activePane.mediaView != nil }
+        try sendEditorKeys("q", in: window)
+        try #require(browser.panes.count == 1)
+        browser.handleTab(.reopen)
+        try await waitFor { browser.activePane.mediaView?.url == files[0] }
+        #expect(browser.activePane.mediaView?.isPlaying == false)
+        #expect(window.firstResponder === browser.activePane.mediaView)
+        try sendEditorKeys("\u{1b}", in: window)
+        #expect(browser.panes.count == 1)
+    }
+}
+
 @Test @MainActor func viewURLsShowMediaInANewTabAndReuseIt() async throws {
     try await withBrowser { browser, window in
         let origin = browser.activePane

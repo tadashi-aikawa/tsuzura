@@ -1,5 +1,5 @@
 public enum TabCommand: Equatable, Sendable {
-    case new, next, previous, close, number(Int)
+    case new, reopen, next, previous, close, number(Int)
 
     package static func shortcut(_ key: KeyStroke?) -> Self? {
         if let key, key.modifiers == .command, key.key.count == 1,
@@ -8,6 +8,7 @@ public enum TabCommand: Equatable, Sendable {
         }
         return switch key {
         case KeyStroke("t", modifiers: .command): .new
+        case KeyStroke("t", modifiers: [.command, .shift]): .reopen
         case KeyStroke("]", modifiers: [.command, .shift]): .next
         case KeyStroke("[", modifiers: [.command, .shift]): .previous
         default: nil
@@ -47,7 +48,11 @@ package struct TabList<Content> {
     }
 
     package mutating func insert(_ tab: Content, after index: Int? = nil) {
-        selectedIndex = (index ?? selectedIndex) + 1
+        insert(tab, at: (index ?? selectedIndex) + 1)
+    }
+
+    package mutating func insert(_ tab: Content, at index: Int) {
+        selectedIndex = min(index, items.count)
         items.insert(tab, at: selectedIndex)
     }
 
