@@ -209,8 +209,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         var grepExecutable: URL?
         var grepResult: GrepSearch.Snapshot?
         var hasCurrentGrepResult = false
-        /// gf で開くWikiリンクと、同じ名前のファイル。
-        var wiki: (link: EditorWikiLink, matches: EditorWikiLink.Matches)?
+        /// gf またはプレビューで開くWikiリンク。候補を選ぶ間も開き方を保つ。
+        var wiki: (link: EditorWikiLink, matches: EditorWikiLink.Matches, newTab: Bool)?
     }
     private var locationEntry: LocationEntry?
     var isChoosingLocation: Bool { locationEntry != nil }
@@ -2560,7 +2560,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     }
 
     /// リンク先をTSUZURAの中だけで開く。編集できないファイルも外部アプリには渡さない。
-    func openPreviewDocument(_ target: String, from source: URL, current: @escaping @MainActor () -> Bool) {
+    func openPreviewDocument(_ target: String, from source: URL, newTab: Bool, current: @escaping @MainActor () -> Bool) {
         let wiki: EditorWikiLink?
         let path: String
         let heading: EditorWikiLink?
@@ -2594,7 +2594,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 }
                 guard let url = matches.only else {
                     cancelInput()
-                    beginLocationEntry(.wikiLink, wiki: (wiki, matches))
+                    beginLocationEntry(.wikiLink, wiki: (wiki, matches, newTab))
                     return
                 }
                 guard await matches.stillContains(url) else {
@@ -2615,7 +2615,9 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                   canOpenExternalPath(), canFollowPreviewLink(since: pull) else { return }
             guard let found else { setStatus("\(path) が見つかりません"); return }
             cancelInput()
-            if let editor = fileEditor {
+            if newTab {
+                openPreviewTab(found, file: file, line: line)
+            } else if let editor = fileEditor {
                 openFromEditor(found, file: file, line: line, editor: editor)
             } else if case .file(let url) = found, moveToOpenEditor(url, file, line: line) {
                 return
@@ -2626,6 +2628,21 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 open(found, edit: true, line: line)
             }
         }
+    }
+
+    // すでに開いているファイルでもタブを作り、未保存の本文を共有する。
+    private func openPreviewTab(_ destination: PathDestination, file: EditorFile?, line: Int?) {
+        guard let pane = leavingInsertAsTyped({ workspace?.openListingTab?() }) else { return }
+        guard let file else {
+            pane.open(destination, edit: false)
+            return
+        }
+        // 共有元は別タブの場合もある。初めて共有する時点で挿入が確定しても、見出しを探した本文を保つ。
+        let existing = pane.workspace?.findOpenEditor?(file.url, file)?.fileEditor
+        let editor = existing?.keepingInsertAsTyped { pane.replaceEditor(with: file, sharing: existing) }
+            ?? pane.replaceEditor(with: file)
+        pane.closesWithFile = true
+        if let line { editor.go(toLine: line, recordingJump: false) }
     }
 
     private func canFollowPreviewLink(since generation: UInt64) -> Bool {
@@ -2695,7 +2712,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             switch target {
             case nil: openLink(otherwise, externally: false, from: editor)
             case .source: if let line { editor.go(toLine: line, recordingJump: true) }
-            case .found(let matches) where matches.only == nil: beginLocationEntry(.wikiLink, wiki: (link, matches))
+            case .found(let matches) where matches.only == nil: beginLocationEntry(.wikiLink, wiki: (link, matches, false))
             case .found:
                 guard let destination else { setStatus(Self.changedWikiLink(link)); return }
                 openFromEditor(destination, file: file, line: line, editor: editor)
@@ -3297,7 +3314,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     private func beginLocationEntry(_ kind: LocationEntryKind, pathStart: PathEntryStart = .selectCurrentPath,
                                     changes: DescendantSearch.Snapshot? = nil,
-                                    wiki: (link: EditorWikiLink, matches: EditorWikiLink.Matches)? = nil) {
+                                    wiki: (link: EditorWikiLink, matches: EditorWikiLink.Matches, newTab: Bool)? = nil) {
         cancelExternalOpen()
         guard fileEditor == nil || kind != .path, state.inputMode == .navigation, !isOperating || isSyncing, !operations.isReplayingHistory,
               let window = view.window else { return }
@@ -3936,6 +3953,12 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             if file != nil, pull.running || operations.pulling != nil || pull.generation != operations.pullGeneration {
                 reportLocationRefusal(operations.pulling != nil ? "\(operations.treeOperation)中は開けません"
                     : "\(operations.treeOperation)と重なったため開けません")
+                return
+            }
+            if entry.wiki?.newTab == true, !entry.opensRightPane {
+                closeLocationEntry()
+                if gitView == nil { reload() }
+                openPreviewTab(destination, file: file, line: line)
                 return
             }
             if findsEditor, case .file(let url) = destination, let existing = focusOpenEditor?(url, found) {

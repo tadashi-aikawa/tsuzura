@@ -857,13 +857,31 @@ class BrowserWindow: NSWindow {
         case titleBar(NSEvent)
         case path(PathField, boundsInWindow: NSRect)
         case preview
+        case controlPreview(ControlPreviewClick)
+    }
+    // Ctrl+クリックではWebKitがリンク先を返す前にドラッグやマウスアップが届くことがある。
+    private final class ControlPreviewClick {
+        let start: NSPoint
+        var dragged = false
+        var released = false
+        var open: (@MainActor () -> Void)?
+
+        init(_ start: NSPoint) { self.start = start }
+
+        func moved(to point: NSPoint) {
+            if hypot(point.x - start.x, point.y - start.y) > 3 { dragged = true }
+        }
     }
     private var mousePress: MousePress?
     private var heldJumpKeys: Set<UInt16> = []
     private var heldHistoryKeys: [UInt16: NSEvent.ModifierFlags] = [:]
     private(set) var menuPreparation: Task<Void, Never>?
     private var menuRequest = 0 {
-        didSet { menuPreparation?.cancel(); menuPreparation = nil }
+        didSet {
+            menuPreparation?.cancel()
+            menuPreparation = nil
+            if case .controlPreview = mousePress { mousePress = nil }
+        }
     }
     private var trackingContextMenu = false
 
@@ -1179,12 +1197,22 @@ class BrowserWindow: NSWindow {
         }
         if event.type == .leftMouseDragged, let mousePress {
             if case .preview = mousePress { sendAppKitEvent(event); return }
+            if case .controlPreview(let click) = mousePress {
+                click.moved(to: event.locationInWindow)
+                return
+            }
             self.mousePress = nil
             if case .titleBar(let down) = mousePress { performDrag(with: down) }
             return
         }
         if event.type == .leftMouseUp, let mousePress {
             self.mousePress = nil
+            if case .controlPreview(let click) = mousePress {
+                click.moved(to: event.locationInWindow)
+                click.released = true
+                if !click.dragged { click.open?() }
+                return
+            }
             if case .preview = mousePress {
                 sendAppKitEvent(event)
                 if let browser = windowController as? BrowserWindowController, !browser.preview.showsMarkdownCandidate {
@@ -1373,17 +1401,31 @@ class BrowserWindow: NSWindow {
         let pane = browser.activePane
         let request = menuRequest
         let point = source.convert(event.locationInWindow, from: nil)
+        let controlClick = event.type == .leftMouseDown && event.clickCount == 1 &&
+            event.modifierFlags.intersection([.command, .shift, .option, .control]) == .control &&
+            source === browser.preview.markdownPage ? ControlPreviewClick(event.locationInWindow) : nil
+        if let controlClick { mousePress = .controlPreview(controlClick) }
         // クリックを本文に配送しないため、一覧や入力欄からフォーカスを移す必要はない。
         // 一覧へ戻すと候補の入力が終わり、コピー中の本文まで切り替わってしまう。
         let responder = firstResponder
         menuPreparation = Task { [weak self, weak source, weak browser, weak pane] in
             guard let self, let source, let browser, let pane, request == menuRequest,
-                  let menu = await browser.preview.contextMenu(at: point, in: source, for: pane), !Task.isCancelled else { return }
+                  let action = await browser.preview.contextAction(at: point, in: source, for: pane, controlClick: controlClick != nil),
+                  !Task.isCancelled else { return }
             scheduleMenu { [self] in
                 guard request == menuRequest, browser.activePane === pane, firstResponder === responder,
                       source.window === self, !source.isHiddenOrHasHiddenAncestor,
                       attachedSheet == nil, keymap == nil else { return }
-                trackContextMenu(menu, at: point, in: source)
+                switch action {
+                case .menu(let menu):
+                    if controlClick != nil { mousePress = nil }
+                    trackContextMenu(menu, at: point, in: source)
+                case .openInTab(let open):
+                    // WebKitの応答とマウスアップはどちらが先でも、両方がそろってから開く。
+                    guard let controlClick, !controlClick.dragged else { return }
+                    if controlClick.released { open() }
+                    else { controlClick.open = open }
+                }
             }
         }
     }

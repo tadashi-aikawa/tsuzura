@@ -184,7 +184,8 @@ import WebKit
     }
 
     // 非表示ウィンドウではAppKitがクリックを配送しないので、WebKitのマウスイベントから通す。
-    private func click(_ selector: String, in web: WebPreview, dragging: Bool = false) async throws {
+    private func click(_ selector: String, in web: WebPreview, dragging: Bool = false,
+                       modifiers: NSEvent.ModifierFlags = []) async throws {
         let window = try #require(web.window)
         window.contentView?.layoutSubtreeIfNeeded()
         let point = try await gitMousePoint(selector, in: web)
@@ -192,10 +193,10 @@ import WebKit
         for type in types {
             var location = point
             if dragging { location.x += type == .leftMouseDown ? -12 : 12 }
-            let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+            let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: modifiers,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-            if window is PreviewClickWindow { window.sendEvent(event) }
+            if window is PreviewClickWindow || modifiers.contains(.control) { window.sendEvent(event) }
             else if type == .leftMouseDown { web.mouseDown(with: event) }
             else if type == .leftMouseDragged { web.mouseDragged(with: event) }
             else { web.mouseUp(with: event) }
@@ -269,8 +270,121 @@ import WebKit
         }
     }
 
-    @Test func markdownWikiClickChoosesDuplicateAndKeepsHeading() async throws {
-        try await withBrowser { browser, window in
+    @Test(arguments: [false, true], [false, true])
+    func markdownModifiedClickOpensDocumentInNewTab(control: Bool, editing: Bool) async throws {
+        try await withBrowser(window: PreviewClickWindow()) { browser, window in
+            let pane = browser.activePane
+            let root = URL(filePath: pane.directoryPath)
+            let source = root.appending(component: "index.md")
+            let note = root.appending(component: "別の 文書.md")
+            try Data("[**文書**](別の%20文書.md#次)".utf8).write(to: source)
+            try Data("# 最初\n\n## 次\n".utf8).write(to: note)
+            pane.open(path: source.path, edit: editing)
+            try await waitFor { editing ? pane.fileEditor?.displayURL == source : pane.previewEntry?.url == source }
+            _ = try await previewSource(browser.preview)
+            let web = try #require(browser.preview.markdownPage)
+            try await click("a strong", in: web, modifiers: control ? .control : .command)
+            try await waitFor { browser.activePane.fileEditor?.displayURL == note }
+            #expect(browser.hasOtherTabs && browser.panes.count == 2 && browser.activePane !== pane)
+            #expect(browser.activePane.fileEditor?.model.row == 2)
+            try sendEditorKeys(":q\r", in: window)
+            try await waitFor { !browser.hasOtherTabs && browser.activePane === pane }
+            if editing { #expect(pane.fileEditor?.displayURL == source) }
+            else { #expect(pane.fileEditor == nil && pane.previewEntry?.url == source) }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func markdownModifiedClickSharesOpenDraftAndLeavesOriginalCursor(inserting: Bool) async throws {
+        try await withBrowser(window: PreviewClickWindow()) { browser, window in
+            let pane = browser.activePane
+            let source = URL(filePath: pane.directoryPath).appending(component: "index.md")
+            try Data("[別タブ](index.md#次)\n\n## 次".utf8).write(to: source)
+            pane.open(path: source.path, edit: true)
+            try await waitFor { pane.fileEditor != nil }
+            try sendEditorKeys(inserting ? "3o!" : "A!\u{1b}", in: window)
+            let typed = try #require(pane.fileEditor?.model.text)
+            try await waitFor { browser.preview.markdownSource?.contains("!") == true }
+            let web = try #require(browser.preview.markdownPage)
+            try await click("a", in: web, modifiers: .command)
+            try await waitFor { browser.activePane !== pane && browser.activePane.fileEditor != nil }
+            let editor = try #require(browser.activePane.fileEditor)
+            #expect(editor.document === pane.fileEditor?.document && editor.model.dirty)
+            #expect(editor.model.text == typed)
+            #expect(editor.model.row == (inserting ? 3 : 2) && pane.fileEditor?.model.row == (inserting ? 1 : 0))
+        }
+    }
+
+    @Test func markdownModifiedClickSharesInsertionInAnotherTab() async throws {
+        try await withBrowser(window: PreviewClickWindow()) { browser, window in
+            let pane = browser.activePane
+            let root = URL(filePath: pane.directoryPath)
+            let source = root.appending(component: "index.md")
+            let note = root.appending(component: "note.md")
+            try Data("[別タブ](note.md#次)".utf8).write(to: source)
+            try Data("# 最初\n\n## 次".utf8).write(to: note)
+            pane.open(path: source.path)
+            try await waitFor { pane.previewEntry?.url == source }
+            browser.handleTab(.new)
+            let other = browser.activePane
+            other.open(path: note.path, edit: true)
+            try await waitFor { other.fileEditor?.displayURL == note }
+            try sendEditorKeys("3o!", in: window)
+            let original = try #require(other.fileEditor)
+            let typed = original.model.text
+            browser.handleTab(.previous)
+            try #require(original.model.mode == .insert && browser.activePane === pane)
+            try await waitFor { browser.preview.markdownSource?.contains("note.md") == true }
+            let web = try #require(browser.preview.markdownPage)
+            try await click("a", in: web, modifiers: .command)
+            try await waitFor { browser.activePane.fileEditor?.displayURL == note }
+            let editor = try #require(browser.activePane.fileEditor)
+            #expect(editor !== original && editor.document === original.document)
+            #expect(editor.model.text == typed && editor.model.row == 3)
+        }
+    }
+
+    @Test func markdownControlClickKeepsMenusAndCancelsDraggedLink() async throws {
+        let host = MenuWindow()
+        try await withBrowser(window: host) { browser, window in
+            let pane = browser.activePane
+            let source = URL(filePath: pane.directoryPath).appending(component: "index.md")
+            try Data("[URL](https://example.invalid)\n\n[文書のリンク](0.rtf)".utf8).write(to: source)
+            pane.open(path: source.path)
+            try await waitFor { pane.previewEntry?.url == source }
+            _ = try await previewSource(browser.preview)
+            let web = try #require(browser.preview.markdownPage)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let urlPoint = try await gitMousePoint("p:first-child a", in: web)
+            try host.rightClick(at: urlPoint, control: true)
+            host.sendEvent(try #require(NSEvent.mouseEvent(with: .leftMouseDragged,
+                location: NSPoint(x: urlPoint.x + 8, y: urlPoint.y), modifierFlags: .control,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+            #expect(try await host.clickedMenu().commandTitles == ["コピー", "リンクを開く", "リンクをコピー"])
+            let point = try await gitMousePoint("p:last-child a", in: web)
+            try host.rightClick(at: point)
+            #expect(try await host.clickedMenu().commandTitles == ["コピー"])
+            host.lastMenu = nil
+            try await click("p:last-child a", in: web, dragging: true, modifiers: .control)
+            await host.expectNoMenu()
+            try host.rightClick(at: point, control: true)
+            await host.expectNoMenu()
+            #expect(!browser.hasOtherTabs)
+            let shifted = NSPoint(x: point.x + 1, y: point.y + 1)
+            for type in [NSEvent.EventType.leftMouseDragged, .leftMouseUp] {
+                host.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: shifted, modifierFlags: .control,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 0)))
+            }
+            try await waitFor { browser.hasOtherTabs && browser.activePane.fileEditor?.displayURL.lastPathComponent == "0.rtf" }
+            #expect(browser.panes.count == 2)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func markdownWikiClickChoosesDuplicateAndKeepsHeading(newTab: Bool) async throws {
+        try await withBrowser(window: PreviewClickWindow()) { browser, window in
             let pane = browser.activePane
             let root = URL(filePath: pane.directoryPath)
             try FileManager.default.createDirectory(at: root.appending(component: ".obsidian"), withIntermediateDirectories: false)
@@ -287,11 +401,21 @@ import WebKit
             let web = try #require(browser.preview.markdownPage)
             try await click("p a", in: web)
             try await waitFor { try status(pane).contains("不在 がVaultに見つかりません") }
-            try await click("p:last-child a", in: web)
+            try await click("p:last-child a", in: web, modifiers: newTab ? .control : [])
             try await waitFor { pane.isChoosingLocation }
+            let count = pane.table.numberOfRows
+            if newTab {
+                try Data().write(to: root.appending(component: "追加.md"))
+                pane.reload()
+            }
             try sendEditorKeys("\r", in: window)
-            try await waitFor { pane.fileEditor?.displayURL.path.hasSuffix("/a/ノート.md") == true }
-            #expect(pane.fileEditor?.model.row == 1)
+            try await waitFor { browser.activePane.fileEditor?.displayURL.path.hasSuffix("/a/ノート.md") == true }
+            #expect(browser.activePane.fileEditor?.model.row == 1)
+            #expect(browser.hasOtherTabs == newTab)
+            if newTab {
+                browser.handleTab(.previous)
+                try await waitFor { !pane.isLoading && pane.table.numberOfRows == count + 1 }
+            }
         }
     }
 

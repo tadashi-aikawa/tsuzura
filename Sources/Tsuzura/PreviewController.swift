@@ -789,9 +789,14 @@ final class PreviewController: NSViewController {
         }
     }
 
-    func contextMenu(at point: NSPoint, in source: NSView, for pane: PaneController) async -> NSMenu? {
+    enum ContextAction {
+        case menu(NSMenu)
+        case openInTab(@MainActor () -> Void)
+    }
+
+    func contextAction(at point: NSPoint, in source: NSView, for pane: PaneController, controlClick: Bool) async -> ContextAction? {
         let revision = textRevision
-        let current = { [weak self, weak source, weak pane] in
+        let current: @MainActor () -> Bool = { [weak self, weak source, weak pane] in
             guard let self, let source, let pane else { return false }
             return pane.isActivePane && source.window != nil && !source.isHiddenOrHasHiddenAncestor && textRevision == revision
         }
@@ -802,7 +807,16 @@ final class PreviewController: NSViewController {
             guard let hit = try? await web.callAsyncJavaScript("return previewContext(x, y)",
                 arguments: ["x": point.x, "y": y], in: nil, contentWorld: .defaultClient) as? [String: Any] else { return nil }
             selected = hit["selected"] as? Bool == true
-            if markdownPage === web, let href = hit["link"] as? String { link = Self.webLink(href) }
+            if markdownPage === web, let href = hit["link"] as? String {
+                link = Self.webLink(href)
+                if controlClick, link == nil, !href.hasPrefix("#"), !href.hasPrefix("[[#"),
+                   let url = displayedMarkdown?.url, linkRevision != nil, current() {
+                    return .openInTab { [weak pane] in
+                        guard current() else { return }
+                        pane?.openPreviewDocument(href, from: url, newTab: true, current: current)
+                    }
+                }
+            }
         } else if let text = source as? PreviewTextView {
             selected = text.selectedRange().length > 0
         } else { return nil }
@@ -822,7 +836,7 @@ final class PreviewController: NSViewController {
                 if current() { pane?.copyPreviewLink(link) }
             }
         }
-        return menu
+        return .menu(menu)
     }
 
     // WKUserContentControllerがハンドラーを保持するため、プレビューは弱参照にする。
@@ -839,10 +853,11 @@ final class PreviewController: NSViewController {
                   let data = message.body as? [String: Any], let revision = data["revision"] as? Int,
                   revision == preview.linkRevision, let target = data["target"] as? String else { return }
             let pane = browser.activePane
+            let newTab = data["newTab"] as? Bool == true
             if let url = PreviewController.webLink(target) {
-                pane.openExternally(url)
+                if !newTab { pane.openExternally(url) }
             } else {
-                pane.openPreviewDocument(target, from: source) { [weak preview, weak web] in
+                pane.openPreviewDocument(target, from: source, newTab: newTab) { [weak preview, weak web] in
                     preview?.linkRevision == revision && preview?.markdownPage === web && web?.window != nil
                 }
             }

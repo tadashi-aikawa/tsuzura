@@ -399,10 +399,11 @@ document.addEventListener("click", event => {
     const link = pressedLink;
     pressedLink = null;
     if (!link || !event.isTrusted || event.button !== 0 || event.detail !== 1 || event.ctrlKey ||
-        event.shiftKey || event.altKey || event.metaKey || link !== event.target.closest("a") ||
+        event.shiftKey || event.altKey || link !== event.target.closest("a") ||
         !window.getSelection().isCollapsed || !previewLinks.has(link)) return;
     event.preventDefault();
     const target = previewLinks.get(link);
+    if (event.metaKey && /^(?:https?:|#|\[\[#)/i.test(target)) return;
     // 同じ文書の見出しへはプレビューだけをスクロールする。
     if (target.startsWith("#") || target.startsWith("[[#")) {
         const wiki = target.startsWith("[[");
@@ -428,7 +429,7 @@ document.addEventListener("click", event => {
         }
         return;
     }
-    window.webkit.messageHandlers.previewLink.postMessage({ revision: linkRevision, target });
+    window.webkit.messageHandlers.previewLink.postMessage({ revision: linkRevision, target, newTab: event.metaKey });
 });
 
 function previewSelection() {
