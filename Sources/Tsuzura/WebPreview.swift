@@ -86,7 +86,7 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
     // patches は、表示中のMarkdownと比べて変わったところだけを差し替える。
     // retriesImages は、patches でも読めなかった画像だけはもう一度読む。
     func render(_ preview: FileTextPreview, at url: URL, markdown: Bool, language: String?, keepsScroll: Bool,
-                patches: Bool = false, retriesImages: Bool = false) async throws {
+                patches: Bool = false, retriesImages: Bool = false, revision: Int = 0) async throws {
         try await prepareIfNeeded()
         try Task.checkCancellation()
         // 一部だけの差し替えでは選択範囲が残ることがある。消えていれば、⌘Cの問い合わせが空を返す。
@@ -98,9 +98,9 @@ final class WebPreview: WKWebView, WKNavigationDelegate {
             base.path = url.path
             guard let imageBase = base.string else { throw URLError(.badURL) }
             images.lookup = MarkdownImageLookup(directory: url.deletingLastPathComponent())
-            try await runScript("return renderMarkdown(source, keepsScroll, imageBase, patches, retriesImages)",
+            try await runScript("return renderMarkdown(source, keepsScroll, imageBase, patches, retriesImages, revision)",
                                 arguments: ["source": preview.text, "keepsScroll": keepsScroll, "imageBase": imageBase,
-                                            "patches": patches, "retriesImages": retriesImages])
+                                            "patches": patches, "retriesImages": retriesImages, "revision": revision])
         } else {
             try await runScript("return renderSource(source, language, position)",
                                 arguments: ["source": preview.text, "language": language ?? "",

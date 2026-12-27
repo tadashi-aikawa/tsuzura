@@ -71,6 +71,7 @@ package struct EditorWikiLink: Equatable, Sendable {
     package let headings: [String]
     /// gF で読んだ。`[[a.md:12]]` の行番号を使う。
     let readsLine: Bool
+    private let markdownFragment: Bool
 
     // プレビュー(markdown-preview.js の wikiPattern)と同じ書き方を読む。表の中の `\|` も別名の区切りにする。
     private static let pattern = try? NSRegularExpression(pattern: #"\[\[([^\[\]\n|]+?)(?:\\?\|[^\[\]\n]*)?\]\]"#)
@@ -80,7 +81,12 @@ package struct EditorWikiLink: Equatable, Sendable {
         let text = line as NSString
         guard let match = Self.pattern?.matches(in: line, range: NSRange(location: 0, length: text.length))
             .first(where: { NSLocationInRange(cursor, $0.range) }) else { return nil }
-        let parts = text.substring(with: match.range(at: 1)).split(separator: "#", omittingEmptySubsequences: false)
+        self.init(target: text.substring(with: match.range(at: 1)), readsLine: readsLine)
+    }
+
+    package init?(target: String, readsLine: Bool = false, markdownFragment: Bool = false) {
+        self.markdownFragment = markdownFragment
+        let parts = target.split(separator: "#", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
         path = parts[0]
         headings = parts.dropFirst().filter { !$0.isEmpty }
@@ -192,7 +198,7 @@ package struct EditorWikiLink: Equatable, Sendable {
     package func headingLine(in text: String) -> Int? {
         // `#^id` は見出しではなく、段落に付けた目印を指す。
         guard !headings.contains(where: { $0.hasPrefix("^") }) else { return nil }
-        var wanted = headings.map(Self.normalized)[...]
+        var wanted = headings.map(normalized)[...]
         var fence: Substring?
         for (index, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             let indent = line.prefix { $0 == " " }.count
@@ -205,7 +211,7 @@ package struct EditorWikiLink: Equatable, Sendable {
             } else if mark != "#" {
                 // コードブロックの中にある `# コメント` を見出しにしない。
                 if run.count >= 3, mark == "~" || !rest.contains("`") { fence = run }
-            } else if run.count <= 6, rest.first?.isWhitespace == true, let next = wanted.first, Self.normalized(rest) == next {
+            } else if run.count <= 6, rest.first?.isWhitespace == true, let next = wanted.first, normalized(rest) == next {
                 wanted.removeFirst()
                 if wanted.isEmpty { return index + 1 }
             }
@@ -213,8 +219,14 @@ package struct EditorWikiLink: Equatable, Sendable {
         return nil
     }
 
-    // Obsidianは、リンクに書けない `#` や `|` などの記号を空白にして見出しを照合する。
-    private static func normalized(_ heading: some StringProtocol) -> String {
-        heading.lowercased().split { $0.isWhitespace || "!\"#$%&()*+,.:;<=>?@^`{|}~/[]\\".contains($0) }.joined(separator: " ")
+    private func normalized(_ heading: some StringProtocol) -> String {
+        if markdownFragment {
+            // Markdownの見出しではハイフンを残し、空白をハイフンにする。
+            return heading.trimmingCharacters(in: .whitespaces).lowercased()
+                .replacingOccurrences(of: #"[^\p{L}\p{M}\p{N}\s_-]"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\s"#, with: "-", options: .regularExpression)
+        }
+        // Obsidianはリンクに書けない記号を空白にして見出しを照合する。
+        return heading.lowercased().split { $0.isWhitespace || "!\"#$%&()*+,.:;<=>?@^`{|}~/[]\\".contains($0) }.joined(separator: " ")
     }
 }

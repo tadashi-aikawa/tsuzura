@@ -1182,7 +1182,9 @@ class BrowserWindow: NSWindow {
             self.mousePress = nil
             if case .preview = mousePress {
                 sendAppKitEvent(event)
-                (windowController as? BrowserWindowController)?.focusActivePane()
+                if let browser = windowController as? BrowserWindowController, !browser.preview.showsMarkdownCandidate {
+                    browser.focusActivePane()
+                }
                 return
             }
             if case .path(let path, let bounds) = mousePress, bounds.contains(event.locationInWindow) {
@@ -1250,7 +1252,8 @@ class BrowserWindow: NSWindow {
                 mousePress = .preview
                 sendAppKitEvent(event)
                 // AppKitの同期トラッキングがmouseUpまで消費した場合にもフォーカスを戻す。
-                if NSEvent.pressedMouseButtons & 1 == 0 { browser.focusActivePane() }
+                // 候補の入力を閉じると、WebKitからクリックが届く前にプレビューが切り替わる。
+                if NSEvent.pressedMouseButtons & 1 == 0, !browser.preview.showsMarkdownCandidate { browser.focusActivePane() }
                 return
             }
             browser.dispatchPaneClick {

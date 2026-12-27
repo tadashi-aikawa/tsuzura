@@ -51,6 +51,7 @@ final class PreviewController: NSViewController {
     private(set) var pending: Task<Void, Never>?
     private var requested: FileEntry?
     private var isCandidate = false
+    var showsMarkdownCandidate: Bool { isCandidate && markdownPage != nil }
     private var changes: GitChangePreview?
     private var changeRead: Task<Void, Never>?
     private(set) var changePage: WebPreview?
@@ -72,6 +73,7 @@ final class PreviewController: NSViewController {
     var isUpdating: Bool { pending != nil || folderRead != nil || textRead != nil || imageRead != nil || changeRead != nil }
     private var textScroll: NSScrollView?
     private var textRevision = 0
+    private var linkRevision: Int?
     private(set) var webPreview: WebPreview?
     private var displayedMarkdown: WebRender?
     private(set) var markdownSource: String?
@@ -652,6 +654,7 @@ final class PreviewController: NSViewController {
     private func sharedWebPreview() -> WebPreview {
         if let webPreview { return webPreview }
         let web = makeWebPreview()
+        web.configuration.userContentController.add(LinkHandler(self), contentWorld: .defaultClient, name: "previewLink")
         installMedia(web)
         webPreview = web
         web.processTerminated = { [weak self, weak web] in
@@ -715,6 +718,8 @@ final class PreviewController: NSViewController {
 
     private func renderWebPreview(_ render: WebRender, draft: FileTextPreview? = nil) async {
         textRevision += 1
+        let revision = textRevision
+        linkRevision = nil
         let web = sharedWebPreview()
         // 保存していない変更があるファイルは、開き直しても外で書き換えられても、エディターの本文を表示する。
         let draft = draft ?? currentDraft()
@@ -725,7 +730,7 @@ final class PreviewController: NSViewController {
             defer { textRevision += 1 }
             try await web.render(preview, at: render.url, markdown: render.markdown,
                                  language: render.grammar, keepsScroll: render.keepsScroll, patches: render.patches,
-                                 retriesImages: draft == nil)
+                                 retriesImages: draft == nil, revision: revision)
             guard !Task.isCancelled, webPreview === web else { return }
             hasDraftOnPage = draft != nil
             drawingDraft = false
@@ -733,6 +738,7 @@ final class PreviewController: NSViewController {
             textScroll?.isHidden = true
             web.isHidden = false
             displayedMarkdown = render.markdown ? render : nil
+            linkRevision = render.markdown ? revision : nil
             markdownSource = render.markdown ? preview.text : nil
             if render.markdown {
                 markdownScroll?.didRender(keepingScroll: render.keepsScroll, draft: render.patches)
@@ -819,7 +825,31 @@ final class PreviewController: NSViewController {
         return menu
     }
 
-    // プレビューのリンクは遷移を無効にしている。外部アプリへ任意のスキームやパスを渡さない。
+    // WKUserContentControllerがハンドラーを保持するため、プレビューは弱参照にする。
+    private final class LinkHandler: NSObject, WKScriptMessageHandler {
+        weak var preview: PreviewController?
+        init(_ preview: PreviewController) { self.preview = preview }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let preview, message.frameInfo.isMainFrame,
+                  let web = preview.markdownPage, web === message.webView, !web.isHiddenOrHasHiddenAncestor,
+                  let browser = web.window?.windowController as? BrowserWindowController,
+                  browser.preview === preview, web.window?.attachedSheet == nil,
+                  let source = preview.displayedMarkdown?.url,
+                  let data = message.body as? [String: Any], let revision = data["revision"] as? Int,
+                  revision == preview.linkRevision, let target = data["target"] as? String else { return }
+            let pane = browser.activePane
+            if let url = PreviewController.webLink(target) {
+                pane.openExternally(url)
+            } else {
+                pane.openPreviewDocument(target, from: source) { [weak preview, weak web] in
+                    preview?.linkRevision == revision && preview?.markdownPage === web && web?.window != nil
+                }
+            }
+        }
+    }
+
+    // 外部アプリへ任意のスキームやパスを渡さない。
     private static func webLink(_ value: String) -> URL? {
         guard !value.contains(where: \.isWhitespace), !value.contains("\\"),
               !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),

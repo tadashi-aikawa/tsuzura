@@ -1,4 +1,17 @@
-const markdown = markdownit({ html: true });
+const markdown = markdownit({ html: true, linkify: true });
+// ファイル名やメールアドレスをWebのリンクと取り違えない。
+markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
+// 原文でASCIIの範囲だけを自動判定に渡す。URLの直後の日本語をホスト名やパスに含めない。
+const urlMatcher = markdownit().linkify;
+for (const schema of ["http:", "https:"]) {
+    markdown.linkify.add(schema, {
+        validate(text, position) {
+            const ascii = /^[!-~]+/.exec(text.slice(position))?.[0];
+            const match = ascii && urlMatcher.matchAtStart(schema + ascii);
+            return match ? match.raw.length - schema.length : 0;
+        }
+    });
+}
 
 const quoteMarker = /^\[!([a-z][\w-]*)\]([+-]?)(?:[ \t]+(.*))?$/i;
 const mkdocsMarker = /^!!!\s+([a-z][\w-]*)(?:\s*(?:"([^"]*)"|'([^']*)'))?$/i;
@@ -214,6 +227,7 @@ markdown.inline.ruler.before("link", "wikilink", (state, silent) => {
     const heading = sections.join(" > ");
     const label = [filename, heading.startsWith("^") ? "" : heading].filter(Boolean).join(" > ");
     const token = state.push("wikilink", state.linkLevel ? "span" : "a", 0);
+    token.markup = target;
     token.content = alias || label || (heading.startsWith("^") ? heading.slice(1) : target);
     if (match[1] && /\.(?:avif|bmp|gif|heic|ico|jpe?g|png|svg|tiff?|webp)$/i.test(path)
         && !/^[a-z][a-z\d+.-]*:|^\/\/|\\/i.test(path)) {
@@ -224,7 +238,7 @@ markdown.inline.ruler.before("link", "wikilink", (state, silent) => {
     return true;
 });
 markdown.renderer.rules.wikilink = (tokens, index) => {
-    const { content, meta, tag } = tokens[index];
+    const { content, meta, tag, markup } = tokens[index];
     let body = markdown.utils.escapeHtml(content);
     if (meta) {
         const path = meta.path.split("/").map(encodeURIComponent).join("/");
@@ -232,7 +246,8 @@ markdown.renderer.rules.wikilink = (tokens, index) => {
         const height = meta.size?.[2] ? ' height="' + meta.size[2] + '"' : "";
         body = '<img data-wiki src="' + markdown.utils.escapeHtml(path) + '" alt="' + body + '"' + width + height + '>';
     }
-    return tag === "span" ? "<span>" + body + "</span>" : '<a role="link" aria-disabled="true">' + body + '</a>';
+    const target = meta ? "" : ' data-wiki-target="' + markdown.utils.escapeHtml(markup) + '"';
+    return tag === "span" ? "<span>" + body + "</span>" : "<a" + target + ">" + body + "</a>";
 };
 
 const htmlNamespace = "http://www.w3.org/1999/xhtml";
@@ -365,8 +380,56 @@ function localImageURL(path, base, wiki) {
     return url.href;
 }
 
-// 表示するDOMにはhrefを置かず、右クリックした要素の行き先だけをAppKitへ返す。
+// 表示するDOMにはhrefを置かない。リンク先は描画用のワールドだけで扱う。
 const previewLinks = new WeakMap();
+let linkRevision, pressedLink;
+
+function canFollowLink(href) {
+    if (!href || /^[\s]|[\s]$|^\/\/|[\\\x00-\x1f]/.test(href)) return false;
+    if (!/^[a-z][a-z\d+.-]*:/i.test(href)) return true;
+    if (!/^https?:\/\/[^/\s?#@]+(?:[/?#]|$)/i.test(href) || /\s/.test(href)) return false;
+    const url = URL.parse(href);
+    return !!url?.hostname && !url.username && !url.password;
+}
+
+document.addEventListener("mousedown", event => {
+    pressedLink = event.isTrusted && event.button === 0 ? event.target.closest("a") : null;
+});
+document.addEventListener("click", event => {
+    const link = pressedLink;
+    pressedLink = null;
+    if (!link || !event.isTrusted || event.button !== 0 || event.detail !== 1 || event.ctrlKey ||
+        event.shiftKey || event.altKey || event.metaKey || link !== event.target.closest("a") ||
+        !window.getSelection().isCollapsed || !previewLinks.has(link)) return;
+    event.preventDefault();
+    const target = previewLinks.get(link);
+    // 同じ文書の見出しへはプレビューだけをスクロールする。
+    if (target.startsWith("#") || target.startsWith("[[#")) {
+        const wiki = target.startsWith("[[");
+        let name = wiki ? target.slice(3, -2) : target.slice(1);
+        if (!wiki) {
+            try { name = decodeURIComponent(name); } catch { return; }
+        }
+        if (!name) { window.scrollTo(0, 0); return; }
+        const normalize = wiki
+            ? text => text.toLowerCase().replace(/[\s!"#$%&()*+,.:;<=>?@^`{|}~\/\[\]\\]+/g, " ").trim()
+            : text => text.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
+        const wanted = (wiki ? name.split("#") : [name]).map(normalize);
+        const heading = [...document.querySelectorAll("h1,h2,h3,h4,h5,h6")].find(node => {
+            if (normalize(node.textContent) !== wanted[0]) return false;
+            wanted.shift();
+            return !wanted.length;
+        });
+        if (heading) {
+            for (let el = heading.parentElement; el; el = el.parentElement) {
+                if (el.tagName === "DETAILS") el.open = true;
+            }
+            heading.scrollIntoView();
+        }
+        return;
+    }
+    window.webkit.messageHandlers.previewLink.postMessage({ revision: linkRevision, target });
+});
 
 function previewSelection() {
     const selection = window.getSelection();
@@ -426,10 +489,11 @@ function copyMarkup(node, parent, context) {
             clean.setAttribute("alt", node.alt);
         }
         if (tag === "a") {
-            const href = node.getAttribute("href");
-            if (href) previewLinks.set(clean, href);
+            const wiki = node.getAttribute("data-wiki-target");
+            const href = wiki ? "[[" + wiki + "]]" : node.getAttribute("href");
             clean.setAttribute("role", "link");
-            clean.setAttribute("aria-disabled", "true");
+            if (canFollowLink(href)) previewLinks.set(clean, href);
+            else clean.setAttribute("aria-disabled", "true");
         }
         if (tag === "details" && node.hasAttribute("open")) clean.setAttribute("open", "");
         if (tag === "code" && /^language-[\w.+#-]+$/.test(node.className)) clean.className = node.className;
@@ -841,7 +905,7 @@ function reusableMedia(body, kept, mermaidBlocks) {
 
 // patches は、編集しているファイルを描き直すとき。変わったところだけを差し替える。
 // retriesImages は、読めなかった画像をもう一度読むとき。patches が偽なら、いつも読み直す。
-async function renderMarkdown(source, keepsScroll, imageBase, patches, retriesImages) {
+async function renderMarkdown(source, keepsScroll, imageBase, patches, retriesImages, revision) {
     const generation = ++renderGeneration;
     const fragment = document.createDocumentFragment();
     const lines = [];
@@ -939,6 +1003,8 @@ async function renderMarkdown(source, keepsScroll, imageBase, patches, retriesIm
         document.body.replaceChildren(fragment);
         window.scrollTo(0, top);
     }
+    pressedLink = null;
+    linkRevision = revision;
     rememberBlocks(blocks, kept);
     const colored = codeToColor(document.querySelectorAll(languageCode));
     clearColorsExcept(colored);

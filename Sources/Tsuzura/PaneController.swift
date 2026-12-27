@@ -2555,6 +2555,84 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                                             home: home, in: state.fileSystem) != nil
     }
 
+    /// リンク先をTSUZURAの中だけで開く。編集できないファイルも外部アプリには渡さない。
+    func openPreviewDocument(_ target: String, from source: URL, current: @escaping @MainActor () -> Bool) {
+        let wiki: EditorWikiLink?
+        let path: String
+        let heading: EditorWikiLink?
+        if target.hasPrefix("[["), target.hasSuffix("]]") {
+            guard let link = EditorWikiLink(target: String(target.dropFirst(2).dropLast(2))) else { return }
+            wiki = link
+            path = link.path
+            heading = link
+        } else {
+            guard let parts = URLComponents(string: target), parts.scheme == nil, parts.host == nil,
+                  !target.hasPrefix("//") else { return }
+            wiki = nil
+            path = parts.path
+            heading = parts.fragment.flatMap { EditorWikiLink(target: "#" + $0, markdownFragment: true) }
+        }
+        guard !path.isEmpty, !path.hasPrefix("//"), !path.contains("\\"),
+              !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
+              !isClosed, !savingEditor, canOpenExternalPath() else { return }
+        let pull = operations.pullGeneration
+        guard canFollowPreviewLink(since: pull) else { return }
+        cancelExternalOpen()
+        cancelFileJump()
+        externalOpenTask = Task { [weak self, fs = state.fileSystem, home] in
+            defer { if !Task.isCancelled { self?.externalOpenTask = nil } }
+            let destination: PathDestination?
+            if let wiki, let target = await wiki.find(from: source) {
+                guard let self, !Task.isCancelled, current(), isActivePane, canFollowPreviewLink(since: pull) else { return }
+                guard case .found(let matches) = target else {
+                    reportWikiFailure(target, link: wiki)
+                    return
+                }
+                guard let url = matches.only else {
+                    cancelInput()
+                    beginLocationEntry(.wikiLink, wiki: (wiki, matches))
+                    return
+                }
+                guard await matches.stillContains(url) else {
+                    if !Task.isCancelled, current(), isActivePane { setStatus(Self.changedWikiLink(wiki)) }
+                    return
+                }
+                destination = .file(url)
+            } else {
+                let folder = source.deletingLastPathComponent()
+                var paths = [EditorLink.Candidate(path)]
+                if wiki != nil && !path.lowercased().hasSuffix(".md") { paths.append(.init(path + ".md")) }
+                destination = await EditorLink.destination(of: paths, from: [folder], home: home, in: fs)?.destination
+            }
+            let (found, file) = await Self.readLinked(destination, in: fs)
+            guard let self, !Task.isCancelled, current(), isActivePane else { return }
+            let line = if let heading { await headingLine(of: heading, at: found, file: file) } else { nil as Int? }
+            guard !Task.isCancelled, current(), isActivePane, !isClosed, !savingEditor,
+                  canOpenExternalPath(), canFollowPreviewLink(since: pull) else { return }
+            guard let found else { setStatus("\(path) が見つかりません"); return }
+            cancelInput()
+            if let editor = fileEditor {
+                openFromEditor(found, file: file, line: line, editor: editor)
+            } else if case .file(let url) = found, moveToOpenEditor(url, file, line: line) {
+                return
+            } else if gitView != nil {
+                workspace?.openListingTab?()?.open(found, edit: true, line: line, closesWithFile: true)
+            } else {
+                view.window?.makeFirstResponder(table)
+                open(found, edit: true, line: line)
+            }
+        }
+    }
+
+    private func canFollowPreviewLink(since generation: UInt64) -> Bool {
+        guard operations.pulling == nil else { setStatus("\(operations.treeOperation)中は開けません"); return false }
+        guard generation == operations.pullGeneration else {
+            setStatus("\(operations.treeOperation)と重なったため開けません")
+            return false
+        }
+        return true
+    }
+
     /// エディターの gf・gF・gx。相対パスは編集中のファイルのフォルダ、作業ツリーのルートの順で探す。
     private func openLink(_ link: EditorLink, externally: Bool, from editor: FileEditorView) {
         let paths: [EditorLink.Candidate]
@@ -2617,11 +2695,18 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .found:
                 guard let destination else { setStatus(Self.changedWikiLink(link)); return }
                 openFromEditor(destination, file: file, line: line, editor: editor)
-            case .missing: setStatus("\(link.path) がVaultに見つかりません")
-            case .outsideVault: setStatus("\(link.path) はVaultの外を指しています")
-            case .incomplete: setStatus("Vaultのファイルが多いため、\(link.path) を探しきれません")
-            case .undecidedVault: setStatus("Vaultの場所を時間内に確かめられないため、\(link.path) を開けません")
+            case let target?: reportWikiFailure(target, link: link)
             }
+        }
+    }
+
+    private func reportWikiFailure(_ target: EditorWikiLink.Target, link: EditorWikiLink) {
+        switch target {
+        case .missing: setStatus("\(link.path) がVaultに見つかりません")
+        case .outsideVault: setStatus("\(link.path) はVaultの外を指しています")
+        case .incomplete: setStatus("Vaultのファイルが多いため、\(link.path) を探しきれません")
+        case .undecidedVault: setStatus("Vaultの場所を時間内に確かめられないため、\(link.path) を開けません")
+        case .source, .found: break
         }
     }
 
@@ -3761,7 +3846,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         let input = PathInput(selectedPath ?? text, directory: entry.directory, home: home)
         let edit = entry.kind == .editorHistory
         // エディターとGitビューで選んだファイルは、一覧を経ずにエディターで開く。
-        let opensEditor = opensLocationElsewhere || entry.opensRightPane && (edit || grepOffset != nil)
+        let opensEditor = entry.wiki != nil || opensLocationElsewhere || entry.opensRightPane && (edit || grepOffset != nil)
         // 右に一覧を開くときも、別名で編集中のファイルなら分割せずに既存のエディターへ移る。
         let findsEditor = opensEditor || edit || entry.opensRightPane
         let readsFile = opensEditor || entry.opensRightPane && operations.hasOpenEditor
@@ -3861,6 +3946,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             // 表示を終える前に控える。全文検索で開いた編集画面も、閉じると表示の開き元へ戻る。
             let closesWithFile = mediaView != nil && closesWithFile
             let target = openLocationTarget(for: entry)
+            if target === self, entry.wiki != nil {
+                open(destination, edit: true, line: line)
+                return
+            }
             if let file {
                 let opened = target?.replaceEditor(with: file, gitPath: gitPath)
                 moveCursor(in: opened, toFileOffset: grepOffset)

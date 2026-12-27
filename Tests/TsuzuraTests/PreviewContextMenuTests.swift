@@ -183,6 +183,230 @@ import WebKit
         }
     }
 
+    // 非表示ウィンドウではAppKitがクリックを配送しないので、WebKitのマウスイベントから通す。
+    private func click(_ selector: String, in web: WebPreview, dragging: Bool = false) async throws {
+        let window = try #require(web.window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let point = try await gitMousePoint(selector, in: web)
+        let types: [NSEvent.EventType] = dragging ? [.leftMouseDown, .leftMouseDragged, .leftMouseUp] : [.leftMouseDown, .leftMouseUp]
+        for type in types {
+            var location = point
+            if dragging { location.x += type == .leftMouseDown ? -12 : 12 }
+            let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            if window is PreviewClickWindow { window.sendEvent(event) }
+            else if type == .leftMouseDown { web.mouseDown(with: event) }
+            else if type == .leftMouseDragged { web.mouseDragged(with: event) }
+            else { web.mouseUp(with: event) }
+        }
+    }
+
+    private final class PreviewClickWindow: BrowserWindow {
+        override func sendAppKitEvent(_ event: NSEvent) {
+            guard let web = (windowController as? BrowserWindowController)?.preview.markdownPage else {
+                super.sendAppKitEvent(event)
+                return
+            }
+            switch event.type {
+            case .leftMouseDown: web.mouseDown(with: event)
+            case .leftMouseUp: web.mouseUp(with: event)
+            default: super.sendAppKitEvent(event)
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func markdownClickInCandidateKeepsInputUntilOpeningTheDocument(_ folder: Bool) async throws {
+        try await withBrowser(window: PreviewClickWindow()) { browser, window in
+            let pane = browser.activePane
+            let root = URL(filePath: pane.directoryPath)
+            let source = root.appending(component: "target.md")
+            let note = root.appending(component: folder ? "sub" : "next.md")
+            try Data("https://example.invalid/page\n\n[次](\(note.lastPathComponent))".utf8).write(to: source)
+            if folder { try FileManager.default.createDirectory(at: note, withIntermediateDirectories: false) }
+            else { try Data("next".utf8).write(to: note) }
+            var opened: [URL] = []
+            pane.openExternally = { opened.append($0) }
+            try sendEditorKeys("f", in: window)
+            let field = try #require(window.firstResponder as? NSTextView)
+            field.insertText("target", replacementRange: field.selectedRange())
+            try await waitFor { pane.selectedLocationPreview?.entry.path == source.path && browser.preview.showsMarkdownCandidate }
+            let web = try #require(browser.preview.markdownPage)
+            try await click("p a", in: web)
+            try await waitFor { !opened.isEmpty }
+            #expect(window.firstResponder === field && field.string == "target")
+            try await click("p:last-child a", in: web)
+            if folder {
+                try await waitFor { pane.directoryPath == note.path && !pane.isLoading }
+                #expect(window.firstResponder === pane.table)
+            } else {
+                try await waitFor { pane.fileEditor?.displayURL.path == note.path }
+            }
+            #expect(!pane.isChoosingLocation)
+        }
+    }
+
+    @Test(.enabled(if: GitWorktree.executable() != nil))
+    func markdownClickFromGitCandidateLeavesGraphAtRoot() async throws {
+        try await withBrowser(window: PreviewClickWindow()) { browser, window in
+            let root = try repository(browser.activePane)
+            let source = root.appending(component: "target.md")
+            let note = root.appending(path: "sub/next.md")
+            try FileManager.default.createDirectory(at: note.deletingLastPathComponent(), withIntermediateDirectories: false)
+            try Data("[次](sub/next.md)".utf8).write(to: source)
+            try Data("next".utf8).write(to: note)
+            let graph = try await openGraph(browser, window)
+            let pane = browser.activePane
+            try sendEditorKeys("f", in: window)
+            let field = try #require(window.firstResponder as? NSTextView)
+            field.insertText("target", replacementRange: field.selectedRange())
+            try await waitFor { pane.selectedLocationPreview?.entry.path == source.path && browser.preview.showsMarkdownCandidate }
+            let web = try #require(browser.preview.markdownPage)
+            try await click("a", in: web)
+            try await waitFor { browser.activePane.fileEditor?.displayURL.path == note.path }
+            #expect(browser.activePane !== pane && pane.gitView === graph && pane.directoryPath == root.path)
+        }
+    }
+
+    @Test func markdownWikiClickChoosesDuplicateAndKeepsHeading() async throws {
+        try await withBrowser { browser, window in
+            let pane = browser.activePane
+            let root = URL(filePath: pane.directoryPath)
+            try FileManager.default.createDirectory(at: root.appending(component: ".obsidian"), withIntermediateDirectories: false)
+            for name in ["a", "b"] {
+                let dir = root.appending(component: name)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                try Data("# 最初\n## 次\n".utf8).write(to: dir.appending(component: "ノート.md"))
+            }
+            let file = root.appending(component: "index.md")
+            try Data("[[不在]]\n\n[[ノート#次]]".utf8).write(to: file)
+            pane.open(path: file.path)
+            try await waitFor { pane.previewEntry?.url == file }
+            _ = try await previewSource(browser.preview)
+            let web = try #require(browser.preview.markdownPage)
+            try await click("p a", in: web)
+            try await waitFor { try status(pane).contains("不在 がVaultに見つかりません") }
+            try await click("p:last-child a", in: web)
+            try await waitFor { pane.isChoosingLocation }
+            try sendEditorKeys("\r", in: window)
+            try await waitFor { pane.fileEditor?.displayURL.path.hasSuffix("/a/ノート.md") == true }
+            #expect(pane.fileEditor?.model.row == 1)
+        }
+    }
+
+    @Test(arguments: ["[目次](#最後の見出し100)", "[[#親#最後の・見出し100%]]"])
+    func markdownDragSelectsTextAndAnchorScrollsOnlyThePreview(_ anchor: String) async throws {
+        try await withBrowser { browser, window in
+            let pane = browser.activePane
+            var opened: [URL] = []
+            pane.openExternally = { opened.append($0) }
+            let file = URL(filePath: pane.directoryPath).appending(component: "目次.md")
+            let source = "[リンクの文字を選択](https://example.invalid)\n\n\(anchor)\n\n# 親\n\n"
+                + String(repeating: "段落\n\n", count: 80) + "## 最後の・見出し100%\n"
+            try Data(source.utf8).write(to: file)
+            pane.open(path: file.path)
+            try await waitFor { pane.previewEntry?.url == file }
+            _ = try await previewSource(browser.preview)
+            let web = try #require(browser.preview.markdownPage)
+            try await click("p a", in: web, dragging: true)
+            try await waitFor { try await web.evaluateJavaScript("!getSelection().isCollapsed") as? Bool == true }
+            try await click("p:nth-child(2) a", in: web)
+            try await waitFor { try await web.evaluateJavaScript("scrollY > 0") as? Bool == true }
+            #expect(opened.isEmpty && pane.fileEditor == nil && pane.previewEntry?.url == file)
+            #expect(window.firstResponder === pane.table)
+        }
+    }
+
+    @Test func markdownClickKeepsEncodedURLAndSeparatesJapaneseText() async throws {
+        try await withBrowser { browser, _ in
+            let pane = browser.activePane
+            var opened: [URL] = []
+            pane.openExternally = { opened.append($0) }
+            let file = URL(filePath: pane.directoryPath).appending(component: "links.md")
+            let encoded = "https://example.invalid/%E3%82%82"
+            try Data("\(encoded)参照\n\nhttps://example.invalid/xとhttps://example.org/yを参照\n\n[日本語](https://example.invalid/も)".utf8).write(to: file)
+            pane.open(path: file.path)
+            try await waitFor { pane.previewEntry?.url == file }
+            _ = try await previewSource(browser.preview)
+            let web = try #require(browser.preview.markdownPage)
+            for selector in ["p:first-child a", "p:nth-child(2) a:first-of-type", "p:nth-child(2) a:last-of-type", "p:last-child a"] {
+                let count = opened.count
+                try await click(selector, in: web)
+                try await waitFor { opened.count > count }
+            }
+            #expect(opened.map(\.absoluteString) == [encoded, "https://example.invalid/x", "https://example.org/y", encoded])
+        }
+    }
+
+    @Test func markdownClickOpensWebAndLocalLinksWithoutNavigatingWebKit() async throws {
+        try await withBrowser { browser, window in
+            let pane = browser.activePane
+            var opened: [URL] = []
+            pane.openExternally = { opened.append($0) }
+            let root = URL(filePath: pane.directoryPath)
+            let file = root.appending(component: "links.md")
+            let note = root.appending(component: "別の 文書.md")
+            try Data("# 最初\n\n## 1. git-view・目的地\n".utf8).write(to: note)
+            try Data("""
+                [**外部**](https://example.invalid/?q=1#anchor)
+
+                詳細はhttps://example.invalid/plainを参照してください。
+
+                <a href="tsuzura://edit?path=/tmp/test">app</a>
+                <a href="https://user@example.invalid/">user</a>
+                <a href="file:///tmp/test">file</a>
+
+                [文書](別の%20文書.md#1-git-view目的地)
+                """.utf8).write(to: file)
+            pane.open(path: file.path)
+            try await waitFor { pane.previewEntry?.url == file }
+            _ = try await previewSource(browser.preview)
+            let web = try #require(browser.preview.markdownPage)
+            let cursors = try await web.evaluateJavaScript("[...document.querySelectorAll('a')].map(a => getComputedStyle(a).cursor)")
+            let values = try #require(cursors as? [String])
+            #expect(values.map { $0 == "pointer" } == [true, true, false, false, false, true])
+            try await web.runScript("document.querySelector('a').click()", arguments: [:])
+            for index in 1...3 { try await click("p:nth-child(3) a:nth-of-type(\(index))", in: web) }
+            try await click("a strong", in: web)
+            try await waitFor { !opened.isEmpty }
+            try await click("p:nth-child(2) a", in: web)
+            try await waitFor { opened.count >= 2 }
+            #expect(opened.map(\.absoluteString) == ["https://example.invalid/?q=1#anchor", "https://example.invalid/plain"])
+            #expect(window.firstResponder === pane.table)
+            #expect(try await web.evaluateJavaScript("document.querySelectorAll('a[href]').length") as? Int == 0)
+            try await click("p:last-child a", in: web)
+            try await waitFor { pane.fileEditor?.displayURL.path == note.path }
+            #expect(pane.fileEditor?.model.row == 2)
+            #expect(opened.count == 2)
+        }
+    }
+
+    @Test func markdownWikiClickPreservesUnsavedEditor() async throws {
+        try await withBrowser { browser, window in
+            let pane = browser.activePane
+            let root = URL(filePath: pane.directoryPath)
+            let folder = root.appending(component: "sub")
+            for dir in [root.appending(component: ".obsidian"), folder] {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            }
+            let file = root.appending(component: "index.md")
+            let note = folder.appending(component: "ノート.md")
+            try Data("[[ノート#次|別名]]\n".utf8).write(to: file)
+            try Data("# 最初\n## 次\n".utf8).write(to: note)
+            pane.open(path: file.path, edit: true)
+            try await waitFor { pane.fileEditor != nil }
+            try sendEditorKeys("A!\u{1b}", in: window)
+            try #require(pane.editorDirty)
+            try await waitFor { browser.preview.markdownSource?.contains("!") == true }
+            let web = try #require(browser.preview.markdownPage)
+            try await click("a", in: web)
+            try await waitFor { browser.activePane.fileEditor?.displayURL.path == note.path }
+            #expect(browser.activePane.fileEditor?.model.row == 1)
+            #expect(browser.activePane !== pane && pane.editorDirty)
+        }
+    }
+
     @Test func markdownOpensOnlyCheckedLinksAndRejectsOldMenus() async throws {
         let host = MenuWindow(), board = NSPasteboard.withUniqueName()
         try await withBrowser(window: host, pasteboard: board) { browser, window in

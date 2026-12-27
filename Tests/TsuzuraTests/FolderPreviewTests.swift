@@ -683,7 +683,7 @@ private final class DelayedTextRead {
             return document.body.firstElementChild.className === 'front-matter'
                 && document.querySelector('h1').textContent === '見出し'
                 && ['ul ol li', 'li.task input:checked', 'table td', 'blockquote strong', 's', 'pre code',
-                    'p > code', 'hr', 'a[aria-disabled=true]'].every(has)
+                    'p > code', 'hr', 'a[role=link]:not([aria-disabled])'].every(has)
                 && !has('a[href], script') && document.body.textContent.includes('<script>window.fromMarkdown = true</script>')
                 && window.fromMarkdown === undefined
                 && document.images.length === 2 && Array.from(document.images).every(i => i.naturalWidth === 2);
