@@ -135,7 +135,8 @@ final class KeymapView: NSView {
         ("移動と表示", [
             ("j  k or ↓  ↑", "下・上へ"),
             ("Space  j  k", "Git差分のある次・前の項目へ"),
-            ("gg  G or Home  End", "先頭・末尾へ"),
+            ("gg  G", "先頭・末尾へ"),
+            ("Home  End", "先頭・末尾へ"),
             ("PageUp  PageDown", "1ページ上・下へ"),
             (ListShortcut.parent.vim + " or - or ←", "親フォルダへ"),
             ("→", "フォルダに入る"),
@@ -143,7 +144,7 @@ final class KeymapView: NSView {
             (ListShortcut.external.vim, "既定のアプリで開く"),
             (ListShortcut.back.alternatives, "履歴を戻る"),
             (ListShortcut.forward.alternatives, "履歴を進む"),
-            (ListShortcut.hidden.vim + "  " + ListShortcut.preview.vim, "隠しファイル・プレビューの表示切替"),
+            (ListShortcut.hidden.vim + "  " + ListShortcut.preview.vim, "隠しファイル・プレビューの切替"),
             ([ListShortcut.oldest, .newest, .standard].map(\.vim).joined(separator: "  "), "更新の古い順・新しい順・標準"),
         ]),
         ("検索とパス入力", [

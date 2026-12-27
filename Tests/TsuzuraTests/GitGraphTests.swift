@@ -984,24 +984,37 @@ private func position(_ pane: PaneController) throws -> String {
         }
     }
 
-    @Test func keymapFitsWiderLabelsAtDefaultWindowSize() async throws {
+    // 優先言語に日本語が無いMacでは漢字が中国語のフォントになり、説明文の幅が広がる。
+    // どちらのフォントでも、既定の幅1120より12 pt狭いウィンドウで3列に収まることを確かめる。
+    @Test(arguments: ["ja", "zh-Hans"])
+    func keymapFitsThreeColumnsWithEitherKanjiFont(language: String) async throws {
         try await withBrowser(startupVisibleFrame: roomyVisibleFrame) { _, window in
             let host = try #require(window as? BrowserWindow)
-            host.showKeymap(.explorer)
-            let map = try #require(host.keymap)
-            let groups = try #require(map.scroll.documentView?.subviews)
-            try #require(groups.count == 5)
-            // フォントの違いで3列の合計が従来のパネル幅に収まらない場合。
-            for (index, width) in [(0, 311), (2, 310), (4, 330)] {
-                groups[index].frame.size.width = CGFloat(width)
+            let font = try #require(CTFontCreateUIFontForLanguage(.system, 12, language as CFString)) as NSFont
+            window.setContentSize(NSSize(width: 1120 - 12, height: 700))
+            for context in [KeymapView.Context.explorer, .git, .editor] {
+                host.showKeymap(context)
+                let map = try #require(host.keymap)
+                map.scroll.scrollerStyle = .legacy
+                let groups = try #require(map.scroll.documentView?.subviews)
+                for group in groups {
+                    let labels = group.subviews.compactMap { $0 as? NSTextField }
+                    for label in labels where label.font == .systemFont(ofSize: 12) {
+                        label.font = font
+                        label.sizeToFit()
+                    }
+                    group.frame.size.width = try #require(labels.map(\.frame.maxX).max())
+                }
+                map.needsLayout = true
+                window.contentView?.layoutSubtreeIfNeeded()
+                map.layoutSubtreeIfNeeded()
+                let name = Comment(rawValue: "\(context.rawValue) \(groups.map(\.frame))")
+                #expect(Set(groups.map(\.frame.minX)).count == 3, name)
+                #expect(groups.last.map { $0.frame.maxX <= map.scroll.contentSize.width } == true, name)
+                #expect(map.panel.frame.minX >= 12, name)
+                #expect(!map.scroll.hasVerticalScroller, name)
+                host.dismissKeymap()
             }
-            map.needsLayout = true
-            map.layoutSubtreeIfNeeded()
-            #expect(groups[0].frame.maxX < groups[2].frame.minX)
-            #expect(groups[2].frame.maxX < groups[4].frame.minX)
-            #expect(groups[4].frame.maxX <= map.scroll.contentSize.width)
-            #expect(map.panel.frame.minX >= 12)
-            #expect(!map.scroll.hasVerticalScroller)
         }
     }
 
