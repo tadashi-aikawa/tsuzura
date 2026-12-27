@@ -12,6 +12,7 @@ enum PaneFont {
     static private(set) var editor = defaultEditor
     static private(set) var preview = defaultPreview
     static private(set) var lineNumber = position
+    static private(set) var currentLineNumber = monospaced(ofSize: 11, weight: .semibold, digitsOnly: true)
     static private(set) var list = NSFont.systemFont(ofSize: 13)
     static private(set) var listBold = NSFont.boldSystemFont(ofSize: 13)
     static private(set) var fileMetadata = monospaced(ofSize: 12, digitsOnly: true)
@@ -82,6 +83,7 @@ enum PaneFont {
         editor = cascade(fonts[.editor] ?? []) ?? monospaced(ofSize: editorSize)
         editorJumpLabel = monospaced(ofSize: editorSize, weight: .bold)
         lineNumber = monospaced(ofSize: editorSize * 11 / 13, digitsOnly: true)
+        currentLineNumber = monospaced(ofSize: lineNumber.pointSize, weight: .semibold, digitsOnly: true)
         preview = cascade(fonts[.preview] ?? []) ?? monospaced(ofSize: CGFloat(settings[.preview]?.size ?? 12))
         let listSize = CGFloat(settings[.list]?.size ?? 13)
         let regular = fonts[.list] ?? [.systemFont(ofSize: listSize)]

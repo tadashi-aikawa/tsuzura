@@ -319,6 +319,8 @@ import Testing
             #expect(Array(editor.gitDiff.modified) == [1])
             #expect(Array(editor.gitDiff.deleted) == [3])
             window.contentView?.layoutSubtreeIfNeeded()
+            // 現在行の行番号を強調しても、左端の変更の印は残る。
+            try sendEditorKeys("j", in: window)
             let bitmap = try #require(editor.bitmapImageRepForCachingDisplay(in: editor.bounds))
             editor.cacheDisplay(in: editor.bounds, to: bitmap)
             @MainActor func pixel(_ row: Int, boundary: Bool = false) throws -> NSColor {
@@ -330,12 +332,13 @@ import Testing
             }
             let added = try pixel(4), modified = try pixel(1), deletion = try pixel(3, boundary: true)
             #expect(added.greenComponent > added.redComponent + 0.1)
+            #expect(modified.redComponent > modified.greenComponent)
             #expect(modified.greenComponent > modified.blueComponent + 0.1)
             #expect(deletion.redComponent > deletion.greenComponent + 0.2)
             let plain = try pixel(0)
             #expect(abs(plain.greenComponent - plain.redComponent) < 0.05)
 
-            try sendEditorKeys("x", in: window)
+            try sendEditorKeys("kx", in: window)
             try await waitFor { editor.gitDiff.modified.contains(0) }
             try sendEditorKeys("u", in: window)
             try await waitFor { Array(editor.gitDiff.modified) == [1] }

@@ -293,6 +293,66 @@ func fileEditorMovesByDisplayLinesAndKeepsLogicalJK(_ sample: String) async thro
     }
 }
 
+@Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+@MainActor func fileEditorHighlightsOnlyTheCurrentLineNumber(_ appearance: NSAppearance.Name) async throws {
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        window.appearance = NSAppearance(named: appearance)
+        let pane = browser.activePane
+        let file = try #require(pane.previewEntry?.url)
+        try Data(("first\n" + String(repeating: "x", count: 250) + "\nlast").utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { pane.fileEditor != nil }
+        let editor = try #require(pane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let gutter = try #require(editor.subviews.compactMap { $0 as? EditorLineNumbers }.first)
+        let text = editor.textView
+        let bitmap = try #require(gutter.bitmapImageRepForCachingDisplay(in: gutter.bounds))
+        @MainActor func highlighted(at offset: Int, x: CGFloat = 5) throws -> Bool {
+            let fragment = try #require(text.lineFragment(at: offset))
+            let y = gutter.convert(fragment, from: text).midY
+            let color = try #require(bitmap.colorAt(x: Int(x * CGFloat(bitmap.pixelsWide) / gutter.bounds.width),
+                y: Int(y * CGFloat(bitmap.pixelsHigh) / gutter.bounds.height))?.usingColorSpace(.sRGB))
+            return color.greenComponent > color.redComponent + 0.1
+        }
+        try sendEditorKeys("Vj", in: window)
+        gutter.cacheDisplay(in: gutter.bounds, to: bitmap)
+        #expect(try !highlighted(at: 0))
+        let start = editor.model.start(of: 1)
+        #expect(try !highlighted(at: start, x: 4))
+        #expect(try highlighted(at: start))
+        #expect(try highlighted(at: start, x: gutter.bounds.width - 2))
+        #expect(try !highlighted(at: start, x: gutter.bounds.width - 1))
+        #expect(try !highlighted(at: editor.model.start(of: 2) - 1))
+
+        try sendEditorKeys("\u{1b}Gi", in: window)
+        gutter.cacheDisplay(in: gutter.bounds, to: bitmap)
+        #expect(try highlighted(at: editor.model.start(of: 2)))
+        text.moveUp(nil)
+        gutter.cacheDisplay(in: gutter.bounds, to: bitmap)
+        #expect(try highlighted(at: editor.model.start(of: 1)))
+        #expect(try !highlighted(at: editor.model.start(of: 2)))
+
+        editor.active = false
+        gutter.cacheDisplay(in: gutter.bounds, to: bitmap)
+        #expect(try !highlighted(at: editor.model.start(of: 1)))
+    }
+}
+
+@Test @MainActor func fileEditorFitsWideCurrentLineNumbers() async throws {
+    defer { PaneFont.configure([:]) }
+    PaneFont.configure([.editor: .init(size: 30.7)])
+    try await withBrowser(fixtureExtension: "txt") { browser, window in
+        let file = try #require(browser.activePane.previewEntry?.url)
+        try Data(String(repeating: "x\n", count: 9999).utf8).write(to: file)
+        try sendEditorKeys("\r", in: window)
+        try await waitFor { browser.activePane.fileEditor != nil }
+        let editor = try #require(browser.activePane.fileEditor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let width = ("9999" as NSString).size(withAttributes: [.font: PaneFont.currentLineNumber]).width
+        #expect(editor.scrollView.frame.minX >= width + 9)
+    }
+}
+
 @Test @MainActor func fileEditorReflowsWhenLineNumbersGainADigit() async throws {
     try await withBrowser(fixtureExtension: "txt") { browser, window in
         let pane = browser.activePane

@@ -328,6 +328,7 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
             }
             updateSelectionColor()
             textView.needsDisplay = true
+            lineNumbers.needsDisplay = true
         }
     }
 
@@ -413,6 +414,8 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         clip.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrollBoundsChanged),
             name: NSView.boundsDidChangeNotification, object: clip)
+        NotificationCenter.default.addObserver(self, selector: #selector(insertionPointChanged),
+            name: NSTextView.didChangeSelectionNotification, object: textView)
         setupRegister()
         syntaxDrawing.editor = self
         render()
@@ -847,8 +850,14 @@ final class FileEditorView: NSView, @MainActor NSTextStorageDelegate {
         scrollVertically(to: contextOrigin(for: fragment, from: origin, moved: moved))
     }
 
+    // 挿入中は本文やスクロール位置が変わらず、AppKitの選択位置だけが動くことがある。
+    @objc private func insertionPointChanged() {
+        if model.mode == .insert { lineNumbers.needsDisplay = true }
+    }
+
     private func updateLineNumbers() {
-        let digit = ceil(("0" as NSString).size(withAttributes: [.font: PaneFont.lineNumber]).width)
+        let digit = ceil(max(("0" as NSString).size(withAttributes: [.font: PaneFont.lineNumber]).width,
+                             ("0" as NSString).size(withAttributes: [.font: PaneFont.currentLineNumber]).width))
         let width = CGFloat(max(2, String(model.lineCount).count)) * max(8, digit) + 10
         if lineNumberWidth.constant != width {
             resetVerticalColumns()
@@ -1307,11 +1316,21 @@ final class EditorLineNumbers: NSView {
         let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
         let chars = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let first = editor.model.line(at: chars.location), last = editor.model.line(at: NSMaxRange(chars))
-        let attrs: [NSAttributedString.Key: Any] = [.font: PaneFont.lineNumber,
-                                                     .foregroundColor: NSColor.secondaryLabelColor]
+        let cursor = editor.model.mode == .insert ? view.selectedRange().location : editor.model.cursor
+        let currentRow = editor.model.line(at: cursor)
+        let regular: [NSAttributedString.Key: Any] = [.font: PaneFont.lineNumber,
+                                                       .foregroundColor: NSColor.secondaryLabelColor]
+        let current: [NSAttributedString.Key: Any] = [.font: PaneFont.currentLineNumber,
+                                                       .foregroundColor: NSColor.white]
         for row in first...last {
             guard let fragment = view.lineBounds(for: row, in: editor.model) else { continue }
             let point = convert(fragment.origin, from: view)
+            let highlighted = editor.active && row == currentRow
+            if highlighted, let head = view.lineFragment(at: editor.model.start(of: row)) {
+                // 折り返した行も番号は先頭にだけ描く。左のGit差分と右の境界線は残す。
+                PaneStyle.cursor.setFill()
+                NSRect(x: 5, y: point.y, width: bounds.width - 6, height: head.height).fill()
+            }
             let diff = editor.gitDiff
             if diff.added.contains(row) || diff.modified.contains(row) {
                 (diff.added.contains(row) ? PaneStyle.gitAdded : PaneStyle.gitModified).setFill()
@@ -1322,6 +1341,7 @@ final class EditorLineNumbers: NSView {
                 drawDeletion(at: point.y + fragment.height)
             }
             let number = "\(row + 1)" as NSString
+            let attrs = highlighted ? current : regular
             number.draw(at: NSPoint(x: bounds.maxX - number.size(withAttributes: attrs).width - 4, y: point.y + 1),
                         withAttributes: attrs)
         }
