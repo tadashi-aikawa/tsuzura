@@ -11,7 +11,6 @@ package struct GitReset: Sendable {
     package let target: GitCommitGraph.Commit
     package let outgoing: Int
     package let incoming: Int
-    package let preview: [String]
     package var paths: [String] { changes.paths }
     package var unsafeMixed: [String] { changes.unsafeMixed }
     package var hasAdditions: Bool { changes.hasAdditions }
@@ -48,15 +47,12 @@ package struct GitReset: Sendable {
             guard counts.count == 2, let outgoing = Int(counts[0]), let incoming = Int(counts[1]) else {
                 throw GitViewError.invalidOutput
             }
-            let log = try read.git(["--no-replace-objects", "log", "-5", "--no-show-signature", "--no-notes",
-                                    "--no-decorate", "--color=never", "-z", "--format=%h %s", "\(hash)..\(head)", "--"])
-            let preview = try GitViewRead.records(log).map { String(decoding: $0, as: UTF8.self) }
             let changes = try Changes(read)
             guard try read.headBranch()?.utf8.elementsEqual(branch.utf8) == true, try read.headHash(on: branch) == head else {
                 throw GitSync.Failure("ブランチか先端が変わりました。グラフを読み直してください")
             }
             return Self(root: read.worktreeRoot, branch: String(branch.dropFirst("refs/heads/".count)), head: head,
-                        target: target, outgoing: outgoing, incoming: incoming, preview: preview,
+                        target: target, outgoing: outgoing, incoming: incoming,
                         changes: changes, location: location, reader: reader, graph: graph)
         }
     }

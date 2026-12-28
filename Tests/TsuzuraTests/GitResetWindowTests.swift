@@ -71,6 +71,70 @@ import Testing
         }
     }
 
+    @Test func resetSeparatesModeSelectionAndEnterTarget() async throws {
+        let window = TabHoverWindow()
+        try await withBrowser(window: window) { browser, _ in
+            window.simulatedKey = true
+            let root = try repository(browser.activePane)
+            let subject = "feat: Markdownプレビューのリンクをクリックで開く"
+            try git(root, "commit", "--allow-empty", "-qm", subject)
+            try git(root, "commit", "--allow-empty", "-qm", "チェックを表示")
+            _ = try await openGraph(browser, window)
+            let pane = browser.activePane
+            try sendEditorKeys("Jr", in: window)
+            try await waitFor { pane.resetPanel != nil }
+            let panel = try #require(pane.resetPanel)
+            panel.layoutSubtreeIfNeeded()
+            #expect(panel.subject.stringValue == subject && panel.subject.toolTip == subject)
+            #expect(panel.counts.stringValue == "外れるコミット 1件")
+            #expect(panel.cancel.title == "キャンセル")
+            #expect(panel.choices.map(\.selectedFill) == [PaneStyle.fileSelection, nil, nil])
+            #expect(panel.choices.map { $0.accessibilityValue() as? Bool } == [true, false, false])
+            #expect(panel.choices[0].attributedTitle.string.contains("✓"))
+            #expect(panel.cancel.background == .labelColor && panel.approve.background == PaneStyle.button)
+            try capture(panel, name: "choices")
+
+            // ホバーしても強調は移らない。Tabなら移り、方式を選び直すとキャンセルに戻る。
+            window.pointer = panel.approve.convert(NSPoint(x: 12, y: 12), to: nil)
+            panel.approve.updateHover()
+            #expect(panel.approve.hovered && panel.approve.background == PaneStyle.buttonHover)
+            #expect(panel.cancel.background == .labelColor)
+            try sendEditorKeys("\t", in: window)
+            #expect(panel.cancel.background == PaneStyle.button && panel.approve.background == PaneStyle.cursor)
+            #expect(panel.approve.contentTintColor == .white)
+            try capture(panel, name: "choices-tab")
+            window.pointer = .zero
+            panel.approve.updateHover()
+            panel.choices[1].performClick(nil)
+            #expect(panel.mode == .soft && panel.cancel.keyboardFocus)
+            #expect(panel.choices.map(\.selectedFill) == [nil, PaneStyle.fileSelection, nil])
+            #expect(panel.choices.map { $0.accessibilityValue() as? Bool } == [false, true, false])
+            panel.appearance = NSAppearance(named: .darkAqua)
+            try sendEditorKeys("j", in: window)
+            #expect(panel.approve.title == "確認へ進む")
+            #expect(panel.choices.map { $0.accessibilityValue() as? Bool } == [false, false, true])
+            try capture(panel, name: "choices-dark")
+            try sendEditorKeys("\t\r", in: window)
+            let warning = try #require(panel.confirmation)
+            #expect(warning.cancel.title == "キャンセル" && warning.cancel.background == .labelColor)
+            #expect(warning.restore.background == PaneStyle.discardAllCancel)
+            try sendEditorKeys("\t", in: window)
+            #expect(warning.cancel.background == PaneStyle.discardAllCancel)
+            #expect(warning.restore.keyboardFocus && warning.restore.background != PaneStyle.discardAllCancel)
+            #expect(warning.restore.contentTintColor == .white)
+            try capture(panel, name: "hard-tab-dark")
+            try sendEditorKeys("\u{1b}", in: window)
+            #expect(panel.mode == .hard && panel.cancel.keyboardFocus && !panel.approve.keyboardFocus)
+            panel.frame.size = NSSize(width: 420, height: 200)
+            panel.layoutSubtreeIfNeeded()
+            #expect(panel.subject.frame.maxX < panel.counts.frame.minX)
+            #expect(panel.counts.frame.width >= panel.counts.intrinsicContentSize.width + 8)
+            #expect(panel.choices[2].frame.minY > panel.approve.frame.maxY)
+            try capture(panel, name: "compact")
+            try sendEditorKeys("\u{1b}", in: window)
+        }
+    }
+
     @Test func hardRefusesAnEditorInAnotherTab() async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let list = browser.activePane
@@ -122,6 +186,8 @@ import Testing
             let warning = try #require(changed.confirmation)
             try capture(changed, name: "hard")
             #expect(warning.notes.contains { $0.stringValue.contains("ゴミ箱に移さず削除") })
+            try sendEditorKeys("\t", in: window)
+            try capture(changed, name: "hard-tab")
             warning.cancel.performClick(nil)
             try sendEditorKeys("\u{1b}", in: window)
             #expect(view.graph?.head == head && pane.resetPanel == nil)

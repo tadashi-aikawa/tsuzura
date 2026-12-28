@@ -4,7 +4,9 @@ import TsuzuraCore
 /// 標準の枠はホバーで見た目が変わらず、`bezelColor` もウィンドウの状態で描かれないことがあるので、背景を自前で描く。
 final class GitPanelButton: NSButton {
     var singleClickOnly = false
-    var keyboardFocus = false { didSet { needsDisplay = true } }
+    var keyboardFocus = false { didSet { updateColors() } }
+    var selectedFill: NSColor? { didSet { needsDisplay = true } }
+    private let focusColor: NSColor?
 
     override func mouseDown(with event: NSEvent) {
         if singleClickOnly && event.clickCount > 1 { return }
@@ -17,14 +19,26 @@ final class GitPanelButton: NSButton {
     private(set) var hovered = false {
         didSet {
             guard hovered != oldValue else { return }
-            contentTintColor = hovered ? hoverTextColor : textColor
-            needsDisplay = true
+            updateColors()
         }
+    }
+
+    // Enterで決まるボタンの強調は、マウスがほかのボタンにあっても変えない。
+    private func updateColors() {
+        contentTintColor = keyboardFocus ? (focusColor == nil ? PaneStyle.preview : .white)
+            : hovered ? hoverTextColor : textColor
+        needsDisplay = true
+    }
+
+    var background: NSColor {
+        if keyboardFocus { return focusColor ?? .labelColor }
+        return selectedFill ?? (hovered ? hoverColor : fillColor)
     }
     private var shape: NSBezierPath { NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6) }
 
     init(title: String, hoverColor: NSColor, hoverTextColor: NSColor = .labelColor,
-         fillColor: NSColor = PaneStyle.button, textColor: NSColor = .labelColor) {
+         fillColor: NSColor = PaneStyle.button, textColor: NSColor = .labelColor, focusColor: NSColor? = nil) {
+        self.focusColor = focusColor
         self.fillColor = fillColor
         self.textColor = textColor
         self.hoverColor = hoverColor
@@ -78,14 +92,8 @@ final class GitPanelButton: NSButton {
     override func drawFocusRingMask() { shape.fill() }
 
     override func draw(_ dirtyRect: NSRect) {
-        (hovered ? hoverColor : fillColor).setFill()
+        background.setFill()
         shape.fill()
-        if keyboardFocus {
-            NSColor.keyboardFocusIndicatorColor.setStroke()
-            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5)
-            ring.lineWidth = 2
-            ring.stroke()
-        }
         if isHighlighted {
             NSColor.black.withAlphaComponent(0.18).setFill()
             shape.fill()

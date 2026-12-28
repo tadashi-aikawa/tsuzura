@@ -135,10 +135,15 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
         // 操作の重さは実行ボタンの赤で、作業ツリー全体が対象のときはパネルの背景でも知らせる。
         let red = NSColor(srgbRed: 0.76, green: 0.16, blue: 0.18, alpha: 1)
         let darkRed = NSColor(srgbRed: 0.64, green: 0.10, blue: 0.13, alpha: 1)
-        cancel = GitPanelButton(title: "キャンセル  Esc", hoverColor: PaneStyle.buttonHover,
+        cancel = GitPanelButton(title: directEnter ? "キャンセル  Esc" : "キャンセル", hoverColor: PaneStyle.buttonHover,
                                 fillColor: entireWorktree ? PaneStyle.discardAllCancel : PaneStyle.button)
-        restore = GitPanelButton(title: action + (directEnter ? "  Enter" : ""), hoverColor: darkRed,
-                                 hoverTextColor: .white, fillColor: red, textColor: .white)
+        if directEnter {
+            restore = GitPanelButton(title: action + "  Enter", hoverColor: darkRed,
+                                     hoverTextColor: .white, fillColor: red, textColor: .white)
+        } else {
+            restore = GitPanelButton(title: action, hoverColor: PaneStyle.buttonHover,
+                                     fillColor: PaneStyle.discardAllCancel, focusColor: red)
+        }
         warning = entireWorktree ? NSImageView() : nil
         super.init(frame: .zero)
         autoresizingMask = [.width, .height]
