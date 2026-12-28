@@ -287,7 +287,8 @@ private extension BrowserWindowController {
             if command == .keymap { action = .keymap }
             else if let picker = QuickSwitch(KeyStroke(keys.vim)) { action = .quickSwitch(picker) }
             else { return .unavailable }
-            return MenuAction(keys, enabled: pane.allowsGitCommand(action)) { git.performClick(action) }
+            let hint = command == .keymap ? keys : ListShortcut("⌘J " + keys.vim)
+            return MenuAction(hint, enabled: pane.allowsGitCommand(action)) { git.performClick(action) }
         }
         // 読み取りエラーで表が隠れていても、履歴移動やパス入力などはキーと同じく受け付ける。
         guard pane.mediaView != nil || pane.acceptsListCommands else { return .unavailable }

@@ -1032,7 +1032,8 @@ class BrowserWindow: NSWindow {
                 return pane.fileEditor == nil ? pane.handle(key: key) : handlePaneKey(event, in: browser)
             }
             if pane.gitView != nil, !pane.isChoosingLocation,
-               key?.editorHalfPageCharacter != nil || key == KeyStroke("c", modifiers: .command),
+               key?.editorHalfPageCharacter != nil || key == KeyStroke("c", modifiers: .command)
+                || key == KeyStroke("j", modifiers: .command),
                (firstResponder as? NSTextView)?.isFieldEditor != true { return pane.handle(key: key) }
             // 画像や動画の表示中は、フォーカスがWebKitや再生の操作部にあっても、一覧と同じショートカットを受ける。
             if pane.mediaView != nil, pane.inputMode == .navigation,

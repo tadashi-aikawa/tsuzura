@@ -259,6 +259,7 @@ import WebKit
             try Data("next".utf8).write(to: note)
             let graph = try await openGraph(browser, window)
             let pane = browser.activePane
+            window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
             try sendEditorKeys("f", in: window)
             let field = try #require(window.firstResponder as? NSTextView)
             field.insertText("target", replacementRange: field.selectedRange())

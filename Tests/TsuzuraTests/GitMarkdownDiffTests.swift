@@ -1594,12 +1594,6 @@ private let kVKT: UInt16 = 17
                 try sendEditorKeys(keys, in: window)
                 try await waitFor(comment: "\(keys) → \(text)") { try await readMarkdown(view, count) == "変更 \(text)" }
             }
-            let layout = try #require(ASCIIKeyboardLayout())
-            @MainActor func control(_ key: String) throws {
-                let code = try #require(layout.keyCode(for: key))
-                try send(key, code: code, modifiers: .control, to: window)
-            }
-
             // 開いた直後は現在地なし。] で1つ目へ移り、栞とバッジを出して本文を寄せる。端では止まる。
             #expect(try await readMarkdown(view, count) == "変更 –/3")
             #expect(try await readMarkdown(view, badge) == "")
@@ -1609,10 +1603,8 @@ private let kVKT: UInt16 = 17
             #expect(try await readMarkdown(view, "String(document.querySelector('.body').scrollTop > 0)") == "true")
             try await expectCount("3/3", "]]")
             try await expectCount("3/3", "]")
-            try control("k")
-            try await waitFor { try await readMarkdown(view, count) == "変更 2/3" }
-            try control("j")
-            try await waitFor { try await readMarkdown(view, count) == "変更 3/3" }
+            try await expectCount("2/3", "[")
+            try await expectCount("3/3", "]")
             // 同じファイルを選び直しても、変更の現在地はそのまま。
             try await expectCount("3/3", "gg")
             try await expectCount("2/3", "[")

@@ -136,6 +136,7 @@ private func position(_ pane: PaneController) throws -> String {
             try sendEditorKeys(":q!\r", in: window)
             #expect(label.stringValue == root.lastPathComponent && window.title == root.lastPathComponent && !logo.isHidden)
             #expect(tab.accessibilityLabel() == "Gitビュー　\(root.lastPathComponent)")
+            window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
             try sendEditorKeys("z", in: window)
             #expect(pane.isChoosingLocation && !field.showsUnsavedMark)
             #expect(field.accessibilityLabel() == "現在のフォルダ" && field.toolTip == pane.directoryPath)
@@ -147,7 +148,7 @@ private func position(_ pane: PaneController) throws -> String {
 
     @Test func visitedFolderOpensInNewTabOnlyAfterConfirmation() async throws {
         let visits = VisitedFolderStore()
-        try await withBrowser(visitedFolders: visits) { browser, window in
+        try await withBrowser(visitedFolders: visits, keyWindowCheck: { _ in true }) { browser, window in
             let root = try repository(browser.activePane)
             let folder = root.appending(component: "訪問先", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -155,6 +156,7 @@ private func position(_ pane: PaneController) throws -> String {
             let graph = try await openGraph(browser, window)
             let pane = browser.activePane
             let selection = graph.state.selection
+            #expect(window.performKeyEquivalent(with: try editorKeyEvent("j", .command, "j", in: window)))
             try sendEditorKeys("z", in: window)
             let input = try #require(window.firstResponder as? NSTextView)
             let field = try #require(pane.view.subviews.compactMap { $0 as? PathField }.first)
@@ -166,6 +168,7 @@ private func position(_ pane: PaneController) throws -> String {
             #expect(window.firstResponder === graph && field.isHidden)
             #expect(browser.preview.view.window == nil && browser.panes.count == 2)
 
+            window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
             try sendEditorKeys("z", in: window)
             let query = try #require(window.firstResponder as? NSTextView)
             query.insertText("訪問", replacementRange: query.selectedRange())

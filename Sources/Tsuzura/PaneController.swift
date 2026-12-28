@@ -272,7 +272,8 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private(set) var commitPanel: GitCommitPanel? { didSet { gitView?.refreshTreeControls() } }
     private(set) var discardPanel: GitDiscardPanel? { didSet { gitView?.refreshTreeControls() } }
     private(set) var switchPanel: GitSwitchPanel? { didSet { gitView?.refreshTreeControls() } }
-    var confirmPanel: (any GitConfirmPanel)? { discardPanel ?? switchPanel }
+    private(set) var resetPanel: GitResetPanel? { didSet { gitView?.refreshTreeControls() } }
+    var confirmPanel: (any GitConfirmPanel)? { discardPanel ?? switchPanel ?? resetPanel }
     /// 直前のコミットか移る先を読み込んでいる間。続けて打った ZZ や Enter を、欄を開く前のGitビューへ渡さない。
     private var preparingPanel = false
 
@@ -445,6 +446,107 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     private func canShowPanel(in git: GitView, window: NSWindow) -> Bool {
         isActivePane && !isClosed && gitView === git && git.window === window && fileEditor == nil
             && window.attachedSheet == nil
+    }
+
+    func startReset(activation: MenuActivation? = nil) {
+        guard let git = gitView, let graph = git.graph, let window = git.window else { return }
+        git.keys.discardRejected = true
+        guard let hash = git.resetTarget else {
+            setStatus("移動先のコミットを1件選んでください")
+            return
+        }
+        guard let repo = graph.syncRepository else {
+            setStatus("作業ツリーの所属を確認できません")
+            return
+        }
+        guard canStartGitOperation, stagingQueue == nil, operations.reserve(repo, showActivity: false) else {
+            setStatus("このリポジトリでGitの操作中です")
+            return
+        }
+        beginPreparing("リセットの準備中…")
+        Task {
+            let result: Result<GitReset, Error>
+            do { result = .success(try await GitReset.prepare(hash, reader: git.reader, graph: graph)) }
+            catch { result = .failure(error) }
+            endPreparing()
+            operations.finishSync(repo, pullStarted: false, checkout: false, refresh: false)
+            guard canShowPanel(in: git, window: window), git.graph == graph, git.resetTarget == hash else {
+                setStatus("リセットを取り消しました")
+                return
+            }
+            do {
+                let plan = try result.get()
+                (window as? BrowserWindow)?.dismissKeymap()
+                showResetPanel(plan, in: git, repo: repo, window: window)
+                activation?.activateIfNeeded()
+            } catch { setStatus(Self.detail(of: error)) }
+        }
+    }
+
+    private func showResetPanel(_ plan: GitReset, changed: Bool = false, in git: GitView, repo: String, window: NSWindow) {
+        cancelInput()
+        setStatus("")
+        let panel = GitResetPanel(plan, changed: changed)
+        panel.frame = view.bounds
+        panel.finish = { [weak self, weak git, weak window, weak panel] approved in
+            guard let self, let panel else { return }
+            dismissReset()
+            guard approved, let git, let window, canShowPanel(in: git, window: window) else { return }
+            execute(plan, mode: panel.mode, in: git, repo: repo, window: window)
+        }
+        resetPanel = panel
+        view.addSubview(panel)
+        window.makeFirstResponder(panel)
+    }
+
+    private func execute(_ plan: GitReset, mode: GitReset.Mode, in git: GitView, repo: String, window: NSWindow) {
+        guard !isOperating, operations.reserve(repo) else {
+            setStatus("このリポジトリでGitの操作中です")
+            return
+        }
+        isOperating = true
+        Task {
+            var writing = false
+            @MainActor func finish(refresh: Bool) {
+                isOperating = false
+                isSyncing = false
+                operations.finishSync(repo, pullStarted: writing, checkout: writing && refresh, refresh: refresh,
+                                      refreshMarks: refresh, committedTree: refresh ? plan.root : nil)
+            }
+            do {
+                if mode == .hard {
+                    try operations.beginPull(plan.root, operation: "リセット")
+                    writing = true
+                }
+                isSyncing = true
+                setStatus("リセット中…")
+                let message = try await plan.execute(mode)
+                git.afterReset = (plan.target.hash, mode != .hard)
+                setStatus(message)
+                finish(refresh: true)
+            } catch let changed as GitReset.Changed {
+                finish(refresh: false)
+                guard canShowPanel(in: git, window: window) else {
+                    setStatus("リセットを取り消しました")
+                    return
+                }
+                showResetPanel(changed.plan, changed: true, in: git, repo: repo, window: window)
+            } catch {
+                let uncertain = (error as? GitSync.Failure)?.uncertain == true
+                let title = uncertain ? "リセットの結果が不明です" : "リセットできませんでした"
+                setStatus(title)
+                finish(refresh: uncertain)
+                await showSyncFailure(GitSyncAlert.failure(title, detail: Self.detail(of: error)), window)
+            }
+        }
+    }
+
+    private func dismissReset() {
+        guard let panel = resetPanel else { return }
+        panel.finish = nil
+        panel.removeFromSuperview()
+        resetPanel = nil
+        if isActivePane { view.window?.makeFirstResponder(gitView) }
     }
 
     var executeSwitch: (GitSwitch) async throws -> String = { try await $0.execute() }
@@ -936,6 +1038,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         cancelRowClick()
         dismissDiscard()
         dismissSwitch()
+        dismissReset()
         cancelFileJump()
         fileEditor?.dismissGitPreview()
         invalidateFeedback()
@@ -976,6 +1079,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         operations.cancelPaste(in: self)
         dismissDiscard()
         dismissSwitch()
+        dismissReset()
         pushPanel?.dismiss()
         cancelFileRead()
         cancelFileJump()
@@ -2077,6 +2181,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
             case .filter: beginGitFilter()
             case .toggleRefs:
                 if !gitView.toggleRefs() { setStatus(Self.narrowRefsMessage) }
+            case .reset: startReset()
             case .switchBranch:
                 cancelFileRead()
                 gitView.requestSwitch()

@@ -59,6 +59,136 @@ private struct Repository {
     func plan(_ ref: String) async throws -> GitSwitch {
         try await GitSwitch.prepare(ref, reader: reader, graph: reader.graph())
     }
+
+    func resetPlan(_ ref: String = "HEAD^") async throws -> GitReset {
+        let hash = try output("rev-parse", ref).trimmingCharacters(in: .newlines)
+        return try await GitReset.prepare(hash, reader: reader, graph: reader.graph())
+    }
+}
+
+@Suite(.enabled(if: GitWorktree.executable() != nil))
+struct GitResetTests {
+    @Test(arguments: GitReset.Mode.allCases)
+    func resetMovesOnlyLocalBranch(_ mode: GitReset.Mode) async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root, home)
+            try repo.write("a", "最初")
+            try repo.commit("最初")
+            try repo.write("a", "次")
+            try repo.commit("次")
+            try repo.run("update-ref", "refs/remotes/origin/main", "HEAD")
+            try repo.write("b", "ステージ済み")
+            try repo.run("add", "b")
+            try repo.write("a", "作業中")
+            try repo.write("c", "未追跡")
+            let plan = try await repo.resetPlan()
+            #expect(plan.paths == ["a", "b"] && plan.hasAdditions)
+            #expect(plan.outgoing == 1 && plan.incoming == 0)
+            #expect(plan.preview.first?.hasSuffix(" 次") == true)
+            let message = try await plan.execute(mode)
+            #expect(message.contains(plan.head.prefix(7)))
+            #expect(try repo.output("rev-parse", "HEAD") == plan.target.hash + "\n")
+            #expect(try repo.output("rev-parse", "refs/remotes/origin/main") == plan.head + "\n")
+            #expect(try repo.output("show", ":a") == (mode == .soft ? "次" : "最初"))
+            #expect(try repo.text("a") == (mode == .hard ? "最初" : "作業中"))
+            #expect(try repo.text("c") == "未追跡")
+            #expect(FileManager.default.fileExists(atPath: root.appending(path: "b").path) == (mode != .hard))
+        }
+    }
+
+    @Test func resetAcrossBranchesAndRejectStalePlan() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root, home)
+            try repo.write("a", "元")
+            try repo.commit("元")
+            try repo.run("switch", "-qc", "side")
+            try repo.write("a", "別")
+            try repo.commit("別")
+            try repo.run("switch", "-q", "main")
+            try repo.write("a", "今")
+            try repo.commit("今")
+            let plan = try await repo.resetPlan("side")
+            #expect(plan.outgoing == 1 && plan.incoming == 1)
+            try repo.write("a", "中")
+            try repo.run("add", "a")
+            try repo.write("a", "後")
+            let blocked = try await repo.resetPlan("side")
+            #expect(blocked.unsafeMixed == ["a"])
+            let before = try repo.snapshot()
+            await #expect(throws: GitReset.Changed.self) { try await plan.execute(.hard) }
+            await #expect(throws: GitSync.Failure.self) { try await blocked.execute(.mixed) }
+            #expect(try repo.snapshot() == before)
+            try repo.write("a", "又")
+            await #expect(throws: GitReset.Changed.self) { try await blocked.execute(.hard) }
+            let fresh = try await repo.resetPlan("side")
+            _ = try await fresh.execute(.soft)
+            #expect(try repo.output("branch", "--show-current") == "main\n")
+            #expect(try repo.output("show", ":a") == "中")
+            #expect(try repo.text("a") == "又")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func resetProtectsSubmodule(replacedByFolder: Bool) async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root, home)
+            let source = try Repository(home, root)
+            try source.write("a", "元")
+            try source.commit("元")
+            try repo.write(replacedByFolder ? "module/x" : "module", "ファイル")
+            try repo.commit("最初")
+            try repo.run("rm", "-qr", "module")
+            try repo.run("-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", home.path, "module")
+            try repo.commit("サブモジュール")
+            try repo.write("module/a", "編集中")
+            try repo.write("module/b", "未追跡")
+            let plan = try await repo.resetPlan()
+            #expect(await failure { _ = try await plan.execute(.hard) }.contains("中身を保護"))
+            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "module/x").path))
+            #expect(try repo.text("module/a") == "編集中")
+            #expect(try repo.text("module/b") == "未追跡")
+        }
+    }
+
+    @Test func resetAllowsCaseOnlyRenameAndEmojiSubject() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root, home)
+            try repo.write("Readme.md", "元")
+            try repo.write("Docs/a.md", "本文")
+            try repo.commit("最初")
+            try repo.run("mv", "Readme.md", "README.md")
+            try repo.run("mv", "Docs", "temp")
+            try repo.run("mv", "temp", "docs")
+            try repo.commit("🧑‍💻 改名")
+            let plan = try await repo.resetPlan()
+            #expect(plan.preview.first?.contains("🧑‍💻") == true)
+            _ = try await plan.execute(.hard)
+            #expect(try repo.text("Readme.md") == "元")
+            #expect(try repo.text("Docs/a.md") == "本文")
+        }
+    }
+
+    @Test func resetProtectsIgnoredPathsAndChecksHead() async throws {
+        try await withWorkspace { root, _, home in
+            let repo = try Repository(root, home)
+            try repo.write("dir/a", "元")
+            try repo.commit("元")
+            try repo.run("rm", "-qr", "dir")
+            try repo.write(".gitignore", "dir\n")
+            try repo.commit("削除")
+            let plan = try await repo.resetPlan()
+            try repo.write("dir", "無視対象")
+            let before = try repo.snapshot()
+            #expect(await failure { _ = try await plan.execute(.hard) }.contains("未追跡"))
+            #expect(try repo.text("dir") == "無視対象")
+            #expect(try repo.snapshot() == before)
+            await #expect(throws: GitSync.Failure.self) { try await repo.resetPlan("HEAD") }
+            try repo.run("switch", "-qc", "other")
+            await #expect(throws: GitSync.Failure.self) { try await plan.execute(.soft) }
+            try repo.write(".git/MERGE_HEAD", plan.target.hash + "\n")
+            await #expect(throws: GitSync.Failure.self) { try await repo.resetPlan() }
+        }
+    }
 }
 
 private func failure(_ work: () async throws -> Void) async -> String {

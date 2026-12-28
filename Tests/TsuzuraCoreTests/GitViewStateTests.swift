@@ -68,16 +68,16 @@ import Testing
         (KeyStroke("d", modifiers: .control), .halfPage(1)), (KeyStroke("u", modifiers: .control), .halfPage(-1)),
         (KeyStroke("d", modifiers: .command), .halfPage(1)), (KeyStroke("u", modifiers: .command), .halfPage(-1)),
         (KeyStroke("]"), .moveHunk(1)), (KeyStroke("["), .moveHunk(-1)),
-        (KeyStroke("j", modifiers: .control), .moveHunk(1)), (KeyStroke("k", modifiers: .control), .moveHunk(-1)),
     ] {
         #expect(keys.interpret(key) == command)
         #expect(keys.interpret(key, isRepeat: true) == command)
     }
     for (key, command): (KeyStroke, GitViewKeys.Command) in [
         (KeyStroke("\r"), .open), (KeyStroke("r", modifiers: .shift), .reload),
-        (KeyStroke("o"), .openFolder), (KeyStroke("z"), .quickSwitch(.visited)),
-        (KeyStroke("r"), .quickSwitch(.editorHistory)), (KeyStroke("e"), .quickSwitch(.recent)),
-        (KeyStroke("f"), .quickSwitch(.descendants)), (KeyStroke("f", modifiers: .shift), .filter),
+        (KeyStroke("o"), .openFolder), (KeyStroke("z"), .consumed),
+        (KeyStroke("r"), .reset), (KeyStroke("e"), .consumed),
+        (KeyStroke("f"), .consumed), (KeyStroke("f", modifiers: .shift), .filter),
+        (KeyStroke("k", modifiers: .control), .consumed),
         (KeyStroke("\t"), .toggleSidebar),
         (KeyStroke(" "), .staging(.toggle)), (KeyStroke("a"), .staging(.toggleAll)),
         (KeyStroke("d"), .staging(.discard)), (KeyStroke("d", modifiers: .shift), .staging(.discardAll)),
@@ -120,7 +120,21 @@ import Testing
     }
     _ = keys.interpret(KeyStroke("y"))
     #expect(keys.interpret(KeyStroke("y"), isRepeat: true) == .consumed)
-    #expect(keys.interpret(KeyStroke("f")) == .quickSwitch(.descendants))
+    #expect(keys.interpret(KeyStroke("f")) == .consumed)
+}
+
+@Test func gitViewPickersUsePrefixEvenDuringPush() {
+    var keys = GitViewKeys()
+    for prefix in [KeyStroke("j", modifiers: .control), KeyStroke("j", modifiers: .command)] {
+        for key in ["z", "e", "r", "f", "g", "\u{1b}"] {
+            #expect(keys.interpret(prefix) == .consumed)
+            keys.keepLeavingPrefix()
+            #expect(keys.awaitingPrefixKey && keys.commandLine != nil)
+            let expected = QuickSwitch(KeyStroke(key)).map(GitViewKeys.Command.quickSwitch) ?? .consumed
+            #expect(keys.interpret(KeyStroke(key)) == expected)
+            #expect(!keys.isPending)
+        }
+    }
 }
 
 @Test func gitViewClosesAfterShiftZOnlyWithASecondPress() {

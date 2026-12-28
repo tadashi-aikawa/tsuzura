@@ -95,6 +95,12 @@ extension GitView {
         menu.addCommand("ここから範囲を選ぶ", vim: GitShortcut.range, enabled: canSelect) {
             target()?.performClick(.toggleRange)
         }
+        let canReset = resetTarget != nil && resetTarget != graph?.head && graph?.branch != nil
+            && pane?.canStartGitOperation == true && graph?.syncRepository.map { pane?.operations.isReserved($0) == false } == true
+        menu.addCommand("ここへリセット…", vim: GitShortcut.reset, enabled: canReset) {
+            guard let view = target() else { return }
+            view.pane?.startReset(activation: MenuActivation(in: view.window))
+        }
         return menu
     }
 

@@ -72,15 +72,13 @@ private final class RecentFileSearchFixture: RecentFileSearching {
         let count = browser.panes.count
         let selected = source.gitView?.state.selection
         for confirm in [false, true] {
-            if !git {
-                if sourceKey == "⌘J" {
-                    let event = try editorKeyEvent("j", .command, "j", in: window)
-                    try #require(window.performKeyEquivalent(with: event))
-                } else {
-                    window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
-                }
-                #expect(try status(source).contains(sourceKey))
+            if sourceKey == "⌘J" {
+                let event = try editorKeyEvent("j", .command, "j", in: window)
+                try #require(window.performKeyEquivalent(with: event))
+            } else {
+                window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
             }
+            #expect(try status(source).contains(git ? "Ctrl+J" : sourceKey))
             try sendEditorKeys(key, in: window)
             let input = try #require(window.firstResponder as? NSTextView)
             try #require(input.isFieldEditor && source.isChoosingLocation)

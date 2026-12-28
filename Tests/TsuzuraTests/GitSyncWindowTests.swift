@@ -366,6 +366,7 @@ struct GitSyncWindowTests {
 
             // 入力中に成功しても、失敗しても、入力を続けられる。
             overlay.successDuration = .milliseconds(50)
+            window.sendEvent(try editorKeyEvent("j", .control, "\n", in: window))
             try sendEditorKeys("z", in: window)
             input = try #require(window.firstResponder as? NSTextView)
             hold = false

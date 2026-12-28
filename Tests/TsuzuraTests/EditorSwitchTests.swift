@@ -833,7 +833,7 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
             try sendEditorKeys("gl", in: window)
             try await waitFor { browser.activePane.gitView != nil }
             let pane = browser.activePane
-            try sendEditorKeys("f", in: window)
+            try quickSwitch("f", in: window)
             try await choose("link", path: link.path, in: window, pane)
             try sendEditorKeys("\r", in: window)
             try await waitFor { browser.activePane !== pane && !browser.activePane.isLoading }
@@ -851,7 +851,7 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
             let first = try #require(view.graph?.commits.first { $0.parents.isEmpty }?.hash)
             try #require(view.selectCommit(first, pin: .branch("refs/heads/main")))
             await view.diffLoading?.value
-            try sendEditorKeys("f", in: window)
+            try quickSwitch("f", in: window)
             try await choose("34.txt", path: file.path, in: window, pane)
             if switchesBeforeOpening { try git(root, "switch", "-qc", "another") }
             let count = browser.panes.count
@@ -890,7 +890,7 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
             _ = try await openGraph(browser, window)
             let pane = browser.activePane
             let operations = pane.operations, count = browser.panes.count
-            try sendEditorKeys("f", in: window)
+            try quickSwitch("f", in: window)
             try await choose("34.txt", path: root.appending(component: "34.txt").path, in: window, pane)
             try #require(operations.reserve("test", action: .pull))
             try sendEditorKeys("\r", in: window)
@@ -1011,7 +1011,7 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
             let first = root.appending(component: "33.txt"), second = root.appending(component: "34.txt")
             let graph = try await openGraph(browser, window)
             let pane = browser.activePane
-            try sendEditorKeys("f", in: window)
+            try quickSwitch("f", in: window)
             try await choose("33.txt", path: first.path, in: window, pane)
             try sendEditorKeys("\r", in: window)
             try await waitFor { browser.activePane.fileEditor?.file.url.path == first.path }
@@ -1300,7 +1300,7 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
             try sendEditorKeys("K", in: window)
             await view.diffLoading?.value
             try #require(view.state.selection?.isWorkingTree == true)
-            try sendEditorKeys("f", in: window)
+            try quickSwitch("f", in: window)
             let target = side.resolvingSymlinksInPath().path + "/only/side.md"
             #expect(try placeholder(pane) == "Gitルートの配下を絞り込む")
             try await choose("side.md", path: target, in: window, pane)
@@ -1382,7 +1382,8 @@ private func write(_ text: String, to root: URL, _ path: String) throws -> URL {
                 }
                 let pane = browser.activePane
                 let count = browser.panes.count
-                try sendEditorKeys("f", in: window)
+                if git { try quickSwitch("f", in: window) }
+                else { try sendEditorKeys("f", in: window) }
                 try await choose("34.txt", path: target.path, in: window, pane)
                 window.sendEvent(try editorKeyEvent("\r", .control, "\r", in: window))
                 try await waitFor { try status(pane).contains(git ? "Gitビューは分割できません" : "左右に分割する幅が足りません") }

@@ -591,7 +591,7 @@ package struct GitViewKeys {
         case moveRow(Int), moveSidebar(GitSidebarMove), moveHunk(Int), halfPage(Int), reload, open, close
         case toggleSidebar
         case toggleRendered, toggleDiffLayout, toggleRange, cancelRange, filter, tab(TabCommand), layout(LayoutCommand)
-        case cycleImageMode, flipImage, toggleRefs, switchBranch, push, keymap
+        case cycleImageMode, flipImage, toggleRefs, switchBranch, reset, push, keymap
         case staging(GitStaging.Action), toggleStageSide
         case search(SearchDirection), repeatSearch(reverse: Bool)
         case consumed
@@ -607,20 +607,23 @@ package struct GitViewKeys {
     }
 
     private var prefix = PanePrefixKeys()
-    private enum Pending { case g, y, z }
+    private enum Pending { case g, y, z, commandJ, controlJ }
     private var pending: Pending?
+    private var choosing: Bool { pending == .commandJ || pending == .controlJ }
     // 確認パネルを出せなかったとき、続けて入力したEnterで別の項目を開かない。
     package var discardRejected = false
-    package var commandLine: String? { prefix.commandLine }
-    // 一覧と同じく、メニューのショートカットを消費するのは : と Ctrl+W の途中だけ。
-    package var awaitingPrefixKey: Bool { prefix.isPending }
+    package var commandLine: String? {
+        if choosing { return pending == .commandJ ? "⌘J" : "Ctrl+J" }
+        return prefix.commandLine
+    }
+    package var awaitingPrefixKey: Bool { prefix.isPending || choosing }
     package var isPending: Bool { pending != nil || prefix.isPending }
     package init() {}
 
     /// pushの送信中に、別のタブを開く操作にならない入力の途中を破棄する。
     /// 残すと、送信が終わったあとの1打と合わせて ZZ などが成立する。「:」の途中はステータス行に見えているので残す。
     package mutating func keepLeavingPrefix() {
-        if pending != .g { pending = nil }
+        if pending != .g && !choosing { pending = nil }
         if prefix.commandLine == nil { prefix = PanePrefixKeys() }
     }
 
@@ -633,6 +636,10 @@ package struct GitViewKeys {
             return Self.movement(key) ?? .consumed
         }
         let previous = pending
+        if choosing {
+            pending = nil
+            return QuickSwitch(key).map(Command.quickSwitch) ?? .consumed
+        }
         pending = nil
         switch prefix.interpret(key, mode: .navigation) {
         case .consumed: return .consumed
@@ -662,8 +669,10 @@ package struct GitViewKeys {
             }
         }
         if let movement = Self.movement(key) { return movement }
-        if let picker = QuickSwitch(key) { return .quickSwitch(picker) }
         switch key {
+        case KeyStroke("j", modifiers: .control): pending = .controlJ; return .consumed
+        case KeyStroke("j", modifiers: .command): pending = .commandJ; return .consumed
+        case KeyStroke("r"): return .reset
         case KeyStroke("g"): pending = .g; return .consumed
         case KeyStroke("y"): pending = .y; return .consumed
         case KeyStroke("z", modifiers: .shift): pending = .z; return .consumed
@@ -710,9 +719,8 @@ package struct GitViewKeys {
         case KeyStroke("k"), KeyStroke("\u{f700}"): .moveSidebar(.previous)
         case KeyStroke("\u{f72d}"): .halfPage(2)
         case KeyStroke("\u{f72c}"): .halfPage(-2)
-        // 変更のかたまりの移動はparliamentと同じ。どこに居るかは差分のページが持つ。
-        case KeyStroke("]"), KeyStroke("j", modifiers: .control): .moveHunk(1)
-        case KeyStroke("["), KeyStroke("k", modifiers: .control): .moveHunk(-1)
+        case KeyStroke("]"): .moveHunk(1)
+        case KeyStroke("["): .moveHunk(-1)
         case KeyStroke("d", modifiers: .control), KeyStroke("d", modifiers: .command): .halfPage(1)
         case KeyStroke("u", modifiers: .control), KeyStroke("u", modifiers: .command): .halfPage(-1)
         default: nil

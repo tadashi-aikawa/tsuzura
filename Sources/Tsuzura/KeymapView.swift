@@ -52,7 +52,7 @@ struct ListShortcut {
 enum GitShortcut {
     static let open = "Enter", folder = "o", stage = "Space", discard = "d"
     static let name = "yf", absolute = "yp", relative = "yr"
-    static let range = "v", switchBranch = "B", push = "P", copy = "c"
+    static let range = "v", switchBranch = "B", reset = "r", push = "P", copy = "c"
 }
 
 enum TabShortcut {
@@ -95,10 +95,11 @@ final class KeymapView: NSView {
             copyPaths,
         ]),
         ("ファイルとリポジトリ", [
-            ("gz", "リポジトリを選んでGitビューを開く"),
-            (ListShortcut.visited.vim + "  e", "以前のフォルダ・最近更新されたファイル"),
-            (ListShortcut.find.vim, "選んだ行の作業ツリーの配下を検索"),
-            (ListShortcut.history.vim, "最近開いたファイル"),
+            ("gz", "リポジトリを選ぶ"),
+            ("⌘J or Ctrl+J", "次のキーで候補を開く"),
+            ("  z  e", "以前のフォルダ・最近の更新"),
+            ("  f", "作業ツリー内を検索"),
+            ("  r", "最近開いたファイル"),
         ]),
         ("未コミット変更", [
             (GitShortcut.stage, "ステージ・アンステージ"),
@@ -114,6 +115,7 @@ final class KeymapView: NSView {
             ("Esc", "範囲・固定の解除、ハイライトの消去"),
             ("b", "ブランチとタグの一覧を表示・非表示"),
             (GitShortcut.switchBranch, "固定したブランチへ切り替え"),
+            (GitShortcut.reset, "選んだコミットへリセット"),
             (GitShortcut.push, "今のブランチをpush"),
             ("R", "グラフと差分を再読み込み"),
         ]),
@@ -123,7 +125,6 @@ final class KeymapView: NSView {
             ("Ctrl+D or ⌘D", "半ページ下へ"),
             ("Ctrl+U or ⌘U", "半ページ上へ"),
             ("]  [", "次・前の変更"),
-            ("Ctrl+J  Ctrl+K", "次・前の変更"),
             ("m", "未ステージとステージ済みを切り替え"),
             ("s", "左右・1列を切り替え"),
             ("t", "描画・ソースを切り替え"),

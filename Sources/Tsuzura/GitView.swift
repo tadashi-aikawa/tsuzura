@@ -683,6 +683,14 @@ final class GitView: NSView {
         fileListWaiters.removeAll()
     }
 
+    var resetTarget: String? {
+        guard state.rangeAnchor == nil, case .commit(let hash) = state.selection,
+              state.filterHits?.contains(hash) != false else { return nil }
+        return hash
+    }
+
+    var afterReset: (head: String, preferChanges: Bool)?
+
     func reload(automatically: Bool = false) {
         loading?.cancel()
         readingGraph = true
@@ -713,7 +721,7 @@ final class GitView: NSView {
                 }
                 guard !Task.isCancelled, let self, revision == request else { return }
                 // 直前の描画が完了していれば、同じ履歴の再送とスクロール位置の変更を避ける。
-                if automatically, displayedRevision != nil, self.graph == graph {
+                if automatically, afterReset == nil, displayedRevision != nil, self.graph == graph {
                     // 行は同じなので、読み手だけを替えてから読み直す。
                     worktreeReaders = readers
                     // 同じ件数でも作業ツリーのパスと本文は変わりうる。
@@ -734,6 +742,15 @@ final class GitView: NSView {
                 // 読み手は選択と同時に替える。間に await を挟むと、古い選択を新しい読み手で読みうる。
                 worktreeReaders = readers
                 state.reload(graph, keepingFiles: automatically && treeRevision != nil)
+                if let reset = afterReset {
+                    afterReset = nil
+                    if reset.head == graph.head {
+                        let row: GitViewSelection = reset.preferChanges && state.rows.contains(.uncommitted)
+                            ? .uncommitted : .commit(reset.head)
+                        if !state.visibleRows.contains(row) { state.setFilter("") }
+                        state.select(row)
+                    }
+                }
                 // 固定を外したら番号を進める。前の番号の固定つきの知らせが後から届いても、ページは戻さない。
                 if state.pin != pin { viewSequence += 1 }
                 let notice = state.selectionNotice

@@ -1,9 +1,10 @@
 import AppKit
 import TsuzuraCore
 
-/// Enterで実行し、Escで取り消す確認パネル。ウィンドウは開いている間のキーをすべて渡す。
+/// ウィンドウは確認パネルを開いている間のキーをすべて渡す。
 protocol GitConfirmPanel: NSView {
     var finish: ((Bool) -> Void)? { get set }
+    func handle(_ event: NSEvent)
 }
 
 extension GitConfirmPanel {
@@ -97,6 +98,28 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
         if !kept.isEmpty { addNote(kept, secondary: true) }
     }
 
+    convenience init(reset plan: GitReset) {
+        self.init(question: "hard でリセットしますか？", root: plan.root.path, target: plan.movement,
+                  count: "", action: "hard でリセット", entireWorktree: true, directEnter: false)
+        restore.singleClickOnly = true
+        for path in plan.paths.prefix(5) {
+            let mark = NSTextField(labelWithString: "•")
+            let label = NSTextField(labelWithString: path)
+            label.font = .systemFont(ofSize: 12)
+            label.toolTip = path
+            label.lineBreakMode = .byTruncatingMiddle
+            rows.append((mark, label))
+            addSubview(mark)
+            addSubview(label)
+        }
+        if plan.paths.count > rows.count { more.stringValue = "ほか\(plan.paths.count - rows.count)件" }
+        addNote(plan.counts)
+        addNote(plan.paths.isEmpty ? "破棄する未コミットの変更はありません"
+                : "未コミットの変更を\(plan.paths.count)件破棄します。元に戻せません。")
+        if plan.hasAdditions { addNote("移動先にないステージ済みの新規ファイルはゴミ箱に移さず削除します。") }
+        if plan.submodules > 0 { addNote("サブモジュール\(plan.submodules)件の中身は対象外です。") }
+    }
+
     convenience init(discardingMessage branch: String) {
         self.init(question: "コミットメッセージを破棄しますか？", root: "", target: branch,
                   count: "", action: "破棄する", entireWorktree: false)
@@ -104,7 +127,7 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
     }
 
     private init(question: String, root path: String, target name: String, count amount: String,
-                 action: String, entireWorktree: Bool) {
+                 action: String, entireWorktree: Bool, directEnter: Bool = true) {
         title = NSTextField(labelWithString: question)
         root = NSTextField(labelWithString: path)
         target = NSTextField(labelWithString: name)
@@ -114,7 +137,7 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
         let darkRed = NSColor(srgbRed: 0.64, green: 0.10, blue: 0.13, alpha: 1)
         cancel = GitPanelButton(title: "キャンセル  Esc", hoverColor: PaneStyle.buttonHover,
                                 fillColor: entireWorktree ? PaneStyle.discardAllCancel : PaneStyle.button)
-        restore = GitPanelButton(title: action + "  Enter", hoverColor: darkRed,
+        restore = GitPanelButton(title: action + (directEnter ? "  Enter" : ""), hoverColor: darkRed,
                                  hoverTextColor: .white, fillColor: red, textColor: .white)
         warning = entireWorktree ? NSImageView() : nil
         super.init(frame: .zero)

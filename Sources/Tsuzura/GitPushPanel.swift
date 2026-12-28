@@ -3,6 +3,13 @@ import TsuzuraCore
 
 /// 標準の枠はホバーで見た目が変わらず、`bezelColor` もウィンドウの状態で描かれないことがあるので、背景を自前で描く。
 final class GitPanelButton: NSButton {
+    var singleClickOnly = false
+    var keyboardFocus = false { didSet { needsDisplay = true } }
+
+    override func mouseDown(with event: NSEvent) {
+        if singleClickOnly && event.clickCount > 1 { return }
+        super.mouseDown(with: event)
+    }
     private let fillColor: NSColor
     private let textColor: NSColor
     private let hoverColor: NSColor
@@ -73,6 +80,12 @@ final class GitPanelButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         (hovered ? hoverColor : fillColor).setFill()
         shape.fill()
+        if keyboardFocus {
+            NSColor.keyboardFocusIndicatorColor.setStroke()
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5, yRadius: 5)
+            ring.lineWidth = 2
+            ring.stroke()
+        }
         if isHighlighted {
             NSColor.black.withAlphaComponent(0.18).setFill()
             shape.fill()
