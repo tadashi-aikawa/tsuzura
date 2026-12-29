@@ -1,10 +1,10 @@
 import AppKit
 import TsuzuraCore
 
-/// 方式とボタンは別に選ぶ。hard の追加確認に進んだときも、戻ったときもキャンセルから始める。
+/// Enterで方式を確定する。hard の追加確認だけはキャンセルから始める。
 final class GitResetPanel: NSView, GitConfirmPanel {
     let plan: GitReset
-    private(set) var mode = GitReset.Mode.mixed
+    private(set) var mode: GitReset.Mode
     private(set) var confirmation: GitDiscardPanel?
     var finish: ((Bool) -> Void)?
     let cancel = GitPanelButton(title: "キャンセル", hoverColor: PaneStyle.buttonHover)
@@ -15,15 +15,10 @@ final class GitResetPanel: NSView, GitConfirmPanel {
     let counts: NSTextField
     let choices: [GitPanelButton]
     private let notices: [NSTextField]
-    private var approveSelected = false {
-        didSet {
-            (confirmation?.cancel ?? cancel).keyboardFocus = !approveSelected
-            (confirmation?.restore ?? approve).keyboardFocus = approveSelected
-        }
-    }
 
-    init(_ plan: GitReset, changed: Bool) {
+    init(_ plan: GitReset, reselecting previousMode: GitReset.Mode?) {
         self.plan = plan
+        mode = previousMode ?? .mixed
         title = NSTextField(labelWithString: "\(plan.branch) を \(plan.target.hash.prefix(7)) へリセット")
         subject = NSTextField(labelWithString: plan.target.subject)
         let leaving = plan.outgoing > 0 ? "外れるコミット \(plan.outgoing)件" : nil
@@ -33,7 +28,7 @@ final class GitResetPanel: NSView, GitConfirmPanel {
             GitPanelButton(title: "", hoverColor: PaneStyle.button, fillColor: .clear)
         }
         var notes: [NSTextField] = []
-        if changed {
+        if previousMode != nil {
             notes.append(NSTextField(labelWithString: "確認中に変更がありました。もう一度選んでください"))
         }
         if !plan.unsafeMixed.isEmpty {
@@ -104,7 +99,7 @@ final class GitResetPanel: NSView, GitConfirmPanel {
         approve.title = mode == .hard ? "確認へ進む" : "リセット"
         approve.isEnabled = mode != .mixed || plan.unsafeMixed.isEmpty
         approve.alphaValue = approve.isEnabled ? 1 : 0.4
-        approveSelected = false
+        approve.keyboardFocus = approve.isEnabled
     }
 
     @objc private func choose(_ sender: NSButton) {
@@ -134,7 +129,7 @@ final class GitResetPanel: NSView, GitConfirmPanel {
             for view in subviews { view.isHidden = true }
             addSubview(warning)
             confirmation = warning
-            approveSelected = false
+            warning.cancel.keyboardFocus = true
             needsDisplay = true
         }
     }
@@ -143,9 +138,11 @@ final class GitResetPanel: NSView, GitConfirmPanel {
         guard !event.isARepeat else { return }
         switch KeyStroke(event: event) {
         case KeyStroke("\u{1b}"): decide(false)
-        case KeyStroke("\r"): decide(approveSelected)
+        case KeyStroke("\r"): decide(confirmation?.restore.keyboardFocus ?? true)
         case KeyStroke("\t"):
-            if approve.isEnabled { approveSelected.toggle() }
+            guard let confirmation else { return }
+            confirmation.restore.keyboardFocus.toggle()
+            confirmation.cancel.keyboardFocus = !confirmation.restore.keyboardFocus
         case KeyStroke("j"), KeyStroke("\u{f701}"): move(1)
         case KeyStroke("k"), KeyStroke("\u{f700}"): move(-1)
         default: break

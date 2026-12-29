@@ -483,10 +483,11 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
         }
     }
 
-    private func showResetPanel(_ plan: GitReset, changed: Bool = false, in git: GitView, repo: String, window: NSWindow) {
+    private func showResetPanel(_ plan: GitReset, reselecting previousMode: GitReset.Mode? = nil,
+                                in git: GitView, repo: String, window: NSWindow) {
         cancelInput()
         setStatus("")
-        let panel = GitResetPanel(plan, changed: changed)
+        let panel = GitResetPanel(plan, reselecting: previousMode)
         panel.frame = view.bounds
         panel.finish = { [weak self, weak git, weak window, weak panel] approved in
             guard let self, let panel else { return }
@@ -530,7 +531,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                     setStatus("リセットを取り消しました")
                     return
                 }
-                showResetPanel(changed.plan, changed: true, in: git, repo: repo, window: window)
+                showResetPanel(changed.plan, reselecting: mode, in: git, repo: repo, window: window)
             } catch {
                 let uncertain = (error as? GitSync.Failure)?.uncertain == true
                 let title = uncertain ? "リセットの結果が不明です" : "リセットできませんでした"
