@@ -880,7 +880,7 @@ final class GitView: NSView {
 
     /// B。一覧かグラフのラベルで固定したブランチへ切り替える。一覧を隠していても使える。
     func requestSwitch() {
-        keys.discardRejected = true
+        keys.rejectedConfirmation = .enter
         guard let graph, loading == nil else {
             statusMessage = "グラフの更新後にもう一度Shift+Bを入力してください"
             return

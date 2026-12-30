@@ -610,8 +610,9 @@ package struct GitViewKeys {
     private enum Pending { case g, y, z, commandJ, controlJ }
     private var pending: Pending?
     private var choosing: Bool { pending == .commandJ || pending == .controlJ }
-    // 確認パネルを出せなかったとき、続けて入力したEnterで別の項目を開かない。
-    package var discardRejected = false
+    // 確認パネルを出せなかったとき、続けて入力した Tab や Enter を一覧に渡さない。
+    package enum RejectedConfirmation { case enter, tabThenEnter }
+    package var rejectedConfirmation: RejectedConfirmation?
     package var commandLine: String? {
         if choosing { return pending == .commandJ ? "⌘J" : "Ctrl+J" }
         return prefix.commandLine

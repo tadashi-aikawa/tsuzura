@@ -129,20 +129,16 @@ final class GitResetPanel: NSView, GitConfirmPanel {
             for view in subviews { view.isHidden = true }
             addSubview(warning)
             confirmation = warning
-            warning.cancel.keyboardFocus = true
             needsDisplay = true
         }
     }
 
     func handle(_ event: NSEvent) {
+        if let confirmation { confirmation.handle(event); return }
         guard !event.isARepeat else { return }
         switch KeyStroke(event: event) {
         case KeyStroke("\u{1b}"): decide(false)
-        case KeyStroke("\r"): decide(confirmation?.restore.keyboardFocus ?? true)
-        case KeyStroke("\t"):
-            guard let confirmation else { return }
-            confirmation.restore.keyboardFocus.toggle()
-            confirmation.cancel.keyboardFocus = !confirmation.restore.keyboardFocus
+        case KeyStroke("\r"): decide(true)
         case KeyStroke("j"), KeyStroke("\u{f701}"): move(1)
         case KeyStroke("k"), KeyStroke("\u{f700}"): move(-1)
         default: break
@@ -151,7 +147,7 @@ final class GitResetPanel: NSView, GitConfirmPanel {
 
     private func move(_ step: Int) {
         let modes = GitReset.Mode.allCases
-        guard confirmation == nil, let index = modes.firstIndex(of: mode), modes.indices.contains(index + step) else { return }
+        guard let index = modes.firstIndex(of: mode), modes.indices.contains(index + step) else { return }
         mode = modes[index + step]
         updateChoices()
     }

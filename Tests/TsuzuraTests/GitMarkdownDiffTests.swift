@@ -1994,6 +1994,12 @@ private let kVKT: UInt16 = 17
             try await waitFor { try await readMarkdown(view, visible) == "true" }
             #expect(try await readMarkdown(view, top) == before)
             #expect(view.state.file?.path == "zz.md")
+            // 「見出し」で Shift+D を入力しても Tab で戻れる。続く Enter でファイルは開かない。
+            try sendEditorKeys("\tD", in: window)
+            try #require(view.state.outline == .shown && browser.activePane.discardPanel == nil)
+            try sendEditorKeys("\t\r", in: window)
+            #expect(view.state.outline == .hidden && browser.activePane.discardPanel == nil)
+            #expect(browser.activePane.fileRead == nil && browser.activePane.fileEditor == nil)
         }
     }
 

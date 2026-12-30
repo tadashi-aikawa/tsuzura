@@ -32,18 +32,32 @@ struct GitAlertTests {
                 window.contentView?.layoutSubtreeIfNeeded()
                 let bounds = panel.panel.insetBy(dx: -8, dy: -8)
                 let bitmap = try #require(panel.bitmapImageRepForCachingDisplay(in: bounds))
-                panel.cacheDisplay(in: bounds, to: bitmap)
-                func redAmount(_ point: NSPoint) throws -> CGFloat {
+                @MainActor func draw(_ name: String) throws {
+                    panel.cacheDisplay(in: bounds, to: bitmap)
+                    guard let path = ProcessInfo.processInfo.environment["TSUZURA_DISCARD_CAPTURE"] else { return }
+                    let data = try #require(bitmap.representation(using: .tiff, properties: [:]))
+                    let file = "\(dark ? "dark" : "light")-\(name).tiff"
+                    try data.write(to: URL(fileURLWithPath: path).appending(component: file))
+                }
+                try draw(key == "D" ? "all" : key)
+                @MainActor func redAmount(_ point: NSPoint) throws -> CGFloat {
                     let x = Int((point.x - bounds.minX) / bounds.width * CGFloat(bitmap.pixelsWide))
                     let y = Int((bounds.maxY - point.y) / bounds.height * CGFloat(bitmap.pixelsHigh))
                     let color = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
                     return color.redComponent - max(color.greenComponent, color.blueComponent)
                 }
-                let button = panel.restore.frame
-                #expect(try redAmount(NSPoint(x: button.minX + 6, y: button.midY)) > 0.4)
+                let button = NSPoint(x: panel.restore.frame.minX + 6, y: panel.restore.frame.midY)
+                #expect((try redAmount(button) > 0.4) == (key != "D"))
                 let background = try redAmount(NSPoint(x: panel.panel.minX + 8, y: panel.panel.midY))
                 #expect((background > 0.05) == (key == "D"))
                 #expect((panel.warning?.image != nil) == (key == "D"))
+                if key == "D" {
+                    #expect(panel.cancel.background == .labelColor)
+                    try sendEditorKeys("\t", in: window)
+                    try draw("all-tab")
+                    #expect(try redAmount(button) > 0.4)
+                    #expect(panel.cancel.background == PaneStyle.discardAllCancel)
+                }
                 try sendEditorKeys("\u{1b}", in: window)
             }
         }
@@ -62,6 +76,9 @@ struct GitAlertTests {
             try sendEditorKeys("d\r", in: window)
             #expect(pane.discardPanel == nil && pane.fileRead == nil)
             #expect(pane.statusMessage.contains("一覧の更新後"))
+            try sendEditorKeys("D\t\r", in: window)
+            #expect(pane.discardPanel == nil && pane.fileRead == nil)
+            #expect(pane.statusMessage.contains("一覧の更新後にもう一度Shift+D"))
             await view.loading?.value
             await view.diffLoading?.value
             try sendEditorKeys("d", in: window)
@@ -69,7 +86,7 @@ struct GitAlertTests {
             #expect(window.attachedSheet == nil && window.firstResponder === panel)
             #expect(panel.target.stringValue == "0.txt")
             #expect(panel.title.stringValue.contains("このファイル"))
-            #expect(panel.restore.title == "変更を戻す  Enter")
+            #expect(panel.cancel.title == "キャンセル" && panel.restore.title == "変更を戻す")
             window.sendEvent(try editorKeyEvent("\r", [], "\r", isARepeat: true, in: window))
             try sendEditorKeys(" j", in: window)
             #expect(pane.discardPanel === panel && !pane.isOperating)
@@ -79,9 +96,11 @@ struct GitAlertTests {
             try sendEditorKeys("D", in: window)
             let all = try #require(pane.discardPanel)
             #expect(all.title.stringValue.contains("作業ツリー全体"))
-            #expect(all.restore.title == "全1件を戻す  Enter")
-            #expect(all.restore.contentTintColor == NSColor.white)
-            try sendEditorKeys("\u{1b}", in: window)
+            #expect(all.cancel.title == "キャンセル" && all.restore.title == "全1件を戻す")
+            #expect(all.cancel.keyboardFocus && !all.restore.keyboardFocus)
+            try sendEditorKeys("\r", in: window)
+            #expect(pane.discardPanel == nil && !pane.isOperating && window.firstResponder === view)
+            #expect(try String(contentsOf: file, encoding: .utf8) == "変更")
             try sendEditorKeys("d\r", in: window)
             #expect(pane.discardPanel == nil && pane.isOperating)
             try await waitFor { !pane.isOperating }
@@ -105,14 +124,14 @@ struct GitAlertTests {
             let pane = browser.activePane
             try sendEditorKeys("d", in: window)
             let single = try #require(pane.discardPanel)
-            #expect(single.restore.title == "ゴミ箱へ移す  Enter")
+            #expect(single.restore.title == "ゴミ箱へ移す")
             try sendEditorKeys("\u{1b}ggd", in: window)
             let group = try #require(pane.discardPanel)
-            #expect(group.restore.title == "6件をゴミ箱へ移す  Enter")
+            #expect(group.restore.title == "6件をゴミ箱へ移す")
             #expect(!group.notes.contains { $0.stringValue.contains("元に戻せません") })
             try sendEditorKeys("\u{1b}D", in: window)
             let all = try #require(pane.discardPanel)
-            #expect(all.restore.title == "全7件を戻す  Enter")
+            #expect(all.restore.title == "全7件を戻す")
             #expect(all.notes.map(\.stringValue) == [
                 "1件の変更を破棄します。元に戻せません。",
                 "新規ファイル6件をゴミ箱へ移します。",
@@ -149,24 +168,30 @@ struct GitAlertTests {
             let warning = try #require(all.warning)
             #expect(all.panel.contains(warning.frame))
             #expect(warning.frame.maxY <= all.target.frame.minY && warning.frame.minY >= all.restore.frame.maxY)
-            #expect(all.restore.title == "全1件をゴミ箱へ移す  Enter")
+            #expect(all.restore.title == "全1件をゴミ箱へ移す")
             #expect(all.notes.last?.stringValue == "ステージ済みの変更は残ります。")
             #expect(all.bounds.contains(all.panel))
             #expect(all.title.intrinsicContentSize.width <= all.title.frame.width)
             #expect(all.panel.contains(all.cancel.frame) && all.panel.contains(all.restore.frame))
-            try sendEditorKeys("\u{1b}", in: window)
+            try sendEditorKeys("\t", in: window)
+            #expect(all.restore.keyboardFocus && !all.cancel.keyboardFocus)
+            window.sendEvent(try editorKeyEvent("\r", [], "\r", isARepeat: true, in: window))
+            #expect(browser.activePane.discardPanel === all)
+            try sendEditorKeys("\t\r", in: window)
+            #expect(browser.activePane.discardPanel == nil && !browser.activePane.isOperating)
+            #expect(try String(contentsOf: root.appending(path: "new.txt"), encoding: .utf8) == "新規")
         }
     }
 
-    @Test(.enabled(if: GitWorktree.executable() != nil))
-    func rejectedDiscardDuringStagingConsumesOnlyNextEnter() async throws {
+    @Test(.enabled(if: GitWorktree.executable() != nil), arguments: ["d", "D", "D\t"])
+    func rejectedDiscardDuringStagingConsumesOnlyNextEnter(_ keys: String) async throws {
         try await withBrowser(fixtureExtension: "txt") { browser, window in
             let root = try repository(browser.activePane)
             try Data("変更".utf8).write(to: root.appending(path: "0.txt"))
             let view = try await openGraph(browser, window)
             await view.diffLoading?.value
             let pane = browser.activePane
-            try sendEditorKeys(" d", in: window)
+            try sendEditorKeys(" " + keys, in: window)
             #expect(pane.isOperating && pane.discardPanel == nil)
             try await waitFor { !pane.isOperating }
             try sendEditorKeys("\r", in: window)

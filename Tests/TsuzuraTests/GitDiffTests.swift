@@ -310,7 +310,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             #expect(discard.target.stringValue == "new.txt")
             discard.cancel.performClick(nil)
             #expect(try String(contentsOf: url, encoding: .utf8) == "追記")
-            try sendEditorKeys("D\r", in: window)
+            try sendEditorKeys("D\t\r", in: window)
             try await waitFor { !pane.isOperating && view.state.selection?.isWorkingTree == false }
             #expect(try String(contentsOf: url, encoding: .utf8) == "ステージ")
         }
@@ -786,7 +786,7 @@ private func readDiff(_ view: GitView, _ script: String) async throws -> String 
             let panel = try #require(pane.discardPanel)
             #expect(panel.target.stringValue == "src/" && panel.count.stringValue == "2件")
             #expect(panel.title.stringValue.contains("フォルダ内"))
-            #expect(panel.restore.title == "2件を戻す  Enter")
+            #expect(panel.restore.title == "2件を戻す")
             try sendEditorKeys("\u{1b}", in: window)
             #expect(view.state.selectedPath == "src")
             for path in paths { #expect(try String(contentsOf: root.appending(path: path), encoding: .utf8) == "編集") }

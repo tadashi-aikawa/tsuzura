@@ -39,6 +39,8 @@ extension GitDiffFile {
 }
 
 final class GitDiscardPanel: NSView, GitConfirmPanel {
+    private enum Scope { case selection, entireWorktree, message }
+    private let scope: Scope
     let title: NSTextField
     private let root: NSTextField
     let target: NSTextField
@@ -68,7 +70,8 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
         let amount = multiple ? "\(plan.count)件を" : ""
         let action = (entireWorktree ? "全" : "") + amount + verb
         self.init(question: question, root: entireWorktree ? "" : path, target: entireWorktree ? path : (relative ?? scope),
-                  count: multiple ? "\(plan.count)件" : "", action: action, entireWorktree: entireWorktree)
+                  count: multiple ? "\(plan.count)件" : "", action: action,
+                  scope: entireWorktree ? .entireWorktree : .selection)
         root.toolTip = plan.snapshot.root.path
         if !entireWorktree, let relative {
             target.toolTip = plan.snapshot.root.appending(path: relative).path
@@ -100,7 +103,7 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
 
     convenience init(reset plan: GitReset) {
         self.init(question: "hard でリセットしますか？", root: plan.root.path, target: plan.movement,
-                  count: "", action: "hard でリセット", entireWorktree: true, directEnter: false)
+                  count: "", action: "hard でリセット", scope: .entireWorktree)
         restore.singleClickOnly = true
         for path in plan.paths.prefix(5) {
             let mark = NSTextField(labelWithString: "•")
@@ -122,29 +125,31 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
 
     convenience init(discardingMessage branch: String) {
         self.init(question: "コミットメッセージを破棄しますか？", root: "", target: branch,
-                  count: "", action: "破棄する", entireWorktree: false)
+                  count: "", action: "破棄する", scope: .message)
         addNote("下書きも破棄します。元に戻せません。")
     }
 
     private init(question: String, root path: String, target name: String, count amount: String,
-                 action: String, entireWorktree: Bool, directEnter: Bool = true) {
+                 action: String, scope: Scope) {
+        self.scope = scope
         title = NSTextField(labelWithString: question)
         root = NSTextField(labelWithString: path)
         target = NSTextField(labelWithString: name)
         count = NSTextField(labelWithString: amount)
-        // 操作の重さは実行ボタンの赤で、作業ツリー全体が対象のときはパネルの背景でも知らせる。
+        // Shift+D と hard はキャンセルから始め、実行を選んだときだけボタンを赤くする。
         let red = NSColor(srgbRed: 0.76, green: 0.16, blue: 0.18, alpha: 1)
-        let darkRed = NSColor(srgbRed: 0.64, green: 0.10, blue: 0.13, alpha: 1)
-        cancel = GitPanelButton(title: directEnter ? "キャンセル  Esc" : "キャンセル", hoverColor: PaneStyle.buttonHover,
-                                fillColor: entireWorktree ? PaneStyle.discardAllCancel : PaneStyle.button)
-        if directEnter {
-            restore = GitPanelButton(title: action + "  Enter", hoverColor: darkRed,
-                                     hoverTextColor: .white, fillColor: red, textColor: .white)
-        } else {
+        cancel = GitPanelButton(title: scope == .message ? "キャンセル  Esc" : "キャンセル", hoverColor: PaneStyle.buttonHover,
+                                fillColor: scope == .entireWorktree ? PaneStyle.discardAllCancel : PaneStyle.button)
+        if scope == .entireWorktree {
+            cancel.keyboardFocus = true
             restore = GitPanelButton(title: action, hoverColor: PaneStyle.buttonHover,
                                      fillColor: PaneStyle.discardAllCancel, focusColor: red)
+        } else {
+            let darkRed = NSColor(srgbRed: 0.64, green: 0.10, blue: 0.13, alpha: 1)
+            restore = GitPanelButton(title: scope == .message ? action + "  Enter" : action, hoverColor: darkRed,
+                                     hoverTextColor: .white, fillColor: red, textColor: .white)
         }
-        warning = entireWorktree ? NSImageView() : nil
+        warning = scope == .entireWorktree ? NSImageView() : nil
         super.init(frame: .zero)
         autoresizingMask = [.width, .height]
         wantsLayer = true
@@ -187,6 +192,18 @@ final class GitDiscardPanel: NSView, GitConfirmPanel {
     override var acceptsFirstResponder: Bool { true }
 
     @objc private func choose(_ sender: NSButton) { finish?(sender === restore) }
+
+    func handle(_ event: NSEvent) {
+        guard !event.isARepeat else { return }
+        switch KeyStroke(event: event) {
+        case KeyStroke("\r"): finish?(scope != .entireWorktree || restore.keyboardFocus)
+        case KeyStroke("\u{1b}"): finish?(false)
+        case KeyStroke("\t") where scope == .entireWorktree:
+            restore.keyboardFocus.toggle()
+            cancel.keyboardFocus = !restore.keyboardFocus
+        default: break
+        }
+    }
 
     override func mouseDown(with event: NSEvent) {
         if !panel.contains(convert(event.locationInWindow, from: nil)) { finish?(false) }

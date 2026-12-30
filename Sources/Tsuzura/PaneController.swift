@@ -314,7 +314,10 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                       folder: GitViewState.Folder? = nil) {
         let discarding = (action == .discard || action == .discardAll) && git.state.selection?.isWorkingTree == true
         defer {
-            if discarding { git.keys.discardRejected = discardPanel == nil }
+            if discarding {
+                let keys: GitViewKeys.RejectedConfirmation = action == .discardAll ? .tabThenEnter : .enter
+                git.keys.rejectedConfirmation = discardPanel == nil ? keys : nil
+            }
         }
         if discarding, git.isReadingFileList || git.treeRevision == nil {
             setStatus("一覧の更新後にもう一度\(action == .discard ? "d" : "Shift+D")を入力してください")
@@ -450,7 +453,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
 
     func startReset(activation: MenuActivation? = nil) {
         guard let git = gitView, let graph = git.graph, let window = git.window else { return }
-        git.keys.discardRejected = true
+        git.keys.rejectedConfirmation = .enter
         guard let hash = git.resetTarget else {
             setStatus("移動先のコミットを1件選んでください")
             return
@@ -555,7 +558,7 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
     func startSwitch(to ref: String, graph: GitCommitGraph, activation: MenuActivation? = nil) {
         guard let git = gitView else { return }
         // 断ったあとに続けて打った Enter で、ファイルを開かない。
-        git.keys.discardRejected = true
+        git.keys.rejectedConfirmation = .enter
         if stagingQueue != nil {
             setStatus("ステージ操作中のため、\(GitSwitch.operation)を実行できません")
             return
@@ -2114,9 +2117,15 @@ final class PaneController: NSViewController, @MainActor NSTableViewDataSource, 
                 if pushPanel.phase == .success, !lastKeyWasRepeat, !gitView.keys.isPending { pushPanel.dismiss() }
                 guard allowed else { updateStatus(); return true }
             }
-            if gitView.keys.discardRejected, !lastKeyWasRepeat {
-                gitView.keys.discardRejected = false
-                if command == .open { return true }
+            if let rejected = gitView.keys.rejectedConfirmation, !lastKeyWasRepeat {
+                if rejected == .tabThenEnter && command == .toggleSidebar {
+                    gitView.keys.rejectedConfirmation = .enter
+                    // 「見出し」では Shift+D 自体が対象外。「ファイル」へ戻る Tab は通す。
+                    if gitView.state.outline != .shown { return true }
+                } else {
+                    gitView.keys.rejectedConfirmation = nil
+                    if command == .open { return true }
+                }
             }
             // Enterの長押しは新しい操作ではない。取得中のツリーに対する検索を残す。
             if !lastKeyWasRepeat || command != .consumed { gitView.discardPendingSearch() }
